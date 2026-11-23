@@ -151,8 +151,8 @@ pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> N
 
 pub(super) fn mode_label(transition: ev_protocol::ModeTransition) -> &'static str {
     use ev_protocol::ModeTransition::{
-        GoalCleared, GoalPaused, GoalReplaced, GoalResumed, GoalStarted, GoalVerified, PlanEntered,
-        PlanExited, PlanImplemented,
+        GoalBlocked, GoalBudgetLimited, GoalCleared, GoalCompleted, GoalPaused, GoalReplaced,
+        GoalResumed, GoalStarted, GoalVerified, PlanEntered, PlanExited, PlanImplemented,
     };
     match transition {
         PlanEntered => "Entered Plan mode",
@@ -163,6 +163,9 @@ pub(super) fn mode_label(transition: ev_protocol::ModeTransition) -> &'static st
         GoalReplaced => "Goal replaced",
         GoalPaused => "Goal paused",
         GoalResumed => "Goal resumed",
+        GoalCompleted => "Goal complete",
+        GoalBlocked => "Goal blocked",
+        GoalBudgetLimited => "Goal budget reached",
         GoalVerified => "Goal verified",
         GoalCleared => "Goal cleared",
     }

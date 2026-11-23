@@ -62,7 +62,7 @@ fn explicit_shell_is_model_free_scoped_and_replay_safe() {
                 .contains(&format!("{}|fixture|unset", cwd.display()))
     }));
     assert_eq!(model.0.load(Ordering::Acquire), 0);
-    assert!(lock(&session.inner).state.messages().is_empty());
+    assert_eq!(lock(&session.inner).state.messages(), []);
     assert_eq!(
         lock(&session.inner).state.view.source_seq(),
         observed_before
@@ -80,7 +80,7 @@ fn explicit_shell_is_model_free_scoped_and_replay_safe() {
         })
         .unwrap();
     assert!(turn.is_human_shell());
-    assert!(turn.calls.is_empty());
+    assert_eq!(turn.calls, [] as [ev_protocol::Response; 0]);
     assert!(turn.items.iter().any(|item| matches!(
         item, ev_protocol::Item::Tool(tool) if tool.human_shell && tool.result.is_some()
     )));
@@ -108,7 +108,7 @@ fn explicit_shell_is_model_free_scoped_and_replay_safe() {
     let session = manager.get(&session_id).unwrap();
     session.submit_shell("owner", shell).unwrap();
     assert_eq!(fs::read(cwd.join("ran")).unwrap(), b"x");
-    assert!(lock(&session.inner).state.messages().is_empty());
+    assert_eq!(lock(&session.inner).state.messages(), []);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -316,7 +316,7 @@ fn recovery_retires_a_partial_shell_receipt_without_advancing_source() {
             )
             .unwrap();
         session.recover(&mut owner).unwrap();
-        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.queue(), []);
         assert_eq!(owner.state.view.source_seq(), source);
     }
     assert!(

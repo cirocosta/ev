@@ -24,6 +24,14 @@ pub(crate) struct Geometry {
     theme: u64,
 }
 
+impl Geometry {
+    /// The worker indexes at this width; the live surface owns height and
+    /// uses its current viewport to carry rows and resolve the anchor.
+    fn compatible_build(self, current: Self) -> bool {
+        self.width == current.width && self.scale == current.scale && self.theme == current.theme
+    }
+}
+
 /// A buffer revision is only unique within one file load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileRevision {
@@ -423,7 +431,7 @@ impl MdPreview {
             || built_revision.number > revision.number
             || !advances
             || (built_revision != revision && !has_content)
-            || asked.geometry != geometry
+            || !asked.geometry.compatible_build(geometry)
             || !Arc::ptr_eq(&built.base.doc.ids, &self.list.doc.ids)
             || !built.base.feed.same_reader_state(&self.list.feed)
             || !Arc::ptr_eq(&built.base.images, &self.list.images)

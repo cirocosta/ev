@@ -826,3 +826,139 @@ fn an_interrupted_compaction_request_lets_queued_input_run_next() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn use_model(session: &Session, model: &str) {
+    let change = Change {
+        model: model.into(),
+        ..Change::default()
+    };
+    session.configure("client", change).unwrap();
+}
+
+/// Revises the fact `id` to `text`, or forgets it without one.
+fn correct_memory(session: &Arc<Session>, id: &str, text: Option<&str>) {
+    let change = text.map_or(json!({"forgotten":true}), |text| json!({"text":text}));
+    let changed = session.memory_change("client", id, change).unwrap();
+    match text {
+        Some(text) => assert_eq!(changed["text"], text),
+        None => assert_eq!(changed["forgotten"], true),
+    }
+    let facts = session.memory_facts(false);
+    let fact = facts.iter().find(|f| f.id == id);
+    assert_eq!(fact.map(|f| f.text.as_str()), text);
+}
+
+/// Where each checkpoint model's conversation starts, and whether the
+/// recall that model a's conversation retains still holds the fact `id`.
+fn checkpoint_starts(session: &Session, id: &str) -> (usize, usize, bool) {
+    let owner = lock(&session.inner);
+    let a = owner
+        .state
+        .conversation_start("codex", "checkpoint-model-a");
+    let b = owner
+        .state
+        .conversation_start("codex", "checkpoint-model-b");
+    let has = owner.state.memory_records(a).any(|message| {
+        message.value()["memory"]["facts"]
+            .as_array()
+            .is_some_and(|facts| facts.iter().any(|fact| text(fact, "id") == id))
+    });
+    (a, b, has)
+}
+
+#[test]
+fn switching_checkpoint_model_preserves_memory_corrections() {
+    use ev_store::memory::Store;
+    const MARKER: &str = "synthetic ferret marker";
+    const UPDATED: &str = "synthetic accurate pangolin marker";
+    const TOMBSTONE: &str = "Forgotten since you saw them:";
+    for (fills_fresh_budget, switch, update, compact_again) in [
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+        (true, true, true, true),
+    ] {
+        let root = std::env::temp_dir().join(format!("ev-audit-memory-switch-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let (mut config, capture) = checkpoint_config(&root);
+        config.memory = Some(Arc::new(
+            Store::open(root.join("memory"), "fixture").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let session = inherited_volume(&manager, &new_id());
+        use_model(&session, "checkpoint-model-a");
+        let old = session
+            .memory_add(
+                "client",
+                json!({"level":"session","text":format!("{MARKER} {}", "🦦".repeat(175))}),
+            )
+            .unwrap();
+        let old_id = text(&old, "id");
+        let last = || lock(&capture.requests).last().unwrap().clone();
+        // The user questions never include the marker. Only recall does.
+        converse(&session, 3);
+        assert!(last()["input"].to_string().contains(MARKER));
+
+        if fills_fresh_budget {
+            for i in 0..5 {
+                let padding = char::from_u32(0x1f400 + i).unwrap().to_string().repeat(280);
+                session.memory_add("client", json!({
+                    "force":true,"level":"session","pinned":true,"text":format!("priority {i} {padding}")
+                })).unwrap();
+            }
+        }
+        session.submit("client", compact_request()).unwrap();
+        ended(&session, 4);
+        assert_eq!(count(&session, "compact"), 1);
+        let compact_input = last()["input"].to_string();
+        assert!(compact_input.contains(MARKER), "{compact_input}");
+        let (a_start, b_start, old_is_in_retained_recall) = checkpoint_starts(&session, old_id);
+        assert!(a_start > 0);
+        assert_eq!(b_start, 0);
+        assert_eq!(old_is_in_retained_recall, !fills_fresh_budget);
+
+        correct_memory(&session, old_id, update.then_some(UPDATED));
+        if switch {
+            use_model(&session, "checkpoint-model-b");
+        }
+        let next_turn = if compact_again {
+            session.submit("client", compact_request()).unwrap();
+            ended(&session, 5);
+            assert_eq!(count(&session, "compact"), 2);
+            6
+        } else {
+            5
+        };
+        converse_from(&session, next_turn, next_turn);
+        let request = last();
+        let wire = request["input"].to_string();
+        let has_checkpoint = wire.contains("opaque-fixture");
+        let has_old = wire.contains(MARKER);
+        let adds_tombstone = wire.contains(&format!("{TOMBSTONE} {old_id}"));
+        assert_eq!(
+            request["model"],
+            if switch {
+                "checkpoint-model-b"
+            } else {
+                "checkpoint-model-a"
+            }
+        );
+        assert_eq!(has_checkpoint, !switch || compact_again);
+        let shows_update = wire.contains(UPDATED);
+        // Compatible replay retains only the synthetic checkpoint and suffix.
+        // Incompatible replay shows the old note again, so it needs a correction.
+        assert_eq!(
+            has_old,
+            switch && !compact_again,
+            "original note visibility"
+        );
+        assert_eq!(adds_tombstone, switch && !update, "matching forget notice");
+        assert_eq!(shows_update, update, "revised fact");
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

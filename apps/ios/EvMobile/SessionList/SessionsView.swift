@@ -1,0 +1,473 @@
+import EvKit
+import SwiftUI
+
+/// The sessions of a project, of a machine, or all of them.
+struct SessionsView: View {
+    let model: SessionsModel
+    let scope: Scope
+    let open: (SessionRef) -> Void
+    let new: () -> Void
+    @State private var search = ""
+    /// Whether the list rests; the order is released a moment after.
+    @State private var settled = true
+
+    var body: some View {
+        List {
+            // above sessions that did load; with none, the page itself
+            // says what is wrong (see `emptyState`).
+            if let error = model.error, !model.sessions.isEmpty {
+                Label(error, systemImage: "wifi.exclamationmark")
+                    .font(.footnote)
+                    // an error is not a session that needs you.
+                    .foregroundStyle(Theme.failed)
+                    .listRowBackground(Color.clear)
+            }
+            if let failure = model.failure {
+                // what a person did and did not go through: said as that,
+                // and theirs to dismiss.
+                Button {
+                    withAnimation { model.failure = nil }
+                } label: {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.failed)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .accessibilityHint("Dismisses this message")
+            }
+            // live sessions get the weight Mail gives unread mail, without a dot.
+            section("Needs you", filtered(model.attention), prominent: true)
+            section("Running", filtered(model.running), prominent: true)
+            // by day, as Mail and Messages date what is behind you.
+            let rest = filtered(model.rest)
+            let day = { (s: SessionInfo) in s.updatedDate.map(Calendar.current.startOfDay) ?? .distantPast }
+            let today = Calendar.current.startOfDay(for: .now)
+            section("Today", rest.filter { day($0) == today })
+            section("Yesterday", rest.filter { Calendar.current.isDateInYesterday(day($0)) })
+            section("Earlier", rest.filter { day($0) < today && !Calendar.current.isDateInYesterday(day($0)) })
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background { Theme.background.ignoresSafeArea() }
+        .animation(.snappy, value: model.sessions.map(\.ref))
+        .onScrollPhaseChange { _, phase in
+            if phase != .idle {
+                model.holdingOrder = true
+            }
+            settled = phase == .idle
+        }
+        // a moment after the list settles, let it reorder. the wait belongs
+        // to the phase: a second flick cancels it, so rows never re-sort
+        // under a moving finger.
+        .task(id: settled) {
+            guard settled, await (try? Task.sleep(for: .seconds(1.5))) != nil else { return }
+            model.holdingOrder = false
+        }
+        // leaving cancels the wait too; a list off screen holds nothing.
+        .onDisappear {
+            settled = true
+            model.holdingOrder = false
+        }
+        .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
+        .overlay { emptyState }
+        .navigationTitle(title)
+        // "all quiet" is a claim about sessions that were read: not made
+        // while there are none to speak of.
+        .navigationSubtitle(model.loaded && !model.sessions.isEmpty ? model.summary(for: scope) : "")
+        .modifier(SearchWhen(model.loaded && !model.sessions.isEmpty, text: $search))
+        .refreshable { await model.refresh() }
+        .modifier(MeasuredList {
+            let shown = model.attention + model.running + model.rest
+            return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
+        })
+        .toolbar {
+            // compose sits beside search at the bottom, under the thumb, as
+            // in Mail; the top bar is left to back and the title. with no
+            // session there is nothing to search, and the page's own
+            // button starts one.
+            if model.loaded, !model.sessions.isEmpty {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("New Session", systemImage: "square.and.pencil", action: new)
+                }
+            }
+        }
+    }
+
+    private var title: String {
+        switch scope {
+        case .all: "All Sessions"
+        case let .project(name): name
+        case let .machine(url):
+            model.machines.firstIndex { $0.id == url }.map(model.label) ?? "Machine"
+        }
+    }
+
+    private var isMachineScope: Bool {
+        if case .machine = scope {
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether a session belongs to this list.
+    private func inScope(_ s: SessionInfo) -> Bool {
+        switch scope {
+        case .all: true
+        case let .project(name): s.projectName == name
+        case let .machine(url): s.server == url
+        }
+    }
+
+    private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
+        let mine = list.filter(inScope)
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return mine }
+        return mine
+            .filter { $0.displayTitle.localizedCaseInsensitiveContains(q) || $0.cwd.localizedCaseInsensitiveContains(q)
+            }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ list: [SessionInfo], prominent: Bool = false) -> some View {
+        if !list.isEmpty {
+            Section {
+                // ids repeat across machines; the server makes a row unique.
+                ForEach(list, id: \.ref) { s in
+                    NavigationLink(value: s.ref) {
+                        // a machine's own list need not repeat its name.
+                        SessionRow(
+                            session: s,
+                            showsMachine: !isMachineScope && model.machines.count > 1,
+                            prominent: prominent
+                        )
+                        // titles change as the server relabels a session;
+                        // a test finds its row by what does not.
+                        .accessibilityIdentifier("session-\(s.id)")
+                    }
+                    .listRowBackground(Theme.raised)
+                    .contextMenu {
+                        decisions(for: s)
+                        if s.status == "running", !s.turn.isEmpty {
+                            Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
+                                Task { await model.interrupt(s) }
+                            }
+                        }
+                        Button("Copy Session ID", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = s.id
+                        }
+                        // a swipe is a shortcut: the menu offers it too.
+                        Section {
+                            Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                        }
+                    } preview: {
+                        SessionPeek(session: s)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        // archiving destroys nothing, so it is not red: Mail's
+                        // archive color instead.
+                        Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                            .tint(.indigo)
+                    }
+                }
+            } header: {
+                // the palette's quiet text: the system's header gray falls
+                // short of the contrast small text needs on this paper.
+                Text(title).foregroundStyle(Theme.inkDim)
+            }
+        }
+    }
+
+    /// What a long press can settle without opening the session: an
+    /// approval, or a question with one single-choice query.
+    @ViewBuilder
+    private func decisions(for s: SessionInfo) -> some View {
+        if s.approval != nil {
+            Button("Approve", systemImage: "checkmark") { Task { await model.decide(s, approved: true) } }
+            Button("Deny", systemImage: "xmark", role: .destructive) { Task { await model.decide(s, approved: false) } }
+        } else if let q = s.question, q.questions.count == 1, let query = q.questions.first, !query.multiple {
+            Section(query.question) {
+                ForEach(Array(query.options.enumerated()), id: \.offset) { i, option in
+                    Button(option.recommended ? "\(option.title) (suggested)" : option.title) {
+                        Task { await model.answer(s, option: i) }
+                    }
+                }
+            }
+        } else if s.question != nil {
+            NavigationLink(value: s.ref) {
+                Label("Open to Answer", systemImage: "questionmark.bubble")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if !model.loaded || (model.sessions.isEmpty && model.reach == .waiting) {
+            ProgressView()
+        } else if model.sessions.isEmpty, model.reach == .none, let error = model.error {
+            // no session because no machine answered: that, and not "no
+            // sessions", which would be a guess.
+            ContentUnavailableView {
+                Label("Can't Reach Your Machines", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(error)
+            } actions: {
+                // plain: filled is for what creates something.
+                Button("Try Again") { Task { await model.refresh() } }
+            }
+        } else if model.sessions.isEmpty {
+            ContentUnavailableView {
+                Label("No sessions", systemImage: "bubble.left.and.text.bubble.right")
+            } description: {
+                Text("Start one here or from the ev CLI.")
+                // a machine that did not answer does not close the ones
+                // that did: it is named, and a session can start elsewhere.
+                if let error = model.error {
+                    // an aside to the page, not its message.
+                    Text(error).font(.footnote).foregroundStyle(Theme.failed)
+                }
+            } actions: {
+                Button("New Session", action: new)
+                    .buttonStyle(.glassProminent)
+            }
+        } else if !search.trimmingCharacters(in: .whitespaces).isEmpty,
+                  filtered(model.sessions).isEmpty
+        {
+            // a search that finds nothing says so, instead of a bare page.
+            ContentUnavailableView.search(text: search)
+        }
+    }
+}
+
+struct SessionRow: View {
+    let session: SessionInfo
+    /// With several servers, the row says which machine runs it.
+    var showsMachine = false
+    /// A session at work or waiting: its title carries more weight.
+    var prominent = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // at accessibility sizes the time goes under the title, as in Mail,
+        // rather than squeeze the title to a few characters a line.
+        let stacked = typeSize.isAccessibilitySize
+        let line = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        // as a message in Mail: who, when, and a line or two of what was
+        // said; under them, quieter, where it runs. the mark of a session
+        // at work or waiting stands before its title, and a session at
+        // rest has none and no gap for one.
+        HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+            if session.glyph != "idle", session.glyph != "closed" {
+                StatusGlyph(status: session.glyph)
+            }
+            VStack(alignment: .leading, spacing: Space.tight) {
+                line {
+                    Text(session.displayTitle)
+                        .font(prominent ? .headline : .body.weight(.medium))
+                        .lineLimit(2)
+                    if !stacked {
+                        Spacer(minLength: Space.close)
+                    }
+                    if let date = session.updatedDate {
+                        Text(Self.when(date))
+                            .font(.footnote)
+                            .foregroundStyle(Theme.faint)
+                            .monospacedDigit()
+                    }
+                }
+                // what a session at work does changes every few seconds:
+                // it has one line and changes in place, so the row keeps
+                // its height and the rows under it their places.
+                if isAtWork {
+                    Text(detail ?? "Working")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.inkDim)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                } else if let preview = detail ?? session.said.map({ String(inlineMarkdown($0).characters) }) {
+                    // what it needs, why it stopped, or what it did.
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(session.setback == nil ? Theme.inkDim : Theme.failed)
+                        .lineLimit(2)
+                }
+                HStack(spacing: Space.tight) {
+                    // a goal still to be reached: the session is not done
+                    // with what it was set to do, whatever its last turn.
+                    if let standing = Self.goal(session.goal) {
+                        Label(standing, systemImage: "flag")
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(Theme.inkDim)
+                        Text("·")
+                    }
+                    Text(place)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.faint)
+            }
+        }
+        .padding(.vertical, Space.tight)
+    }
+
+    /// A goal that still stands, in a word; nil for none, and for one that
+    /// is done or was cleared.
+    nonisolated static func goal(_ status: String) -> String? {
+        switch status {
+        case "working", "auditing": "Goal"
+        case "paused": "Goal paused"
+        case "blocked": "Goal blocked"
+        case "budget_limited": "Goal out of budget"
+        default: nil
+        }
+    }
+
+    private var isAtWork: Bool {
+        session.status == "running" || session.status == "provisioning"
+    }
+
+    private var place: String {
+        showsMachine && !session.machine.isEmpty ? "\(session.machine) · \(session.place)" : session.place
+    }
+
+    /// The time for today, as Mail shows it; the day otherwise.
+    static func when(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if Calendar.current.isDateInYesterday(date) {
+            return "Yesterday"
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    private var detail: String? {
+        if let a = session.approval {
+            return "Wants to \(a.tool): \(a.effect)"
+        }
+        if let q = session.question?.questions.first {
+            // as plain words: a row has no room for the marks of Markdown,
+            // and a session with more questions says how many.
+            let asked = String(inlineMarkdown(q.question).characters)
+            let more = (session.question?.questions.count ?? 1) - 1
+            return "Asks: \(asked)" + (more > 0 ? " (and \(more) more)" : "")
+        }
+        if session.status == "running", !session.activity.isEmpty {
+            return session.activity.sentenceCased
+        }
+        // at rest without having finished: the row says why, so it does
+        // not pass for a session that is done.
+        // in plain words, as a question is: a reason is written in
+        // Markdown, and its marks have no place in a row.
+        switch session.setback {
+        case let .failed(why): return why.isEmpty ? "Failed" : "Failed: \(Self.plain(why))"
+        case let .blocked(why): return why.isEmpty ? "Blocked" : "Blocked: \(Self.plain(why))"
+        case nil: return nil
+        }
+    }
+
+    private static func plain(_ text: String) -> String {
+        String(inlineMarkdown(text).characters)
+    }
+}
+
+extension SessionInfo {
+    /// What a peek says of a session at rest: why it failed, else the
+    /// server's account of where it stands.
+    var said: String? {
+        guard status == "idle" else { return nil }
+        if case let .failed(why) = setback, !why.isEmpty {
+            return why
+        }
+        guard let label else { return nil }
+        // the briefing when there is one; else the longer account.
+        let stands = label.briefing.isEmpty ? label.summary : label.briefing
+        guard !stands.isEmpty else { return nil }
+        return label.next.isEmpty ? stands : stands + " " + label.next
+    }
+
+    /// The status a row's glyph shows: a setback of a session at rest has
+    /// a mark of its own.
+    var glyph: String {
+        switch setback {
+        case .failed: "failed"
+        case .blocked: "blocked"
+        case nil: status
+        }
+    }
+}
+
+/// The long-press preview: what the session waits for, or what it does.
+struct SessionPeek: View {
+    let session: SessionInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                StatusGlyph(status: session.glyph)
+                Text(session.displayTitle)
+                    .font(.headline)
+                    .lineLimit(2)
+            }
+            if let approval = session.approval {
+                Text("Wants to use \(approval.tool)")
+                    .font(.subheadline.weight(.medium))
+                Text(approval.effect)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(6)
+            } else if let question = session.question {
+                ForEach(Array(question.questions.enumerated()), id: \.offset) { _, query in
+                    Text(inlineMarkdown(query.question))
+                        .font(.subheadline.weight(.medium))
+                    if !query.hint.isEmpty {
+                        Text(query.hint).font(.footnote).foregroundStyle(Theme.inkDim)
+                    }
+                }
+            } else if let said = session.said {
+                // where it stands, in the server's words.
+                Text(inlineMarkdown(said))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(8)
+            } else {
+                Text(session.status == "running" && !session.activity.isEmpty
+                    ? session.activity.sentenceCased : session.place)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+            }
+        }
+        .padding(16)
+        // a width to aim for, not a fixed one: large text may take more
+        // lines, and a narrow screen less room.
+        .frame(idealWidth: 320, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Search, only where there is something to search: a field offered over
+/// an empty page is a promise the page cannot keep.
+private struct SearchWhen: ViewModifier {
+    let shown: Bool
+    @Binding var text: String
+
+    init(_ shown: Bool, text: Binding<String>) {
+        self.shown = shown
+        _text = text
+    }
+
+    func body(content: Content) -> some View {
+        if shown {
+            content.searchable(text: $text, prompt: "Search sessions")
+        } else {
+            content
+        }
+    }
+}

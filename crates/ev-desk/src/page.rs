@@ -111,6 +111,13 @@ macro_rules! facts {
 impl Desk {
     /// Declares the window for one frame.
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
+        if self
+            .tab_menu
+            .as_ref()
+            .is_some_and(|menu| !self.resource_exists(menu.target))
+        {
+            self.tab_menu = None;
+        }
         self.marks.clear();
         self.mark_clips.clear();
         self.strip_spans.clear();
@@ -236,7 +243,7 @@ impl Desk {
                 }
                 keys = sidebar_keys(ui, list);
                 side_notices(ui, &self.styles, &self.sidebar);
-                let response = self.sidebar.view().declare(ui);
+                let response = self.sidebar.declare(ui, ui.focused() == Some(list));
                 // Enter on the focused list is a click the toolkit made, with no
                 // pointer: it opens the row the cursor is on
                 if response.response.clicked() && response.click.is_none() {
@@ -272,6 +279,7 @@ impl Desk {
         let held = (over || focused) && self.window_active;
         if held != self.sidebar_held {
             self.sidebar_held = held;
+            self.sidebar.invalidate_hold();
             // the frame that lets go takes the directory that came meanwhile
             self.again = true;
         }
@@ -938,7 +946,7 @@ impl Desk {
     /// The id of the row the keyboard is on.
     fn cursor_row_id(&mut self) -> Option<u64> {
         let at = self.sidebar.cursor()?;
-        self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r))
+        self.sidebar.id_at(at)
     }
 
     /// The card of the row the keyboard is on: `fill_2`, and `fill_3` when
@@ -970,7 +978,7 @@ impl Desk {
             return;
         }
         let depth = self.visible_depth(id);
-        let left = crate::sidebar::card_left(depth);
+        let left = crate::sidebar::card_left(depth, row.w);
         let card = ev_draw::geom::Rect::new(
             row.x + left,
             row.y,

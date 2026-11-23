@@ -2882,6 +2882,159 @@ fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool
     });
 }
 
+#[test]
+fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(state.join("server-token"))
+        .unwrap();
+    let token = "synthetic-pair-token+&=%";
+    writeln!(file, "{token}").unwrap();
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
+
+    let args = ["pair", "--address", "phone.test:7448"];
+    let refused = run(root, &args);
+    assert!(
+        !refused.status.success(),
+        "pair wrote to a pipe without opt-in"
+    );
+    assert_eq!(refused.stdout, [] as [u8; 0]);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("--allow-redirected-qr"));
+    assert!(!stderr.contains(token));
+
+    let output = checked(run(root, &[&args[..], &["--allow-redirected-qr"]].concat()));
+    let qr = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(qr.contains('▀') && qr.contains('▄'));
+    assert!(!qr.contains("http://phone.test:7448"));
+    assert!(!qr.contains("Keep this code private"));
+    assert!(
+        stderr
+            .contains("Scanning this code will send this server's token to http://phone.test:7448")
+    );
+    assert!(stderr.contains("Keep this code private"));
+    assert!(stderr.contains("Plain HTTP is unencrypted off a tailnet"));
+    assert!(!stderr.contains(token));
+    assert!(!qr.contains(token));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
+}
+
+#[test]
+fn serve_keeps_tcp_up_when_discovery_settings_cannot_be_read() {
+    for malformed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("home")).unwrap();
+        let settings = root.join("home/settings.json");
+        if malformed {
+            fs::write(&settings, "{").unwrap();
+        } else {
+            fs::create_dir(&settings).unwrap();
+        }
+        let server = guard(root);
+        let mut serve = command(root)
+            .args(["serve", "--listen", "0.0.0.0:0", "--tailscale=false"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_until("the local server to answer", || {
+            if serve.try_wait().unwrap().is_some() {
+                let mut stderr = String::new();
+                serve
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut stderr)
+                    .unwrap();
+                panic!("serve exited during startup: {stderr}");
+            }
+            server.0.info().is_ok()
+        });
+        let target = server.0.local_pairing_for_override().unwrap().unwrap();
+        let (_, port) = target.address.rsplit_once(':').unwrap();
+        let remote =
+            Client::remote(&format!("http://127.0.0.1:{port}"), &target.token, "test").unwrap();
+        assert_eq!(remote.info().unwrap().api, ev_protocol::API);
+        server.0.shutdown().unwrap();
+        let output = checked(serve.wait_with_output().unwrap());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("mDNS advertisement disabled"));
+    }
+}
+
+#[test]
+fn pair_uses_the_running_listener_and_saved_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
+    let target = server.0.local_pairing().unwrap().unwrap();
+    assert!(target.address.starts_with("http://127.0.0.1:"));
+    assert!(!target.address.ends_with(":0"));
+    assert_eq!(target.token, "");
+    let token = fs::read_to_string(root.join("state/server-token")).unwrap();
+
+    let refused = run(root, &["pair"]);
+    assert!(!refused.status.success());
+    assert_eq!(refused.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("listens on loopback only"));
+    assert!(error.contains("ev serve --listen"));
+
+    let local = checked(run(
+        root,
+        &[
+            "pair",
+            "--address",
+            "phone.test:7448",
+            "--allow-redirected-qr",
+        ],
+    ));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
+
+    // a saved profile does not need either server online.
+    private_json(
+        &root.join("state/remotes.json"),
+        &json!({"remotes": {"box": {"url": "http:phone.test:7448", "token": token.trim()}}}),
+    );
+    let remote = checked(run(
+        root,
+        &["pair", "--remote", "box", "--allow-redirected-qr"],
+    ));
+    assert_eq!(local.stdout, remote.stdout);
+    let stderr = String::from_utf8(remote.stderr).unwrap();
+    assert!(stderr.contains("http://phone.test:7448"));
+    let conflict = run(
+        root,
+        &["pair", "--remote", "box", "--address", "other.test:7448"],
+    );
+    assert!(!conflict.status.success());
+    assert_eq!(conflict.stdout, [] as [u8; 0]);
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr)
+            .contains("--address cannot be used with --remote")
+    );
+}
+
 /// A network cut says nothing of the server behind it, whose turn may finish
 /// meanwhile; giving up would lose the answer and fail the script.
 #[test]
@@ -3422,6 +3575,64 @@ fn show_counts_a_subagents_coming_result_as_running() {
     );
     rustix::process::kill_process(Pid::from_child(&ask.child), Signal::TERM).unwrap();
     ask.finish();
+}
+
+/// A transcript larger than the output buffer fails while it is written,
+/// a smaller one only at the final flush: either way a reader that left
+/// is no failure, and a full disk is.
+#[test]
+fn show_transcript_ends_quietly_on_a_closed_stdout_and_fails_on_a_full_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut answers = ["x".repeat(256 * 1024), "short".to_owned()].into_iter();
+    let provider = fixture_chat(
+        root,
+        2,
+        move |_| json!({"role":"assistant","content":answers.next().unwrap()}),
+    );
+    let _server = guard(root);
+    let ask = || {
+        // run reads stdout only once ev exits, and a long answer fills a pipe.
+        let mut ask = command(root);
+        let asked = ask.args(["ask", "--json", "go"]).stdin(Stdio::null());
+        json_result(&checked(asked.output().unwrap()).stdout)["session"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let sessions = [ask(), ask()];
+    provider.join().unwrap();
+    for id in &sessions {
+        for json in [&["--json"][..], &[]] {
+            let show = |stdout: Stdio| {
+                command(root)
+                    .args([&["show", "--transcript"], json, &[id]].concat())
+                    .stdin(Stdio::null())
+                    .stdout(stdout)
+                    .stderr(Stdio::piped())
+                    .output()
+                    .unwrap()
+            };
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let output = show(writer.into());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{json:?}: {stderr}");
+            assert_eq!(stderr, "", "{json:?}");
+            #[cfg(target_os = "linux")]
+            {
+                let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+                let output = show(full.into());
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{json:?}: {stderr}");
+                assert!(
+                    stderr.starts_with("ev: No space left"),
+                    "{json:?}: {stderr}"
+                );
+            }
+        }
+    }
 }
 
 /// `--remote` names the server that holds the session, as for other verbs.

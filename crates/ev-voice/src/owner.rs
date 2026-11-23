@@ -4,6 +4,7 @@ use crate::{
     audio::device::Config as AudioConfig,
     context::head,
     controller::{self, Controller, Request},
+    media,
     realtime::{self, TokenSource},
     tracker::{Request as TrackedRequest, Tracker},
 };
@@ -106,8 +107,13 @@ struct Attachment {
     controller: Arc<StdMutex<Option<Arc<Controller>>>>,
     task: tokio::task::JoinHandle<()>,
 }
+pub type TranscriptObserver = dyn Fn(Value) + Send + Sync;
+
 pub struct VoiceOwner {
     config: Arc<OwnerConfig>,
+    media: Option<Arc<media::Open>>,
+    observer: Option<Arc<TranscriptObserver>>,
+    stop: CancellationToken,
     state: Arc<StdMutex<VoiceState>>,
     frames: broadcast::Sender<Value>,
     current: Mutex<Option<Attachment>>,
@@ -118,11 +124,26 @@ impl VoiceOwner {
         let (frames, _) = broadcast::channel(256);
         Self {
             config: Arc::new(config),
+            media: None,
+            observer: None,
+            stop: CancellationToken::new(),
             state: Arc::new(StdMutex::new(VoiceState::default())),
             frames,
             current: Mutex::new(None),
             control: Mutex::new(()),
         }
+    }
+    #[must_use]
+    pub fn with_media(
+        mut self,
+        media: Arc<media::Open>,
+        observer: Arc<TranscriptObserver>,
+        stop: CancellationToken,
+    ) -> Self {
+        self.stop = stop;
+        self.media = Some(media);
+        self.observer = Some(observer);
+        self
     }
     pub fn state(&self) -> VoiceState {
         self.state.lock().expect("voice state mutex").clone()
@@ -144,7 +165,9 @@ impl VoiceOwner {
                     session: control.session.clone(),
                     since: Some(chrono::Utc::now()),
                     voice: self.config.realtime.voice.clone(),
-                    source: if self.config.audio.input.is_some()
+                    source: if self.media.is_some() {
+                        "remote"
+                    } else if self.config.audio.input.is_some()
                         || self.config.audio.output.is_some()
                         || self.config.audio.discard_output
                     {
@@ -156,10 +179,12 @@ impl VoiceOwner {
                     error: String::new(),
                 };
                 self.transition(&state);
-                let cancel = CancellationToken::new();
+                let cancel = self.stop.child_token();
                 let controller = Arc::new(StdMutex::new(None));
                 let context = AttachmentContext {
                     config: self.config.clone(),
+                    media: self.media.clone(),
+                    observer: self.observer.clone(),
                     state: self.state.clone(),
                     frames: self.frames.clone(),
                     cancel: cancel.clone(),
@@ -181,7 +206,7 @@ impl VoiceOwner {
                 self.stop_current().await;
                 self.transition(&VoiceState::default());
             }
-            "mute" | "unmute" => {
+            "mute" | "unmute" | "interrupt" => {
                 let current = self.current.lock().await;
                 let attachment = current.as_ref().ok_or("no voice attachment is active")?;
                 let controller = attachment
@@ -190,6 +215,10 @@ impl VoiceOwner {
                     .expect("voice controller mutex")
                     .clone()
                     .ok_or("voice is still connecting")?;
+                if control.action == "interrupt" {
+                    controller.interrupt();
+                    return Ok(self.state());
+                }
                 let muted = control.action == "mute";
                 controller.set_muted(muted);
                 let mut state = self.state();
@@ -241,6 +270,8 @@ struct Admissions {
 }
 struct AttachmentContext {
     config: Arc<OwnerConfig>,
+    media: Option<Arc<media::Open>>,
+    observer: Option<Arc<TranscriptObserver>>,
     state: Arc<StdMutex<VoiceState>>,
     frames: broadcast::Sender<Value>,
     cancel: CancellationToken,
@@ -318,6 +349,7 @@ impl AttachmentContext {
                 level,
             },
             &self.cancel,
+            self.media.clone(),
         )
         .await;
         let controller = match started {
@@ -382,8 +414,13 @@ impl AttachmentContext {
         });
         let (line_tx, lines) = mpsc::channel(64);
         let frames = self.frames.clone();
+        let observer = self.observer.clone();
         let transcript = Arc::new(move |event: realtime::Event| {
-            let _=frames.send(json!({"type":"transcript","id":if event.transcript_id.is_empty(){event.item_id.clone()}else{event.transcript_id.clone()},"role":event.role,"text":event.text,"final":event.final_}));
+            let frame = json!({"type":"transcript","id":if event.transcript_id.is_empty(){event.item_id.clone()}else{event.transcript_id.clone()},"role":event.role,"text":head(&event.text,4096),"final":event.final_});
+            if let Some(observer) = &observer {
+                observer(frame.clone());
+            }
+            let _ = frames.send(frame);
             if event.final_ {
                 let record = json!({"action":"utterance","role":event.role,"text":head(&event.text,4096),"utterance_id":event.transcript_id});
                 line_tx
@@ -423,6 +460,7 @@ impl AttachmentContext {
         let ended = controller.cancellation();
         let outcome: Result<(), Error> = async {
             loop { tokio::select! {
+                biased;
                 () = self.cancel.cancelled() => return Ok(()),
                 () = ended.cancelled() => return Err(controller.error().unwrap_or_else(|| "voice attachment ended".into()).into()),
                 request = streams.requests.recv() => {
@@ -464,7 +502,7 @@ impl AttachmentContext {
     }
     async fn record_line(
         &self,
-        mut line: Value,
+        line: Value,
         said: &mut String,
         deadline: std::time::Instant,
     ) -> Result<(), Error> {
@@ -476,9 +514,6 @@ impl AttachmentContext {
         );
         if text.is_empty() || human && key == *said {
             return Ok(());
-        }
-        if let Some(object) = line.as_object_mut() {
-            object.remove("utterance_id");
         }
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
         if timeout.is_zero() {
@@ -507,7 +542,11 @@ impl AttachmentContext {
         let session = self.session.clone();
         let client = self.client.clone();
         let frames = self.frames.clone();
+        let cancel = self.cancel.clone();
         Arc::new(move |request: Request| {
+            if cancel.is_cancelled() {
+                return Err("voice attachment is ending".into());
+            }
             let input = uuid::Uuid::new_v4().simple().to_string();
             tracker
                 .lock()

@@ -1,0 +1,104 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+// Measurements a person runs by name and reads; they assert little or
+// nothing, and are skipped unless their variable is set:
+//
+//   TEST_RUNNER_EV_PHRASES_EVAL=1  on a device or a Mac with Apple
+//                                  Intelligence: a simulator has no model.
+//   TEST_RUNNER_EV_ROWS_COST=1     anywhere.
+//
+// with `make test-app`, or `xcodebuild test ... -only-testing:EvMobileTests`.
+
+/// What the device's own model says of three real runs, printed for a
+/// person to judge. Asked for by name: a simulator says its model is
+/// available and then has none to run.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_PHRASES_EVAL"] != nil))
+func theDeviceModelPutsRunsIntoWords() async {
+    let runs = [
+        [
+            "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
+            "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
+        ],
+        [
+            "Edited src/pair.rs", "Edited src/main.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
+            "Edited src/pair.rs", "Ran cargo test -p ev-cli pair", "Ran cargo clippy -p ev-cli -- -D warnings",
+        ],
+        [
+            "Ran gh pr view 1267 --json title,body,files", "Ran gh pr diff 1267",
+            "Read SessionDetail/SessionView.swift", "Searched anchorAt", "Ran gh pr checks 1267",
+        ],
+    ]
+    let engine = OnDevice()
+    for (i, lines) in runs.enumerated() {
+        let start = ContinuousClock.now
+        let raw = await engine.phrase(for: ToolDigest(key: "run\(i)", lines: lines))
+        let took = ContinuousClock.now - start
+        print("PHRASE \(i) took \(took) raw=\(raw ?? "nil") kept=\(raw.flatMap(ToolDigest.clean) ?? "nil")")
+        #expect(raw != nil)
+    }
+}
+
+/// What one projection of a long history costs, printed for #1294: the
+/// rows of 5,000 and 20,000 records, each made again as a real append
+/// would make them. Run by name; it measures, it asserts nothing.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_ROWS_COST"] != nil), arguments: [5000, 20000])
+func whatProjectingALongHistoryCosts(records: Int) throws {
+    var t = Transcript()
+    var seq = 0
+    func apply(_ body: String) throws {
+        seq += 1
+        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
+        try t.apply(JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#.utf8)))
+    }
+    // turns of a message, a few calls with results, and an answer.
+    while seq < records {
+        let n = seq
+        try apply(#""type":"input","input":{"id":"i\#(n)","text":"Look at file \#(n)","mode":"queue"}"#)
+        try apply(#""type":"turn.start","turn_start":{"id":"t\#(n)"}"#)
+        for c in 0 ..< 3 {
+            let call = #"{"id":"c\#(n)-\#(c)","name":"read_file","arguments":{"path":"/a/f\#(n)-\#(c).swift"}}"#
+            try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
+            try apply(#""type":"message","message":{"role":"tool","tool_call_id":"c\#(n)-\#(c)","text":"ok"}"#)
+        }
+        let answer = "File \(n) holds **three** types and a `main`.\\n\\n- one\\n- two\\n\\nThat is all of it."
+        try apply(#""type":"message","message":{"role":"assistant","text":"\#(answer)"}"#)
+        try apply(#""type":"turn.end","turn_end":{"id":"t\#(n)","status":"done"}"#)
+    }
+    let clock = ContinuousClock()
+    // the first pass parses every answer; the ones after find them kept.
+    let cold = clock.measure { _ = FeedLine.lines(of: t.blocks) }
+    var lines = 0
+    let warm = clock.measure {
+        for _ in 0 ..< 10 {
+            lines = FeedLine.lines(of: t.blocks).count
+        }
+    }
+    // which half costs what: the blocks of the items, then their lines.
+    let blocks = t.blocks
+    let folding = clock.measure {
+        for _ in 0 ..< 10 {
+            _ = t.blocks
+        }
+    }
+    let lining = clock.measure {
+        for _ in 0 ..< 10 {
+            _ = FeedLine.lines(of: blocks)
+        }
+    }
+    print("ROWS \(seq) records, \(lines) lines: cold \(cold), warm \(warm / 10) per projection")
+    print("ROWS \(seq) split: blocks \(folding / 10), lines \(lining / 10)")
+    // what a real append costs now: one more answer on a history whose
+    // lines are kept.
+    var kept = FeedProjection()
+    kept.update(t.blocks, touched: nil)
+    var appends = Duration.zero
+    for n in 0 ..< 10 {
+        try apply(#""type":"message","message":{"role":"assistant","text":"One more answer, number \#(n)."}"#)
+        let now = t.blocks
+        appends += clock.measure { kept.update(now, touched: t.touched) }
+    }
+    print("ROWS \(seq) kept lines: \(appends / 10) per append")
+}

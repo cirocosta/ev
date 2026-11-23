@@ -77,13 +77,20 @@ Archives...** to browse them. **More** also has **Settings...**.
 
 ### Filters and search
 
+Use the machine and project menus to narrow the session list. Choose
+**Unassigned** in the project menu to see sessions filed under no project.
+These menus keep your folds and the usual three-child preview with
+**View more (N)**. Click the chevron on a parent row to collapse or expand
+its branch, even while a menu filter is active.
+
 The search box keeps sessions where every word you type appears in the
-title, the machine name, or the project name. The machine and project
-menus narrow the feed to one machine or one project. A search or a project
-filter expands every matching branch. Opening a session that the filters
-hide clears only the filters that hide it. The viewer does not save the
-search text or the filters: each launch starts with all machines and all
-projects.
+title, the machine name, or the project name. A nonblank search temporarily
+opens matching branches and hides their fold controls. Clear the search to
+restore your previous folds.
+
+Opening a session that the filters hide clears only the filters that hide
+it. The viewer does not save the search text or the filters: each launch
+starts with all machines and all projects.
 
 When nothing shows, the sidebar says why: `Looking for ev servers`,
 `No sessions yet`, or `No matching sessions`. A machine that cannot be

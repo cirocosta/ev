@@ -444,9 +444,7 @@ impl Session {
             .ok()
             .and_then(|real| Some(Path::new(cwd).join(key.strip_prefix(real).ok()?)))
             .unwrap_or_else(|| key.to_path_buf());
-        let mut facts = ev_tools::files::edit_facts(absolute, before_content, &content, false)
-            .edit
-            .expect("edit facts");
+        let mut facts = ev_tools::files::edit_summary(absolute, before_content, &content, false);
         let mut owner = lock(&self.inner);
         if owner
             .state

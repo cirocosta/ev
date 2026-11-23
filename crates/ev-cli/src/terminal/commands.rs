@@ -364,6 +364,7 @@ impl Ui<'_> {
                 id: ev_client::new_input_id(),
                 objective: objective.to_owned(),
                 budget: 0,
+                token_budget: None,
             }),
         };
         self.action(Lane::Normal, move |client, id| {

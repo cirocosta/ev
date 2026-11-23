@@ -634,6 +634,85 @@ fn branchy() -> Vec<Summary> {
 }
 
 #[test]
+fn project_filters_keep_folds_and_previews_unless_text_search_opens_them() {
+    for project in [ProjectFilter::Id("p1".into()), ProjectFilter::Unassigned] {
+        let assigned = matches!(project, ProjectFilter::Id(_));
+        let mut listing = branchy();
+        for session in &mut listing[..5] {
+            session.title = format!("release {}", session.key.id).into();
+        }
+        listing[0].project = assigned.then(|| Arc::from("p1"));
+        // The root's project decides membership, not the child's own project.
+        listing[1].project = Some("other".into());
+        listing.push(titled("other", None, "other", "m", "other"));
+        let mut directory = Directory::new();
+        directory.relist(&m(), &listing);
+        directory.relist(
+            &Arc::from("beta"),
+            &[titled(
+                "remote",
+                None,
+                "remote",
+                "beta",
+                if assigned { "p1" } else { "" },
+            )],
+        );
+        let parent = SessionKey::new("m", "p");
+        directory.fold_children(&parent, true);
+        assert!(directory.snapshot().shown.iter().any(|row| row.folded));
+
+        let mut filter = Filter {
+            project,
+            ..Filter::default()
+        };
+        directory.set_filter(filter.clone());
+        assert_eq!(directory.snapshot().matched, 7, "project membership");
+        filter.machine = Some(m());
+        directory.set_filter(filter.clone());
+        let snap = directory.snapshot();
+        assert_eq!(snap.matched, 6, "project and machine membership");
+        assert_eq!(shape(&snap.shown), ["0 p 4"]);
+        assert!(snap.shown.get(0).unwrap().folded);
+
+        directory.fold_children(&parent, false);
+        let preview = ["0 p 4", "1 a 1", "2 g 0", "1 b 0", "1 c 0", "1 more p 1"];
+        assert_eq!(shape(&directory.snapshot().shown), preview);
+        directory.expand_children(&parent, true);
+        assert_eq!(
+            shape(&directory.snapshot().shown).last().unwrap(),
+            "1 less p 1"
+        );
+        directory.expand_children(&parent, false);
+        assert_eq!(shape(&directory.snapshot().shown), preview);
+
+        directory.fold_children(&parent, true);
+        directory.set_filter(Filter::default());
+        assert!(directory.snapshot().shown.iter().any(|row| row.folded));
+        filter.query = "  ".into();
+        directory.set_filter(filter.clone());
+        assert_eq!(shape(&directory.snapshot().shown), ["0 p 4"]);
+        directory.set_filter(Filter {
+            query: "d".into(),
+            ..filter.clone()
+        });
+        assert_eq!(shape(&directory.snapshot().shown), ["0 d 0"]);
+        directory.set_filter(Filter {
+            query: "release".into(),
+            ..filter.clone()
+        });
+        let snap = directory.snapshot();
+        assert_eq!(
+            shape(&snap.shown),
+            ["0 p 4", "1 a 0", "1 b 0", "1 c 0", "1 d 0"]
+        );
+        assert!(snap.shown.iter().all(|row| !row.folded));
+        directory.set_filter(filter);
+        assert_eq!(shape(&directory.snapshot().shown), ["0 p 4"]);
+        assert!(directory.snapshot().shown.get(0).unwrap().folded);
+    }
+}
+
+#[test]
 fn a_folded_parent_shows_no_children_and_says_what_they_hold() {
     let mut directory = Directory::new();
     directory.relist(&m(), &branchy());
@@ -682,7 +761,7 @@ fn a_folded_parent_shows_no_children_and_says_what_they_hold() {
 }
 
 #[test]
-fn a_failed_last_turn_is_the_state_a_folded_parent_shows_and_a_search_ignores_folds() {
+fn a_hidden_failure_is_not_rolled_up_as_attention_and_a_search_ignores_folds() {
     let mut directory = Directory::new();
     let mut listing = branchy();
     listing[5].status = Idle;
@@ -696,8 +775,9 @@ fn a_failed_last_turn_is_the_state_a_folded_parent_shows_and_a_search_ignores_fo
     let snap = directory.snapshot();
     assert_eq!(
         snap.shown.get(0).expect("p").hidden.strongest,
-        Attention::Failed
+        Attention::Quiet
     );
+    assert_eq!(snap.shown.get(0).expect("p").hidden.failed, 1);
     // a text filter opens every branch whatever was folded
     directory.set_filter(Filter {
         query: "m".into(),
@@ -706,4 +786,33 @@ fn a_failed_last_turn_is_the_state_a_folded_parent_shows_and_a_search_ignores_fo
     let snap = directory.snapshot();
     assert!(snap.shown.iter().all(|row| !row.folded));
     assert!(snap.shown.len() > 1);
+    assert!(snap.shown.iter().all(|row| row.hidden.failed == 0));
+}
+
+#[test]
+fn overflow_counts_failures_only_on_the_nearest_shown_ancestor() {
+    let mut directory = Directory::new();
+    let mut listing = branchy();
+    // `g` now belongs to overflow child `d`, rather than shown child `a`.
+    listing[5] = summary("g", Some("d"), Idle, 7);
+    listing[5].last_turn = Some(LastTurn {
+        time_ms: 7,
+        end: TurnEnd::Failed,
+        error: None,
+    });
+    listing[4].last_turn = listing[5].last_turn.clone();
+    directory.relist(&m(), &listing);
+    let p = SessionKey::new("m", "p");
+    let preview = directory.snapshot();
+    assert_eq!(preview.shown.get(0).expect("p").hidden.failed, 2);
+    directory.expand_children(&p, true);
+    directory.fold_children(&listing[4].key, true);
+    let revealed = directory.snapshot();
+    assert_eq!(revealed.shown.get(0).expect("p").hidden.failed, 0);
+    let d = revealed
+        .shown
+        .iter()
+        .find(|r| r.session().is_some_and(|s| s.key == listing[4].key))
+        .expect("d");
+    assert_eq!(d.hidden.failed, 1);
 }

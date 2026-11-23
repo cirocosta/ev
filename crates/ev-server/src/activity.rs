@@ -71,8 +71,6 @@ struct Cached {
     /// The last pass that listed its session.
     pass: u64,
     tracker: Tracker,
-    /// When the last span ended; `None` while one is open.
-    quiet: Option<Time>,
 }
 #[derive(Clone)]
 struct Span {
@@ -141,16 +139,10 @@ impl Cache {
                 continue;
             };
             entry.pass = pass;
-            if entry.quiet.is_some_and(|quiet| quiet <= since) {
+            if entry.tracker.quiet().is_some_and(|quiet| quiet <= since) {
                 continue;
             }
-            let spans: Vec<_> = entry
-                .tracker
-                .spans
-                .iter()
-                .filter(|span| span.end.is_none_or(|end| end > since))
-                .map(Span::value)
-                .collect();
+            let spans: Vec<_> = entry.tracker.visible(since).map(Span::value).collect();
             if !spans.is_empty() {
                 // only a session with spans to show is copied.
                 let mut info = (**info).clone();
@@ -197,7 +189,6 @@ fn refresh(
         listed: (0, String::new()),
         pass: 0,
         tracker: Tracker::default(),
-        quiet: None,
     });
     // a journal only grows; another file, or a shorter one, starts over.
     if entry.file != identity || metadata.len() < entry.offset {
@@ -207,7 +198,6 @@ fn refresh(
             listed: (0, String::new()),
             pass: 0,
             tracker: Tracker::default(),
-            quiet: None,
         };
     }
     let unread = metadata.len() - entry.offset;
@@ -222,7 +212,6 @@ fn refresh(
     records(&bytes[..complete], |record| entry.tracker.feed(&record));
     entry.offset += complete as u64;
     entry.listed = listed;
-    entry.quiet = entry.tracker.quiet();
     Ok(true)
 }
 /// Pass each record of whole `lines` to `each`, skipping a line that is
@@ -342,11 +331,24 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
     }
     tracker.spans
 }
+/// Spans per block of [`Bounds`].
+const BLOCK: usize = 64;
+/// A time no span of some ended after, and how many have not ended. A
+/// query skips a block of spans that cannot show, without reading them:
+/// event times need not be in order, so spans are not sorted by them.
+#[derive(Default)]
+struct Bounds {
+    latest: Time,
+    open: usize,
+}
 /// The spans of a journal's records so far, and what the next records
 /// need to close them.
 #[derive(Default)]
 struct Tracker {
     spans: Vec<Span>,
+    /// The bounds of each `BLOCK` spans, and of them all.
+    blocks: Vec<Bounds>,
+    all: Bounds,
     turn: Option<usize>,
     approval: Option<usize>,
     calls: HashMap<String, usize>,
@@ -354,13 +356,43 @@ struct Tracker {
     restarted: bool,
 }
 impl Tracker {
-    /// When the last span ended; `None` while one is open.
+    /// A time no span ended after; `None` while one is open.
     fn quiet(&self) -> Option<Time> {
-        let mut latest = Time::default();
-        for span in &self.spans {
-            latest = latest.max(span.end?);
+        (self.all.open == 0).then_some(self.all.latest)
+    }
+    /// The spans open or ending after `since`, in order.
+    fn visible(&self, since: Time) -> impl Iterator<Item = &Span> {
+        self.spans
+            .chunks(BLOCK)
+            .zip(&self.blocks)
+            .filter(move |(_, block)| block.open > 0 || block.latest > since)
+            .flat_map(|(spans, _)| spans)
+            .filter(move |span| span.end.is_none_or(|end| end > since))
+    }
+    fn push(&mut self, kind: &'static str, start: Time, name: String) {
+        if self.spans.len().is_multiple_of(BLOCK) {
+            self.blocks.push(Bounds::default());
         }
-        Some(latest)
+        self.blocks[self.spans.len() / BLOCK].open += 1;
+        self.all.open += 1;
+        self.spans.push(Span {
+            kind,
+            start,
+            end: None,
+            name,
+        });
+    }
+    /// Ends span `index` at `time`. An end that moves back, as a clamp at
+    /// turn end does, leaves `latest` late: that only admits a block a
+    /// query could skip, where finding the new latest reads every block.
+    fn end(&mut self, index: usize, time: Time) {
+        let block = &mut self.blocks[index / BLOCK];
+        if self.spans[index].end.replace(time).is_none() {
+            block.open -= 1;
+            self.all.open -= 1;
+        }
+        block.latest = block.latest.max(time);
+        self.all.latest = self.all.latest.max(time);
     }
     fn feed(&mut self, record: &Record) {
         let time = record.time;
@@ -370,54 +402,40 @@ impl Tracker {
                 .message
                 .as_ref()
                 .is_some_and(|message| message.failed && message.restarted);
-        let spans = &mut self.spans;
         match kind {
             "observation" => return,
             "turn.start" => {
-                self.turn = Some(spans.len());
-                spans.push(Span {
-                    kind: "turn",
-                    start: time,
-                    end: None,
-                    name: String::new(),
-                });
+                self.turn = Some(self.spans.len());
+                self.push("turn", time, String::new());
             }
             "message" => match &record.message {
                 Some(message) if message.role == "tool" => {
                     self.restarted |= recovery;
                     if let Some(index) = self.calls.remove(&*message.tool_call_id) {
-                        spans[index].end = Some(time);
+                        self.end(index, time);
                     }
                 }
                 Some(message) => {
                     for call in &message.tool_calls {
-                        self.calls.insert(call.id.clone().into_owned(), spans.len());
-                        spans.push(Span {
-                            kind: "tool",
-                            start: time,
-                            end: None,
-                            name: call.name.clone().into_owned(),
-                        });
+                        self.calls
+                            .insert(call.id.clone().into_owned(), self.spans.len());
+                        self.push("tool", time, call.name.clone().into_owned());
                     }
                 }
                 None => {}
             },
             "approval" => {
-                self.approval = Some(spans.len());
-                spans.push(Span {
-                    kind: "approval",
-                    start: time,
-                    end: None,
-                    name: record
-                        .approval
-                        .as_ref()
-                        .map(|approval| approval.tool.clone().into_owned())
-                        .unwrap_or_default(),
-                });
+                self.approval = Some(self.spans.len());
+                let name = record
+                    .approval
+                    .as_ref()
+                    .map(|approval| approval.tool.clone().into_owned())
+                    .unwrap_or_default();
+                self.push("approval", time, name);
             }
             "decision" => {
                 if let Some(index) = self.approval.take() {
-                    spans[index].end = Some(time);
+                    self.end(index, time);
                 }
             }
             "turn.end" => {
@@ -426,10 +444,10 @@ impl Tracker {
                 } else {
                     time
                 };
-                if let Some(index) = self.turn.take() {
-                    for span in &mut spans[index..] {
-                        if span.end.is_none_or(|end| end > time) {
-                            span.end = Some(time);
+                if let Some(first) = self.turn.take() {
+                    for index in first..self.spans.len() {
+                        if self.spans[index].end.is_none_or(|end| end > time) {
+                            self.end(index, time);
                         }
                     }
                 }
@@ -637,7 +655,10 @@ mod tests {
                 );
             }
         }
-        assert!(cache[id].quiet.is_none(), "the edit call is still open");
+        assert!(
+            cache[id].tracker.quiet().is_none(),
+            "the edit call is still open"
+        );
         // a shorter journal, or another file, is tracked from its start.
         let first = format!("{}\n", events[0]);
         std::fs::write(&path, &first).unwrap();
@@ -651,8 +672,140 @@ mod tests {
             values(&track_events(&[events[0].clone(), events[7].clone()]))
         );
         assert_eq!(
-            cache[id].quiet,
+            cache[id].tracker.quiet(),
             Some("2026-01-01T00:03:00Z".parse().unwrap())
         );
+    }
+    fn at(seconds: i64) -> Time {
+        "2026-01-01T00:00:00Z".parse::<Time>().unwrap() + chrono::Duration::seconds(seconds)
+    }
+    fn feed(tracker: &mut Tracker, mut value: Value, time: Time) {
+        value["time"] = json!(time);
+        tracker.feed(&Record::deserialize(&value).unwrap());
+    }
+    /// The bounds count open spans exactly and end no earlier than the
+    /// spans do, and the shown spans are those of every span, through out
+    /// of order times, clamps, block edges and windows inside the history.
+    #[test]
+    fn bounds_show_what_every_span_does() {
+        let mut tracker = Tracker::default();
+        let mut seed = 0x2bad_705e_u32;
+        let mut skipped = 0;
+        for step in 0..1000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let call = ((seed >> 16) % 11).to_string();
+            let value = match step % 9 {
+                0 => json!({"type":"turn.start"}),
+                1 => json!({"type":"approval","approval":{"tool":"shell"}}),
+                2 => json!({"type":"decision","decision":{}}),
+                3 | 4 => {
+                    json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":call,"name":"shell"}]}})
+                }
+                5 => json!({"type":"message","message":{"role":"tool","tool_call_id":call}}),
+                6 => {
+                    json!({"type":"message","message":{"role":"tool","failed":true,"text":"the server restarted","tool_call_id":call}})
+                }
+                // rarely a turn that never ends, which keeps its block open.
+                7 if step % 400 == 25 => json!({"type":"turn.start"}),
+                7 => json!({"type":"turn.end"}),
+                _ => json!({"type":"observation"}),
+            };
+            // times drift up, out of order by up to 30 seconds.
+            let now = step / 2;
+            feed(&mut tracker, value, at(now + i64::from((seed >> 10) % 31)));
+            assert_eq!(tracker.blocks.len(), tracker.spans.len().div_ceil(BLOCK));
+            let groups = tracker.spans.chunks(BLOCK).chain([&tracker.spans[..]]);
+            for (bounds, spans) in tracker.blocks.iter().chain([&tracker.all]).zip(groups) {
+                let open = spans.iter().filter(|span| span.end.is_none()).count();
+                assert_eq!(bounds.open, open, "step {step}");
+                let late = spans.iter().filter_map(|span| span.end).max();
+                assert!(late.is_none_or(|end| end <= bounds.latest), "step {step}");
+            }
+            for back in [-31, 0, 20, 60, 200] {
+                let since = at(now - back);
+                let every: Vec<_> = tracker
+                    .spans
+                    .iter()
+                    .filter(|span| span.end.is_none_or(|end| end > since))
+                    .map(Span::value)
+                    .collect();
+                let shown: Vec<_> = tracker.visible(since).map(Span::value).collect();
+                assert_eq!(shown, every, "step {step}, since {since}");
+                skipped += usize::from(
+                    tracker
+                        .blocks
+                        .iter()
+                        .any(|block| block.open == 0 && block.latest <= since),
+                );
+            }
+        }
+        assert!(tracker.spans.len() > BLOCK * 4);
+        assert!(skipped > 2000, "{skipped} of 5000 checks skip a block");
+    }
+    /// New turns, a clamp of many ends across blocks, a record that
+    /// changes no span, and a narrow query read no old block or bound: one
+    /// that did would see the future planted there.
+    #[test]
+    fn recent_work_reads_no_old_block() {
+        let mut tracker = Tracker::default();
+        for _ in 0..BLOCK * 4 {
+            feed(&mut tracker, json!({"type":"turn.start"}), at(0));
+            feed(&mut tracker, json!({"type":"turn.end"}), at(1));
+        }
+        let future = at(1 << 20);
+        tracker.spans[0].end = Some(future);
+        tracker.blocks[1].latest = future;
+        let call = |id: &str| json!({"role":"assistant","tool_calls":[{"id":id,"name":"shell"}]});
+        let result = |id: &str| json!({"role":"tool","tool_call_id":id});
+        for t in [10, 20, 30] {
+            feed(&mut tracker, json!({"type":"turn.start"}), at(t));
+            feed(
+                &mut tracker,
+                json!({"type":"message","message":call("a")}),
+                at(t + 1),
+            );
+            feed(
+                &mut tracker,
+                json!({"type":"message","message":result("a")}),
+                at(t + 2),
+            );
+            feed(&mut tracker, json!({"type":"turn.end"}), at(t + 3));
+            feed(&mut tracker, json!({"type":"meta"}), at(t + 4));
+            assert_eq!(tracker.quiet(), Some(at(t + 3)));
+        }
+        // a turn whose many tool ends tie, then an earlier end clamps them.
+        feed(&mut tracker, json!({"type":"turn.start"}), at(40));
+        let ids: Vec<_> = (0..BLOCK * 3).map(|n| n.to_string()).collect();
+        let calls: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"name":"shell"}))
+            .collect();
+        let message = json!({"role":"assistant","tool_calls":calls});
+        feed(
+            &mut tracker,
+            json!({"type":"message","message":message}),
+            at(41),
+        );
+        for id in &ids {
+            feed(
+                &mut tracker,
+                json!({"type":"message","message":result(id)}),
+                at(50),
+            );
+        }
+        feed(&mut tracker, json!({"type":"turn.end"}), at(45));
+        // the bound stays at the ends the clamp moved back.
+        assert_eq!(tracker.quiet(), Some(at(50)));
+        for since in [5, 44, 45, 49, 50] {
+            let since = at(since);
+            let every: Vec<_> = tracker.spans[BLOCK..]
+                .iter()
+                .filter(|span| span.end.is_none_or(|end| end > since))
+                .map(Span::value)
+                .collect();
+            let shown: Vec<_> = tracker.visible(since).map(Span::value).collect();
+            assert_eq!(shown, every, "since {since}");
+        }
+        assert_eq!(tracker.visible(at(5)).count(), 3 * 2 + 1 + BLOCK * 3);
     }
 }

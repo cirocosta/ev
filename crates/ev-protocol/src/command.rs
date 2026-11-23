@@ -219,7 +219,39 @@ pub struct Meta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expect: Option<ExpectTitle>,
+    pub expect: Option<MetaExpect>,
+    /// Makes a repeat answer the recorded change, as an input's `id` does.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request_id: String,
+}
+/// What the client saw of the session's metadata; a newer edit fails the
+/// command. A revision is `meta.title_revision` or
+/// `meta.description_revision`, and it guards only a field the change sets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetaExpect {
+    /// The custom title, `Some(None)` when it was automatic. Older
+    /// clients send it; it guards the command whatever the change sets.
+    #[allow(clippy::option_option)] // absent and null differ on the wire.
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<Edited>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_revision: Option<u64>,
+}
+impl From<ExpectTitle> for MetaExpect {
+    fn from(value: ExpectTitle) -> Self {
+        Self {
+            title: Some(value.title),
+            ..Self::default()
+        }
+    }
+}
+/// A member that is present, even as null.
+#[allow(clippy::option_option)] // an absent title and a null one differ on the wire.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Edited>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }
 /// The custom title the client saw; a newer edit fails the command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +284,8 @@ pub struct GoalSet {
     pub objective: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub budget: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
 }
 /// Changes the objective, the budget, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +295,8 @@ pub struct GoalEdit {
     pub objective: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub budget: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,7 +353,9 @@ pub struct Accepted {
     /// record the command appended is at or before it, so a follower whose
     /// cursor reaches it has seen them. Commands that append nothing, such
     /// as `control.claim` and `turn.interrupt`, prove nothing more by it: an
-    /// interrupted turn's end is recorded later.
+    /// interrupted turn's end is recorded later. A `meta.change` answers
+    /// its record's seq, also when a repeat of its `request_id` appends
+    /// nothing.
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.

@@ -25,12 +25,18 @@ use tokio_util::sync::CancellationToken;
 use crate::routes::{Call, Pending, json_response};
 use crate::{App, error::ServerError};
 
+pub(crate) mod room;
+
 pub(crate) struct Service {
     providers: Arc<ev_provider::config::Store>,
     codex: ev_provider::auth::CodexAuth,
     host: Arc<Host>,
     current: tokio::sync::Mutex<Option<Running>>,
     generation: AtomicU64,
+    rooms: room::Rooms,
+    next_room: AtomicU64,
+    #[cfg(test)]
+    fixture: std::sync::OnceLock<(Arc<dyn TokenSource>, RealtimeConfig)>,
     state: Arc<Mutex<VoiceState>>,
     frames: broadcast::Sender<Value>,
 }
@@ -57,6 +63,10 @@ impl Service {
             host,
             current: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
+            rooms: room::Rooms::default(),
+            next_room: AtomicU64::new(0),
+            #[cfg(test)]
+            fixture: std::sync::OnceLock::new(),
             state: Arc::new(Mutex::new(VoiceState::default())),
             frames,
         }
@@ -83,31 +93,55 @@ impl Service {
         *current = state.clone();
         let _ = self.frames.send(json!({"type":"state","state":state}));
     }
+    async fn remote_config(&self) -> Result<OwnerConfig, ServerError> {
+        #[cfg(test)]
+        if let Some((auth, realtime)) = self.fixture.get() {
+            return Ok(OwnerConfig {
+                auth: auth.clone(),
+                realtime: realtime.clone(),
+                host: self.host.clone(),
+                audio: ev_voice::audio::device::Config::default(),
+            });
+        }
+        let providers = self.providers.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            let (connection, assignment) = providers.resolve("realtime")?;
+            if connection.adapter != "codex" {
+                return Err(ev_provider::Error::Protocol(
+                    "realtime requires a Codex subscription connection".into(),
+                ));
+            }
+            providers.session_enabled(&connection)?;
+            Ok((
+                connection,
+                RealtimeConfig {
+                    model: assignment.model,
+                    voice: assignment.voice,
+                    ..RealtimeConfig::default()
+                },
+            ))
+        })
+        .await?;
+        let (connection, realtime) =
+            resolved.map_err(|error| ServerError::invalid(error.to_string()))?;
+        realtime
+            .validate()
+            .map_err(|error| ServerError::invalid(error.to_string()))?;
+        Ok(OwnerConfig {
+            auth: Arc::new(Auth {
+                providers: self.providers.clone(),
+                codex: self.codex.clone(),
+                connection,
+            }),
+            host: self.host.clone(),
+            realtime,
+            audio: ev_voice::audio::device::Config::default(),
+        })
+    }
     pub async fn control(&self, client: &str, control: Control) -> Result<VoiceState, ServerError> {
         if control.action == "start" {
             let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-            let providers = self.providers.clone();
-            let (connection, realtime) = tokio::task::spawn_blocking(move || {
-                let (connection, assignment) = providers.resolve("realtime")?;
-                if connection.adapter != "codex" {
-                    return Err(ev_provider::Error::Protocol(
-                        "realtime requires a Codex subscription connection".into(),
-                    ));
-                }
-                providers.session_enabled(&connection)?;
-                Ok((
-                    connection,
-                    RealtimeConfig {
-                        model: assignment.model,
-                        voice: assignment.voice,
-                        ..RealtimeConfig::default()
-                    },
-                ))
-            })
-            .await??;
-            realtime
-                .validate()
-                .map_err(|e| ServerError::invalid(e.to_string()))?;
+            let mut config = self.remote_config().await?;
             let mut current = self.current.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
                 return Err(ServerError::new(
@@ -116,30 +150,30 @@ impl Service {
                     "voice start was superseded by another control",
                 ));
             }
+            if self.rooms.busy(&control.session)
+                || current.as_ref().is_some_and(|r| {
+                    let state = r.owner.state();
+                    state.session == control.session
+                        && !matches!(state.status.as_str(), "off" | "error")
+                })
+            {
+                return Err(ServerError::conflict("session already has a voice room"));
+            }
             if let Some(previous) = current.take() {
                 previous.owner.close().await;
                 previous.relay.abort();
                 let _ = previous.relay.await;
             }
-            let owner = Arc::new(VoiceOwner::new(OwnerConfig {
-                auth: Arc::new(Auth {
-                    providers: self.providers.clone(),
-                    codex: self.codex.clone(),
-                    connection,
-                }),
-                host: self.host.clone(),
-                realtime,
-                audio: ev_voice::audio::device::Config {
-                    input: std::env::var_os("EV_VOICE_INPUT")
-                        .filter(|s| !s.is_empty())
-                        .map(PathBuf::from),
-                    output: std::env::var_os("EV_VOICE_OUTPUT")
-                        .filter(|s| !s.is_empty() && s != "none")
-                        .map(PathBuf::from),
-                    discard_output: std::env::var_os("EV_VOICE_OUTPUT")
-                        .is_some_and(|s| s == "none"),
-                },
-            }));
+            config.audio = ev_voice::audio::device::Config {
+                input: std::env::var_os("EV_VOICE_INPUT")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from),
+                output: std::env::var_os("EV_VOICE_OUTPUT")
+                    .filter(|s| !s.is_empty() && s != "none")
+                    .map(PathBuf::from),
+                discard_output: std::env::var_os("EV_VOICE_OUTPUT").is_some_and(|s| s == "none"),
+            };
+            let owner = Arc::new(VoiceOwner::new(config));
             let receiver = owner.subscribe();
             let sender = self.frames.clone();
             let state = self.state.clone();
@@ -175,6 +209,7 @@ impl Service {
     }
 
     pub async fn close(&self) {
+        self.rooms.close().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         let mut current = self.current.lock().await;
         if let Some(previous) = current.take() {
@@ -567,8 +602,8 @@ fn context_from_replay(replay: &[Value], machine: &str) -> Result<String, Error>
 }
 
 /// The server's voice service, started on first use.
-fn service(app: &App) -> &Service {
-    app.voice.get_or_init(|| Service::new(app))
+fn service(app: &App) -> &Arc<Service> {
+    app.voice.get_or_init(|| Arc::new(Service::new(app)))
 }
 pub(crate) fn state(call: Call) -> Pending {
     Box::pin(async move { Ok(json_response(service(&call.app).state())) })

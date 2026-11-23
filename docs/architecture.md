@@ -152,7 +152,7 @@ is `review`.
 | `settings` | Provider, model, or effort changes from the next turn on |
 | `meta` | A person's edit of the session's title or other naming fields |
 | `planning` | Plan mode changed, without starting a turn |
-| `goal` | A goal was set, edited, paused, resumed, cleared, or audited |
+| `goal` | A goal was set, edited, paused, resumed, cleared, completed, blocked, or limited; old audits still replay |
 | `input` | Input accepted, to steer the running turn or to queue |
 | `discard` | Queued input that will not run |
 | `turn.start`, `turn.end` | A turn opened; a turn closed with its status and usage |

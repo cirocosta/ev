@@ -493,6 +493,7 @@ impl AuthoritativeState {
         }
         let mut prefix = Vec::new();
         if let Some(replay) = replay {
+            let replay = serde_json::from_value(replay.clone()).expect("validated checkpoint");
             prefix.push(model::Message {
                 role: "assistant".into(),
                 replay: Some(replay),
@@ -579,25 +580,34 @@ impl AuthoritativeState {
         self.compaction(provider, model).0
     }
 
-    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<model::Replay>) {
-        let start =
-            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
-        let replay = self
-            .compact
+    /// Whether the request must replay records hidden by a native checkpoint.
+    pub fn has_incompatible_checkpoint(&self, provider: &str, model: &str) -> bool {
+        self.checkpoint()
+            .is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model))
+    }
+
+    fn checkpoint(&self) -> Option<&Value> {
+        self.compact
             .get("replay")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<model::Replay>(v.clone()).ok());
+            .filter(|replay| replay.is_object())
+    }
+
+    fn checkpoint_matches(replay: &Value, provider: &str, model: &str) -> bool {
         let provider = if provider.is_empty() {
             "codex"
         } else {
             provider
         };
-        if replay
-            .as_ref()
-            .is_some_and(|r| r.provider != provider || r.model != model)
-        {
+        text(replay, "provider") == provider && text(replay, "model") == model
+    }
+
+    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<&Value>) {
+        let replay = self.checkpoint();
+        if replay.is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model)) {
             return (0, None);
         }
+        let start =
+            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
         (start.min(self.message_records.len()), replay)
     }
 
@@ -1902,6 +1912,31 @@ fn clean_absolute(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
 }
+fn check_microvm(s: &Value, p: &Value, plain: impl Fn(&str, usize) -> bool) -> Result<()> {
+    let spec: crate::event::MicrovmSpec = serde_json::from_value(p["spec"].clone())
+        .map_err(|e| format!("invalid microVM launch spec: {e}"))?;
+    if !present(s, "volume")
+        || !spec.valid()
+        || !plain(text(p, "pool"), 253)
+        || text(p, "pool").contains(['=', ','])
+        || text(p, "context") != text(p, "pool")
+        || p["namespace"] != ""
+        || p["name"] != format!("ev-{}", text(s, "id"))
+        || p["workspace"] != crate::event::MICROVM_WORKSPACE
+        || p["image"] != spec.image()
+        || text(p, "cpu").parse::<u8>().ok() != Some(spec.cpus)
+        || p["memory"] != format!("{}Mi", spec.memory_mib)
+        || text(p, "disk").parse::<u64>().ok() != Some(spec.disk_bytes)
+        || ["mounts", "env"].into_iter().any(|key| {
+            p.get(key)
+                .is_some_and(|v| !v.as_object().is_some_and(serde_json::Map::is_empty))
+        })
+    {
+        return Err("microVM pod must match its resolved launch spec and cannot mount or inherit environment".into());
+    }
+    Ok(())
+}
+
 /// A pod runs a volume session's tools; its name follows the session.
 fn check_pod(s: &Value) -> Result<()> {
     let p = &s["pod"];
@@ -1910,6 +1945,9 @@ fn check_pod(s: &Value) -> Result<()> {
             && value.len() <= limit
             && !value.chars().any(|c| c.is_whitespace() || c.is_control())
     };
+    if text(p, "provider") == crate::event::MICROVM_PROVIDER {
+        return check_microvm(s, p, plain);
+    }
     let label = crate::event::dns_label;
     let bare = |key: &str| p[key].as_object().is_none_or(serde_json::Map::is_empty);
     // a Kubernetes pod lives in a namespace; a Docker container or an SSH

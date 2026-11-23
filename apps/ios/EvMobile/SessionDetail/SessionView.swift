@@ -1,0 +1,544 @@
+import EvKit
+import ImageIO
+import PhotosUI
+import SwiftUI
+
+struct SessionView: View {
+    @State private var model: SessionModel
+    @State private var draft = ""
+    @State private var attachments: [Attachment] = []
+    @State private var answering: Question?
+    /// An answer on its way to another session.
+    @State private var forwarded: Forwarded?
+    /// A long message opened whole.
+    @State private var reading: Reading?
+    @Environment(\.openSession) private var openSession
+    @State private var forked = 0
+    @State private var forks = Forks()
+    @State private var atBottom = true
+    /// The message sent from this page that is held near the top of the
+    /// screen while its reply grows into the room below (see `floor`), by
+    /// its input id. Tied to that send, not to whichever message is newest.
+    @State private var anchor: String?
+    /// Where the held message sits in the feed, from its top, and which
+    /// message that was measured for: a place measured for one message is
+    /// never used for another.
+    @State private var anchorAt: (id: String, y: CGFloat)?
+    /// The next measure of the newest message is of one just sent: the
+    /// feed glides to it.
+    @State private var justSent = false
+    /// The height of the feed that shows between the bars.
+    @State private var visible: CGFloat = 0
+    /// A conversation by voice with this session, when one is on.
+    @State private var live = LiveVoice()
+    /// The question to the server that precedes a room: taken back when
+    /// the page is left.
+    @State private var asking: Task<Void, Never>?
+    @State private var position = ScrollPosition(edge: .bottom)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
+        let model = SessionModel(client: client, id: id, info: initial, first: first)
+        _model = State(initialValue: model)
+        // a session started by saying what to do opens on that message.
+        _anchor = State(initialValue: model.sent?.id)
+    }
+
+    var body: some View {
+        _ = HangWatch.note(
+            "body anchor=\(anchor ?? "-") at=\(anchorAt.map { "\($0.y)" } ?? "-") visible=\(visible) "
+                + "floor=\(floor) atBottom=\(atBottom) lines=\(model.lines.count) out=\(model.outgoing.count)"
+        )
+        // the feed appears once the replay is in, so its scroll view starts
+        // at the end of the whole history instead of chasing a growing one.
+        return Group {
+            if model.replayed || model.isNew {
+                feed
+            } else if case let .failed(reason) = model.connection {
+                // a stream that ended for good has nothing more to wait for.
+                ContentUnavailableView(
+                    "Can't Open This Session", systemImage: "exclamationmark.triangle", description: Text(reason)
+                )
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background { Theme.background.ignoresSafeArea() }
+        // what changes often lives in children, which observe it alone; a
+        // streamed token or a status frame never re-runs this body.
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            SessionBar(
+                model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                startLive: startLive
+            )
+            // the composer under the column it writes into.
+            .readingWidth()
+        }
+        .navigationTitle(model.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(ConnectionSubtitle(model: model))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SessionMenu(model: model)
+            }
+        }
+        .sheet(item: $answering) { q in
+            QuestionSheet(question: q, model: model)
+        }
+        .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
+        .environment(\.forwardAnswer) { forwarded = $0 }
+        .environment(\.forkFrom) { seq in
+            Task {
+                // the fork opens over this session, as a page of its own.
+                // one id for each place: a second try makes no second fork.
+                guard let id = forks.begin(at: seq) else { return }
+                let fork = await model.fork(at: seq, as: id)
+                // not over another page: this one may have been left
+                // while the answer was on its way.
+                if forks.end(at: seq, made: fork != nil), let fork {
+                    forked += 1
+                    openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
+                }
+            }
+        }
+        .sensoryFeedback(.success, trigger: forked)
+        .sheet(item: $reading) { ReadingSheet(reading: $0) }
+        .environment(\.readWhole) { reading = $0 }
+        .background { Announcer(model: model, live: live) }
+        .task { await model.follow() }
+        // for the title's menu, which is built before it is opened.
+        .task { await model.loadCatalog() }
+        .onAppear { forks.shown = true }
+        .onDisappear {
+            forks.shown = false
+            asking?.cancel()
+            live.end()
+        }
+    }
+
+    /// Starts a conversation by voice with this session.
+    private func startLive() {
+        asking?.cancel()
+        asking = Task {
+            // a server that holds rooms with codex gives the real thing:
+            // then nothing is recognized or spoken on the phone.
+            let info = try? await model.client.info()
+            // the page may have been left while the server was asked: a
+            // late answer must not open a microphone nobody is there for.
+            guard !Task.isCancelled else { return }
+            HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
+            guard let info else {
+                // no answer is not an older server: nothing else stands in.
+                model.error = "Live voice could not reach this machine."
+                return
+            }
+            if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
+                live.start(room: model.client, session: model.id) { model.error = $0 }
+            } else {
+                startLocalVoice()
+            }
+        }
+    }
+
+    private static var demoRoom: Bool {
+        #if DEBUG
+            RoomDemo.isOn
+        #else
+            false
+        #endif
+    }
+
+    /// The conversation an older server gets: recognized and spoken on
+    /// the phone, turn by turn.
+    private func startLocalVoice() {
+        live.start(with: VoiceSession(
+            // while a turn runs, what is said steers it.
+            send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
+            reply: { model.reply(to: $0) },
+            failed: { model.failed($0) },
+            // after what is typed, never in its place.
+            keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
+            report: { model.error = $0 }
+        ))
+    }
+
+    /// How the feed moves when something arrives at its end.
+    private var arrival: Animation? {
+        model.caughtUp && !reduceMotion ? .smooth(duration: 0.22) : nil
+    }
+
+    /// How much of what came before a sent message still shows above it.
+    private static let peek: CGFloat = 40
+
+    /// The least height of the feed's content while a sent message is held
+    /// near the top: enough that, with the feed at its end, the message
+    /// sits a peek below the top edge. The reply then fills the room under
+    /// it without moving anything, and only once it is taller than the
+    /// screen does the feed follow its end again. "Never move the reader
+    /// against their intent."
+    private var floor: CGFloat {
+        // not for a send that failed: its bubble left the feed, and room
+        // kept for it would be a screen of nothing.
+        HeldPlace.floor(
+            target: target.flatMap { model.failed($0) ? nil : $0 },
+            measured: anchorAt, visible: visible, peek: Self.peek
+        )
+    }
+
+    /// The held message as it is known now: a steer whose turn ended is
+    /// sent again under a new id, and stays the same message.
+    private var target: String? {
+        anchor.map(model.latest)
+    }
+
+    /// Notes where a message sits, if it is the one held.
+    private func mark(_ held: Bool) -> AnchorMark {
+        AnchorMark(held: held) { y in
+            guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
+            HangWatch.note("mark y=\(y) was=\(anchorAt.map { "\($0.y)" } ?? "-")")
+            // the held message measured somewhere else than before: the
+            // thing that must not happen, put on record with what led to it.
+            if let was = anchorAt, was.id == target, abs(was.y - y) > 1 {
+                HangWatch.dump("held message moved \(was.y) -> \(y)")
+            }
+            // the first time after a send, the feed glides the message up;
+            // later corrections, as rows above are measured, are not acted
+            // out.
+            let glides = justSent && !reduceMotion
+            justSent = false
+            withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorAt = (target, y) }
+        }
+    }
+
+    private var feed: some View {
+        // the held message, on its way or as its row in the journal.
+        let pending = target
+        let recorded = target.map { "input-\($0)" }
+        return ScrollView {
+            // no spacing of the stack's own: each line carries the space
+            // above it (see `Space`).
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if FrameMeter.control {
+                    // a measurement's control: plain rows, the same scroll.
+                    ForEach(0 ..< 400, id: \.self) { n in
+                        Text("Row \(n): plain text, as tall as a line or two of an answer.")
+                    }
+                } else {
+                    ForEach(model.lines) { line in
+                        if Space.kind(of: line) == .message {
+                            FeedLineRow(line: line, model: model).modifier(mark(line.id == recorded))
+                        } else {
+                            FeedLineRow(line: line, model: model)
+                        }
+                    }
+                }
+                // sent, not yet in the journal: shown as said, so a message
+                // never waits on a round trip to appear. its journal record
+                // takes its place in the same update.
+                ForEach(model.outgoing.filter { $0.failure == nil }) { item in
+                    // where its row in the journal will sit: a passage
+                    // under what is there, nothing above the very first.
+                    let first = model.lines.isEmpty && item.id == model.outgoing.first { $0.failure == nil }?.id
+                    PendingBubble(text: item.text)
+                        .padding(.top, first ? 0 : Space.passage)
+                        .modifier(mark(item.id == pending))
+                }
+                LiveTail(model: model)
+            }
+            .modifier(DrawAside())
+            .coordinateSpace(.named(AnchorMark.space))
+            .frame(minHeight: floor, alignment: .top)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .readingWidth()
+            // a new row fades in where it lands.
+            .animation(arrival, value: model.lines.count)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        // both edges: without it at the bottom, text scrolled under the
+        // composer showed through the field, one line over the other.
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        // the container's height is already what shows between the bars.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
+            HangWatch.note("visible \(old) -> \(height)")
+            visible = height
+            // something came to stand above the composer, a goal's line or
+            // a plan's: the end of the feed stays in view, not under it.
+            // only when the page was at its end, and only for less room:
+            // more room uncovers by itself.
+            if height < old - 1, old > 0, atBottom {
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .onChange(of: model.sent) { _, sent in
+            // a message sent, or sent again, from here: hold it near the
+            // top from now on, measured anew, and come to the end if the
+            // feed was elsewhere.
+            guard let sent else { return }
+            anchor = sent.id
+            justSent = true
+            position.scrollTo(edge: .bottom)
+        }
+        .onScrollGeometryChange(for: EndReach.self) { g in
+            // within a short reach of the end counts as following along.
+            EndReach(
+                near: g.visibleRect.maxY >= g.contentSize.height - 60,
+                content: g.contentSize.height, visible: g.visibleRect.height
+            )
+        } action: { old, reach in
+            HangWatch
+                .note(
+                    "reach \(old.near),\(old.content),\(old.visible) -> \(reach.near),\(reach.content),\(reach.visible)"
+                )
+            atBottom = reach.near
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .modifier(MeasuredScroll(position: $position))
+        .task {
+            // a measurement run: count frames from the first streamed token.
+            if FrameMeter.idles {
+                // the control: what this machine counts with nothing to do.
+                guard await MeasuredScroll.pause(3) else { return }
+                await FrameMeter.shared.measure("idle") {
+                    _ = await MeasuredScroll.pause(10)
+                }
+            }
+            guard FrameMeter.watchesStream else { return }
+            // false when the task is cancelled: leaving the screen ends
+            // the measurement instead of spinning on a sleep that throws.
+            let untilText = { (present: Bool) async -> Bool in
+                while model.streamedText.isEmpty == present {
+                    guard await MeasuredScroll.pause(0.02) else { return false }
+                }
+                return true
+            }
+            if FrameMeter.skipsFirstStream {
+                guard await untilText(true), await untilText(false) else { return }
+            }
+            guard await untilText(true) else { return }
+            await FrameMeter.shared.measure("stream") {
+                _ = await MeasuredScroll.pause(10)
+            }
+        }
+        // following the end is the bottom anchor's job alone: a scroll on
+        // each token would fight a finger and cancel animated scrolls.
+        .overlay(alignment: .bottomTrailing) {
+            ScrollToEnd(hidden: atBottom || !model.replayed) {
+                // a long feed sliding past is the motion to spare.
+                withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(edge: .bottom) }
+            }
+        }
+    }
+}
+
+/// Whether the feed is near its end, with the heights that decided it.
+/// The heights are part of the value on purpose. As a session opens, its
+/// content is measured in steps, and "near" alone went true, false, true
+/// within them: the false was delivered and the true after it was not, so
+/// the way to the end stayed on screen over a feed that was at its end.
+/// A value that also changes with each step is delivered at the last one.
+private struct EndReach: Equatable {
+    var near: Bool
+    var content: CGFloat
+    var visible: CGFloat
+}
+
+/// Haptics and VoiceOver for what a sighted person would glance at.
+private struct Announcer: View {
+    let model: SessionModel
+    let live: LiveVoice
+
+    var body: some View {
+        Color.clear
+            // a send that failed frees a room that waits on it.
+            .onChange(of: model.outgoing) {
+                if live.isOn {
+                    live.sessionChanged()
+                }
+            }
+            // an input withdrawn elsewhere ends no turn, and a room that
+            // waits on its answer would wait for good.
+            .onChange(of: model.state.discards) {
+                if live.isOn {
+                    live.sessionChanged()
+                }
+            }
+            .sensoryFeedback(.warning, trigger: model.attentionTick)
+            .onChange(of: model.attentionTick) {
+                AccessibilityNotification.Announcement(
+                    model.state.pendingQuestion != nil ? "The session has a question" : "The session waits for approval"
+                ).post()
+            }
+            .onChange(of: model.state.endedTurns) { old, new in
+                guard model.caughtUp, new > old else { return }
+                AccessibilityNotification.Announcement("Turn finished").post()
+                // only the reply to what a voice conversation sent is
+                // spoken; with none on, nothing is looked up.
+                if live.isOn {
+                    live.sessionChanged()
+                }
+            }
+    }
+}
+
+/// Reports where a message sits in the feed, when it is the one held. On
+/// every message row, so that a row keeps its identity whether or not it
+/// is held; and what is measured includes whether it is, so a row that
+/// becomes the held one without moving still reports.
+struct AnchorMark: ViewModifier {
+    static let space = "feed"
+    let held: Bool
+    let at: (CGFloat) -> Void
+
+    /// A row's measured place in the feed's stack, or nil when it cannot
+    /// be one: it lies outside the stack. A row is inside the stack it is
+    /// a row of. (A stack that is not found gives no place either.)
+    ///
+    /// On a phone, right after the first message of a new session, a row
+    /// was measured thousands of points down a stack a few lines tall,
+    /// while the page was still arriving. The room kept under the message
+    /// is made from this number, so the room grew, the next measurement
+    /// was as wild, and the two chased each other for minutes with the
+    /// app frozen. A number that cannot be true is not acted on.
+    nonisolated static func place(_ y: CGFloat, inStackOf height: CGFloat) -> CGFloat? {
+        y >= -1 && y <= height ? y : nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat?.self) { row in
+                guard held, let stack = row.bounds(of: .named(Self.space)) else { return nil }
+                return Self.place(row.frame(in: .named(Self.space)).minY, inStackOf: stack.height)
+            } action: { y in
+                if let y {
+                    at(y)
+                }
+            }
+    }
+}
+
+extension Question: @retroactive Identifiable {}
+
+/// Returns to the end of the feed. It is always in the hierarchy and only
+/// fades: inserting a glass button builds its effect on the spot, which
+/// dropped frames the first time a feed was scrolled away from its end.
+private struct ScrollToEnd: View {
+    let hidden: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button("Scroll to the end", systemImage: "arrow.down", action: action)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .padding(16)
+            .opacity(hidden ? 0 : 1)
+            .scaleEffect(hidden && !reduceMotion ? 0.6 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .animation(.smooth, value: hidden)
+    }
+}
+
+/// How the session's controls arrive: with travel, or as a plain fade
+/// for someone who asked the system to reduce motion.
+extension AnyTransition {
+    /// A row of the bar rising into place.
+    static func rise(reduced: Bool) -> AnyTransition {
+        reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
+    /// A round control growing into place.
+    static func grow(reduced: Bool) -> AnyTransition {
+        reduced ? .opacity : .scale.combined(with: .opacity)
+    }
+}
+
+/// A message on its way, drawn as the bubble it is about to become.
+struct PendingBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 48)
+            // the same bubble as the journal's row, folded alike: a long
+            // message does not change height when its record arrives.
+            MessageBubble(text: text)
+        }
+    }
+}
+
+/// The bar's subtitle: where the session runs and on what model, or how
+/// its connection fares. a modifier, so a status frame re-runs this body
+/// alone and not the session view's.
+private struct ConnectionSubtitle: ViewModifier {
+    let model: SessionModel
+
+    func body(content: Content) -> some View {
+        content
+            .navigationSubtitle(subtitle)
+            .background(alignment: .top) {
+                // the session's state for UI tests and VoiceOver: what it
+                // does now and how many turns ended, which lazy feed rows
+                // cannot tell. the bar draws the subtitle, so this is clear.
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("Session state")
+                    .accessibilityIdentifier("session-state")
+                    .accessibilityValue("\(state) \(model.state.endedTurns)")
+            }
+    }
+
+    private var subtitle: String {
+        switch model.connection {
+        case .live: detail
+        case .connecting: "Connecting"
+        case .reconnecting: "Reconnecting"
+        case let .failed(message): message
+        }
+    }
+
+    private var state: String {
+        let t = model.state
+        if t.pendingApproval != nil {
+            return "approval"
+        }
+        if t.pendingQuestion != nil {
+            return "question"
+        }
+        return t.isRunning ? "running" : "idle"
+    }
+
+    private var detail: String {
+        guard let info = model.info else { return "" }
+        return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+struct SessionMenu: View {
+    let model: SessionModel
+
+    var body: some View {
+        Menu {
+            if model.state.isRunning {
+                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
+                    Task { await model.interrupt() }
+                }
+            }
+            // one menu for the session: a second one beside it, under the
+            // title, was two places to look for one thing.
+            SessionDetails(model: model)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        // found by tests, whatever the system calls the glyph.
+        .accessibilityIdentifier("session-menu")
+    }
+}

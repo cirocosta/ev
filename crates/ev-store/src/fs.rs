@@ -83,7 +83,11 @@ fn check_file(file: &File, path: &Path) -> Result<()> {
 }
 
 pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let file = open_file(path, OpenMode::ReadOnly)?;
+    read_from_file(open_file(path, OpenMode::ReadOnly)?, max)
+}
+
+/// Reads a previously validated file, which may have been unlinked by rename.
+pub(crate) fn read_from_file(file: File, max: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -115,9 +119,33 @@ pub fn sync(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_REPLACE_SYNC: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `hook` once on this thread, after the next replacement's rename and
+/// before its directory sync. Use a dedicated test writer thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn before_next_replace_sync(hook: impl FnOnce() + 'static) {
+    assert!(BEFORE_REPLACE_SYNC.replace(Some(Box::new(hook))).is_none());
+}
+
 /// The parent directory must already exist. A failed publication leaves the old
 /// file intact; a successful rename followed by fsync failure remains an error.
 pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+    let (parent, _) = rename_replacement(path, data)?;
+    sync(parent)
+}
+
+/// Renames a synced temporary file over `path`, returning its parent and the
+/// validated descriptor of any replaced file. The caller must sync the parent
+/// before treating the replacement as durable.
+pub(crate) fn rename_replacement<'a>(
+    path: &'a Path,
+    data: &[u8],
+) -> Result<(&'a Path, Option<File>)> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("store file needs a parent directory"))?;
@@ -130,13 +158,17 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
             .open(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
-        match open_file(path, OpenMode::ReadOnly) {
-            Ok(_) => (),
-            Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => (),
+        let previous = match open_file(path, OpenMode::ReadOnly) {
+            Ok(file) => Some(file),
+            Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
-        }
+        };
         fs::rename(&temporary, path)?;
-        sync(parent)
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_REPLACE_SYNC.take() {
+            hook();
+        }
+        Ok((parent, previous))
     })();
     let _ = fs::remove_file(&temporary);
     result
@@ -146,6 +178,11 @@ pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut file = open_file(path, OpenMode::ReadWriteCreate)?;
     let boundary = file.seek(SeekFrom::End(0))?;
+    append_at(path, &mut file, boundary, bytes)
+}
+
+/// Write at the caller-checked EOF on the same open journal descriptor.
+pub(crate) fn append_at(path: &Path, file: &mut File, boundary: u64, bytes: &[u8]) -> Result<()> {
     let written = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;

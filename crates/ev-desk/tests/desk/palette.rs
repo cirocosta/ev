@@ -6,7 +6,9 @@ use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::palette::{Palette, Scope, Target};
-use ev_host::{Key, Modifiers, code};
+use ev_desk::{chrome::popup::Popup, theme::role};
+use ev_draw::{color::Paint, geom::Rect};
+use ev_host::{Appearance, Button, Event, Key, Modifiers, Pointer, PointerKind, code};
 
 fn open(rig: &mut Rig) {
     rig.cmd('k', code::K);
@@ -115,6 +117,72 @@ fn the_palette_is_modal_and_a_click_outside_closes_it() {
     open(&mut rig);
     rig.click(600.0, 700.0);
     assert!(rig.desk().palette().is_none());
+}
+
+#[test]
+fn hovering_and_pressing_palette_chrome_do_not_paint_wrapper_overlays() {
+    let mut tinted = Vec::new();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for (key, code, scope) in [('p', code::P, Scope::Files), ('k', code::K, Scope::All)] {
+            let mut rig = Rig::new_paused(calm(), 1);
+            rig.script.set_appearance(appearance);
+            rig.ready();
+            assert_eq!(rig.desk().dark(), appearance == Appearance::Dark);
+            rig.cmd(key, code);
+            assert_eq!(palette(&mut rig).scope(), scope);
+
+            let (x, y, w, h) = rig.rect_of("Palette").expect("palette panel bounds");
+            let panel = Rect::new(x, y, w, h);
+            let (sx, sy, sw, sh) = rig.rect_of("Close palette").expect("scrim bounds");
+            let scrim = Rect::new(sx, sy, sw, sh);
+            let shadow = Popup::PALETTE.shadow;
+            let shadow_rect = Rect::new(x, y + shadow.y, w, h);
+            let theme = rig.desk().theme();
+
+            // the narrow padding at the left edge is panel chrome, not a child control
+            for (name, at) in [("panel", (x + 0.5, y + h / 2.0)), ("scrim", (600.0, 700.0))] {
+                for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+                    let mut event = Pointer::new(kind, at);
+                    if kind != PointerKind::Moved {
+                        event = event.with_button(Button::Left).with_clicks(1);
+                    }
+                    rig.send(Event::Pointer(event));
+                    rig.pump();
+                    if kind == PointerKind::Up {
+                        assert_eq!(
+                            rig.desk().palette().is_some(),
+                            name == "panel",
+                            "{name} click"
+                        );
+                        continue;
+                    }
+
+                    let renderer = &rig.script.handler().presenter().0;
+                    assert!(
+                        renderer.resolved().any(|(i, _)| {
+                            i.rect() == panel && i.fill_paint() == Paint::indexed(role::BG_RAISED)
+                        }),
+                        "panel fill"
+                    );
+                    assert!(
+                        renderer.resolved().any(|(i, _)| {
+                            i.rect() == shadow_rect
+                                && i.blur() == shadow.blur
+                                && i.fill_paint() == shadow.paint
+                        }),
+                        "panel shadow"
+                    );
+                    if renderer.resolved().any(|(i, _)| {
+                        (i.rect() == panel || i.rect() == scrim)
+                            && (i.fill_paint() == theme.hover || i.fill_paint() == theme.press)
+                    }) {
+                        tinted.push((appearance, scope, name, kind));
+                    }
+                }
+            }
+        }
+    }
+    assert!(tinted.is_empty(), "palette wrapper overlays: {tinted:?}");
 }
 
 #[test]

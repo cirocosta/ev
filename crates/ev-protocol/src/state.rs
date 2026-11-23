@@ -1,5 +1,5 @@
 mod admission;
-use admission::{check_meta_event, check_settings_event};
+use admission::check_settings_event;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct State {
     pub title: String,
     /// The title and description people set.
     pub meta: crate::event::Meta,
+    /// The `meta` records made under a request id, by that id.
+    pub meta_requests: HashMap<String, MetaRequest>,
     pub fork_created: HashMap<String, crate::ForkCreated>,
     pub fork_origin: Option<crate::ForkOrigin>,
     /// How many messages the log holds, including explicit turn notices.
@@ -82,6 +84,30 @@ pub struct State {
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
     observation_seen: HashMap<String, crate::Observation>,
+}
+
+/// A `meta` record made under a request id, which a repeat answers. It
+/// keeps a digest of the text rather than the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaRequest {
+    pub seq: u64,
+    /// The receipt of the title the record wrote, if it wrote one.
+    pub title_edit: Option<crate::command::TitleEdit>,
+    content: [u8; 32],
+}
+
+impl MetaRequest {
+    /// Whether `change` sets what the record set.
+    pub fn same_content(&self, change: &crate::MetaChange) -> bool {
+        self.content == meta_content(change)
+    }
+}
+
+fn meta_content(change: &crate::MetaChange) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    let fields = serde_json::to_vec(&(&change.title, &change.description))
+        .expect("metadata is serializable");
+    Sha256::digest(fields).into()
 }
 
 /// Payloads an owner took out of an event, so the fold keeps them without a
@@ -166,6 +192,28 @@ impl State {
         Ok(())
     }
 
+    fn apply_meta(&mut self, e: &Event) -> Result<(), String> {
+        self.check_meta_event(e)?;
+        let change = e.meta.as_deref().expect("validated metadata");
+        if !change.request.is_empty() {
+            let title_edit = change
+                .title
+                .as_deref()
+                .map(|text| crate::command::TitleEdit {
+                    seq: e.seq,
+                    title: crate::event::edited(text, &change.client, e.time),
+                });
+            let request = MetaRequest {
+                seq: e.seq,
+                title_edit,
+                content: meta_content(change),
+            };
+            self.meta_requests.insert(change.request.clone(), request);
+        }
+        self.meta.edit(change, e.seq, e.time);
+        Ok(())
+    }
+
     /// Folds the next persisted event into the state. An inconsistent
     /// event leaves the state unchanged.
     pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
@@ -240,33 +288,14 @@ impl State {
             crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e).map(|()| {
                 self.fork_origin = e.fork_origin.as_deref().cloned();
             }),
-            TYPE_META => check_meta_event(e).map(|()| {
-                self.meta
-                    .edit(e.meta.as_ref().expect("validated metadata"), e.time);
-            }),
+            TYPE_META => self.apply_meta(e),
             // memory, which the transcript indexes itself, and types
             // from a newer server carry nothing this fold needs.
             _ => Ok(()),
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
-        let human_shell = match e.kind.as_str() {
-            TYPE_INPUT => e
-                .input
-                .as_ref()
-                .is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL),
-            TYPE_MESSAGE => e.message.as_ref().is_some_and(|m| m.human_shell),
-            TYPE_TURN_START => e.turn_start.as_ref().is_some_and(|t| t.human_shell),
-            TYPE_TURN_END => e.turn_end.as_ref().is_some_and(|t| t.human_shell),
-            TYPE_DISCARD => e.discard.as_ref().is_some_and(|d| {
-                matches!(
-                    d.reason.as_str(),
-                    crate::HUMAN_SHELL_CONSUMED | crate::HUMAN_SHELL_UNSTARTED
-                )
-            }),
-            _ => false,
-        };
-        if !human_shell
+        if !human_shell(e)
             && matches!(
                 e.kind.as_str(),
                 TYPE_INPUT
@@ -825,6 +854,16 @@ impl State {
         }
         self.question = None;
         self.usage.add(end.usage);
+        if let Some(goal) = self
+            .goal
+            .as_mut()
+            .filter(|g| !end.goal.is_empty() && g.id == end.goal)
+        {
+            goal.used = goal.used.saturating_add(1);
+            let tokens = u64::try_from(end.usage.input_tokens.max(0)).unwrap_or_default()
+                + u64::try_from(end.usage.output_tokens.max(0)).unwrap_or_default();
+            goal.tokens_used = goal.tokens_used.saturating_add(tokens);
+        }
         Ok(())
     }
 
@@ -851,6 +890,26 @@ pub fn title(text: &str) -> String {
         .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()))
         .take(TITLE_CHARS)
         .collect()
+}
+
+/// Whether `e` belongs to a direct shell command rather than a conversation.
+fn human_shell(e: &Event) -> bool {
+    match e.kind.as_str() {
+        TYPE_INPUT => e
+            .input
+            .as_ref()
+            .is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL),
+        TYPE_MESSAGE => e.message.as_ref().is_some_and(|m| m.human_shell),
+        TYPE_TURN_START => e.turn_start.as_ref().is_some_and(|t| t.human_shell),
+        TYPE_TURN_END => e.turn_end.as_ref().is_some_and(|t| t.human_shell),
+        TYPE_DISCARD => e.discard.as_ref().is_some_and(|d| {
+            matches!(
+                d.reason.as_str(),
+                crate::HUMAN_SHELL_CONSUMED | crate::HUMAN_SHELL_UNSTARTED
+            )
+        }),
+        _ => false,
+    }
 }
 
 fn check_file_edit(edit: &crate::EditFacts) -> Result<(), String> {

@@ -4,6 +4,7 @@ use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 // An unconfigured provider lets the real runtime journal the user message
@@ -41,6 +42,15 @@ async fn fork_source(app: &App, workspace: &std::path::Path, id: &str) -> u64 {
         .unwrap()
 }
 
+fn journal_events(app: &App, id: &str) -> Vec<Value> {
+    let path = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn fork_first_input_retry_after_a_lost_response() {
     use std::sync::{
@@ -53,14 +63,6 @@ async fn fork_first_input_retry_after_a_lost_response() {
     let source = "a".repeat(32);
     let target = "b".repeat(32);
     let seq = fork_source(&app, root.path(), &source).await;
-    let journals = app.config.state_dir.join("sessions");
-    let journal = |id: &str| -> Vec<Value> {
-        std::fs::read_to_string(journals.join(format!("{id}.jsonl")))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
     let path = format!("/v1/sessions/{target}/commands");
     let attempts = Arc::new(AtomicUsize::new(0));
     let router = crate::router(app.clone());
@@ -134,7 +136,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
     app.sessions.shutdown().unwrap();
-    let source_events = journal(&source);
+    let source_events = journal_events(&app, &source);
     let receipts: Vec<_> = source_events
         .iter()
         .filter(|event| event["type"] == "fork.created")
@@ -142,7 +144,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0]["fork_created"]["session"], target);
     assert_eq!(receipts[0]["fork_created"]["seq"], seq);
-    let target_events = journal(&target);
+    let target_events = journal_events(&app, &target);
     check_input(&target_events);
     let origins: Vec<_> = target_events
         .iter()
@@ -204,6 +206,260 @@ async fn fork_retry_after_source_deletion_still_requires_admission() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(value(response).await["id"], target);
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise the whole preview contract at the HTTP boundary"
+)]
+async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let markdown = include_str!("../../tests/fixtures/visual-preview.md");
+    let replacement = "```mermaid\nflowchart LR\nFixed --> Now\n```";
+    let seq = 3;
+    let replacement_seq = 5;
+    let mut repair = json!({"turn":"turn","block":3,"message_seq":seq,"language":"mermaid","attempt":1,"status":"requested","source":"pie","target":format!("{:x}", Sha256::digest(markdown))});
+    let start = json!({"type":"diagram.repair","diagram_repair":repair});
+    repair["status"] = json!("corrected");
+    repair["replacement_seq"] = json!(replacement_seq);
+    let records = [
+        json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+        json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+        json!({"type":"message","message":{"role":"assistant","text":markdown}}),
+        start,
+        json!({"type":"message","message":{"role":"assistant","text":replacement}}),
+        json!({"type":"diagram.repair","diagram_repair":repair}),
+        json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+    ];
+    seed_preview_journal(&app, &id, records);
+    drop(app.sessions.get(&id).unwrap());
+    let route = format!("/v1/sessions/{id}/visual-preview");
+    let svg_offset = markdown.find("~~~SVG").unwrap();
+    let mermaid_offset = markdown.find("````mermaid").unwrap();
+    let svg = format!("{route}?seq={seq}&block=1");
+    let by_offset = format!("{route}?seq={seq}&offset={svg_offset}");
+    let (first, repeat) = tokio::join!(
+        request(app.clone(), "GET", &svg, ""),
+        request(app.clone(), "GET", &by_offset, ""),
+    );
+    let first = preview_bytes(first).await;
+    assert_eq!(first, preview_bytes(repeat).await);
+    let (info, pixels) = preview_pixels(&first);
+    assert_eq!((info.width, info.height), (512, 170));
+    assert_eq!(&pixels[..4], &[255, 0, 0, 128]);
+    assert_eq!(&pixels[511 * 4..512 * 4], &[0, 0, 255, 255]);
+
+    let mermaid = format!("{route}?seq={seq}&offset={mermaid_offset}&theme=light");
+    let (info, pixels) =
+        preview_pixels(&preview_bytes(request(app.clone(), "GET", &mermaid, "").await).await);
+    assert_eq!(info.width, 512);
+    assert!(info.height < 120);
+    // Both ends of the wide scene have dark label pixels, not just canvas.
+    let rows = pixels.as_chunks::<{ 512 * 4 }>().0;
+    let ink = |p: &[u8; 4]| p[0] < 85 && p[3] == 255;
+    assert!(
+        rows.iter()
+            .any(|row| row[..100 * 4].as_chunks::<4>().0.iter().any(ink))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row[412 * 4..].as_chunks::<4>().0.iter().any(ink))
+    );
+    let detail = format!("{mermaid}&size=detail");
+    let (info, pixels) =
+        preview_pixels(&preview_bytes(request(app.clone(), "GET", &detail, "").await).await);
+    assert_eq!(info.width, 1024);
+    assert!(
+        pixels
+            .as_chunks::<{ 1024 * 4 }>()
+            .0
+            .iter()
+            .any(|row| row[824 * 4..].as_chunks::<4>().0.iter().any(ink))
+    );
+
+    let repaired = format!("{route}?seq={replacement_seq}&block=1");
+    let repair_offset = format!("{route}?seq={replacement_seq}&offset=0");
+    assert_eq!(
+        preview_bytes(request(app.clone(), "GET", &repaired, "").await).await,
+        preview_bytes(request(app.clone(), "GET", &repair_offset, "").await).await,
+    );
+    for (query, status) in [
+        (
+            format!("seq={seq}&block=3"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (format!("seq={seq}&block=4"), StatusCode::NOT_FOUND),
+        (format!("seq={seq}&offset=1"), StatusCode::NOT_FOUND),
+        (
+            format!(
+                "seq={seq}&offset={}",
+                markdown.find("\t~~~svg").unwrap() + 1
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("seq={seq}&block=1&size=9000"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("seq={}&block=1", replacement_seq + 1),
+            StatusCode::NOT_FOUND,
+        ),
+        ("seq=1&block=1".into(), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            request(app.clone(), "GET", &format!("{route}?{query}"), "")
+                .await
+                .status(),
+            status,
+            "{query}"
+        );
+    }
+    let mut network = app.clone();
+    network.trusted = false;
+    assert_eq!(
+        first,
+        preview_bytes(remote_request(network.clone(), "GET", &svg).await).await
+    );
+    assert_eq!(
+        request(network, "GET", &svg, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+fn seed_preview_journal(app: &App, id: &str, records: impl IntoIterator<Item = Value>) {
+    use std::io::Write as _;
+
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(journal).unwrap());
+    for (index, mut event) in records.into_iter().enumerate() {
+        event["seq"] = json!(index + 1);
+        event["time"] = json!("2026-11-01T00:00:00Z");
+        writeln!(file, "{event}").unwrap();
+    }
+    file.flush().unwrap();
+}
+
+#[tokio::test]
+async fn visual_preview_leaves_long_parked_journal_unloaded() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let message = json!({"type":"message","message":{"role":"assistant","text":"```mermaid\nflowchart LR\nA --> B\n```"}});
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(message, 10_000))
+        .chain([json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}})]),
+    );
+    drop(app.sessions.get(&id).unwrap());
+    assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
+    let initial = app.sessions.listing_generation();
+    let early = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
+    let late = format!("/v1/sessions/{id}/visual-preview?seq=10002&block=1");
+    let worker = app.previews.hold_worker().await;
+    let early_request = request(app.clone(), "GET", &early, "");
+    let late_request = request(app.clone(), "GET", &late, "");
+    tokio::pin!(early_request, late_request);
+    assert!(futures_util::poll!(&mut early_request).is_pending());
+    assert!(futures_util::poll!(&mut late_request).is_pending());
+    assert_eq!(app.sessions.listing_generation(), initial);
+
+    let other = "b".repeat(32);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // fork_source uses the live submit route with an unconfigured provider.
+        let seq = fork_source(&app, root.path(), &other).await;
+        assert!(seq > 1);
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{other}/events"),
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    })
+    .await
+    .expect("submit and events do not wait for the preview worker");
+
+    drop(worker);
+    for response in [early_request.await, late_request.await] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(value(response).await["code"], "visual_preview_dormant");
+    }
+    assert!(
+        app.sessions
+            .loaded_infos()
+            .iter()
+            .all(|info| info["id"] != id)
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn visual_preview_retries_after_queue_saturation() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"```mermaid\nflowchart LR\nA --> B\n```"}}),
+            json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+        ],
+    );
+    drop(app.sessions.get(&id).unwrap());
+    let route = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
+    let worker = app.previews.hold_worker().await;
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        let mut pending = Box::pin(request(app.clone(), "GET", &route, ""));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        waiting.push(pending);
+    }
+    let ninth = request(app.clone(), "GET", &route, "").await;
+    assert_eq!(ninth.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value(ninth).await["code"], "visual_preview_busy");
+
+    drop(waiting.pop());
+    let mut retry = Box::pin(request(app.clone(), "GET", &route, ""));
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    drop(worker);
+    let (_, response) = tokio::join!(futures_util::future::join_all(waiting), retry);
+    assert!(!preview_bytes(response).await.is_empty());
+    app.sessions.shutdown().unwrap();
+}
+
+async fn preview_bytes(response: Response) -> axum::body::Bytes {
+    assert!(
+        response.status() == StatusCode::OK,
+        "preview returned {}: {}",
+        response.status(),
+        value(response).await
+    );
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    to_bytes(response.into_body(), 5 << 20).await.unwrap()
+}
+
+fn preview_pixels(bytes: &[u8]) -> (png::OutputInfo, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    (info, pixels)
 }
 
 #[tokio::test]
@@ -449,6 +705,49 @@ async fn every_local_route_refuses_a_network_caller() {
         );
     }
     assert!(local > 0);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn pairing_prefers_the_active_tailnet_and_keeps_the_tcp_token_local() {
+    let (_root, mut app) = fixture(true);
+    let no_listener = request(app.clone(), "GET", "/v1/pairing", "").await;
+    assert_eq!(value(no_listener).await, Value::Null);
+
+    for bind in [
+        "127.0.0.1:7449",
+        "0.0.0.0:7449",
+        "[::1]:7449",
+        "[::ffff:127.0.0.1]:7449",
+        "[::ffff:0.0.0.0]:7449",
+    ] {
+        std::sync::Arc::make_mut(&mut app.shared_mut().config).listen = Some(bind.parse().unwrap());
+        let answer = request(app.clone(), "GET", "/v1/pairing", "").await;
+        assert_eq!(value(answer).await["token"], "", "{bind}");
+    }
+    std::sync::Arc::make_mut(&mut app.shared_mut().config).listen =
+        Some("192.0.2.1:7449".parse().unwrap());
+    let tcp = request(app.clone(), "GET", "/v1/pairing", "").await;
+    assert_eq!(tcp.status(), StatusCode::OK);
+    assert_eq!(tcp.headers()["cache-control"], "no-store");
+    assert_eq!(
+        value(tcp).await,
+        json!({"address":"http://192.0.2.1:7449", "token":"secret"})
+    );
+
+    let mut network = app.clone();
+    network.trusted = false;
+    let denied = remote_request(network, "GET", "/v1/pairing").await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    app.tailnet_address
+        .set("100.64.0.1:7448".parse().unwrap())
+        .unwrap();
+    let tailnet = request(app.clone(), "GET", "/v1/pairing", "").await;
+    assert_eq!(
+        value(tailnet).await,
+        json!({"address":"http://100.64.0.1:7448"})
+    );
     app.sessions.shutdown().unwrap();
 }
 
@@ -1083,6 +1382,84 @@ async fn a_guarded_title_save_returns_the_edit_it_committed() {
 }
 
 #[tokio::test]
+async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let commands = format!("/v1/sessions/{id}/commands");
+    let save = |change: Value| {
+        let (app, commands) = (app.clone(), commands.clone());
+        async move { request(app, "POST", &commands, &change.to_string()).await }
+    };
+    let listed = || {
+        let app = app.clone();
+        async move { value(request(app, "GET", "/v1/sessions", "").await).await[0].clone() }
+    };
+
+    let a = value(save(json!({"type":"meta.change","title":"A"})).await).await;
+    let seen = listed().await["meta"]["title_revision"].clone();
+    assert_eq!(seen, a["seq"]);
+    // a -> b -> a restores the text but not the revision.
+    for title in ["B", "A"] {
+        let other = save(json!({"type":"meta.change","title":title})).await;
+        assert_eq!(other.status(), StatusCode::OK);
+    }
+    let stale = json!({"type":"meta.change","title":"C","expect":{"title_revision":seen}});
+    assert_eq!(save(stale).await.status(), StatusCode::CONFLICT);
+    assert_eq!(listed().await["meta"]["title"]["text"], "A");
+
+    // a summary-only update ignores the title's revision.
+    let summary = json!({"type":"meta.change","description":"S",
+        "expect":{"title_revision":seen,"description_revision":0}});
+    assert_eq!(save(summary.clone()).await.status(), StatusCode::OK);
+    assert_eq!(save(summary).await.status(), StatusCode::CONFLICT);
+    // a title-only update ignores the description's revision.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let title = json!({"type":"meta.change","title":"A",
+        "expect":{"title_revision":current,"description_revision":0}});
+    let title = save(title).await;
+    assert_eq!(title.status(), StatusCode::OK);
+    let title = value(title).await;
+    assert_eq!(listed().await["meta"]["title_revision"], title["seq"]);
+    // a combined update with one stale field changes neither.
+    let fresh = listed().await["meta"]["description_revision"].clone();
+    let combined = json!({"type":"meta.change","title":"C","description":"T",
+        "expect":{"title_revision":seen,"description_revision":fresh}});
+    assert_eq!(save(combined).await.status(), StatusCode::CONFLICT);
+    let meta = listed().await["meta"].clone();
+    assert_eq!(
+        (&meta["title"]["text"], &meta["description"]["text"]),
+        (&json!("A"), &json!("S"))
+    );
+
+    // a replay returns the original receipt after a newer edit.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let request_id = "c".repeat(32);
+    let guarded = json!({"type":"meta.change","title":"E","request_id":request_id,
+        "expect":{"title_revision":current}});
+    let first = value(save(guarded.clone()).await).await;
+    assert_eq!(first["title_edit"]["seq"], first["seq"]);
+    assert_eq!(first["title_edit"]["title"]["text"], "E");
+    let newer = value(save(json!({"type":"meta.change","title":"F"})).await).await;
+    let replay = save(guarded).await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(value(replay).await, first);
+    let after = listed().await;
+    assert_eq!(after["last_seq"], newer["seq"]);
+    assert_eq!(after["meta"]["title"]["text"], "F");
+    let reused = json!({"type":"meta.change","title":"G","request_id":request_id,
+        "expect":{"title_revision":current}});
+    assert_eq!(save(reused).await.status(), StatusCode::CONFLICT);
+    // a description-only replay answers its record's seq, its revision.
+    let summary = json!({"type":"meta.change","description":"U","request_id":"d".repeat(32)});
+    let first = value(save(summary.clone()).await).await;
+    save(json!({"type":"meta.change","description":"V"})).await;
+    assert_eq!(value(save(summary).await).await, first);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_compaction_request_reaches_the_session() {
     let (_root, app) = fixture(true);
     let id = "e".repeat(32);
@@ -1144,7 +1521,7 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     app.sessions.shutdown().unwrap();
 }
 
-fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
+pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
         root.path().join("state"),
@@ -1334,12 +1711,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
     // every server serves every route: only goals vary.
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
+    let capabilities = info["capabilities"].as_array().unwrap();
+    assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
-        info["capabilities"]
-            .as_array()
-            .unwrap()
+        capabilities
             .iter()
-            .all(|c| c == "goals"),
+            .all(|c| c == "goals" || c == "goals-v2" || c == "voice-room-v1"),
         "{info}"
     );
     local.sessions.shutdown().unwrap();
@@ -2339,6 +2716,191 @@ async fn input_refuses_malformed_attachments_without_dropping_them() {
     assert_eq!(value(response).await["code"], "invalid");
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
+const INFO_KEY: &str = "audit-key-do-not-echo";
+const INFO_TOKEN: &str = "codex-token-do-not-echo";
+/// An app whose providers are one Codex and one non-Codex connection, with
+/// `environment` as the whole environment; returns the settings revision.
+fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String) {
+    use ev_provider::config::{Assignment, Connection, Defaults, Store};
+    let (root, mut app) = fixture(true);
+    let environment = environment
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    app.shared_mut().providers = std::sync::Arc::new(Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        environment,
+    ));
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.connections = [("codex", "codex"), ("audit", "typesafe")]
+        .map(|(id, adapter)| Connection {
+            id: id.into(),
+            name: id.into(),
+            adapter: adapter.into(),
+            ..Connection::default()
+        })
+        .into();
+    config.defaults = Defaults {
+        // a blank work model falls back to the connection's default.
+        work: Assignment {
+            connection: "codex".into(),
+            effort: "low".into(),
+            enabled: true,
+            ..Assignment::default()
+        },
+        decisions: Assignment {
+            connection: "audit".into(),
+            model: "jev-1.14.0".into(),
+            enabled: true,
+            budget: 20,
+            ..Assignment::default()
+        },
+        ..Defaults::default()
+    };
+    let saved = app.providers.save(&revision, config).unwrap();
+    let revision = saved["revision"].as_str().unwrap().to_owned();
+    (root, app, revision)
+}
+/// `GET /v1/info`, checked to carry no fixture secret.
+async fn info_now(app: &App) -> Value {
+    let response = request(app.clone(), "GET", "/v1/info", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        !text.contains(INFO_KEY) && !text.contains(INFO_TOKEN),
+        "{text}"
+    );
+    serde_json::from_str(text).unwrap()
+}
+fn provider_row(info: &Value, id: &str) -> Value {
+    info["service_providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone()
+}
+fn private_file(path: &std::path::Path, value: &Value) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, value.to_string()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+/// Each provider row keeps its raw schema: `model_efforts` is sent even
+/// when empty, which the typed client struct would hide on decode.
+#[tokio::test]
+async fn info_keeps_the_provider_row_schema() {
+    let (_root, app, _) = info_fixture(&[]);
+    let info = info_now(&app).await;
+    let settings = value(request(app.clone(), "GET", "/v1/providers/settings", "").await).await;
+    assert_eq!(info["service_providers"], settings["providers"]);
+    assert_eq!(info["service_defaults"], settings["effective"]);
+    assert_eq!(
+        info["defaults"],
+        json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
+    );
+    assert_eq!(info["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let common = [
+        "adapter",
+        "auth_configured",
+        "auth_source",
+        "capabilities",
+        "id",
+        "model_efforts",
+        "models",
+        "name",
+        "problem",
+    ];
+    let codex = provider_row(&info, "codex");
+    let mut codex_keys = common.to_vec();
+    codex_keys.insert(4, "default_model");
+    assert_eq!(keys(&codex), codex_keys);
+    assert!(!codex["model_efforts"].as_object().unwrap().is_empty());
+    assert_eq!(codex["default_model"], "gpt-6.1-terra");
+    let audit = provider_row(&info, "audit");
+    assert_eq!(keys(&audit), common);
+    assert_eq!(audit["model_efforts"], json!({}));
+    assert_eq!(
+        (&audit["auth_configured"], &audit["auth_source"]),
+        (&json!(false), &json!("unavailable"))
+    );
+    app.sessions.shutdown().unwrap();
+}
+/// Credentials that change between requests to the same router reach the
+/// next answer's rows, but do not gate goals.
+#[tokio::test]
+async fn info_reads_credentials_on_every_request() {
+    let (root, app, revision) = info_fixture(&[]);
+    let audit_key = |source: &str, key: &str| {
+        app.providers
+            .set_auth(&revision, "audit", source, key)
+            .unwrap();
+    };
+    audit_key("key", INFO_KEY);
+    private_file(
+        &root.path().join("codex").join("auth.json"),
+        &json!({"tokens":{"access_token":INFO_TOKEN}}),
+    );
+    let signed_in = info_now(&app).await;
+    assert_eq!(signed_in["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    let audit = provider_row(&signed_in, "audit");
+    assert_eq!(
+        (
+            &audit["auth_configured"],
+            &audit["auth_source"],
+            &audit["problem"]
+        ),
+        (&json!(true), &json!("key"), &json!(""))
+    );
+    assert_eq!(
+        provider_row(&signed_in, "codex")["auth_source"],
+        "subscription"
+    );
+
+    audit_key("logged-out", "");
+    let logged_out = info_now(&app).await;
+    assert_eq!(logged_out["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
+
+    // a record saved for another connection stays refused.
+    private_file(
+        &app.config.config_dir.join("provider-audit-auth.json"),
+        &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
+    );
+    let mismatched = info_now(&app).await;
+    assert_eq!(mismatched["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    let problem = provider_row(&mismatched, "audit")["problem"].clone();
+    assert!(
+        problem.as_str().unwrap().contains("another connection"),
+        "{problem}"
+    );
+
+    audit_key("key", INFO_KEY);
+    assert_eq!(
+        info_now(&app).await["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
+    app.sessions.shutdown().unwrap();
+}
+/// Environment overrides reach work defaults without turning goals off.
+#[tokio::test]
+async fn info_applies_overrides_to_defaults_and_goals() {
+    let (_root, app, revision) = info_fixture(&[("EV_ROUTINES", "off"), ("EV_EFFORT", "high")]);
+    app.providers
+        .set_auth(&revision, "audit", "key", INFO_KEY)
+        .unwrap();
+    let info = info_now(&app).await;
+    assert_eq!(info["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(info["defaults"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["work"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
+    assert_eq!(provider_row(&info, "audit")["auth_configured"], true);
+    app.sessions.shutdown().unwrap();
+}
 #[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);
@@ -3179,6 +3741,79 @@ async fn missing_files_and_blobs_are_not_found() {
     std::os::unix::fs::symlink(root.path(), root.path().join("link")).unwrap();
     let response = request(app.clone(), "GET", &format!("{path}/files?path=link"), "").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
+async fn both_file_listings_keep_the_row_cap_and_defer_git() {
+    let (root, app) = fixture(true);
+    // the skill's directory is inside the workspace, so one directory
+    // answers both routes.
+    let skill = root.path().join(".agents/skills/probe");
+    let dir = skill.join("rows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: probe\n---\n").unwrap();
+    let files: Vec<String> = (0..2000).map(|i| format!("f{i:04}")).collect();
+    for name in &files {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    std::fs::create_dir(dir.join(".GiT")).unwrap();
+    std::os::unix::fs::symlink("f0000", dir.join("link")).unwrap();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let location = std::fs::canonicalize(skill.join("SKILL.md")).unwrap();
+    // each route echoes the path it was asked for, relative to its root.
+    let routes = [
+        (
+            format!("/v1/sessions/{id}/files?path=.agents/skills/probe/rows"),
+            ".agents/skills/probe/rows",
+        ),
+        (
+            format!(
+                "/v1/sessions/{id}/skill/files?skill={}&path=rows",
+                location.display()
+            ),
+            "rows",
+        ),
+    ];
+    let list = async |route: &str, path: &str| {
+        let raw = value(request(app.clone(), "GET", route, "").await).await;
+        // desk schedules badge work from this bit, so it must be on the wire.
+        assert_eq!(raw["git_deferred"], true, "{route}");
+        // the member set, not the wire order, is the contract.
+        let keys = |v: &Value| {
+            let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&raw), ["entries", "git_deferred", "path", "truncated"]);
+        // rows carry no git status until desk asks for it.
+        let rows = raw["entries"].as_array().unwrap();
+        assert!(rows.iter().all(|row| keys(row) == ["directory", "name"]));
+        let listing: ev_protocol::DirectoryListing = serde_json::from_value(raw).unwrap();
+        assert_eq!(listing.path, path, "{route}");
+        let rows: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.directory))
+            .collect();
+        (listing.truncated, rows)
+    };
+    let mut expected: Vec<_> = files.iter().map(|name| (name.clone(), false)).collect();
+    for (route, path) in &routes {
+        assert_eq!(
+            list(route, path).await,
+            (false, expected.clone()),
+            "{route}"
+        );
+    }
+    // a directory sorts first and pushes the last file past the cap.
+    std::fs::create_dir(dir.join("zzzz-folder")).unwrap();
+    expected.pop();
+    expected.insert(0, ("zzzz-folder".to_owned(), true));
+    for (route, path) in &routes {
+        assert_eq!(list(route, path).await, (true, expected.clone()), "{route}");
+    }
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]

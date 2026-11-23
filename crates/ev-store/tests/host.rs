@@ -131,7 +131,8 @@ fn routine_results_are_durable_and_reject_path_escape() {
             error: String::new(),
         })
         .unwrap();
-    assert_eq!(store.version().unwrap(), 1);
+    let changed = store.changes("label", Some(0)).unwrap();
+    assert_eq!(changed, (1, Some(["a".repeat(32)].into())));
     let reopened = Store::new(directory.path());
     assert_eq!(
         reopened
@@ -141,6 +142,42 @@ fn routine_results_are_durable_and_reject_path_escape() {
             .data["title"],
         "test"
     );
+}
+#[test]
+fn routine_changes_name_their_targets_until_forgotten() {
+    let directory = private_temp().unwrap();
+    let store = Store::new(directory.path());
+    let put = |routine: &str, target: &str| {
+        store
+            .put(RunResult {
+                routine: routine.into(),
+                target: target.into(),
+                time: Utc::now().fixed_offset(),
+                ..RunResult::default()
+            })
+            .unwrap();
+    };
+    assert_eq!(store.changes("jev", None).unwrap(), (0, None));
+    assert_eq!(store.changes("jev", Some(0)).unwrap(), (0, Some([].into())));
+    put("jev", "a");
+    put("jev", "b");
+    put("jev", "a");
+    // other routines' writes neither count nor push these out.
+    for _ in 0..300 {
+        put("memory", "a");
+    }
+    let names = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect());
+    assert_eq!(
+        store.changes("jev", Some(1)).unwrap(),
+        (3, names(&["a", "b"]))
+    );
+    assert_eq!(store.changes("jev", Some(3)).unwrap(), (3, names(&[])));
+    for _ in 0..256 {
+        put("jev", "c");
+    }
+    assert_eq!(store.changes("jev", Some(3)).unwrap(), (259, names(&["c"])));
+    // the write after count 2 is forgotten.
+    assert_eq!(store.changes("jev", Some(2)).unwrap(), (259, None));
 }
 #[test]
 fn primed_routine_results_match_reading_each() {

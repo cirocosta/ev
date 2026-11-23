@@ -31,6 +31,7 @@ pub mod terminal;
 pub use subagent_budget::*;
 pub mod provider_metrics;
 pub mod timing;
+pub mod voice_room;
 
 mod directory;
 mod event;
@@ -50,7 +51,7 @@ pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use event::*;
 pub use goal::*;
 pub use shells::{ShellObservation, ShellOutput, ShellProcess, Shells};
-pub use state::{FoldError, State, title};
+pub use state::{FoldError, MetaRequest, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{
     Child, Entry, Item, MemoryUse, ModeTransition, Note, Response, Setup, ToolCallItem, ToolResult,

@@ -127,7 +127,9 @@ fn bench_server_stream_open() {
         let samples = perf::repeat(2, 5, budget, || {
             let timer = Timer::start();
             let received = rt.block_on(async {
-                let response = super::events(app.clone(), id.clone(), 0).await.unwrap();
+                let response = super::events(app.clone(), id.clone(), 0, super::EventView::Full)
+                    .await
+                    .unwrap();
                 replayed(response.into_body(), bytes.len()).await
             });
             let sample = timer.stop();
@@ -193,7 +195,9 @@ fn unloaded(
         }
         let timer = Timer::start();
         let received = rt.block_on(async {
-            let response = super::events(app.clone(), id.to_owned(), 0).await.unwrap();
+            let response = super::events(app.clone(), id.to_owned(), 0, super::EventView::Full)
+                .await
+                .unwrap();
             replayed(response.into_body(), journal).await
         });
         let sample = timer.stop();
@@ -255,4 +259,145 @@ fn reencode(values: &[Value], budget: Duration) -> Vec<Sample> {
         drop(black_box(chunks));
         sample
     })
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_memory_watch() {
+    use super::tests::memory::{journal, replay_bytes, versions};
+    perf::header("memory watch open from seq 0, read through ready");
+    let rt = runtime();
+    let _context = rt.enter();
+    let budget = Duration::from_secs(2);
+    let text = "a synthetic fact that changes with each version of the fixture.";
+    // 200 machine facts and their revisions, as a long-lived store holds.
+    for count in [128, 4000] {
+        let root = perf::scratch("memory-watch");
+        let stored = versions(count, 200, text);
+        let size = replay_bytes(&stored);
+        journal(&root, &stored);
+        drop(stored);
+        let app = app(&root);
+        let samples = perf::repeat(2, 5, budget, || {
+            let timer = Timer::start();
+            let received = rt.block_on(async {
+                let response = super::memory(app.clone(), 0).await.unwrap();
+                ready(response.into_body()).await
+            });
+            let sample = timer.stop();
+            assert_eq!(received, size);
+            sample
+        });
+        let case = format!("{count} versions");
+        perf::report(
+            "memory.watch",
+            &format!("{case} local"),
+            count as u64,
+            size as u64,
+            &samples,
+        );
+        let path = "/v1/memory/watch?after=0";
+        let samples = perf::repeat(2, 5, budget, || {
+            let timer = Timer::start();
+            let gzip = rt.block_on(async {
+                let response = crate::network_router(app.clone())
+                    .oneshot(request(path, true))
+                    .await
+                    .unwrap();
+                assert_eq!(response.headers()["Content-Encoding"], "gzip");
+                compressed(response.into_body()).await
+            });
+            let sample = timer.stop();
+            assert_eq!(inflate(&gzip, size + (1 << 20)), size);
+            sample
+        });
+        perf::report(
+            "memory.watch",
+            &format!("{case} network gzip"),
+            count as u64,
+            size as u64,
+            &samples,
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "process-wide live allocations; run alone with --ignored --test-threads=1"]
+fn paused_memory_watch_retention_is_bounded() {
+    use super::tests::memory::{journal, versions};
+    use perf::alloc::live;
+
+    // hold production response bodies without polling them again, so even
+    // on a fast local socket the reader cannot drain the replay queue.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let path = "/v1/memory/watch?after=0";
+        let text = "a synthetic memory fact with a long revision history. ".repeat(20);
+        let mut samples = Vec::new();
+        for count in [128, 4000, 12_000] {
+            let root = tempfile::tempdir().unwrap();
+            journal(root.path(), &versions(count, 128, &text));
+            let app = app(root.path());
+            let router = crate::network_router(app);
+            let open = |path: &str| router.clone().oneshot(request(path, false));
+            let warm = open(&format!("/v1/memory/watch?after={count}"))
+                .await
+                .unwrap();
+            assert_eq!(ready(warm.into_body()).await, 17);
+            tokio::task::yield_now().await;
+            let baseline = live();
+            let mut bodies = Vec::with_capacity(3);
+            for watches in 1..=3 {
+                let response = open(path).await.unwrap();
+                assert_eq!(response.status(), 200);
+                assert!(!response.headers().contains_key("Content-Encoding"));
+                let mut body = response.into_body();
+                assert!(body.frame().await.unwrap().unwrap().is_data());
+                bodies.push(body);
+                if watches != 2 {
+                    // give producers time to reach the full output queue;
+                    // the first body frame can arrive before that happens.
+                    let mut bytes = live() - baseline;
+                    for _ in 0..14 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        bytes = bytes.max(live() - baseline);
+                    }
+                    println!("{count:>5} versions, {watches} paused: {bytes:>9} live bytes");
+                    samples.push((count, watches, bytes));
+                }
+            }
+            drop(bodies);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while live() - baseline > 256 << 10 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("closing unread bodies releases their allocations without another write");
+        }
+        for (count, watches, bytes) in samples {
+            assert!(
+                bytes <= watches * (2 << 20),
+                "{count} versions, {watches} paused: retained {bytes} live bytes"
+            );
+        }
+    });
+}
+
+/// Read an unencoded memory watch through its ready line.
+async fn ready(body: Body) -> usize {
+    let mut body = body;
+    let mut received = Vec::new();
+    while !received.ends_with(b"{\"type\":\"ready\"}\n") {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.extend_from_slice(&data);
+        }
+    }
+    black_box(received).len()
 }

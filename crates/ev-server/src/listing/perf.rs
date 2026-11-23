@@ -521,6 +521,101 @@ fn bench_server_activity() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A narrow activity poll over 4 sessions with long closed histories: one
+/// late span among old ones and an open turn per session.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_activity_history() {
+    perf::header("GET /v1/activity over long histories, a narrow window");
+    let rt = runtime();
+    let _context = rt.enter();
+    let root = perf::scratch("activity-history");
+    let directory = root.join("state").join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cwd = root.to_str().unwrap();
+    let (old, recent) = ("2026-11-20T00:00:00Z", "2026-11-20T01:02:00Z");
+    let get = |app: &App| {
+        rt.block_on(async {
+            let response = crate::router(app.clone())
+                .oneshot(request("/v1/activity?since=2026-11-20T01:00:00Z", false))
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            response.into_body().collect().await.unwrap().to_bytes()
+        })
+    };
+    for turns in [10_000, 100_000] {
+        let mut size = 0;
+        for session in 1..=4 {
+            let id = perf::id(session);
+            // the session record alone.
+            let mut records = perf::journal(&id, cwd, 1, Mix::Small);
+            for turn in 0..=turns {
+                let time = if turn == turns / 2 || turn == turns {
+                    recent
+                } else {
+                    old
+                };
+                let turn_id = format!("{turn:032x}");
+                let seq = records.len() + 1;
+                records.push(serde_json::json!({"seq":seq,"time":time,"type":"turn.start","turn_start":{"id":turn_id}}));
+                if turn < turns {
+                    records.push(serde_json::json!({"seq":seq+1,"time":time,"type":"turn.end","turn_end":{"id":turn_id,"status":"done"}}));
+                }
+            }
+            let bytes = perf::encode(&records);
+            size += bytes.len() as u64;
+            perf::write(&directory, &id, &bytes);
+        }
+        // a new server's first poll tracks every journal whole.
+        let budget = Duration::from_secs(2);
+        let samples = perf::repeat(0, 3, budget, || {
+            let app = app(&root);
+            let timer = Timer::start();
+            let body = get(&app);
+            let sample = timer.stop();
+            let shown: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let shown = shown["sessions"].as_array().unwrap();
+            assert_eq!(shown.len(), 4);
+            assert!(
+                shown
+                    .iter()
+                    .all(|row| row["spans"].as_array().unwrap().len() == 2)
+            );
+            sample
+        });
+        let case = format!("{turns} spans first");
+        perf::report("activity.history", &case, 4, size, &samples);
+        let app = app(&root);
+        get(&app);
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(get(&app));
+            timer.stop()
+        });
+        let case = format!("{turns} spans unchanged");
+        perf::report("activity.history", &case, 4, size, &samples);
+        // one loaded session appends a record that changes no span.
+        let session = app.sessions.get(&perf::id(1)).unwrap();
+        get(&app);
+        let mut n = 0;
+        let samples = perf::repeat(2, 10, budget, || {
+            n += 1;
+            let change = ev_protocol::MetaChange {
+                title: Some(format!("title {n}")),
+                ..ev_protocol::MetaChange::default()
+            };
+            session.set_meta("perf", change).unwrap();
+            let timer = Timer::start();
+            black_box(get(&app));
+            timer.stop()
+        });
+        let case = format!("{turns} spans one appended");
+        perf::report("activity.history", &case, 4, size, &samples);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The listing over tens of thousands of short journals
 /// (`EV_LISTING_SESSIONS`, default 10000,50000): the first listing that
 /// folds every journal, a restart that keeps the summaries, a warm

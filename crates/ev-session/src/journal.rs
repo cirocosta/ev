@@ -129,6 +129,9 @@ pub(crate) struct Journal {
     /// Successful syncs of written records.
     #[cfg(test)]
     pub(crate) syncs: usize,
+    /// A lower size limit, as if the log were nearly full.
+    #[cfg(test)]
+    pub(crate) limit: Option<u64>,
 }
 impl Drop for Journal {
     fn drop(&mut self) {
@@ -154,6 +157,8 @@ impl Journal {
             fail_write_after: None,
             #[cfg(test)]
             syncs: 0,
+            #[cfg(test)]
+            limit: None,
         }
     }
     pub(crate) fn create(path: &Path) -> Result<Self> {
@@ -323,7 +328,10 @@ impl Journal {
         length: usize,
         class: AppendClass,
     ) -> Result<()> {
-        if self.size + before + length as u64 > class.limit() {
+        let limit = class.limit();
+        #[cfg(test)]
+        let limit = self.limit.map_or(limit, |lower| lower.min(limit));
+        if self.size + before + length as u64 > limit {
             return Err(SessionError::conflict(
                 "the session log reached its size limit; start a new session",
             ));

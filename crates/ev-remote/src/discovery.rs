@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const PORTS: [u16; 10] = [7448, 7449, 7450, 7451, 7452, 7453, 7454, 7455, 7456, 7457];
@@ -110,34 +111,49 @@ impl Discovery {
         }
         let machines = self.daemon.machines()?;
         // At most four machines and ten ports per machine are probed at once.
-        // A large tailnet cannot allocate one thread for every device.
-        let mut servers = Vec::with_capacity(machines.len());
-        for batch in machines.chunks(4) {
-            let discovered = std::thread::scope(|scope| {
-                let tasks: Vec<_> = batch
-                    .iter()
-                    .map(|machine| {
-                        let last = cache.last.get(&machine.name).map(String::as_str);
-                        scope.spawn(move || discover_machine(machine, last))
+        // A large tailnet cannot allocate one thread for every device. a free
+        // worker takes the next machine, so a slow peer holds only its slot.
+        let next = AtomicUsize::new(0);
+        let last = &cache.last;
+        // slots keep daemon order for equal names, whichever answers first.
+        let slots: Vec<OnceLock<Server>> = machines.iter().map(|_| OnceLock::new()).collect();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..machines.len().min(4))
+                .map(|_| {
+                    scope.spawn(|| {
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(machine), Some(slot)) =
+                                (machines.get(index), slots.get(index))
+                            else {
+                                break;
+                            };
+                            let hint = last.get(&machine.dns).map(String::as_str);
+                            let _ = slot.set(discover_machine(machine, hint));
+                        }
                     })
-                    .collect();
-                tasks
-                    .into_iter()
-                    .map(|task| {
-                        task.join()
-                            .map_err(|_| Error("discovery worker panicked".into()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
-            servers.extend(discovered);
-        }
+                })
+                .collect();
+            // join every worker: an unjoined panic would re-panic here and
+            // poison the cache lock.
+            let panicked = workers
+                .into_iter()
+                .map(std::thread::ScopedJoinHandle::join)
+                .filter(Result::is_err)
+                .count();
+            if panicked > 0 {
+                return Err(Error("discovery worker panicked".into()));
+            }
+            Ok(())
+        })?;
+        let mut servers: Vec<_> = slots.into_iter().filter_map(OnceLock::into_inner).collect();
         servers.sort_by(|a, b| b.self_.cmp(&a.self_).then_with(|| a.name.cmp(&b.name)));
         // keep only addresses that answered now: a remembered one that
         // stops answering slowly would spend the whole probe budget.
         cache.last = servers
             .iter()
             .filter(|server| !server.url.is_empty())
-            .map(|server| (server.name.clone(), server.url.clone()))
+            .map(|server| (server.dns.clone(), server.url.clone()))
             .collect();
         cache.at = Some(Instant::now());
         cache.servers.clone_from(&servers);
@@ -166,8 +182,13 @@ fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
         return server;
     }
     let started = Instant::now();
+    // the remembered address is keyed by full dns name, since shared peers
+    // can repeat a short name; reuse it only while the peer still owns its ip.
     if let Some(last) = last
         && let Some(address) = last.strip_prefix("http://")
+        && address
+            .parse::<SocketAddr>()
+            .is_ok_and(|address| machine.addrs.contains(&address.ip()))
         && let Ok(info) = probe_tcp(address, Duration::from_millis(800))
     {
         server.url = last.into();
@@ -228,13 +249,14 @@ pub struct Listener {
     pub listener: TcpListener,
     pub name: String,
     pub admission: Admission,
+    pub online_phones: Vec<IpAddr>,
 }
 
 impl Listener {
     pub fn bind(daemon: Arc<Daemon>) -> Result<Self, Error> {
-        let machine = daemon
-            .machines()?
-            .into_iter()
+        let machines = daemon.machines()?;
+        let machine = machines
+            .iter()
             .find(|machine| machine.self_)
             .ok_or_else(|| Error("tailscale reported no self machine".into()))?;
         let ip = machine
@@ -247,7 +269,8 @@ impl Listener {
                 Ok(listener) => {
                     return Ok(Self {
                         listener,
-                        name: machine.name,
+                        name: machine.name.clone(),
+                        online_phones: online_phones(&machines, machine.user, ip),
                         admission: Admission {
                             daemon,
                             owner: machine.user,
@@ -272,6 +295,20 @@ pub struct Admission {
 }
 
 impl Admission {
+    /// Online phones under the bound listener's owner and in its address family.
+    pub fn online_phones(&self, local: IpAddr) -> Result<Vec<IpAddr>, Error> {
+        let machines = self.daemon.machines()?;
+        if !machines.iter().any(|machine| {
+            machine.self_
+                && self.owner != 0
+                && machine.user == self.owner
+                && machine.addrs.contains(&local)
+        }) {
+            return Ok(Vec::new());
+        }
+        Ok(online_phones(&machines, self.owner, local))
+    }
+
     /// Whether `remote` was admitted within the last minute: answered
     /// from memory, without asking the daemon.
     pub fn admitted(&self, remote: SocketAddr) -> bool {
@@ -299,6 +336,29 @@ impl Admission {
         seen.insert(remote.ip(), Instant::now());
         Ok(())
     }
+}
+
+fn online_phones(machines: &[Machine], owner: i64, local: IpAddr) -> Vec<IpAddr> {
+    let mut phones: Vec<_> = machines
+        .iter()
+        .filter(|machine| {
+            !machine.self_
+                && machine.user == owner
+                && machine.online
+                && (machine.os.eq_ignore_ascii_case("ios")
+                    || machine.os.eq_ignore_ascii_case("android"))
+        })
+        .filter_map(|machine| {
+            machine
+                .addrs
+                .iter()
+                .copied()
+                .find(|ip| ip.is_ipv4() == local.is_ipv4())
+        })
+        .collect();
+    phones.sort_unstable();
+    phones.dedup();
+    phones
 }
 
 #[cfg(test)]
@@ -346,6 +406,74 @@ mod tests {
             }
         });
         (temporary, Arc::new(Daemon::at_socket(path)), server)
+    }
+
+    #[test]
+    fn announcements_select_only_online_same_owner_phones() {
+        let status = serde_json::json!({
+            "Self": {"DNSName":"studio.example.","TailscaleIPs":["127.0.0.1","::1"],"UserID":42},
+            "Peer": {
+                "iphone": {"OS":"iOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.3","fd7a::1"]},
+                "android": {"OS":"android","Online":true,"UserID":42,"TailscaleIPs":["fd7a::2"]},
+                "other": {"OS":"iOS","Online":true,"UserID":43,"TailscaleIPs":["100.1.2.4"]},
+                "offline": {"OS":"android","Online":false,"UserID":42,"TailscaleIPs":["100.1.2.5"]},
+                "desktop": {"OS":"macOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.6"]},
+                "unknown": {"OS":"iOS","UserID":42,"TailscaleIPs":["100.1.2.7"]},
+                "unowned": {"OS":"iOS","Online":true,"TailscaleIPs":["100.1.2.8"]}
+            }
+        });
+        let mut changed = status.clone();
+        changed["Self"]["UserID"] = 43.into();
+        let (_temporary, daemon, server) =
+            fixture(vec![(200, status.clone()), (200, status), (200, changed)]);
+        let listener = Listener::bind(daemon).unwrap();
+        assert_eq!(listener.name, "studio");
+        assert_eq!(
+            listener.online_phones,
+            ["100.1.2.3".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            listener
+                .admission
+                .online_phones("::1".parse().unwrap())
+                .unwrap(),
+            [
+                "fd7a::1".parse::<IpAddr>().unwrap(),
+                "fd7a::2".parse().unwrap()
+            ]
+        );
+        assert_eq!(
+            listener
+                .admission
+                .online_phones(listener.listener.local_addr().unwrap().ip())
+                .unwrap(),
+            Vec::<IpAddr>::new(),
+        );
+        server.join().unwrap();
+    }
+
+    /// A loopback ev peer that answers each info request once `hold` returns.
+    fn peer(build: &str, hold: impl Fn() + Send + 'static) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let info = serde_json::json!({"api": ev_protocol::API, "build": build});
+        let body = serde_json::to_vec(&info).unwrap();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                hold();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = connection.write_all(head.as_bytes());
+                let _ = connection.write_all(&body);
+            }
+        });
+        url
     }
 
     #[test]
@@ -398,10 +526,118 @@ mod tests {
             .lock()
             .unwrap()
             .last
-            .insert("peer".into(), "http://100.64.0.2:7448".into());
+            .insert("peer.example".into(), "http://100.64.0.2:7448".into());
         let (_, servers) = discovery.snapshot(true).unwrap();
         assert!(servers.iter().any(|s| s.name == "peer" && s.url.is_empty()));
         assert!(discovery.cache.lock().unwrap().last.is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn remembered_addresses_belong_to_one_peer_and_its_current_ips() {
+        // tailscale shares peers under full names, so two can share a label.
+        let node = |dns: &str, ip: &str| serde_json::json!({"DNSName":dns,"TailscaleIPs":[ip],"Online":true});
+        let status = serde_json::json!({
+            "Self":{"DNSName":"self.example.","UserID":42},
+            "Peer":{
+                "1":node("same.first.example.", "127.0.0.1"),
+                "2":node("same.second.example.", "127.0.0.1"),
+                "3":node("same.third.example.", "::1"),
+            },
+        });
+        let (_temporary, daemon, server) = fixture(vec![(200, status.clone()), (200, status)]);
+        let (first, second) = (peer("first", || {}), peer("second", || {}));
+        let discovery = Discovery::new(daemon);
+        let mut cache = discovery.cache.lock().unwrap();
+        cache
+            .last
+            .insert("same.first.example".into(), first.clone());
+        cache
+            .last
+            .insert("same.second.example".into(), second.clone());
+        // the third peer moved to ::1, so its remembered 127.0.0.1 is stale.
+        cache
+            .last
+            .insert("same.third.example".into(), second.clone());
+        drop(cache);
+        // the second refresh dials only what the first one remembered.
+        for _ in 0..2 {
+            let (_, servers) = discovery.snapshot(true).unwrap();
+            let found: Vec<_> = servers
+                .iter()
+                .map(|s| (&*s.dns, &*s.url, &*s.build))
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("self.example", "", ""),
+                    ("same.first.example", &*first, "first"),
+                    ("same.second.example", &*second, "second"),
+                    ("same.third.example", "", ""),
+                ]
+            );
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_free_probe_slot_takes_the_next_machine_while_others_are_held() {
+        use std::sync::atomic::AtomicBool;
+        let node = |dns: &str| serde_json::json!({"DNSName":dns,"TailscaleIPs":["127.0.0.1"],"Online":true});
+        // self and three held peers take the first four slots; in fixed
+        // waves "same.second" would wait until all three held peers answer.
+        let names = ["same.first.", "b.", "c.", "same.second.", "e."];
+        let status = serde_json::json!({
+            "Self":{"DNSName":"self.example.","UserID":42},
+            "Peer":names.iter().enumerate().map(|(i, dns)| (i.to_string(), node(dns))).collect::<serde_json::Map<_, _>>(),
+        });
+        let (_temporary, daemon, server) = fixture(vec![(200, status)]);
+        let later = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(AtomicBool::new(false));
+        let (active, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let urls: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, dns)| {
+                let (later, missed) = (Arc::clone(&later), Arc::clone(&missed));
+                let (active, peak) = (Arc::clone(&active), Arc::clone(&peak));
+                peer(dns, move || {
+                    peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    if i == 3 {
+                        later.store(true, Ordering::SeqCst);
+                    } else if i < 3 {
+                        let until = Instant::now() + Duration::from_millis(600);
+                        while !later.load(Ordering::SeqCst) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        missed.fetch_or(!later.load(Ordering::SeqCst), Ordering::SeqCst);
+                    }
+                    // overlap holds, so a fifth worker would show in the peak.
+                    std::thread::sleep(Duration::from_millis(50));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        let discovery = Discovery::new(daemon);
+        for (dns, url) in names.iter().zip(&urls) {
+            let mut cache = discovery.cache.lock().unwrap();
+            cache
+                .last
+                .insert(dns.trim_end_matches('.').into(), url.clone());
+        }
+        let (_, servers) = discovery.snapshot(true).unwrap();
+        assert!(
+            !missed.load(Ordering::SeqCst),
+            "a held peer delayed the next probe"
+        );
+        assert!(peak.load(Ordering::SeqCst) <= 4);
+        // equal short names keep daemon order, whichever answered first.
+        let found: Vec<_> = servers.iter().map(|s| (&*s.dns, &*s.url)).collect();
+        let row = |i: usize| (names[i].trim_end_matches('.'), &*urls[i]);
+        assert_eq!(
+            found,
+            [("self.example", ""), row(1), row(2), row(4), row(0), row(3)]
+        );
         server.join().unwrap();
     }
 

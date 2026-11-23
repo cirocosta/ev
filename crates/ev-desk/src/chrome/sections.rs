@@ -415,15 +415,15 @@ fn percent(part: i64, total: i64) -> u32 {
 }
 
 /// The label of a goal's standing and its ink.
-pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
+pub fn stand(status: &str, _running: bool) -> (&'static str, u8, bool, bool) {
     // (word, ink, active, paused)
     match status {
-        ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING if !running => {
-            ("Jev is checking", slot::TEXT_DIM, true, false)
-        }
         ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING => {
             ("Working", slot::TEXT_DIM, true, false)
         }
+        ev_protocol::GOAL_COMPLETED => ("Complete", slots::RUNNING, false, false),
+        ev_protocol::GOAL_BLOCKED => ("Blocked", slots::WAITING, false, true),
+        ev_protocol::GOAL_BUDGET_LIMITED => ("Budget reached", slots::WAITING, false, true),
         ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
         ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
         _ => ("Cleared", slot::TEXT_DIM, false, false),
@@ -1762,7 +1762,7 @@ mod tests {
         for status in [ev_protocol::GOAL_WORKING, ev_protocol::GOAL_AUDITING] {
             assert_eq!(
                 stand(status, false),
-                ("Jev is checking", slot::TEXT_DIM, true, false)
+                ("Working", slot::TEXT_DIM, true, false)
             );
         }
         assert_eq!(

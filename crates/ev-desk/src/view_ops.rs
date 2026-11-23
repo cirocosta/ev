@@ -677,11 +677,11 @@ impl Desk {
     }
 
     /// Opens the context menu of the tab at `entry`, at `at`: its full
-    /// title, where it is, and Close.
+    /// title, where it is, and the actions for that tab.
     fn open_tab_menu(&mut self, entry: crate::panes::Resource, at: ev_draw::geom::Point) {
-        use crate::chrome::titlebar::TabAction;
+        use crate::chrome::tabmenu::{CopyPath, TabMenu};
         use crate::panes::Resource;
-        let (title, place, close) = match entry {
+        let (title, place, copy_path) = match entry {
             Resource::Session(serial) => {
                 let Some(tab) = self
                     .tabs
@@ -693,24 +693,31 @@ impl Desk {
                 let key = tab.key.clone();
                 let title = tab.data.label().to_owned();
                 let place = format!("{} - {}", self.project_name(&key), key.machine);
-                (title, place, TabAction::Close(entry))
+                (title, place, CopyPath::NotFile)
             }
             Resource::View(serial) => {
                 let Some(view) = self.views.get(serial) else {
                     return;
                 };
-                let close = TabAction::Close(entry);
+                let copy_path = match &view.body {
+                    Body::File(tab) => tab
+                        .identity
+                        .absolute_path()
+                        .map_or(CopyPath::Unavailable, CopyPath::Available),
+                    _ => CopyPath::NotFile,
+                };
                 (
                     view.label().to_owned(),
                     view.owner.machine.to_string(),
-                    close,
+                    copy_path,
                 )
             }
         };
-        self.tab_menu = Some(crate::chrome::tabmenu::TabMenu {
+        self.tab_menu = Some(TabMenu {
             title,
             place,
-            close,
+            copy_path,
+            target: entry,
             at,
         });
         self.again = true;
@@ -754,8 +761,13 @@ impl Desk {
             return;
         };
         let out = crate::chrome::tabmenu::menu(ui, &self.styles, &menu);
-        if out.close {
-            self.actions.push(menu.close);
+        if let Some(order) = out.copy
+            && let crate::chrome::tabmenu::CopyPath::Available(path) = &menu.copy_path
+        {
+            ui.clipboard_set_at(path, order);
+            self.again = true;
+        } else if out.close {
+            self.actions.push(TabAction::Close(menu.target));
             self.again = true;
         } else if !out.dismissed {
             self.tab_menu = Some(menu);

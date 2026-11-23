@@ -1,7 +1,9 @@
 //! Session selection and bounded cross-machine reads shared by CLI commands.
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::convert::Infallible;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use ev_client::{Server, SessionInfo};
+use ev_client::{Client, Server, SessionInfo};
 
 use crate::{Error, Result};
 
@@ -41,41 +43,81 @@ pub fn select(
 
 /// How many servers are listed at once.
 const LISTERS: usize = 4;
+/// How many listings may be requested ahead of the next one shown, so a
+/// slow server holds back a bounded number of finished listings.
+const LOOKAHEAD: usize = 2 * LISTERS;
 
-pub fn lists(
-    servers: &[Server],
-) -> Vec<(
-    Server,
-    std::result::Result<Vec<SessionInfo>, ev_client::Error>,
-)> {
-    // each worker takes the next server once it is done, so a slow server
-    // holds up only its own worker rather than every server after it.
-    let next = AtomicUsize::new(0);
-    let mut rows: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..LISTERS.min(servers.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut rows = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(server) = servers.get(index) else {
-                            return rows;
-                        };
-                        rows.push((index, server.clone(), server.client.list()));
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .filter_map(|worker| worker.join().ok())
-            .flatten()
-            .collect()
+type Listing = std::result::Result<Vec<SessionInfo>, ev_client::Error>;
+
+/// Every server's listing, in the order of `servers`.
+pub fn lists(servers: &[Server]) -> Vec<(Server, Listing)> {
+    let mut rows = Vec::with_capacity(servers.len());
+    let Ok(()) = ordered::<Infallible>(servers, usize::MAX, Client::list, |server, sessions| {
+        rows.push((server.clone(), sessions));
+        Ok(())
     });
-    rows.sort_unstable_by_key(|(index, ..)| *index);
-    rows.into_iter()
-        .map(|(_, server, sessions)| (server, sessions))
-        .collect()
+    rows
+}
+
+/// Shows each server's listing to `visit` in the order of `servers`, as soon
+/// as it and every listing before it have arrived. An error from `visit`
+/// ends the visits and returns at once; the workers finish the requests
+/// already handed out and request nothing more.
+pub fn visit_lists<E>(
+    servers: &[Server],
+    visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    ordered(servers, LOOKAHEAD, Client::list, visit)
+}
+
+/// What `visit_lists` does, handing out a request only when it is fewer
+/// than `lookahead` places ahead of the next listing to visit.
+fn ordered<E>(
+    servers: &[Server],
+    lookahead: usize,
+    list: fn(&Client) -> Listing,
+    mut visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let (senders, results): (Vec<_>, Vec<_>) =
+        servers.iter().map(|_| mpsc::sync_channel(1)).unzip();
+    let mut jobs = servers
+        .iter()
+        .map(|server| server.client.clone())
+        .zip(senders);
+    // holds at most `lookahead` jobs, since the visits below hand out the rest.
+    let (work, queue) = mpsc::channel::<(Client, SyncSender<Listing>)>();
+    let queue = Arc::new(Mutex::new(queue));
+    // each worker takes the next server once it is done, so a slow server
+    // holds up only its own worker rather than every server after it. the
+    // workers are not joined: one still waiting on a server must not hold
+    // up a caller that stopped visiting.
+    for _ in 0..LISTERS.min(servers.len()) {
+        let queue = Arc::clone(&queue);
+        std::thread::spawn(move || {
+            loop {
+                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                let Ok((client, sender)) = next else { return };
+                // a listing that panics is left out, and its worker lives on.
+                let listing = std::panic::AssertUnwindSafe(|| list(&client));
+                if let Ok(listing) = std::panic::catch_unwind(listing) {
+                    // a caller that stopped visiting has dropped the receiver.
+                    let _ = sender.send(listing);
+                }
+            }
+        });
+    }
+    for job in jobs.by_ref().take(lookahead) {
+        let _ = work.send(job);
+    }
+    for (server, result) in servers.iter().zip(results) {
+        if let Ok(sessions) = result.recv() {
+            visit(server, sessions)?;
+        }
+        if let Some(job) = jobs.next() {
+            let _ = work.send(job);
+        }
+    }
+    Ok(())
 }
 
 pub fn single_line(text: &str) -> String {
@@ -94,6 +136,9 @@ pub fn single_line(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
     fn session(id: &str, cwd: &str, status: &str, time: &str) -> SessionInfo {
         serde_json::from_value(json!({"id":id,"cwd":cwd,"status":status,"updated":time})).unwrap()
     }
@@ -142,47 +187,292 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_slow_server_holds_up_only_its_own_listing() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::time::{Duration, Instant};
-        const SLOW: Duration = Duration::from_millis(1500);
-        // the first and the fifth are slow, as hung peers would be.
-        let servers: Vec<_> = (0..6)
-            .map(|index| {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let address = listener.local_addr().unwrap().to_string();
-                std::thread::spawn(move || {
-                    let (socket, _) = listener.accept().unwrap();
-                    let mut reader = BufReader::new(&socket);
-                    let mut line = String::new();
-                    while line != "\r\n" {
-                        line.clear();
-                        reader.read_line(&mut line).unwrap();
-                    }
-                    if index % 4 == 0 {
-                        std::thread::sleep(SLOW);
-                    }
-                    (&socket)
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
-                        .unwrap();
-                });
-                Server {
-                    machine: index.to_string(),
-                    client: ev_client::Client::new(ev_client::Endpoint::Tcp(address), "test"),
-                    local: false,
-                    host: None,
-                    build: String::new(),
+    /// Long enough for what must happen; a hang fails instead of stalling.
+    const WAIT: Duration = Duration::from_secs(10);
+    /// How long nothing more must happen. Under load this can only pass
+    /// a broken build, never fail a working one.
+    const QUIET: Duration = Duration::from_millis(200);
+
+    /// Servers that each answer one listing, saying when their request
+    /// arrives and how many listings had been visited by then.
+    struct Fakes {
+        started: mpsc::Sender<(usize, usize)>,
+        visited: Arc<AtomicUsize>,
+    }
+
+    impl Fakes {
+        fn new() -> (Self, mpsc::Receiver<(usize, usize)>) {
+            let (started, arrivals) = mpsc::channel();
+            let visited = Arc::default();
+            (Self { started, visited }, arrivals)
+        }
+
+        /// A server that answers once its gate opens, if it has one: one
+        /// session named after it, or a refusal.
+        fn server(&self, index: usize, ok: bool, gate: Option<mpsc::Receiver<()>>) -> Server {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let started = self.started.clone();
+            let visited = Arc::clone(&self.visited);
+            std::thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
                 }
+                let _ = started.send((index, visited.load(SeqCst)));
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
+                let (status, body) = if ok {
+                    let row = json!([{"id": index.to_string(), "cwd": "/", "status": "idle",
+                        "updated": "2026-10-23T10:00:00Z"}]);
+                    ("200 OK", row.to_string())
+                } else {
+                    (
+                        "503 Service Unavailable",
+                        json!({"error": "held"}).to_string(),
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&socket).write_all(response.as_bytes());
+            });
+            Server {
+                machine: index.to_string(),
+                client: ev_client::Client::new(ev_client::Endpoint::Tcp(address), "test"),
+                local: index == 0,
+                host: None,
+                build: String::new(),
+            }
+        }
+
+        /// Visits `servers` on another thread, as `ev sessions` does: each
+        /// visit reports the machine and its sessions, or `None` for a
+        /// refusal, and an error from the local server ends the visits.
+        fn visit(
+            &self,
+            servers: Vec<Server>,
+        ) -> (
+            mpsc::Receiver<Visit>,
+            mpsc::Receiver<std::result::Result<(), String>>,
+        ) {
+            let (seen, visits) = mpsc::channel();
+            let (finished, outcome) = mpsc::channel();
+            let visited = Arc::clone(&self.visited);
+            std::thread::spawn(move || {
+                let result = visit_lists(&servers, |server, sessions| {
+                    visited.fetch_add(1, SeqCst);
+                    let ids = match sessions {
+                        Ok(sessions) => Some(sessions.into_iter().map(|s| s.id).collect()),
+                        Err(error) if server.local => return Err(error.to_string()),
+                        Err(_) => None,
+                    };
+                    let _ = seen.send((server.machine.clone(), ids));
+                    Ok(())
+                });
+                let _ = finished.send(result);
+            });
+            (visits, outcome)
+        }
+    }
+
+    fn gate() -> (mpsc::Sender<()>, Option<mpsc::Receiver<()>>) {
+        let (open, gate) = mpsc::channel();
+        (open, Some(gate))
+    }
+
+    /// A machine and its session IDs, or `None` for a refusal.
+    type Visit = (String, Option<Vec<String>>);
+
+    fn row(machine: &str) -> Visit {
+        (machine.into(), Some(vec![machine.into()]))
+    }
+
+    /// Adds requests to `seen` until each of `indices` is among them.
+    fn requested(
+        arrivals: &mpsc::Receiver<(usize, usize)>,
+        seen: &mut Vec<(usize, usize)>,
+        indices: impl IntoIterator<Item = usize>,
+    ) {
+        for index in indices {
+            while !seen.iter().any(|(i, _)| *i == index) {
+                seen.push(arrivals.recv_timeout(WAIT).expect("a request"));
+            }
+        }
+    }
+
+    #[test]
+    fn rows_show_while_a_later_server_is_held() {
+        let (fakes, _arrivals) = Fakes::new();
+        let (open, held) = gate();
+        let servers = vec![
+            fakes.server(0, true, None),
+            fakes.server(1, true, None),
+            fakes.server(2, true, None),
+            fakes.server(3, false, held),
+        ];
+        let (visits, outcome) = fakes.visit(servers);
+        let early: Vec<_> = (0..3).map(|_| visits.recv_timeout(WAIT).unwrap()).collect();
+        assert_eq!(early, [row("0"), row("1"), row("2")]);
+        drop(open);
+        assert_eq!(visits.recv_timeout(WAIT).unwrap(), ("3".into(), None));
+        assert_eq!(outcome.recv_timeout(WAIT).unwrap(), Ok(()));
+        assert!(visits.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_held_middle_server_keeps_later_rows_in_order() {
+        let (fakes, arrivals) = Fakes::new();
+        let (open, held) = gate();
+        let servers = vec![
+            fakes.server(0, true, None),
+            fakes.server(1, false, held),
+            fakes.server(2, true, None),
+            fakes.server(3, true, None),
+        ];
+        let (visits, outcome) = fakes.visit(servers);
+        assert_eq!(visits.recv_timeout(WAIT).unwrap(), row("0"));
+        // the servers after it are asked meanwhile, but shown after it.
+        requested(&arrivals, &mut Vec::new(), [2, 3]);
+        drop(open);
+        let rest: Vec<_> = (0..3).map(|_| visits.recv_timeout(WAIT).unwrap()).collect();
+        assert_eq!(rest, [("1".into(), None), row("2"), row("3")]);
+        assert_eq!(outcome.recv_timeout(WAIT).unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn a_held_server_lets_a_bounded_number_of_listings_run_ahead() {
+        let (fakes, arrivals) = Fakes::new();
+        let (open_first, mut first) = gate();
+        let (open_fifth, mut fifth) = gate();
+        let servers: Vec<_> = (0..20)
+            .map(|index| match index {
+                0 => fakes.server(index, true, first.take()),
+                4 => fakes.server(index, true, fifth.take()),
+                _ => fakes.server(index, true, None),
             })
             .collect();
-        let start = Instant::now();
-        let rows = lists(&servers);
-        let elapsed = start.elapsed();
-        let machines: Vec<_> = rows.iter().map(|(server, _)| &server.machine).collect();
+        let (visits, outcome) = fakes.visit(servers);
+        // a held server holds up only its own worker.
+        let mut seen = Vec::new();
+        requested(&arrivals, &mut seen, [4]);
+        drop(open_fifth);
+        requested(&arrivals, &mut seen, 0..LOOKAHEAD);
+        assert!(
+            arrivals.recv_timeout(QUIET).is_err(),
+            "asked past the lookahead"
+        );
+        drop(open_first);
+        let shown: Vec<_> = (0..20)
+            .map(|_| visits.recv_timeout(WAIT).unwrap())
+            .collect();
+        let order: Vec<_> = (0..20).map(|index| row(&index.to_string())).collect();
+        assert_eq!(shown, order);
+        assert_eq!(outcome.recv_timeout(WAIT).unwrap(), Ok(()));
+        seen.extend(arrivals.try_iter());
+        assert_eq!(seen.len(), 20);
+        for (index, visited) in seen {
+            assert!(
+                index < visited + LOOKAHEAD,
+                "{index} asked after {visited} shown"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_visit_returns_without_waiting_for_requests_in_flight() {
+        let (fakes, arrivals) = Fakes::new();
+        let (open_first, mut first) = gate();
+        let (_held, mut second) = gate();
+        let servers: Vec<_> = (0..20)
+            .map(|index| match index {
+                0 => fakes.server(index, false, first.take()),
+                1 => fakes.server(index, true, second.take()),
+                _ => fakes.server(index, true, None),
+            })
+            .collect();
+        let (visits, outcome) = fakes.visit(servers);
+        // every worker but the held ones waits for room.
+        let mut seen = Vec::new();
+        requested(&arrivals, &mut seen, 0..LOOKAHEAD);
+        drop(open_first);
+        assert!(outcome.recv_timeout(WAIT).unwrap().is_err());
+        assert!(visits.try_recv().is_err());
+        assert!(
+            arrivals.recv_timeout(QUIET).is_err(),
+            "asked after the visits ended"
+        );
+        seen.extend(arrivals.try_iter());
+        assert_eq!(seen.len(), LOOKAHEAD);
+    }
+
+    #[test]
+    fn lists_collects_every_listing_in_order() {
+        let (fakes, arrivals) = Fakes::new();
+        let (open, mut held) = gate();
+        let servers: Vec<_> = (0..6)
+            .map(|index| {
+                fakes.server(
+                    index,
+                    index != 3,
+                    if index == 0 { held.take() } else { None },
+                )
+            })
+            .collect();
+        let listing = std::thread::spawn(move || lists(&servers));
+        // a held server holds up neither the others nor the ones after them.
+        requested(&arrivals, &mut Vec::new(), 1..6);
+        drop(open);
+        let rows = listing.join().unwrap();
+        let machines: Vec<_> = rows
+            .iter()
+            .map(|(server, _)| server.machine.as_str())
+            .collect();
         assert_eq!(machines, ["0", "1", "2", "3", "4", "5"]);
-        assert!(rows.iter().all(|(_, sessions)| sessions.is_ok()));
-        assert!(elapsed < SLOW * 2, "{elapsed:?}");
+        let ok: Vec<_> = rows.iter().map(|(_, sessions)| sessions.is_ok()).collect();
+        assert_eq!(ok, [true, true, true, false, true, true]);
+    }
+
+    #[test]
+    fn listings_that_panic_are_left_out() {
+        let servers: Vec<_> = (0..2 * LISTERS)
+            .map(|index| Server {
+                machine: index.to_string(),
+                client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+                local: false,
+                host: None,
+                build: String::new(),
+            })
+            .collect();
+        let (finished, outcome) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut visits = 0;
+            let Ok(()) = ordered::<Infallible>(
+                &servers,
+                usize::MAX,
+                |_| panic!("a bug"),
+                |_, _| {
+                    visits += 1;
+                    Ok(())
+                },
+            );
+            let _ = finished.send(visits);
+        });
+        // every worker panics, more than once, and the listing still ends.
+        assert_eq!(outcome.recv_timeout(WAIT).unwrap(), 0);
+    }
+
+    #[test]
+    fn one_server_is_visited_alone() {
+        let (fakes, _arrivals) = Fakes::new();
+        let (visits, outcome) = fakes.visit(vec![fakes.server(0, true, None)]);
+        assert_eq!(visits.recv_timeout(WAIT).unwrap(), row("0"));
+        assert_eq!(outcome.recv_timeout(WAIT).unwrap(), Ok(()));
     }
 
     #[test]

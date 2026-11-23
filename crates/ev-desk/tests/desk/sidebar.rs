@@ -404,10 +404,16 @@ fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
     for n in 1..=5 {
         sessions.push(child_of("p", &format!("k{n}"), SEPTEMBER - n));
     }
-    let (mut rig, _later) = rig(vec![listing("alpha", sessions)]);
+    sessions.push(failed_child("k4", "grandchild"));
+    let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
     assert_eq!(
         ids(&mut rig),
         ["p@0", "k1@1", "k2@1", "k3@1", "View more (2)"]
+    );
+    assert!(
+        sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text == "1 child failed")
     );
     // Down to the "View more" row and Enter: the hub shows the rest
     rig.desk().sidebar().focus();
@@ -417,17 +423,416 @@ fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
     }
     assert_eq!(rig.desk().sidebar().cursor(), Some(4));
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 7);
+    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 8);
     assert_eq!(
         ids(&mut rig),
-        ["p@0", "k1@1", "k2@1", "k3@1", "k4@1", "k5@1", "View less"]
+        [
+            "p@0",
+            "k1@1",
+            "k2@1",
+            "k3@1",
+            "k4@1",
+            "grandchild@2",
+            "k5@1",
+            "View less"
+        ]
     );
     assert_eq!(rig.desk().active_key(), None, "it opened no session");
+    assert_eq!(mark_of(&mut rig, "grandchild"), Mark::Failed);
+    assert!(
+        !sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text.contains("failed"))
+    );
+    let mut retried = failed_child("k4", "grandchild");
+    retried.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
+    retried.updated_ms += 1;
+    upsert(&later, retried);
+    rig.settle("successful retry", |desk| {
+        desk.sidebar()
+            .row(5)
+            .is_some_and(|row| row.mark() == Mark::Quiet)
+    });
     // and the same row folds them again
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    for _ in 0..3 {
+        rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    }
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.settle("the preview again", |desk| desk.sidebar().len() == 5);
+}
+
+fn failed_child(parent: &str, id: &str) -> Summary {
+    let mut child = child_of(parent, id, SEPTEMBER - 10);
+    child.last_turn = Some(ev_live::LastTurn {
+        time_ms: child.updated_ms,
+        end: ev_live::TurnEnd::Failed,
+        error: None,
+    });
+    child
+}
+
+fn sidebar_ink(rig: &mut Rig, index: usize) -> Vec<(String, Option<u8>)> {
+    rig.desk()
+        .sidebar()
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|row| row.index == index)
+        .and_then(|row| row.chunk)
+        .expect("prepared sidebar row")
+        .texts()
+        .iter()
+        .map(|text| {
+            let glyphs = text.shaped.glyphs();
+            let ink = glyphs
+                .first()
+                .and_then(|g| match text.shaped.style(g.run).paint {
+                    ev_draw::color::Paint::Indexed { index, .. } => Some(index.0),
+                    ev_draw::color::Paint::Literal(_) => None,
+                });
+            (
+                glyphs
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect(),
+                ink,
+            )
+        })
+        .collect()
+}
+
+fn click_fold(rig: &mut Rig) {
+    click_fold_at(rig, 0);
+}
+
+fn click_fold_at(rig: &mut Rig, index: usize) {
+    let row = rig
+        .desk()
+        .sidebar()
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|row| row.index == index)
+        .expect("parent");
+    let hit = row
+        .chunk
+        .expect("prepared parent")
+        .hit_rect(ev_desk::sidebar::FOLD)
+        .expect("fold control");
+    let (x, y) = (
+        row.rect.x + hit.x + hit.w / 2.0,
+        row.rect.y + hit.y + hit.h / 2.0,
+    );
+    rig.click(x, y);
+}
+
+#[test]
+fn a_folded_failure_is_muted_and_only_the_revealed_child_is_red() {
+    let mut parent = summary("alpha", "p", SessionStatus::Idle, 0);
+    parent.title = "".into();
+    parent.last_turn = Some(ev_live::LastTurn {
+        time_ms: 0,
+        end: ev_live::TurnEnd::Done,
+        error: None,
+    });
+    let (mut rig, _) = rig(vec![listing(
+        "alpha",
+        vec![parent, failed_child("p", "bad")],
+    )]);
+    rig.desk().set_sidebar_width(200.0);
+    rig.nudge();
+    click_fold(&mut rig);
+    rig.settle("folded", |desk| desk.sidebar().len() == 1);
+    let danger = Some(ev_desk::theme::role::DANGER);
+    let painted = sidebar_ink(&mut rig, 0);
+    assert!(painted.iter().all(|(_, ink)| *ink != danger), "{painted:?}");
+    assert_eq!(mark_of(&mut rig, "p"), Mark::Quiet);
+    assert!(
+        painted.contains(&(
+            "1 child failed".to_owned(),
+            Some(ev_desk::theme::role::TEXT_2)
+        )),
+        "{painted:?}"
+    );
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    let geometry = rig.script.handler().geometry();
+    assert!(
+        geometry.iter().any(|node| node.role() == ev_ui::Role::List
+            && node.label() == "No input yet: 1 child failed")
+    );
+    click_fold(&mut rig);
+    rig.settle("unfolded", |desk| desk.sidebar().len() == 2);
+    assert!(
+        !sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text.contains("failed"))
+    );
+    assert!(sidebar_ink(&mut rig, 1).contains(&("Failed".to_owned(), danger)));
+}
+
+#[test]
+fn a_deep_fold_keeps_both_title_and_plural_failure_cue_at_minimum_width() {
+    for count in [2, 99] {
+        let mut sessions = vec![summary("alpha", "root", SessionStatus::Idle, SEPTEMBER)];
+        let mut parent = "root".to_owned();
+        for depth in 1..=6 {
+            let id = format!("depth-{depth}");
+            let mut child = child_of(&parent, &id, SEPTEMBER);
+            child.title = "Fix".into();
+            sessions.push(child);
+            parent = id;
+        }
+        sessions.extend((0..count).map(|i| failed_child(&parent, &format!("bad-{i}"))));
+        let (mut rig, _) = rig(vec![listing("alpha", sessions)]);
+        rig.desk().set_sidebar_width(200.0);
+        rig.nudge();
+        click_fold_at(&mut rig, 6);
+        rig.settle("deep fold", |desk| desk.sidebar().len() == 7);
+        assert_eq!(rig.desk().sidebar().row(6).unwrap().hidden.failed, count);
+        let row = rig
+            .desk()
+            .sidebar()
+            .view()
+            .surface()
+            .shown_rows()
+            .find(|r| r.index == 6)
+            .unwrap();
+        let fold = row
+            .chunk
+            .as_ref()
+            .unwrap()
+            .hit_rect(ev_desk::sidebar::FOLD)
+            .unwrap();
+        assert_eq!(row.rect.w, 200.0);
+        let texts = row
+            .chunk
+            .unwrap()
+            .texts()
+            .iter()
+            .map(|t| {
+                let word: String = t
+                    .shaped
+                    .glyphs()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect();
+                (word, t.origin, t.shaped.width())
+            })
+            .collect::<Vec<_>>();
+        let (title_at, title_w) = texts
+            .iter()
+            .find(|(s, _, _)| s == "Fix")
+            .map(|(_, at, w)| (*at, *w))
+            .unwrap_or_else(|| panic!("owning title missing: {texts:?}"));
+        assert!(
+            title_at.x >= ev_desk::sidebar::card_left(6, row.rect.w)
+                && title_at.x + title_w <= fold.x
+        );
+        let (cue_at, cue_w) = texts
+            .iter()
+            .find(|(s, _, _)| s.starts_with(&count.to_string()) && s.ends_with("failed"))
+            .map(|(_, at, w)| (*at, *w))
+            .unwrap_or_else(|| panic!("failure cue missing: {texts:?}"));
+        assert!(cue_at.x >= 0.0 && cue_at.x + cue_w <= row.rect.w);
+        assert!(cue_at.y > title_at.y + 10.0 || cue_at.x >= title_at.x + title_w);
+    }
+}
+
+#[test]
+fn a_failed_parent_still_shows_its_own_failure_with_a_hidden_approval() {
+    let mut parent = failed_child("unused", "p");
+    parent.parent = None;
+    let mut ask = child_of("p", "ask", SEPTEMBER - 1);
+    ask.status = SessionStatus::Approval;
+    let (mut rig, _) = rig(vec![listing("alpha", vec![parent, ask])]);
+    rig.desk().set_sidebar_width(200.0);
+    rig.nudge();
+    click_fold(&mut rig);
+    rig.settle("folded", |desk| desk.sidebar().len() == 1);
+    let ink = sidebar_ink(&mut rig, 0);
+    assert!(
+        ink.contains(&("Approval".into(), Some(ev_desk::theme::role::ACCENT))),
+        "{ink:?}"
+    );
+    assert!(
+        ink.contains(&("Failed".into(), Some(ev_desk::theme::role::DANGER))),
+        "{ink:?}"
+    );
+}
+
+#[test]
+fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
+    use ev_ui::surface::Row;
+    let parent = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
+    let mut ask = child_of("p", "ask", SEPTEMBER - 1);
+    ask.status = SessionStatus::Approval;
+    let mut failed = failed_child("p", "bad");
+    let other = summary("alpha", "other", SessionStatus::Idle, SEPTEMBER - 20);
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![parent, ask, failed.clone(), other],
+    )]);
+    click_fold(&mut rig);
+    rig.settle("folded", |desk| desk.sidebar().len() == 2);
+    // keep both pointer and keyboard in the list while the update arrives
+    let before = rig.desk().sidebar().row(0).expect("parent");
+    let old_paint = sidebar_ink(&mut rig, 0);
+    assert!(
+        old_paint.iter().any(|(text, _)| text == "1 child failed"),
+        "{old_paint:?}"
+    );
+    assert_eq!(before.mark(), Mark::Approval);
+    failed.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
+    failed.updated_ms += 1;
+    let generation = rig.desk().sidebar().snapshot().generation;
+    upsert(&later, failed);
+    upsert(
+        &later,
+        summary("alpha", "other", SessionStatus::Approval, SEPTEMBER + 1),
+    );
+    rig.settle("retry published with order still held", |desk| {
+        let published = desk.hub().directory().load().generation;
+        published > generation && desk.held_directory_seen() >= desk.hub().directory().generation()
+    });
+    assert_eq!(order(&mut rig), ["p", "other"]);
+    assert_eq!(rig.desk().sidebar().snapshot().generation, generation);
+    let after = rig.desk().sidebar().row(0).expect("parent");
+    assert_eq!(after.id(), before.id());
+    assert_eq!(after.hidden.count, before.hidden.count);
+    assert_eq!(after.hidden.strongest, before.hidden.strongest);
+    assert_eq!(after.mark(), Mark::Approval);
+    assert_ne!(after.rev(), before.rev());
+    let painted = sidebar_ink(&mut rig, 0);
+    assert!(
+        painted.iter().any(|(text, _)| text == "Approval"),
+        "{painted:?}"
+    );
+    assert!(
+        !painted.iter().any(|(text, _)| text.contains("failed")),
+        "{painted:?}"
+    );
+}
+
+#[test]
+fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
+    let mut sessions = vec![summary("alpha", "near", SessionStatus::Idle, SEPTEMBER)];
+    sessions.extend((0..150).map(|i| {
+        summary(
+            "alpha",
+            &format!("spacer-{i}"),
+            SessionStatus::Idle,
+            SEPTEMBER - 1,
+        )
+    }));
+    sessions.push(summary("alpha", "far", SessionStatus::Idle, JUNE));
+    for parent in ["near", "far"] {
+        sessions.extend((0..3).map(|i| child_of(parent, &format!("{parent}-{i}"), SEPTEMBER)));
+        sessions.push(failed_child(parent, &format!("{parent}-bad")));
+    }
+    let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
+    let far = rig.desk().sidebar().len() - 5;
+    assert_eq!(
+        rig.desk()
+            .sidebar()
+            .row(far)
+            .unwrap()
+            .summary
+            .key
+            .id
+            .as_ref(),
+        "far"
+    );
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    pointer(&mut rig, 100.0, 300.0);
+    let held = rig.desk().sidebar().snapshot().generation;
+    for parent in ["near", "far"] {
+        let mut retried = failed_child(parent, &format!("{parent}-bad"));
+        retried.last_turn.as_mut().unwrap().end = ev_live::TurnEnd::Done;
+        upsert(&later, retried);
+    }
+    rig.settle(
+        "both retries arrived and the near row was refreshed",
+        |desk| {
+            let next = desk.hub().directory().load();
+            next.shown
+                .get(far)
+                .is_some_and(|row| row.hidden.failed == 0)
+                && desk.sidebar().row(0).unwrap().hidden.failed == 0
+        },
+    );
+    assert_eq!(rig.desk().sidebar().snapshot().generation, held);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    let published = rig.desk().hub().directory().generation();
+    let id = ev_ui::surface::Row::id(&rig.desk().sidebar().row(far).unwrap());
+    rig.desk()
+        .sidebar()
+        .view()
+        .surface_mut()
+        .scroll_to(ev_ui::surface::Anchor::Row { id, offset: 0.0 });
+    rig.nudge();
+    // Wait for the worker's wake, with no more input or publications.
+    rig.settle("the newly visible row refreshed", |desk| {
+        desk.sidebar().row(far).unwrap().hidden.failed == 0
+            && desk
+                .sidebar()
+                .view()
+                .layout()
+                .is_some_and(|layout| layout.rows_in_view.contains(&far))
+    });
+    assert_eq!(rig.desk().hub().directory().generation(), published);
+    assert_eq!(rig.desk().sidebar().snapshot().generation, held);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 0);
+}
+
+#[test]
+fn a_held_preview_counts_its_own_hidden_members_not_the_next_previews() {
+    let p = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
+    let mut visible_bad = failed_child("p", "visible");
+    visible_bad.updated_ms += 1;
+    let mut hidden_bad = failed_child("p", "hidden");
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![
+            p,
+            child_of("p", "a", SEPTEMBER),
+            child_of("p", "b", SEPTEMBER - 1),
+            visible_bad,
+            hidden_bad.clone(),
+        ],
+    )]);
+    let held = ids(&mut rig);
+    assert!(held.iter().any(|id| id == "visible@1"), "{held:?}");
+    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 1);
+    pointer(&mut rig, 100.0, 300.0);
+    hidden_bad.status = SessionStatus::Running;
+    let generation = rig.desk().sidebar().snapshot().generation;
+    upsert(&later, hidden_bad);
+    rig.settle("new preview computed while held", |desk| {
+        let slot = desk.hub().directory();
+        slot.load().generation > generation && desk.held_directory_seen() >= slot.generation()
+    });
+    assert_eq!(ids(&mut rig), held);
+    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 0);
+    assert_eq!(
+        rig.desk()
+            .hub()
+            .directory()
+            .load()
+            .shown
+            .get(0)
+            .unwrap()
+            .hidden
+            .failed,
+        1
+    );
+    pointer(&mut rig, 900.0, 300.0);
+    rig.settle("the preview reorders after release", |desk| {
+        desk.sidebar().snapshot().generation > generation
+    });
+    assert!(ids(&mut rig).iter().any(|id| id == "hidden@1"));
+    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 1);
 }
 
 #[test]

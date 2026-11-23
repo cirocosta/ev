@@ -28,6 +28,26 @@ const PACK_LIMIT: u64 = 64 << 30;
 /// Where pods run. The server drives clusters and engines through kubectl
 /// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn microvm_spec(&self, _pool: &str) -> Option<ev_protocol::MicrovmSpec> {
+        None
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn finish_microvm(
+        &self,
+        _pod: &Pod,
+        _uid: &str,
+        _commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        Err(SessionError::unavailable("no microVM finalizer"))
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn microvm_final_pending(&self, _pod: &Pod, _uid: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Create the pod if needed, wait for it, and place its worker; returns
     /// the pod's UID and whether its workspace was filled. Safe to repeat.
     fn start(
@@ -37,6 +57,14 @@ pub trait Pods: Send + Sync {
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<Started, String>;
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
+    fn unpack_with_cancel(
+        &self,
+        pod: &Pod,
+        archive: &mut dyn Read,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
+        self.unpack(pod, archive)
+    }
     fn connect(&self, pod: &Pod) -> io::Result<Link>;
     /// The UID of the pod while it can run tools; `None` once it is gone,
     /// stopped, or being deleted.
@@ -274,6 +302,12 @@ fn duration(text: &str) -> Option<std::time::Duration> {
     (seconds > 0).then(|| std::time::Duration::from_secs(seconds))
 }
 
+enum Checkpoint {
+    Committed,
+    Unavailable,
+    Closing,
+}
+
 impl Manager {
     /// The server's settings.json, or `null` when it has none.
     fn server_settings(&self) -> Result<Value> {
@@ -347,6 +381,14 @@ impl Manager {
         request: &ev_protocol::PodRequest,
         pool: &Pool,
     ) -> Result<ev_protocol::SessionPod> {
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
+            && !request.on.is_empty()
+        {
+            return Err(SessionError::invalid(
+                "the microVM proof requires a named pool",
+            ));
+        }
         let (mut pod, target) = self.prepare_pod(id, &request.image, pool)?;
         self.config
             .pods
@@ -368,6 +410,12 @@ impl Manager {
         image: &str,
         pool: &Pool,
     ) -> Result<(ev_protocol::SessionPod, Pod)> {
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
+            && let Some(spec) = self.config.pods.microvm_spec(&pool.name)
+        {
+            return microvm::placement(id, image, pool, &spec);
+        }
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();
         let provider = provider(&settings, &at)?;
@@ -559,9 +607,11 @@ impl Manager {
         let pods = self.config.pods.clone();
         let mut pod = pod.clone();
         // the context's own variables win over the server's Git settings.
-        let mut environment = git_config(&self.config.user_home, &pod.workspace);
-        environment.append(&mut pod.environment);
-        pod.environment = environment;
+        if pod.provider != ev_protocol::MICROVM_PROVIDER {
+            let mut environment = git_config(&self.config.user_home, &pod.workspace);
+            environment.append(&mut pod.environment);
+            pod.environment = environment;
+        }
         let pod = &pod;
         let Started { uid, unpacked } = pods
             .start(pod, progress, cancelled)
@@ -578,7 +628,7 @@ impl Manager {
             std::thread::scope(|scope| {
                 let export = scope.spawn(move || volumes.export(&reader, to));
                 let unpack = pods
-                    .unpack(pod, &mut from)
+                    .unpack_with_cancel(pod, &mut from, cancelled)
                     .map_err(SessionError::unavailable);
                 drop(from);
                 let export = export
@@ -621,6 +671,10 @@ impl Manager {
             // a partial copy of the inputs is not the session's work.
             return pods.delete(&pod).map_err(SessionError::unavailable);
         };
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.finish_microvm_workspace(&description, &pod, &recorded);
+        }
         match pods.uid(&pod).map_err(SessionError::unavailable)? {
             None => return Ok(()),
             Some(uid) if uid != recorded => {
@@ -651,6 +705,20 @@ impl Manager {
         // the work is home; a pod left behind must not undo that.
         let _ = pods.delete(&pod);
         Ok(())
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn finish_microvm_workspace(&self, description: &Value, pod: &Pod, uid: &str) -> Result<()> {
+        self.config.pods.finish_microvm(pod, uid, &mut |archive| {
+            let prepared = self
+                .copy_back(description, pod, |consume| consume(archive))
+                .map_err(SessionError::unavailable)?
+                .ok_or_else(|| SessionError::unavailable("no staged microVM workspace"))?;
+            prepared
+                .commit_generation(uid)
+                .map(|_| ())
+                .map_err(dirty_as_conflict)
+        })
     }
 
     /// After a pod session's turn, delete its pod once it has been idle for
@@ -711,10 +779,26 @@ impl Manager {
         if busy(&lock(&session.inner)) {
             return Ok(());
         }
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            let uid = recorded_uid(&lock(&session.inner).journal)
+                .ok_or_else(|| SessionError::unavailable("microVM generation not recorded"))?;
+            self.finish_microvm_workspace(&description, &pod, &uid)?;
+            session.pod_pending.store(false, Ordering::Release);
+            session.pod_freed.store(true, Ordering::Release);
+            tools.disconnect();
+            return Ok(());
+        }
         // what a command did after the turn's copy goes home first.
-        if session.pod_pending.swap(false, Ordering::AcqRel) {
-            self.checkpoint_once(session)
-                .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?;
+        if session.pod_pending.swap(false, Ordering::AcqRel)
+            && matches!(
+                self.checkpoint_once(session)
+                    .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?,
+                Checkpoint::Closing
+            )
+        {
+            // archive owns the final copy; its lock is still behind ours.
+            return Ok(());
         }
         self.config
             .pods
@@ -744,10 +828,10 @@ impl Manager {
         if copied.is_err() || running {
             session.pod_pending.store(true, Ordering::Release);
         }
-        copied
+        copied.map(|_| ())
     }
 
-    fn checkpoint_once(&self, session: &Session) -> Result<()> {
+    fn checkpoint_once(&self, session: &Session) -> Result<Checkpoint> {
         let (description, recorded, closed) = {
             let owner = lock(&session.inner);
             (
@@ -756,8 +840,11 @@ impl Manager {
                 owner.state.closed,
             )
         };
+        if closed {
+            return Ok(Checkpoint::Closing);
+        }
         let (Some(pod), Some(recorded)) = (session_pod(&description), recorded) else {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         };
         let pods = self.config.pods.clone();
         // a replaced pod's files are not the session's work.
@@ -766,9 +853,6 @@ impl Manager {
                 .map(|uid| uid.as_ref() == Some(&recorded))
                 .map_err(SessionError::unavailable)
         };
-        if closed {
-            return Ok(());
-        }
         let prepared = self
             .copy_back(&description, &pod, |consume| pods.snapshot(&pod, consume))
             // a pod that is gone or replaced has nothing to copy.
@@ -781,19 +865,20 @@ impl Manager {
         // a check that fails, as for a paused container, keeps the work
         // pending rather than dropping a finished copy.
         let Some(prepared) = prepared else {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         };
         if !ours()? {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         }
         // closing marks the session closed before its final copy; deciding
         // under the session's lock keeps a discarded close discarded.
         let owner = lock(&session.inner);
-        if !owner.state.closed {
-            prepared.commit().map_err(dirty_as_conflict)?;
+        if owner.state.closed {
+            return Ok(Checkpoint::Closing);
         }
+        prepared.commit().map_err(dirty_as_conflict)?;
         drop(owner);
-        Ok(())
+        Ok(Checkpoint::Committed)
     }
 
     /// Stream the pod's workspace, as `copy` reads it, into a replacement for
@@ -943,6 +1028,26 @@ impl Manager {
                 .ok_or_else(|| io::Error::other("the session has ended"))?;
             let recorded = recorded_uid(&lock(&session.inner).journal)
                 .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            if pod.provider == ev_protocol::MICROVM_PROVIDER
+                && pods
+                    .microvm_final_pending(&pod, &recorded)
+                    .map_err(io::Error::other)?
+            {
+                let manager = session.manager().map_err(io::Error::other)?;
+                let _copying = lock(&session.checkpoint);
+                let description = {
+                    let owner = lock(&session.inner);
+                    if owner.state.closed || owner.stopping {
+                        return Err(io::Error::other("the session is closing"));
+                    }
+                    owner.state.session.clone()
+                };
+                manager
+                    .finish_microvm_workspace(&description, &pod, &recorded)
+                    .map_err(io::Error::other)?;
+                session.pod_freed.store(true, Ordering::Release);
+            }
             if pods.uid(&pod).map_err(io::Error::other)? == Some(recorded) {
                 return pods.connect(&pod);
             }
@@ -996,12 +1101,16 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
     // authority admits a workspace only as HOME/work, so it has a home;
     // a pod header must never read as none, or closing would skip copying
     // the workspace back.
-    let home = match text(header, "workspace") {
-        "" => compute::HOME,
-        own => {
-            let home = ev_protocol::pod_home(own);
-            debug_assert!(home.is_some(), "the authority admitted workspace {own:?}");
-            home.unwrap_or(compute::HOME)
+    let home = if text(header, "provider") == ev_protocol::MICROVM_PROVIDER {
+        "/data/ev-microvm"
+    } else {
+        match text(header, "workspace") {
+            "" => compute::HOME,
+            own => {
+                let home = ev_protocol::pod_home(own);
+                debug_assert!(home.is_some(), "the authority admitted workspace {own:?}");
+                home.unwrap_or(compute::HOME)
+            }
         }
     };
     Some(Pod {
@@ -1201,5 +1310,7 @@ mod pools;
 pub(crate) use listing::Listing;
 pub(crate) use pools::Pool;
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod microvm;
 #[cfg(test)]
 mod tests;
