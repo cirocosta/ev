@@ -133,6 +133,48 @@ func aGrowingFenceParsesEachLineOnce(step: Int) {
     }
 }
 
+/// A streamed answer in an open fence: 128 KiB of whole lines, then 512
+/// reads that each add a character to the line still being written,
+/// each source a buffer of its own. A read walks none of the text before
+/// it: not to compare it, which the stream's number vouches for, nor to
+/// copy the fence for a line past what a reader shows of it. Those reads
+/// were 64 MiB of comparing and as much of copying. When the fence
+/// closes, the blocks are the one-shot parse's.
+@Test func aStreamedFenceWalksOnlyWhatIsNew() throws {
+    let fence = String(repeating: "`", count: 3)
+    var text = "Intro.\n\n\(fence)swift\n"
+    while text.utf8.count < 128 << 10 {
+        text += "let line = \(text.utf8.count) // a line of code\n"
+    }
+    var stream = GrowingMarkdown(shown: 4096)
+    _ = stream.blocks(of: text, stream: 1)
+    let before = stream.walked
+    for _ in 0 ..< 512 {
+        text += "x"
+        // swiftlint:disable:next optional_data_string_conversion
+        let distinct = String(decoding: Array(text.utf8), as: UTF8.self)
+        _ = stream.blocks(of: distinct, stream: 1)
+    }
+    #expect(stream.walked - before == 0, "\(stream.walked - before) bytes walked")
+    // the line nobody sees is left out; the lines before it are all there.
+    let whole = try String(text[..<#require(text.lastIndex(of: "\n"))])
+    #expect(stream.blocks(of: text, stream: 1).blocks == MarkdownBlock.parse(whole))
+    text += "\n\(fence)\n\nafter"
+    #expect(stream.blocks(of: text, stream: 1).blocks == MarkdownBlock.parse(text))
+}
+
+/// A stream that starts over under a new number is compared again: what
+/// it grew from is not trusted, and a text that is not that is parsed
+/// anew. A fence shorter than what a reader shows keeps its last line.
+@Test func aNewStreamNumberIsComparedAgain() {
+    let fence = String(repeating: "`", count: 3)
+    var stream = GrowingMarkdown(shown: 4096)
+    _ = stream.blocks(of: "Intro.\n\n\(fence)\na\nb\n", stream: 1)
+    let other = "Other.\n\n\(fence)\na\nX"
+    #expect(stream.blocks(of: other, stream: 2).blocks == MarkdownBlock.parse(other))
+    #expect(stream.blocks(of: other + "Y", stream: 2).blocks == MarkdownBlock.parse(other + "Y"))
+}
+
 /// Lines of pipes under a ruled header are a table, cell by cell; without
 /// the rule they stay the text they are.
 @Test func pipesUnderARuledHeaderAreATable() {

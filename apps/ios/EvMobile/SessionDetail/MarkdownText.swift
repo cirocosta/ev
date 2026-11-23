@@ -8,19 +8,22 @@ struct MarkdownText: View {
     /// Text that grows with every token: only its last block is parsed
     /// again, and its passing states stay out of the shared caches.
     var streaming = false
+    /// Numbers a streaming text that only grows (see `GrowingMarkdown`).
+    var stream: Int?
     /// The parse of a streaming text, kept across tokens so that each one
     /// parses only what is not yet settled.
     @State private var growing = Growing()
 
     private final class Growing {
-        var parser = GrowingMarkdown()
+        /// A code block shows no more than its head while it streams.
+        var parser = GrowingMarkdown(shown: CodeBlock.inlineBytes)
     }
 
     var body: some View {
         // blocks before `settled` no longer change: their styled text is
         // cached like a finished message's, and only the rest is restyled.
         let (blocks, settled) = streaming
-            ? growing.parser.blocks(of: source) : (MarkdownBlock.cached(source), Int.max)
+            ? growing.parser.blocks(of: source, stream: stream) : (MarkdownBlock.cached(source), Int.max)
         VStack(alignment: .leading, spacing: Space.block) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
                 view(block, settled: i < settled)

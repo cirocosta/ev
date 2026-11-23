@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The text the current model call streamed so far: the live frame starts
 /// it, text frames extend it, and the assistant message or the end of the
@@ -8,6 +9,11 @@ public struct Streamed: Sendable {
     private var bytes: [UInt8] = []
     /// A frame was missed; the text stays as it is until it clears.
     public private(set) var gap = false
+    /// Names the text, and changes when it is replaced rather than added
+    /// to: while it stays, each text starts with the one before. No two
+    /// texts of the process share one, so a transcript made anew does not
+    /// take the old one's.
+    public private(set) var generation = Self.next()
 
     public init() {}
 
@@ -31,6 +37,9 @@ public struct Streamed: Sendable {
         case let .live(l):
             let new = Array(l.text.utf8)
             let changed = new != bytes
+            if changed {
+                generation = Self.next()
+            }
             bytes = new
             gap = false
             return changed
@@ -43,9 +52,18 @@ public struct Streamed: Sendable {
         }
     }
 
+    private static let generations = Atomic(0)
+
+    private static func next() -> Int {
+        generations.wrappingAdd(1, ordering: .relaxed).newValue
+    }
+
     @discardableResult
     public mutating func clear() -> Bool {
         let changed = !bytes.isEmpty
+        if changed {
+            generation = Self.next()
+        }
         bytes = []
         gap = false
         return changed
