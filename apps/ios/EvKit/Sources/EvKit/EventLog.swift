@@ -86,13 +86,20 @@ public final class EventLog: Sendable {
         public var events: [Event]
         public var cursor: UInt64
         public var generation: UInt64
+        /// How many lines were decoded to give this, for tests.
+        var decoded = 0
     }
 
-    /// The kept records of a log, and the last of them. A line that is not
-    /// the record after the one before it ends the log there: it is what a
-    /// write cut short leaves, and the file is cut back to match. A file
-    /// that does not start at the first record holds nothing.
-    public func kept(_ key: String) -> Kept {
+    /// The kept records of a log after seq `after`, and the last of all
+    /// of them. A line that is not the record after the one before it ends
+    /// the log there: it is what a write cut short leaves, and the file is
+    /// cut back to match. A file that does not start at the first record
+    /// holds nothing.
+    ///
+    /// A view that comes back holds the records through `after` already.
+    /// When the file is the one this launch read or wrote, to the byte,
+    /// those lines are passed over undecoded: record n is line n.
+    public func kept(_ key: String, after: UInt64 = 0) -> Kept {
         let url = file(key)
         return entry(key).state.withLock { state in
             guard let handle = try? FileHandle(forUpdating: url), let identity = Self.identity(handle),
@@ -105,21 +112,17 @@ public final class EventLog: Sendable {
                 return Kept(events: [], cursor: 0, generation: state.generation)
             }
             defer { try? handle.close() }
-            var events: [Event] = []
-            var cursor: UInt64 = 0
-            var good = 0
-            var start = data.startIndex
-            let decoder = JSONDecoder()
-            while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
-                guard let event = try? decoder.decode(Event.self, from: data[start ..< end]),
-                      event.seq == cursor + 1 else { break }
-                events.append(event)
-                cursor = event.seq
-                start = end + 1
-                good = start - data.startIndex
+            let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
+            let verified = after > 0 && after <= known.cursor && state.held == known && identity.bytes == known.bytes
+            var read = Self.read(data, after: after, verified: verified)
+            if verified, read.good != data.count {
+                // anything short of the whole file read well is checked anew.
+                let decoded = read.decoded
+                read = Self.read(data, after: after, verified: false)
+                read.decoded += decoded
             }
-            if good < data.count {
-                try? handle.truncate(atOffset: UInt64(good))
+            if read.good < data.count {
+                try? handle.truncate(atOffset: UInt64(read.good))
             }
             // opened now: the last to be deleted for room.
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
@@ -127,8 +130,8 @@ public final class EventLog: Sendable {
                 // not the file the followers so far were adding to.
                 state.generation += 1
             }
-            state.held = Held(cursor: cursor, bytes: UInt64(good), file: identity.file)
-            return Kept(events: events, cursor: cursor, generation: state.generation)
+            state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
+            return Kept(events: read.events, cursor: read.cursor, generation: state.generation, decoded: read.decoded)
         }
     }
 
@@ -236,10 +239,56 @@ private extension EventLog {
 
     /// The last record a file holds, how long it is and which file it is.
     /// `file` is nil while there is no file yet.
-    struct Held {
+    struct Held: Equatable {
         var cursor: UInt64 = 0
         var bytes: UInt64 = 0
         var file: UInt64?
+    }
+
+    /// What one pass over a file gave: the records after the seq asked
+    /// for, the last record of all, and how many bytes of the file are
+    /// records in order from the first.
+    struct Read {
+        var events: [Event] = []
+        var cursor: UInt64 = 0
+        var good = 0
+        var decoded = 0
+    }
+
+    /// Reads the records of `data`, giving those after `after`. Each line
+    /// is decoded to see that it is the record after the one before it,
+    /// unless the file is `verified` to be what was read or written
+    /// before: its first `after` lines are then those records, as the
+    /// journal numbers them from 1 with none left out.
+    static func read(_ data: Data, after: UInt64, verified: Bool) -> Read {
+        var read = Read()
+        var start = data.startIndex
+        if verified {
+            let passed = data.withUnsafeBytes { bytes -> Int? in
+                guard let base = bytes.baseAddress else { return nil }
+                var at = 0
+                for _ in 0 ..< after {
+                    guard at < bytes.count, let end = memchr(base + at, 0x0A, bytes.count - at) else { return nil }
+                    at = base.distance(to: end) + 1
+                }
+                return at
+            }
+            guard let passed else { return read }
+            (read.cursor, read.good, start) = (after, passed, data.startIndex + passed)
+        }
+        let decoder = JSONDecoder()
+        while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
+            read.decoded += 1
+            guard let event = try? decoder.decode(Event.self, from: data[start ..< end]),
+                  event.seq == read.cursor + 1 else { break }
+            if event.seq > after {
+                read.events.append(event)
+            }
+            read.cursor = event.seq
+            start = end + 1
+            read.good = start - data.startIndex
+        }
+        return read
     }
 
     final class Entry: Sendable {

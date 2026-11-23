@@ -226,6 +226,44 @@ private func deleteFiles(in dir: URL) throws {
     #expect(EventLog(directory: dir).kept("k").events.map(\.seq) == Array(1 ... 400))
 }
 
+/// A view that comes back holds its records already: the lines of a file
+/// this launch read or wrote are passed over, not decoded to be thrown
+/// away. A file not yet read, or changed since, is checked line by line
+/// (#1409).
+@Test func recordsAlreadyHeldAreNotDecodedAgain() throws {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    log.keep("k", (1 ... 5000).map { line($0) }, in: log.kept("k").generation)
+
+    let nothingNew = log.kept("k", after: 5000)
+    #expect(nothingNew.decoded == 0 && nothingNew.events.isEmpty && nothingNew.cursor == 5000)
+    let some = log.kept("k", after: 4900)
+    #expect(some.decoded == 100 && some.cursor == 5000)
+    #expect(some.events.map(\.seq) == Array(4901 ... 5000))
+    // the file is shorter than what the view holds: nothing to give, and
+    // the server is asked from the file's end.
+    let ahead = log.kept("k", after: 6000)
+    #expect(ahead.events.isEmpty && ahead.cursor == 5000)
+
+    // a launch that has not read the file checks all of it, once.
+    let fresh = EventLog(directory: dir)
+    let first = fresh.kept("k", after: 4900)
+    #expect(first.decoded == 5000 && first.events.count == 100 && first.cursor == 5000)
+    #expect(fresh.kept("k", after: 4900).decoded == 100)
+
+    // a file that changed since is not taken on trust: a write cut short
+    // is found and cut away, as on any read.
+    let file = try #require(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(#"{"seq":5001,"type":"tur"#.utf8))
+    try handle.close()
+    let changed = fresh.kept("k", after: 4900)
+    #expect(changed.decoded == 5000 && changed.cursor == 5000 && changed.events.count == 100)
+    #expect(try Data(contentsOf: file).last == 0x0A)
+    #expect(fresh.kept("k", after: 5000).decoded == 0)
+}
+
 @Test func twoServersSessionsDoNotShareALog() throws {
     let a = try EventLog.key(base: #require(URL(string: "http://a:7448")), session: "s")
     let b = try EventLog.key(base: #require(URL(string: "http://b:7448")), session: "s")
