@@ -93,3 +93,25 @@ func keptRowsAreLabelledAgainWhenANameChanges() async throws {
     try await poll(model, lists, 2) { lists.answerUnchanged($0, projects: ["p": "New"]) }
     #expect(model.decorated == 2 && model.arranges == 2)
 }
+
+/// A project renamed or made on the server while its list stays as it
+/// was is learned on the rounds that ask a machine who it is, and the
+/// rows and the library's counts take the new name together (#1414).
+@MainActor
+@Test
+func aProjectRenamedOnTheServerIsLearnedWhileTheListStays() async throws {
+    let lists = Lists()
+    let model = try model(lists)
+    try await poll(model, lists, 0) { try lists.answer($0, title: "same", tag: "v1", projects: ["p": "Old"]) }
+    #expect(model.projectCounts == ["Old": 1])
+    // from now on the server calls p "New" and has a project q, and says
+    // so only to a request that asks for its projects.
+    let catalog = ["p": "New", "q": "Made"]
+    for n in 1 ... 10 {
+        try await poll(model, lists, n) { lists.answerUnchanged($0, projects: lists.askedProjects[$0] ? catalog : nil) }
+    }
+    #expect(lists.askedProjects == [true] + Array(repeating: false, count: 9) + [true])
+    #expect(model.sessions.map(\.projectName) == ["New"])
+    #expect(model.projectCounts == ["New": 1])
+    #expect(model.projectNamesAcross == ["Made", "New"])
+}
