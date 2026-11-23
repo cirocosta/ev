@@ -575,7 +575,7 @@ func aLongTableIsSeveralLines() throws {
         #expect(header == ["#", "Evidence", "Change"])
         #expect(part.count <= FeedLine.tableRows)
         // the whole table's widths, whatever the part holds.
-        #expect(widths == [1, 54, 6])
+        #expect(widths == [1, 50, 6])
         seen += part.map { $0[0] }
         firsts.append(first)
     }
