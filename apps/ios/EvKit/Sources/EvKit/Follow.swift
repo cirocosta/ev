@@ -53,8 +53,10 @@ public extension EvClient {
                         break
                     } catch let e as EvError where e.code == "cursor" {
                         (position.cursor, position.held) = (0, 0)
-                        // the log that starts now is this follower's to keep.
-                        position.generation = log?.forget(key) ?? 0
+                        // the log that starts now is this follower's to
+                        // keep, unless another started it over first: then
+                        // the view starts over, and the log is that one's.
+                        position.generation = log?.forget(key, from: position.generation) ?? position.generation
                         continuation.yield(.reset)
                     } catch let e as EvError where [401, 403, 404].contains(e.status) {
                         continuation.yield(.failed(e))

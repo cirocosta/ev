@@ -163,6 +163,40 @@ private struct Reopened {
     #expect(reopened.kept == ["old1", "old2"] + (3 ... 7).map { "t\($0)" })
 }
 
+/// Followers A and B of one session asked from a cursor the journal no
+/// longer has, against the same kept log. B's error comes first: B
+/// starts the log over and keeps record 1 of the new journal. A's error
+/// comes after: A starts its own view over, and the log B started keeps
+/// record 1, read anew with the server held (#1422).
+@Test func aLateCursorErrorDoesNotEraseAnotherFollowersLog() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    log.keep(key, [1, 2].map { ($0, Data(stale($0).utf8)) }, in: log.kept(key).generation)
+    let shorter = ServerStub.Answer(status: 409, body: Data(#"{"error":"shorter","code":"cursor"}"#.utf8))
+    let a = ServerStub.client(log: log) { n, _ in
+        guard n == 0 else { return ServerStub.Answer() }
+        // B, which read the same kept log, had its answer first.
+        let asked = log.kept(key, after: 2).generation
+        if let started = log.forget(key, from: asked) {
+            log.keep(key, [(1, Data(record(1).utf8))], in: started)
+        }
+        return shorter
+    }
+    var resets = 0
+    for await element in a.follow("s", after: 2) {
+        if case .reset = element {
+            resets += 1
+        }
+        if case .disconnected = element, resets > 0 {
+            break
+        }
+    }
+    #expect(resets == 1)
+    let reopened = EventLog(directory: dir).kept(key)
+    #expect(reopened.cursor == 1)
+}
+
 /// What the kept log gives goes to the view a batch at a time, not one
 /// handoff per record: each is a suspension of the view's actor, and a
 /// long session's kept log is thousands of records (#1422).
