@@ -7,7 +7,7 @@ use crate::common;
 use common::{Rig, png};
 use ev_desk::chrome::attach::State;
 use ev_desk::feed::hit::Hit;
-use ev_desk::pictures::{Pictures, Variant};
+use ev_desk::pictures::Pictures;
 use ev_desk::wiring::Mail;
 use ev_draw::image::ImageState;
 use ev_host::{Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
@@ -198,7 +198,7 @@ fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent(
     let id = row.id.0;
     feed.show_row(id);
     rig.nudge();
-    settle_image(&mut rig, Pictures::key(BLOB, Variant::Thumb));
+    settle_image(&mut rig, Pictures::thumbnail_key(BLOB));
     rig.desk().feed_click(&Click {
         hit: SurfaceHit {
             index,

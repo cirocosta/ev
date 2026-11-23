@@ -1943,8 +1943,6 @@ fn a_mermaid_diagram_guesses_a_height_then_draws_tiles_in_the_current_theme() {
     );
     // the tiles are of the dark theme (the default) with the light
     // theme's as what stands in until they are made
-    let dark = ev_desk::pictures::Pictures::key("x", ev_desk::pictures::Variant::Full);
-    let _ = dark;
     bench.prepare.pictures.set_dark(false);
     let light = bench.paint(&row, 780.0, 2.0);
     assert_eq!(light.chunk.images().len(), tiles.len());

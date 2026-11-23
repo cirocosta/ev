@@ -75,7 +75,6 @@ fn default_none_fetch_can_finish_before_the_first_geometry_paint() {
     bench.prepare.pictures.request(
         &bench.prepare.session,
         &item.blob,
-        ev_desk::pictures::Variant::Thumb,
         Some((item.width, item.height)),
     );
     assert!(
