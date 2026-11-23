@@ -175,15 +175,22 @@ public struct Voice: Decodable, Sendable {
     public var action: String
     public var role: String
     public var text: String
+    /// Names the line within its room, from servers that say: a later
+    /// record with the same one corrects the line. Empty otherwise.
+    public var utterance: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         action = c.lenient(.action, "")
         role = c.lenient(.role, "")
         text = c.lenient(.text, "")
+        utterance = c.lenient(.utterance, "")
     }
 
-    enum CodingKeys: String, CodingKey { case action, role, text }
+    enum CodingKeys: String, CodingKey {
+        case action, role, text
+        case utterance = "utterance_id"
+    }
 }
 
 public struct Discard: Decodable, Sendable {
