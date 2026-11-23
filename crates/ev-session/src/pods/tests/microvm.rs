@@ -40,7 +40,7 @@ fn microvm_isolates_guest_disks_and_host_resources() {
                 &|_| {},
             )
             };
-        let shell = |session: &Session, command: &str| {
+        let shell = |session: &Arc<Session>, command: &str| {
             let result = session.toolset().execute(
                 &call("shell", json!({"command":command})),
                 &AtomicBool::new(false),
@@ -99,12 +99,13 @@ fn microvm_isolates_guest_disks_and_host_resources() {
                 done
                 test ! -e "$HOME/.codex/auth.json"
                 awk '
-                    $4 == "/" && $5 == "/" && $(NF-2) == "ext4" && $(NF-1) == "/dev/vda" {{ root++; next }}
+                    $4 == "/" && $5 == "/" && $(NF-2) == "ext4" && ($(NF-1) == "/dev/root" || $(NF-1) == "/dev/vda") {{ root++; next }}
+                    $4 == "/" && $5 == "/dev" && $(NF-2) == "devtmpfs" && $(NF-1) == "devtmpfs" {{ dev++; next }}
                     $4 == "/" && $5 == "/proc" && $(NF-2) == "proc" && $(NF-1) == "proc" {{ proc++; next }}
                     $4 == "/" && $5 == "/sys" && $(NF-2) == "sysfs" && $(NF-1) == "sysfs" {{ sys++; next }}
                     $4 == "/" && $5 == "/sys/fs/cgroup" && $(NF-2) == "cgroup2" && $(NF-1) == "none" {{ cg++; next }}
                     {{ print "unexpected mount:", $0; bad = 1 }}
-                    END {{ exit (bad || root != 1 || proc != 1 || sys != 1 || cg != 1) }}
+                    END {{ exit (bad || root != 1 || dev != 1 || proc != 1 || sys != 1 || cg != 1) }}
                 ' /proc/self/mountinfo
                 echo isolation-ok"#,
                     host_home.display(),
