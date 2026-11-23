@@ -488,14 +488,22 @@ fn attachment_crop_boundary_frames_allocate_nothing() {
         std::thread::sleep(Duration::from_millis(5));
     }
     rig.pump();
-    let image = rig.desk().preview_drawn().unwrap().1;
+    let (_, image) = rig.desk().preview_drawn().unwrap();
     let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
+    // Start at the left clamp, then traverse distinct crops. Toggling
+    // between two poses would reuse the two resident crop slots.
+    rig.send(Event::Scroll(
+        Scroll::new((4000.0, 0.0), ScrollUnit::Pixels).with_position(center),
+    ));
+    rig.pump();
+    assert!(rig.images.wait_idle(limit));
+    rig.pump();
     let mut frame_times = Vec::with_capacity(16);
     let mut crop_times = Vec::with_capacity(16);
-    for i in 0..16 {
+    for _ in 0..16 {
         let before = rig.images.stats();
-        let dx = if i % 2 == 0 { -600.0 } else { 600.0 };
-        let event = Event::Scroll(Scroll::new((dx, 0.0), ScrollUnit::Pixels).with_position(center));
+        let event =
+            Event::Scroll(Scroll::new((-140.0, 0.0), ScrollUnit::Pixels).with_position(center));
         let started = Instant::now();
         let count = allocations(|| {
             rig.send(event);
