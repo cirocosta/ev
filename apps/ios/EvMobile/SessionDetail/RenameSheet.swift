@@ -2,26 +2,22 @@ import EvKit
 import SwiftUI
 
 /// Gives the thread another title. The field starts at the title shown;
-/// empty, it goes back to the automatic one. The save names the title
-/// this page last saw, so a rename made elsewhere meanwhile is not
-/// overwritten: the server refuses, the reason shows, and the words
-/// typed stay for another try.
+/// empty, it goes back to the automatic one. The save names the revision
+/// of the title the sheet opened on, so a rename made elsewhere meanwhile
+/// is not overwritten: the server refuses, the reason and the title now
+/// show, and the words typed stay for another try against that title.
 struct RenameSheet: View {
     let model: SessionModel
-    /// The title when the sheet opened.
-    private let initial: String
+    @State private var form: RenameForm
     @State private var text: String
     @State private var saving = false
     @State private var error: String?
-    /// A save whose outcome is not known: the same text goes again as
-    /// the same request, which the server answers with what it recorded.
-    @State private var unconfirmed: Rename?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(model: SessionModel) {
         self.model = model
-        initial = model.title
+        _form = State(initialValue: RenameForm(title: model.title, info: model.info))
         _text = State(initialValue: model.title)
     }
 
@@ -65,7 +61,7 @@ struct RenameSheet: View {
             Text(error).foregroundStyle(Theme.failed)
         } else if Rename.tooLong(text) {
             Text("\(trimmed.count) of \(Rename.limit) characters").foregroundStyle(Theme.failed)
-        } else if seen != .automatic {
+        } else if form.custom {
             Text("Leave it empty to go back to the automatic title.")
         }
     }
@@ -74,24 +70,13 @@ struct RenameSheet: View {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var seen: TitleSeen {
-        model.info?.titleSeen ?? .unknown
-    }
-
-    /// Something to save: another title, within the limit; an empty one
-    /// only where there is a title to reset. A save that could not be
-    /// confirmed can go again as it is.
     private var canSave: Bool {
-        guard !saving, !Rename.tooLong(text) else { return false }
-        if unconfirmed?.title == trimmed {
-            return true
-        }
-        return trimmed != initial && !(trimmed.isEmpty && seen == .automatic)
+        !saving && form.canSave(text)
     }
 
     private func save() {
         guard canSave else { return }
-        let request = Rename.next(after: unconfirmed, text: text, seen: seen)
+        let request = form.request(text)
         saving = true
         error = nil
         Task {
@@ -101,17 +86,16 @@ struct RenameSheet: View {
                 dismiss()
                 return
             }
-            let refused = failure as? EvError
-            // only the server's refusal says nothing was saved.
-            unconfirmed = refused?.isRefusal == true ? nil : request
+            form.failed(request, failure)
             error = failure.localizedDescription
-            if refused?.status == 409 {
-                // someone else renamed it: read their title, so the next
-                // save is checked against it, and say what it is.
+            if (failure as? EvError)?.status == 409 {
+                // someone else renamed it: say what it is now, and only
+                // then check the next save against it.
                 await model.refreshInfo()
-                if model.title != initial {
+                if model.title != form.title {
                     error = "\(failure.localizedDescription). The title is now “\(model.title)”."
                 }
+                form.rebase(title: model.title, info: model.info)
             }
         }
     }

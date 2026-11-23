@@ -56,17 +56,14 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?
         public var description: String?
-        /// The title whole, as sent: what a rename is checked against.
-        public var titleSeen: TitleSeen
+        /// The seq of the record that last set or cleared the title, 0
+        /// when none did: what a rename is checked against.
+        public var titleRevision: UInt64
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = Self.text(c, .title)
             description = Self.text(c, .description)
-            titleSeen = switch try? c.decodeIfPresent(JSONValue.self, forKey: .title) {
-            case let .object(fields)?: .custom(.object(fields))
-            case nil, .null?: .automatic
-            default: .unknown
-            }
+            titleRevision = c.lenient(.titleRevision, 0)
         }
 
         /// a person's title is an object with `text`; older servers sent a
@@ -79,7 +76,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
             return (try? c.decodeIfPresent(Edit.self, forKey: key))?.text
         }
 
-        enum CodingKeys: String, CodingKey { case title, description }
+        enum CodingKeys: String, CodingKey {
+            case title, description
+            case titleRevision = "title_revision"
+        }
     }
 
     /// What the server's observer says of the session, in words.

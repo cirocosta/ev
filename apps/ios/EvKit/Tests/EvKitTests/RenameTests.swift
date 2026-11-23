@@ -8,46 +8,76 @@ private func session(_ fields: String) throws -> SessionInfo {
 
 private let edited = #"{"text":"Pairing fix","client":"ev-desk-1","time":"2026-11-23T10:00:00Z"}"#
 
-/// The title a client saw is what a rename is guarded by: the custom
-/// title exactly as the server sent it, or that it was automatic (#1345).
-@Test func aSessionSaysWhichTitleWasSeen() throws {
-    let custom = try session(#""title":"first words","meta":{"title":\#(edited)}"#)
+/// A rename is checked against the title's revision, the seq of the
+/// record that last set or cleared it, 0 when none did (#1345, #1422).
+@Test func aSessionSaysWhichTitleRevisionWasSeen() throws {
+    let custom = try session(#""title":"first words","meta":{"title":\#(edited),"title_revision":7}"#)
     #expect(custom.displayTitle == "Pairing fix")
-    #expect(try custom.titleSeen == .custom(JSONDecoder().decode(JSONValue.self, from: Data(edited.utf8))))
-    #expect(try session(#""title":"first words""#).titleSeen == .automatic)
-    #expect(try session(#""title":"first words","meta":{"title":null}"#).titleSeen == .automatic)
-    #expect(try session(#""title":"first words","meta":{"description":{"text":"d"}}"#).titleSeen == .automatic)
-    // an older server's bare title has nothing to compare with.
-    #expect(try session(#""meta":{"title":"Pairing fix"}"#).titleSeen == .unknown)
+    #expect(custom.meta?.titleRevision == 7)
+    #expect(RenameForm(title: custom.displayTitle, info: custom).custom)
+    let reset = try session(#""title":"first words","meta":{"title":null,"title_revision":9}"#)
+    #expect(reset.meta?.titleRevision == 9 && !RenameForm(title: "first words", info: reset).custom)
+    #expect(try session(#""title":"first words""#).meta?.titleRevision == nil)
+    #expect(try RenameForm(title: "first words", info: session(#""title":"first words""#)).revision == 0)
 }
 
-/// A rename is the server's `meta.change`: the title, the title seen as
-/// its precondition, and an id that makes a repeat safe. An empty title
-/// is sent as empty, which resets it to the automatic one.
+/// A rename is the server's `meta.change`: the title, the revision seen
+/// as its precondition, and an id that makes a repeat safe. An empty
+/// title is sent as empty, which resets it to the automatic one.
 @Test func aRenameIsTheMetaChangeTheServerTakes() throws {
-    let seen = try JSONDecoder().decode(JSONValue.self, from: Data(edited.utf8))
-    #expect(try json(.changeTitle("New name", seen: .custom(seen), request: "abc")) == [
+    #expect(try json(.changeTitle("New name", revision: 7, request: "abc")) == [
         "type": .string("meta.change"), "title": .string("New name"), "request_id": .string("abc"),
-        "expect": .object(["title": seen]),
+        "expect": .object(["title_revision": .number(7)]),
     ])
-    // automatic is said as null, not left out: left out it guards nothing.
-    #expect(try json(.changeTitle("New name", seen: .automatic, request: "abc"))["expect"] ==
-        .object(["title": .null]))
-    #expect(try json(.changeTitle("New name", seen: .unknown, request: "abc"))["expect"] == nil)
-    #expect(try json(.changeTitle("", seen: .custom(seen), request: "abc"))["title"] == .string(""))
+    // never edited is said as 0, not left out: left out it guards nothing.
+    #expect(try json(.changeTitle("New name", revision: 0, request: "abc"))["expect"] ==
+        .object(["title_revision": .number(0)]))
+    #expect(try json(.changeTitle("", revision: 7, request: "abc"))["title"] == .string(""))
+}
+
+/// automatic, a peer's title, automatic again: the same text, but the
+/// sheet opened before both edits is checked against another revision
+/// than one opened after, and a refresh behind the sheet changes neither.
+@Test func aSaveIsBoundToTheRevisionTheSheetOpenedOn() throws {
+    let before = try session(#""title":"first words""#)
+    let after = try session(#""title":"first words","meta":{"title":null,"title_revision":12}"#)
+    let early = RenameForm(title: "first words", info: before).request("Mine", id: { "a" })
+    let late = RenameForm(title: "first words", info: after).request("Mine", id: { "a" })
+    #expect(try json(early.command)["expect"] != json(late.command)["expect"])
+    #expect(early.revision == 0 && late.revision == 12)
+}
+
+/// save, the receipt is lost, a refresh shows the title saved: Retry
+/// sends the whole request again, the same id and revision, which the
+/// server finds recorded. A refusal ends it; a conflict is shown, then
+/// the next save is checked against the title it found.
+@Test func anUnchangedRetryResendsTheWholeRequest() throws {
+    var form = try RenameForm(
+        title: "A", info: session(#""title":"A","meta":{"title":\#(edited),"title_revision":3}"#)
+    )
+    let first = form.request("  B \n", id: { "a" })
+    #expect(first.title == "B" && first.id == "a" && first.revision == 3)
+    form.failed(first, URLError(.timedOut))
+    #expect(form.canSave("B"))
+    #expect(form.request("B", id: { "b" }) == first)
+    #expect(try json(form.request("B", id: { "b" }).command) == json(first.command))
+    // another text is another request, against the same revision.
+    #expect(form.request("C", id: { "b" }) == Rename(id: "b", title: "C", revision: 3))
+
+    form.failed(first, EvError(status: 409, code: "conflict", message: "session title changed"))
+    #expect(form.unconfirmed == nil && form.revision == 3)
+    try form.rebase(title: "Theirs", info: session(#""meta":{"title":{"text":"Theirs"},"title_revision":8}"#))
+    #expect(form.request("B", id: { "c" }) == Rename(id: "c", title: "B", revision: 8))
 }
 
 /// What is saved is the text without the space around it, within the
-/// server's 200 characters. A save whose outcome is unknown goes again as
-/// the same request; another text, or another title seen, is another.
-@Test func aRenameKeepsItsIdentityOnlyForTheSameRequest() {
-    let first = Rename.next(after: nil, text: "  New name \n", seen: .automatic, id: { "a" })
-    #expect(first.title == "New name" && first.id == "a")
-    #expect(Rename.next(after: first, text: "New name", seen: .automatic, id: { "b" }) == first)
-    #expect(Rename.next(after: first, text: "Newer name", seen: .automatic, id: { "b" }).id == "b")
-    #expect(Rename.next(after: first, text: "New name", seen: .unknown, id: { "b" }).id == "b")
-    // empty resets the title.
-    #expect(Rename.next(after: nil, text: "   ", seen: .automatic, id: { "c" }).title.isEmpty)
+/// server's 200 characters; an empty one only where a title stands.
+@Test func aRenameSavesOnlyAChange() throws {
+    let automatic = RenameForm(title: "first words", info: nil)
+    #expect(!automatic.canSave("first words") && !automatic.canSave("   ") && automatic.canSave("New"))
+    let custom = try RenameForm(title: "Pairing fix", info: session(#""meta":{"title":\#(edited)}"#))
+    #expect(custom.canSave("") && custom.request("   ", id: { "c" }).title.isEmpty)
+    #expect(!custom.canSave(String(repeating: "a", count: 201)))
 
     #expect(Rename.limit == 200)
     #expect(!Rename.tooLong(String(repeating: "é", count: 200)))
