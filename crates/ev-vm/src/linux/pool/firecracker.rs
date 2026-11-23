@@ -28,6 +28,23 @@ impl Pool {
         self.launch(|generation, root| prepare(config, disk_bytes, generation, root, cancelled))
     }
 
+    /// Bind the slot to a session before submitting its VMM to systemd.
+    pub fn launch_session_vm(
+        &self,
+        session: &str,
+        config: &Config,
+        disk_bytes: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Generation> {
+        check_cancelled(cancelled)?;
+        launch_prerequisites(config)?;
+        super::wire::check_session_name(session)?;
+        self.launch(|generation, root| {
+            super::wire::durable_file(root, "session", session.as_bytes())?;
+            prepare(config, disk_bytes, generation, root, cancelled)
+        })
+    }
+
     /// Probe launch prerequisites without reserving a slot. Launch still
     /// verifies the exact copies it will give the VMM, after reserving capacity.
     pub fn check_vm(&self, config: &Config, disk_bytes: u64) -> Result<()> {

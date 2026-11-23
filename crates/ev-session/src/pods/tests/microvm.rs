@@ -5,28 +5,16 @@ use std::num::NonZeroUsize;
 #[test]
 #[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
 fn microvm_runs_a_synthetic_provider_turn() {
-    with_pool(NonZeroUsize::MIN, journey);
+    with_pool(NonZeroUsize::MIN, |backend| journey(&backend));
 }
 
-fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(&Arc<Microvm>)) {
+fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(Arc<Microvm>)) {
     let path = std::env::var_os("EV_MICROVM_WORKER_CONFIG").expect("set EV_MICROVM_WORKER_CONFIG");
     let config = serde_json::from_reader(fs::File::open(path).unwrap()).unwrap();
     let root = std::env::temp_dir().join(format!("ev-pool-{}", new_id()));
     let pool = Arc::new(ev_vm::pool::Pool::open(&root, capacity).unwrap());
-    let backend = Arc::new(Microvm {
-        pool: pool.clone(),
-        config,
-        disk: 2 << 30,
-        name: "proof".into(),
-        runtime: tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap(),
-        instances: Mutex::default(),
-        cut_export: AtomicBool::new(false),
-    });
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&backend)));
+    let backend = Arc::new(Microvm::open(pool.clone(), config, 2 << 30, "proof".into()).unwrap());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(backend)));
     for generation in pool.generations().unwrap() {
         pool.reap(&generation).unwrap();
     }
@@ -62,6 +50,7 @@ fn microvm_readiness_does_not_hold_another_guests_slot() {
         fs::remove_dir(&source).unwrap();
         export.unwrap();
         backend.unpack(&b, &mut bytes.as_slice()).unwrap();
+        let backend = &*backend;
         std::thread::scope(|scope| {
             let (entered, ready) = std::sync::mpsc::channel();
             let (resume, proceed) = std::sync::mpsc::channel();
@@ -89,6 +78,172 @@ fn microvm_readiness_does_not_hold_another_guests_slot() {
         });
         backend.delete(&a).unwrap();
         assert_eq!(backend.pool.generations().unwrap(), []);
+    });
+}
+
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
+    with_pool(NonZeroUsize::MIN, |backend| {
+        let entry = Pool {
+            name: "proof".into(),
+            context: "proof".into(),
+            settings: PodSettings {
+                provider: Some("microvm".into()),
+                ..PodSettings::default()
+            },
+            ..Pool::default()
+        };
+        let spec = backend.microvm_spec("proof").unwrap();
+        let (_, pod) = crate::pods::microvm::placement(&new_id(), "", &entry, &spec).unwrap();
+        let started = backend.start(&pod, &|_| {}, &|| false).unwrap();
+        let source = std::env::temp_dir().join(format!("ev-recovery-{}", new_id()));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sentinel"), b"retained-on-reopen").unwrap();
+        let mut bytes = Vec::new();
+        let export =
+            ev_store::volume::export_dir(&source, &std::collections::BTreeSet::new(), &mut bytes);
+        fs::remove_dir_all(source).unwrap();
+        export.unwrap();
+        backend.unpack(&pod, &mut bytes.as_slice()).unwrap();
+        let pool = backend.pool.clone();
+        let config = backend.config.clone();
+        let open = || Microvm::open(pool.clone(), config.clone(), 2 << 30, "proof".into()).unwrap();
+        drop(backend);
+        let recovered = open();
+        assert_eq!(
+            recovered.uid(&pod).unwrap().as_deref(),
+            Some(started.uid.as_str())
+        );
+        recovered
+            .snapshot(&pod, &mut |reader| {
+                let mut archive = Vec::new();
+                reader
+                    .read_to_end(&mut archive)
+                    .map_err(|e| e.to_string())?;
+                assert!(
+                    archive
+                        .windows(b"retained-on-reopen".len())
+                        .any(|part| part == b"retained-on-reopen")
+                );
+                Ok(())
+            })
+            .unwrap();
+        let owned = pool.generations().unwrap();
+        assert_eq!(owned.len(), 1);
+        pool.mark_final_pending(&owned[0]).unwrap();
+        stop_guest(&started.uid);
+        assert_eq!(pool.generations().unwrap().len(), 1);
+        drop(recovered);
+        let after_death = open();
+        assert_eq!(after_death.uid(&pod).unwrap(), None);
+        assert_eq!(pool.generations().unwrap(), []);
+        let loss = after_death
+            .finish_microvm(&pod, &started.uid, &mut |_| {
+                panic!("lost export cannot publish")
+            })
+            .unwrap_err();
+        assert!(
+            loss.to_string()
+                .contains("last committed checkpoint is intact"),
+            "{loss}"
+        );
+    });
+}
+
+fn stop_guest(uid: &str) {
+    let status = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "10s",
+            "/usr/bin/systemctl",
+            "--user",
+            "stop",
+            &format!("{uid}.service"),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_archive_reports_loss_after_durable_close() {
+    with_pool(NonZeroUsize::MIN, |backend| {
+        let mut fixture = Fixture::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        config.pods = backend.clone();
+        fixture.manager = Manager::open(config.clone()).unwrap();
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
+        let id = new_id();
+        let session = fixture.create(&id, "proof").unwrap();
+        let write = |content| {
+            let result = session.toolset().execute(
+                &call("write_file", json!({"path":"sentinel","content":content})),
+                &AtomicBool::new(false),
+            );
+            assert!(!result.failed, "{}", result.text);
+        };
+        write("A");
+        fixture.manager.checkpoint_pod(&session).unwrap();
+        let sentinel = cwd(&session).join("sentinel");
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+        write("B");
+        let uid = backend.uid(&Fixture::pod(&session)).unwrap().unwrap();
+        let assert_loss = |result: Result<()>| {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("last committed checkpoint is intact"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+        };
+        std::thread::scope(|scope| {
+            let barrier = lock(&session.checkpoint);
+            let archive = scope.spawn(|| fixture.manager.archive(&id, "client", false, false));
+            crate::tests::wait(|| lock(&session.inner).state.closed);
+            stop_guest(&uid);
+            drop(barrier);
+            assert_loss(archive.join().unwrap());
+        });
+        assert_eq!(backend.pool.generations().unwrap(), []);
+        assert!(!lock(&session.inner).state.archive_complete());
+        drop(session);
+
+        let pool = backend.pool.clone();
+        let vm = backend.config.clone();
+        let disk = backend.disk;
+        fixture.manager.shutdown().unwrap();
+        config.pods = fixture.pods.clone();
+        fixture.manager = Manager::open(config.clone()).unwrap();
+        drop(backend);
+        fixture.manager.shutdown().unwrap();
+        config.pods = Arc::new(Microvm::open(pool, vm, disk, "proof".into()).unwrap());
+        fixture.manager = Manager::open(config).unwrap();
+        assert_loss(fixture.manager.archive(&id, "client", false, false));
+        fixture.manager.archive(&id, "client", false, true).unwrap();
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true,"idle":"1s"}}));
+        let idle_id = new_id();
+        let idle = fixture.create(&idle_id, "proof").unwrap();
+        fixture.manager.hibernate_when_idle(&idle).unwrap();
+        assert_eq!(
+            fixture
+                .manager
+                .config
+                .pods
+                .uid(&Fixture::pod(&idle))
+                .unwrap(),
+            None
+        );
+        fixture
+            .manager
+            .archive(&idle_id, "client", false, false)
+            .unwrap();
     });
 }
 
@@ -189,7 +344,32 @@ fn journey(backend: &Arc<Microvm>) {
             .instructions
             .contains(ev_protocol::MICROVM_WORKSPACE)
     );
-    verify_retry(backend, &fixture, &session, &pod, &id, &owned);
+    let woke = verify_wake(backend, &fixture, &session, &owned);
+    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+}
+
+fn verify_wake(
+    backend: &Microvm,
+    fixture: &Fixture,
+    session: &Arc<Session>,
+    owned: &[ev_vm::pool::Generation],
+) -> Vec<ev_vm::pool::Generation> {
+    fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true,"idle":"1s"}}));
+    fixture.manager.hibernate_when_idle(session).unwrap();
+    assert_eq!(backend.pool.generations().unwrap(), []);
+    let read = session.toolset().execute(
+        &call("read_file", json!({"path":"sentinel"})),
+        &AtomicBool::new(false),
+    );
+    assert!(
+        !read.failed && read.text.contains("guest-only"),
+        "{}",
+        read.text
+    );
+    let woke = backend.pool.generations().unwrap();
+    assert_eq!(woke.len(), 1);
+    assert_ne!(woke, owned);
+    woke
 }
 
 fn assert_full_before_hashing(backend: &Microvm) {

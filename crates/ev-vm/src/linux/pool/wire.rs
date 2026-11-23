@@ -1,8 +1,10 @@
 //! Generation handshake for the guest supervisor, not the legacy VM API.
 use super::{Generation, Pool};
-use std::io;
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fs, io};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 
@@ -166,6 +168,164 @@ async fn send_archive(
     let mut receipt = [0; RECEIPT_BYTES];
     link.read_exact(&mut receipt).await?;
     Ok(receipt)
+}
+
+pub(super) fn check_session_name(name: &str) -> super::Result<()> {
+    if !name.strip_prefix("ev-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) {
+        return Err("invalid microVM session name".into());
+    }
+    Ok(())
+}
+
+pub(super) fn durable_file(dir: &Path, name: &str, bytes: &[u8]) -> super::Result<()> {
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(dir.join(name))?;
+    super::sync_dir(dir)?;
+    Ok(())
+}
+
+impl Pool {
+    /// Recover a slot's session name and tool admission. Without a receipt,
+    /// the adapter could not have admitted any tools before it stopped.
+    pub fn session_binding(
+        &self,
+        generation: &Generation,
+    ) -> super::Result<Option<(String, Option<Admission>)>> {
+        let root = self.root.join(generation.name());
+        let Some(name) = optional_file(&root.join("session"), 35)? else {
+            return Ok(None);
+        };
+        let name = String::from_utf8(name)?;
+        check_session_name(&name)?;
+        let admission = optional_file(&root.join("receipt"), RECEIPT_BYTES)?
+            .map(|bytes| {
+                let receipt = bytes
+                    .try_into()
+                    .map_err(|_| "invalid durable microVM receipt")?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Admission {
+                    generation: generation.clone(),
+                    receipt,
+                })
+            })
+            .transpose()?;
+        Ok(Some((name, admission)))
+    }
+
+    pub fn remember_admission(&self, admission: &Admission) -> super::Result<()> {
+        durable_file(
+            &self.root.join(admission.generation.name()),
+            "receipt",
+            &admission.receipt,
+        )
+    }
+
+    /// Persist final-export loss before releasing the generation's slot.
+    pub fn record_lost_final(&self, generation: &Generation) -> super::Result<()> {
+        durable_file(
+            &self.root,
+            &format!("lost-final-{}", generation.name()),
+            b"1",
+        )
+    }
+
+    pub fn lost_final(&self, uid: &str) -> super::Result<bool> {
+        let generation = Generation::parse(uid)?;
+        Ok(optional_file(
+            &self.root.join(format!("lost-final-{}", generation.name())),
+            1,
+        )?
+        .is_some())
+    }
+
+    pub fn final_pending(&self, generation: &Generation) -> super::Result<bool> {
+        Ok(optional_file(&self.root.join(generation.name()).join("final-pending"), 1)?.is_some())
+    }
+
+    pub fn mark_final_pending(&self, generation: &Generation) -> super::Result<()> {
+        durable_file(&self.root.join(generation.name()), "final-pending", b"1")
+    }
+
+    pub fn final_committed(&self, uid: &str) -> super::Result<bool> {
+        let generation = Generation::parse(uid)?;
+        Ok(optional_file(
+            &self.root.join(format!("saved-final-{}", generation.name())),
+            1,
+        )?
+        .is_some())
+    }
+
+    /// Keep the saved outcome after reaping (including idle hibernation).
+    pub fn mark_final_committed(&self, generation: &Generation) -> super::Result<()> {
+        durable_file(
+            &self.root,
+            &format!("saved-final-{}", generation.name()),
+            b"1",
+        )
+    }
+
+    pub fn final_archive(&self, generation: &Generation) -> super::Result<Option<Vec<u8>>> {
+        optional_file(
+            &self.root.join(generation.name()).join("final-archive"),
+            EXPORT_LIMIT,
+        )
+    }
+
+    pub fn stage_final_archive(&self, generation: &Generation, bytes: &[u8]) -> super::Result<()> {
+        if bytes.is_empty() || bytes.len() > EXPORT_LIMIT {
+            return Err("invalid staged final export".into());
+        }
+        durable_file(&self.root.join(generation.name()), "final-archive", bytes)
+    }
+
+    /// Check the owned unit's cgroup. Missing is conclusive only while the
+    /// same manager is reachable; callers still revoke the permit on reap.
+    pub fn populated(&self, generation: &Generation) -> super::Result<bool> {
+        let manager = super::Systemd::probe()?;
+        if manager.slice != self.supervisor.slice {
+            return Err("microVM manager changed".into());
+        }
+        let group = manager.slice.join(generation.unit());
+        match fs::read_to_string(group.join("cgroup.events")) {
+            Ok(events) if events.lines().any(|line| line == "populated 1") => Ok(true),
+            Ok(events) if events.lines().any(|line| line == "populated 0") => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !group.try_exists()? => {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+            Ok(_) => Err("microVM cgroup population is unknown".into()),
+        }
+    }
+}
+
+fn optional_file(path: &Path, limit: usize) -> super::Result<Option<Vec<u8>>> {
+    match super::check_private(path, false) {
+        Ok(()) => {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            fs::File::open(path)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > limit {
+                return Err("microVM recovery file exceeds size limit".into());
+            }
+            Ok(Some(bytes))
+        }
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// A guest writes its actual boot identity before reading any request.
