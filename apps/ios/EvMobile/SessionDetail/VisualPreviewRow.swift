@@ -65,8 +65,14 @@ struct VisualPreviewRow: View {
             }
             .frame(height: 180, alignment: .top)
             .clipped()
+            // small words, a full finger's target: the target reaches past
+            // the words' own lines without moving what is around them.
             Button("View Source") { showingSource = true }
                 .font(.footnote)
+                .padding(.vertical, 14)
+                .padding(.trailing, Space.close)
+                .contentShape(.rect)
+                .padding(.vertical, -14)
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .task(id: visible ? Request(identity: feed, attempt: attempt) : nil) {
