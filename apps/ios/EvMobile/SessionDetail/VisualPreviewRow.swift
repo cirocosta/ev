@@ -146,7 +146,9 @@ private struct VisualPreviewDetail: View {
 private struct ZoomPreview: UIViewRepresentable {
     let image: CGImage
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -167,7 +169,7 @@ private struct ZoomPreview: UIViewRepresentable {
         return scroll
     }
 
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
+    func updateUIView(_: UIScrollView, context: Context) {
         let picture = context.coordinator.picture
         if picture.image?.cgImage !== image {
             picture.image = UIImage(cgImage: image)
@@ -177,7 +179,9 @@ private struct ZoomPreview: UIViewRepresentable {
     final class Coordinator: NSObject, UIScrollViewDelegate {
         let picture = UIImageView()
 
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+        func viewForZooming(in _: UIScrollView) -> UIView? {
+            picture
+        }
     }
 }
 
@@ -195,7 +199,9 @@ private actor PreviewImages {
 
     func image(_ locator: VisualPreviewLocator, from client: EvClient) async throws -> CGImage {
         let key = Key(VisualPreviewIdentity(client: client, locator: locator))
-        if let image = cache.object(forKey: key) { return image }
+        if let image = cache.object(forKey: key) {
+            return image
+        }
         let png = try await client.visualPreview(locator)
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(png.data as CFData, nil),
@@ -214,7 +220,9 @@ private actor PreviewImages {
             self.identity = identity
         }
 
-        override var hash: Int { identity.hashValue }
+        override var hash: Int {
+            identity.hashValue
+        }
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }

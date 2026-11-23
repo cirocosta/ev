@@ -6,8 +6,8 @@ import UIKit
 @MainActor
 @Test(arguments: [VisualPreviewLocator.Size.feed, .detail])
 func lateVisualResultBelongsOnlyToItsServer(size: VisualPreviewLocator.Size) async throws {
-    let a = EvClient(endpoint: Endpoint(baseURL: try #require(URL(string: "https://a.example")), token: "a"))
-    let b = EvClient(endpoint: Endpoint(baseURL: try #require(URL(string: "https://b.example")), token: "b"))
+    let a = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "https://a.example")), token: "a"))
+    let b = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "https://b.example")), token: "b"))
     let locator = VisualPreviewLocator(session: "same", sequence: 42, offset: 0, size: size, theme: .light)
     let requestA = VisualPreviewIdentity(client: a, locator: locator)
     let requestB = VisualPreviewIdentity(client: b, locator: locator)

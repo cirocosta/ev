@@ -30,7 +30,7 @@ import Testing
 @Test func fetchVisualPreviewChecksWireResponse() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [PreviewStub.self]
-    let endpoint = Endpoint(baseURL: try #require(URL(string: "http://ev.example")), token: "preview-token")
+    let endpoint = try Endpoint(baseURL: #require(URL(string: "http://ev.example")), token: "preview-token")
     let client = EvClient(endpoint: endpoint, clientName: "ios-test", configuration: configuration)
     let locator = VisualPreviewLocator(session: "demo", sequence: 184, offset: 42, size: .detail, theme: .light)
     let preview = try await client.visualPreview(locator)
@@ -62,8 +62,13 @@ private final class PreviewStub: URLProtocol, @unchecked Sendable {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
     )!
 
-    override class func canInit(with _: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
 
     override func startLoading() {
         guard let url = request.url, let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,

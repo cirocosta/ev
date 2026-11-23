@@ -4,7 +4,9 @@ public struct VisualPreviewLocator: Hashable, Sendable {
     public enum Size: String, Hashable, Sendable {
         case feed, detail
 
-        var maxSide: Int { self == .feed ? 512 : 1024 }
+        var maxSide: Int {
+            self == .feed ? 512 : 1024
+        }
     }
 
     public enum Theme: String, Hashable, Sendable {
