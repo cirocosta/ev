@@ -20,6 +20,20 @@ import Testing
     #expect(LiveRoom.offer(capabilities: nil, draft: "", busy: false) == .absent)
 }
 
+/// A link's request waits for the machine's first answer and for nothing
+/// else: it starts on a server with rooms, and is over where there is
+/// none or where nobody answers.
+@Test func aRequestForARoomWaitsOnlyForTheMachinesAnswer() {
+    #expect(LiveRoom.request(capabilities: nil, unreachable: false) == .waits)
+    #expect(LiveRoom.request(capabilities: nil, unreachable: true) == .refused)
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: false) == .starts)
+    #expect(LiveRoom.request(capabilities: ["other"], unreachable: false) == .refused)
+    #expect(LiveRoom.request(capabilities: [], unreachable: true) == .refused)
+    // what the machine said last stands while it does not answer: the
+    // start itself says so if it is still away.
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: true) == .starts)
+}
+
 // MARK: the room's media
 
 @Test func aPacketIsWhatTheProtocolSays() throws {
