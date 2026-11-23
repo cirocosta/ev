@@ -100,7 +100,7 @@ struct NewSessionView: View {
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)
-                place = .repository(repository)
+                place = .repositories(chosen + [repository])
             }
         }
         .animation(.smooth, value: progress)
@@ -208,7 +208,7 @@ struct NewSessionView: View {
             // say where: a pill each. a repository gives the session a
             // checkout of its own, so with one chosen there is no folder
             // to pick.
-            if repository.wrappedValue == nil {
+            if chosen.isEmpty {
                 Menu {
                     Picker("Folder", selection: $place) {
                         Text("Own folder").tag(Workplace.ownFolder)
@@ -222,19 +222,15 @@ struct NewSessionView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
             Menu {
-                Picker("Repository", selection: repository) {
-                    Text("No repository").tag(EvClient.Repository?.none)
-                    ForEach(repositories, id: \.self) { r in
-                        Text("\(r.name) · \(r.branch)").tag(Optional(r))
-                    }
+                // several can be chosen: each is a checkout of its own.
+                ForEach(repositories, id: \.self) { r in
+                    Toggle("\(r.name) · \(r.branch)", isOn: picked(r))
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
-                chip(
-                    repository.wrappedValue.map { "\($0.name) · \($0.branch)" } ?? "Repository",
-                    symbol: "arrow.triangle.branch"
-                )
+                chip(repositoryTitle, symbol: "arrow.triangle.branch")
             }
+            .menuActionDismissBehavior(.disabled)
         }
         .padding(.horizontal, 16)
         // menus take the accent; context stays neutral, the accent is send's.
@@ -378,8 +374,8 @@ private extension NewSessionView {
         switch self.place {
         case .ownFolder: place = .ownFolder
         case let .directory(path): place = .directory(path)
-        case let .repository(repository):
-            return try await create(from: repository, on: target, project: project)
+        case let .repositories(repositories):
+            return try await create(from: repositories, on: target, project: project)
         }
         let session = try await target.client.createSession(
             place: place, project: project, permissions: permissions, model: modelName, effort: effort
@@ -393,10 +389,10 @@ private extension NewSessionView {
     /// id, which the server resumes, even if another machine is now the
     /// least busy; only a different request starts another session.
     func create(
-        from repository: EvClient.Repository, on target: Machine, project: String?
+        from repositories: [EvClient.Repository], on target: Machine, project: String?
     ) async throws -> (SessionInfo, URL) {
         let attempt = Attempt.next(
-            after: attempt, repository: repository, project: project, chosen: machine, target: target.id
+            after: attempt, repositories: repositories, project: project, chosen: machine, target: target.id
         )
         guard let client = model.client(for: attempt.machine) else {
             throw URLError(.cannotFindHost)
@@ -404,7 +400,7 @@ private extension NewSessionView {
         self.attempt = attempt
         // the server tells each slow step; the last frame is the session.
         let steps = client.createSession(
-            id: attempt.id, from: repository, project: project,
+            id: attempt.id, from: repositories, project: project,
             permissions: permissions, model: modelName, effort: effort
         )
         for try await step in steps {
@@ -424,7 +420,7 @@ private extension NewSessionView {
 struct Attempt: Equatable {
     var machine: URL
     var id: String
-    var repository: EvClient.Repository
+    var repositories: [EvClient.Repository]
     var project: String?
 
     /// The attempt a start makes: the last one again when it asks for the
@@ -433,12 +429,14 @@ struct Attempt: Equatable {
     /// `target` is the machine a new attempt would go to, which for "any
     /// machine" changes as machines get busy.
     static func next(
-        after last: Attempt?, repository: EvClient.Repository, project: String?, chosen: URL?, target: URL
+        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.repository == repository, last.project == project, chosen == nil || chosen == last.machine {
+        if let last, last.repositories == repositories, last.project == project,
+           chosen == nil || chosen == last.machine
+        {
             return last
         }
-        return Attempt(machine: target, id: EvID.make(), repository: repository, project: project)
+        return Attempt(machine: target, id: EvID.make(), repositories: repositories, project: project)
     }
 }
 
@@ -448,29 +446,42 @@ enum Workplace: Hashable {
     case ownFolder
     /// A directory already on the machine.
     case directory(String)
-    /// A checkout of a repository, in a volume of the session's own.
-    case repository(EvClient.Repository)
+    /// Checkouts of repositories, side by side in a volume of the
+    /// session's own; never empty.
+    case repositories([EvClient.Repository])
 }
 
 /// How the place a session starts in is named and chosen.
 private extension NewSessionView {
     var placeName: String {
         switch place {
-        case .ownFolder, .repository: "Own folder"
+        case .ownFolder, .repositories: "Own folder"
         case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
         }
     }
 
-    /// The repository the session starts from, when it does.
-    var repository: Binding<EvClient.Repository?> {
-        Binding {
-            if case let .repository(r) = place {
-                return r
-            }
-            return nil
-        } set: { chosen in
-            withAnimation(.snappy) { place = chosen.map(Workplace.repository) ?? .ownFolder }
+    /// The repositories the session starts from; none for a folder.
+    var chosen: [EvClient.Repository] {
+        if case let .repositories(all) = place {
+            return all
         }
+        return []
+    }
+
+    /// Whether `repository` is one of them: a session can start from several.
+    func picked(_ repository: EvClient.Repository) -> Binding<Bool> {
+        Binding {
+            chosen.contains(repository)
+        } set: { on in
+            let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
+            withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
+        }
+    }
+
+    /// The repository pill's words: what is chosen, or what it is for.
+    var repositoryTitle: String {
+        guard let first = chosen.first else { return "Repository" }
+        return chosen.count == 1 ? "\(first.name) · \(first.branch)" : "\(first.name) + \(chosen.count - 1)"
     }
 
     /// A folder by its name; with the folder it is in when two share one.
