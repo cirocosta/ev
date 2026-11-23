@@ -1,0 +1,361 @@
+use super::*;
+use crate::App;
+use ev_voice::test_support::Transport;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{MaybeTlsStream, tungstenite::client::IntoClientRequest as _};
+use tower::ServiceExt as _;
+
+const CLIENT: &str = "native-fixture";
+const ATTEMPT: &str = "e126eaf0-9ae5-4eb2-8a30-0448defacccc";
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn call(app: &App, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let response = crate::network_router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("X-Ev-Client", CLIENT)
+                .header("X-Ev-Voice-Attempt", ATTEMPT)
+                .header("Authorization", "Bearer secret")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+struct Endpoint {
+    app: App,
+    address: std::net::SocketAddr,
+    session: String,
+    _root: tempfile::TempDir,
+}
+impl Endpoint {
+    async fn new() -> Self {
+        let (root, app) = crate::api::tests::fixture(false);
+        // The delegated coding turn must not use the host's login.
+        let (_, revision) = app.providers.config().unwrap();
+        app.providers
+            .set_auth(&revision, "codex", "logged-out", "")
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(crate::transport::serve(
+            listener,
+            crate::network_router(app.clone()),
+            app.shutdown.subscribe(),
+            Some,
+        ));
+        let session = ev_session::new_id();
+        app.sessions
+            .create(
+                &session,
+                root.path().to_str().unwrap(),
+                Vec::new(),
+                ev_protocol::Settings {
+                    provider: "codex".into(),
+                    permissions: "read-only".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        Self {
+            app,
+            address,
+            session,
+            _root: root,
+        }
+    }
+    fn base(&self) -> String {
+        format!("/v1/sessions/{}/voice/rooms", self.session)
+    }
+    async fn start(&self) -> (String, u64) {
+        let body = json!({"attempt":ATTEMPT,"version":VERSION,"format":FORMAT});
+        let (status, room) = call(&self.app, "POST", &self.base(), body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{room}");
+        assert_eq!(room["state"], "connecting");
+        let (_, retry) = call(&self.app, "POST", &self.base(), body).await;
+        assert_eq!(room["room"], retry["room"]);
+        (
+            format!("{}/{}", self.base(), room["room"].as_str().unwrap()),
+            room["generation"].as_u64().unwrap(),
+        )
+    }
+    async fn socket(&self, room: &str, generation: u64) -> Socket {
+        let mut request = format!("ws://{}{room}/media?generation={generation}", self.address)
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert("X-Ev-Client", CLIENT.parse().unwrap());
+        headers.insert("X-Ev-Voice-Attempt", ATTEMPT.parse().unwrap());
+        headers.insert("Authorization", "Bearer secret".parse().unwrap());
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+    async fn until(&self, room: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (status, state) = call(&self.app, "GET", room, Value::Null).await;
+                assert_eq!(status, StatusCode::OK);
+                if predicate(&state) {
+                    return state;
+                }
+                assert_ne!(state["state"], "error", "{state}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    fn events(&self) -> Vec<Value> {
+        self.app
+            .sessions
+            .get(&self.session)
+            .unwrap()
+            .subscribe(0)
+            .unwrap()
+            .take_replay()
+            .unwrap()
+    }
+    async fn close(self) {
+        self.app.shutdown.send_replace(true);
+        if let Some(voice) = self.app.voice.get() {
+            voice.close().await;
+        }
+        self.app.sessions.shutdown().unwrap();
+    }
+}
+
+async fn receive(socket: &mut Socket) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => return bytes.to_vec(),
+                Message::Ping(_) => socket.flush().await.unwrap(),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn encoder() -> opus::Encoder {
+    opus::Encoder::new(24000, opus::Channels::Mono, opus::Application::Voip).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // one room spans two servers, duplex audio, the journal and End.
+async fn selected_server_bridges_duplex_and_ends_with_a_stalled_writer() {
+    let default = Endpoint::new().await;
+    let selected = Endpoint::new().await;
+    let untouched = Transport::start().await;
+    let mut provider = Transport::start().await;
+    for (endpoint, fixture) in [(&default, &untouched), (&selected, &provider)] {
+        crate::voice::service(&endpoint.app)
+            .fixture
+            .set((fixture.auth.clone(), fixture.config.clone()))
+            .ok()
+            .unwrap();
+    }
+    // The UI has a default server, but the open session owns the route.
+    let (room, generation) = selected.start().await;
+    let mut socket = selected.socket(&room, generation).await;
+    selected.until(&room, |s| s["state"] == "ready").await;
+    let samples: [i16; 480] = std::array::from_fn(|i| if i % 40 < 20 { 6000 } else { -6000 });
+    let input: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    socket
+        .send(Message::Binary(
+            Packet {
+                sequence: 1,
+                epoch: 0,
+                pcm: input.as_slice().try_into().unwrap(),
+            }
+            .encode()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let upstream = tokio::time::timeout(Duration::from_secs(2), provider.captured.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut reference = encoder();
+    reference.set_inband_fec(true).unwrap();
+    reference.set_packet_loss_perc(5).unwrap();
+    assert_eq!(upstream, reference.encode_vec(&samples, 4000).unwrap());
+
+    let mut encoder = encoder();
+    let first_reply = encoder.encode_vec(&samples, 4000).unwrap();
+    provider.play(&first_reply).await;
+    for _ in 0..2 {
+        provider
+            .play(&encoder.encode_vec(&samples, 4000).unwrap())
+            .await;
+    }
+    let held = receive(&mut socket).await;
+    let packet = Packet::decode(&held).unwrap();
+    assert_eq!(packet.epoch, 1);
+    let mut expected = [0i16; 480];
+    let mut decoder = opus::Decoder::new(24000, opus::Channels::Mono).unwrap();
+    assert_eq!(
+        decoder.decode(&first_reply, &mut expected, false).unwrap(),
+        480
+    );
+    assert!(
+        packet
+            .pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(expected)
+            .all(|(wire, sample)| *wire == sample.to_le_bytes())
+    );
+    provider
+        .events
+        .send(json!({"type":"input_audio_buffer.speech_started"}))
+        .await
+        .unwrap();
+    let epoch = selected.until(&room, |s| s["epoch"] == 2).await;
+    assert_eq!(epoch["epoch"], 2);
+    for _ in 0..3 {
+        provider
+            .play(&encoder.encode_vec(&samples, 4000).unwrap())
+            .await;
+    }
+    loop {
+        if Packet::decode(&receive(&mut socket).await).unwrap().epoch == 2 {
+            break;
+        }
+    }
+
+    // Arm the stall at the socket writer, not the provider or control path.
+    let service = crate::voice::service(&selected.app);
+    let lease = service
+        .rooms
+        .admissions
+        .lock()
+        .unwrap()
+        .front()
+        .unwrap()
+        .clone();
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    *lease.media.stalled_writer.lock().unwrap() = Some(stalled.clone());
+    for _ in 0..3 {
+        provider
+            .play(&encoder.encode_vec(&samples, 4000).unwrap())
+            .await;
+    }
+    tokio::time::timeout(Duration::from_secs(2), stalled.notified())
+        .await
+        .unwrap();
+    let final_ = json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"u","transcript":"Synthetic words"});
+    let reply = json!({"type":"response.output_audio_transcript.done","item_id":"a","transcript":"Synthetic reply"});
+    for event in [
+        final_.clone(),
+        final_,
+        json!({"type":"delegation.created","delegation":{"id":"d","target":"client","input":"Describe the fixture"}}),
+        reply,
+    ] {
+        provider.events.send(event).await.unwrap();
+    }
+    let state = selected
+        .until(&room, |s| s["transcripts"].as_array().unwrap().len() == 2)
+        .await;
+    assert_eq!(state["transcripts"][0]["role"], "user");
+    assert_eq!(state["transcripts"][1]["role"], "assistant");
+    tokio::time::timeout(Duration::from_millis(150), async {
+        while !selected
+            .events()
+            .iter()
+            .any(|event| event["type"] == "input" && event["input"]["voice"]["request"] == "d")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("delegation not committed while the writer was stalled");
+    // Switching the fixture's UI context cuts local capture before accepting
+    // any already-dispatched packet. A held packet is still tagged with B.
+    let mut capture_target = Some(selected.address);
+    assert_eq!(capture_target.take(), Some(selected.address));
+    let displayed = default.address;
+    assert_ne!((selected.address, packet.epoch), (displayed, packet.epoch));
+    assert!(capture_target.is_none());
+    let (status, _) = call(
+        &selected.app,
+        "DELETE",
+        &format!("{room}?generation={generation}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    tokio::time::timeout(Duration::from_secs(2), provider.closed.notified())
+        .await
+        .unwrap();
+    selected.until(&room, |s| s["state"] == "ended").await;
+    assert_eq!(
+        provider
+            .negotiations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        untouched
+            .negotiations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(
+        !default
+            .events()
+            .iter()
+            .any(|e| e["type"] == "voice" || e["type"] == "input")
+    );
+    assert_eq!(
+        selected
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "voice" && e["voice"]["action"] == "utterance")
+            .count(),
+        2
+    );
+    selected.close().await;
+    default.close().await;
+    provider.close().await;
+    untouched.close().await;
+}
+
+#[tokio::test]
+async fn unconfigured_realtime_is_a_room_error() {
+    let endpoint = Endpoint::new().await;
+    let (mut config, revision) = endpoint.app.providers.config().unwrap();
+    config.defaults.realtime.enabled = false;
+    endpoint
+        .app
+        .providers
+        .save_defaults(&revision, config.defaults)
+        .unwrap();
+    let (room, generation) = endpoint.start().await;
+    let _socket = endpoint.socket(&room, generation).await;
+    let status = endpoint.until(&room, |s| s["state"] == "error").await;
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("realtime"),
+        "{status}"
+    );
+    assert!(!endpoint.events().iter().any(|e| e["type"] == "voice"));
+    endpoint.close().await;
+}

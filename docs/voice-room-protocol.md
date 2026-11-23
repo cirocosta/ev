@@ -12,7 +12,11 @@ Use HTTPS/WSS for ordinary routed connections; an explicitly trusted network
 listener is a separate trust boundary. Do not relax ATS. Reject redirects for
 all room requests, including upgrades. Send the existing EV authentication and
 `X-Ev-Client` attachment header on every request. An attachment name is not an
-authentication credential. Treat the verified server identity, origin, session,
+authentication credential. Generate a cryptographically random lowercase UUIDv4
+for `attempt`. Send the same value as `X-Ev-Voice-Attempt` on status, control,
+DELETE, and media upgrade; create only needs it in the JSON body. Treat it as
+an attachment secret: do not log or persist it. Room snapshots are `no-store`.
+Treat the verified server identity, origin, session,
 attachment, room ID and generation as one local media ownership key.
 
 ## Admission and control
@@ -59,7 +63,8 @@ outside this authority; do not use it concurrently with a native room.
   microphone packets and do not buffer pre-join speech.
 - `ready`: provider and target are ready and the client media upgrade is attached.
   The UI can show Joined only after its local audio path is also ready.
-- `listening` / `speaking`: joined and processing speech / playing a reply.
+- `listening` / `speaking`: joined with recent capture / reply media activity;
+  these are not word-level speech detection.
 - `muted`: joined with capture gated. The `muted` flag remains authoritative
   even when the assistant is speaking.
 - `ending`: shutdown started. Stop capture and discard playback immediately.
@@ -67,7 +72,9 @@ outside this authority; do not use it concurrently with a native room.
 
 Attach the socket within 10 seconds of admission. A connected socket must
 remain responsive to WebSocket ping/pong; media loss or prolonged backpressure
-ends the room. End, background/lock, route failure, permission loss, and changing
+ends the room. A normal WebSocket Close also ends the room. A client must
+reply to server pings (every two seconds); the server expires an unresponsive
+media attachment after approximately six seconds. End, background/lock, route failure, permission loss, and changing
 server or session must stop capture and discard local playback before switching
 UI context. End the old room best-effort on its own origin. Always check the
 ownership key at playout, even for packets already dispatched to a local queue.
@@ -93,7 +100,9 @@ base64 audio, and no audio in logs, analytics or journals.
 Sequence increases across epochs; gaps are permitted, repeats and regressions
 are not played. Capture packets set epoch to zero. Playback packets carry the
 server's current epoch. On interruption, flush local playout immediately and
-reject packets older than the returned epoch. The server also increments the
+reject packets older than the returned epoch. This preview gates EV playback
+until a subsequent provider response boundary or speech-stop event. It does
+not promise an explicit cancellation of provider generation. The server also increments the
 epoch when it flushes obsolete provider playback. Adopt a newer epoch from a
 packet or status, never a lower one. Ignore packets for a previous ownership
 key regardless of sequence/epoch. Do not retry audio or play accumulated audio
@@ -104,19 +113,23 @@ frames are allowed. Text and malformed media messages are not.
 ## Regular session thread
 
 Keep using `GET /v1/sessions/{session}/events?after={seq}` for durable history.
-Use `seq` to resume the feed and deduplicate on replay. `type:"voice"` records
-with `action:"utterance"` have `role`, `text`, `by`, and a provider utterance
-identifier `id` when available. `role:"user"` is a committed voice utterance;
-`role:"assistant"` is a spoken reply. Render both in the existing thread with
-voice provenance, not as typed turns. `action:"start"` and `action:"end"` are
-lifecycle records, not speech. Never deduplicate by text: different utterances
+Use `seq` to resume the feed and deduplicate on replay. For `type:"voice"`,
+the `voice` payload holds `action`, `by` and (for `action:"utterance"`) `role`,
+`text`, and optionally `utterance_id`. That identifier is scoped to one
+attachment (the preceding `voice` start in this session), not globally unique.
+If a correction has the same utterance identifier, update that rendered row.
+`role:"user"` is a committed voice utterance; `role:"assistant"` is a spoken
+reply. Render both with voice provenance, not as typed turns. `action:"start"`
+and `action:"end"` are lifecycle records, not speech. Never deduplicate by text: different utterances
 can have identical words. A room partial/final preview is not another durable
 row.
 
 Delegation uses the same session input and turn linkage as typed work. An
-input carrying `voice` metadata is a delegated request: use `voice.request`,
-`voice.human`, `voice.revision`, and `voice.correction` for provenance and the
-normal input ID and turn events for linkage. A correction can revise pending
+event with `type:"input"` and `input.voice` is a delegated request: use
+`input.voice.request`, `input.voice.human`, `input.voice.revision`, and
+`input.voice.correction` (absent means false) for provenance. Use `input.id`
+and the usual turn events for linkage. The linked user `message` has
+`message.from:"voice"` and `message.input` equal to `input.id`. A correction can revise pending
 work; it is not authorization to repeat completed work. Use the usual claim
 and approval flow. Neither joining a room nor cutting in claims the coding
 session, cancels its turn, or answers an approval. Ending the room leaves the
