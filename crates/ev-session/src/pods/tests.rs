@@ -1,4 +1,7 @@
 use super::*;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod microvm;
 use crate::tests::Script;
 use crate::{Arc, BTreeMap, Config, fs, json, new_id};
 use ev_tools::worker::serve_socket;

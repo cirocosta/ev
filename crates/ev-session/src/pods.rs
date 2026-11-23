@@ -28,6 +28,11 @@ const PACK_LIMIT: u64 = 64 << 30;
 /// Where pods run. The server drives clusters and engines through kubectl
 /// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn microvm_spec(&self, _pool: &str) -> Option<ev_protocol::MicrovmSpec> {
+        None
+    }
+
     /// Create the pod if needed, wait for it, and place its worker; returns
     /// the pod's UID and whether its workspace was filled. Safe to repeat.
     fn start(
@@ -37,6 +42,14 @@ pub trait Pods: Send + Sync {
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<Started, String>;
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
+    fn unpack_with_cancel(
+        &self,
+        pod: &Pod,
+        archive: &mut dyn Read,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
+        self.unpack(pod, archive)
+    }
     fn connect(&self, pod: &Pod) -> io::Result<Link>;
     /// The UID of the pod while it can run tools; `None` once it is gone,
     /// stopped, or being deleted.
@@ -353,6 +366,14 @@ impl Manager {
         request: &ev_protocol::PodRequest,
         pool: &Pool,
     ) -> Result<ev_protocol::SessionPod> {
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
+            && !request.on.is_empty()
+        {
+            return Err(SessionError::invalid(
+                "the microVM proof requires a named pool",
+            ));
+        }
         let (mut pod, target) = self.prepare_pod(id, &request.image, pool)?;
         self.config
             .pods
@@ -374,6 +395,12 @@ impl Manager {
         image: &str,
         pool: &Pool,
     ) -> Result<(ev_protocol::SessionPod, Pod)> {
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
+            && let Some(spec) = self.config.pods.microvm_spec(&pool.name)
+        {
+            return microvm::placement(id, image, pool, &spec);
+        }
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();
         let provider = provider(&settings, &at)?;
@@ -565,9 +592,11 @@ impl Manager {
         let pods = self.config.pods.clone();
         let mut pod = pod.clone();
         // the context's own variables win over the server's Git settings.
-        let mut environment = git_config(&self.config.user_home, &pod.workspace);
-        environment.append(&mut pod.environment);
-        pod.environment = environment;
+        if pod.provider != ev_protocol::MICROVM_PROVIDER {
+            let mut environment = git_config(&self.config.user_home, &pod.workspace);
+            environment.append(&mut pod.environment);
+            pod.environment = environment;
+        }
         let pod = &pod;
         let Started { uid, unpacked } = pods
             .start(pod, progress, cancelled)
@@ -584,7 +613,7 @@ impl Manager {
             std::thread::scope(|scope| {
                 let export = scope.spawn(move || volumes.export(&reader, to));
                 let unpack = pods
-                    .unpack(pod, &mut from)
+                    .unpack_with_cancel(pod, &mut from, cancelled)
                     .map_err(SessionError::unavailable);
                 drop(from);
                 let export = export
@@ -1009,12 +1038,16 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
     // authority admits a workspace only as HOME/work, so it has a home;
     // a pod header must never read as none, or closing would skip copying
     // the workspace back.
-    let home = match text(header, "workspace") {
-        "" => compute::HOME,
-        own => {
-            let home = ev_protocol::pod_home(own);
-            debug_assert!(home.is_some(), "the authority admitted workspace {own:?}");
-            home.unwrap_or(compute::HOME)
+    let home = if text(header, "provider") == ev_protocol::MICROVM_PROVIDER {
+        "/data/ev-microvm"
+    } else {
+        match text(header, "workspace") {
+            "" => compute::HOME,
+            own => {
+                let home = ev_protocol::pod_home(own);
+                debug_assert!(home.is_some(), "the authority admitted workspace {own:?}");
+                home.unwrap_or(compute::HOME)
+            }
         }
     };
     Some(Pod {
@@ -1214,5 +1247,7 @@ mod pools;
 pub(crate) use listing::Listing;
 pub(crate) use pools::Pool;
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod microvm;
 #[cfg(test)]
 mod tests;

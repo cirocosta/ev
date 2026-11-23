@@ -1551,6 +1551,7 @@ dependencies = [
  "ev-store",
  "ev-tools",
  "ev-validate",
+ "ev-vm",
  "flume 0.11.1",
  "image",
  "libc",

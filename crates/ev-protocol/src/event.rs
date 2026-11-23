@@ -2103,6 +2103,59 @@ pub struct SessionPod {
     pub workspace: String,
 }
 
+/// Fixed workspace of the offline microVM supervisor.
+pub const MICROVM_WORKSPACE: &str = "/data/ev-microvm/workspace";
+pub const MICROVM_PROVIDER: &str = "microvm";
+
+/// Host-independent launch pins. Local asset paths and transient generation
+/// handles are deliberately not part of session history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrovmSpec {
+    pub version: u16,
+    pub worker_version: u16,
+    pub firecracker_sha256: String,
+    pub kernel_sha256: String,
+    pub rootfs_sha256: String,
+    pub boot_args: String,
+    pub cpus: u8,
+    pub memory_mib: u32,
+    pub disk_bytes: u64,
+}
+
+impl MicrovmSpec {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.version == 1
+            && self.worker_version == 1
+            && [
+                &self.firecracker_sha256,
+                &self.kernel_sha256,
+                &self.rootfs_sha256,
+            ]
+            .into_iter()
+            .all(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            && self.boot_args.len() <= 4096
+            && !self.boot_args.chars().any(char::is_control)
+            && !self
+                .boot_args
+                .split_ascii_whitespace()
+                .any(|s| s.starts_with("ev_microvm_generation="))
+            && (1..=32).contains(&self.cpus)
+            && (128..=65_536).contains(&self.memory_mib)
+            && (1..=64 << 30).contains(&self.disk_bytes)
+    }
+
+    #[must_use]
+    pub fn image(&self) -> String {
+        format!("sha256:{}", self.rootfs_sha256)
+    }
+}
+
 impl SessionPod {
     /// The workspace inside the instance: its own, or the session's `cwd`.
     #[must_use]
