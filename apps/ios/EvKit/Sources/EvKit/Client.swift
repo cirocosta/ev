@@ -443,6 +443,50 @@ public final class EvClient: Sendable {
     }
 }
 
+/// What `GET /v1/sessions` answered.
+public struct SessionList: Sendable {
+    /// The sessions; nil when the server said the list is as it was at
+    /// the tag it was asked with, and sent none.
+    public var sessions: [SessionInfo]?
+    /// The server's name for this state of the list, to ask with next
+    /// time; nil from a server that gives none.
+    public var tag: String?
+
+    public init(sessions: [SessionInfo]?, tag: String?) {
+        self.sessions = sessions
+        self.tag = tag
+    }
+}
+
+public extension EvClient {
+    /// `GET /v1/sessions`, unless the list is still as it was at `tag`:
+    /// the server then answers 304 with no body, and nothing is decoded.
+    /// A poll brings the same list most times, and a list of a thousand
+    /// sessions is a thousand rows to decode each time. A tag belongs to
+    /// the client that was given it: another one's credentials may show
+    /// another list.
+    func sessions(unless tag: String?) async throws -> SessionList {
+        var r = request("/v1/sessions")
+        // the 304 is ours to see: left to its own cache, the URL session
+        // asks the same way and hands back the body it kept, to be decoded
+        // again. it also keeps one cache for every client of the app.
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        if let tag {
+            r.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await session.data(for: r)
+        let http = response as? HTTPURLResponse
+        if let tag, http?.statusCode == 304 {
+            return SessionList(sessions: nil, tag: tag)
+        }
+        try Self.check(response, data)
+        return try SessionList(
+            sessions: JSONDecoder().decode([SessionInfo].self, from: data),
+            tag: http?.value(forHTTPHeaderField: "ETag")
+        )
+    }
+}
+
 /// How long a follower waits before it asks for its stream again: a little
 /// at first, twice as long after each attempt that did not catch up, to a
 /// few seconds.
