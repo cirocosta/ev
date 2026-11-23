@@ -428,8 +428,8 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
             result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
         ),
     ]
-    let digest = try #require(ToolDigest(run, after: "The  client\nnow retries."))
-    #expect(digest.key == "a-d-5")
+    let digest = try #require(ToolDigest(run, after: "The  client\nnow retries.", scope: "s"))
+    #expect(digest.key == "s a-d-5")
     // the plan is the agent's bookkeeping; a pipeline is its first command.
     #expect(digest.lines == [
         "Read EvKit/Client.swift",
@@ -439,15 +439,16 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     ])
     #expect(digest.after == "The client now retries.")
     #expect(digest.prompt.hasSuffix("What the agent said afterwards: The client now retries.\n\nAnswer:"))
-    #expect(ToolDigest(run, after: "").map(\.prompt)?.contains("afterwards: (nothing)") == true)
+    #expect(ToolDigest(run, after: "", scope: "s").map(\.prompt)?.contains("afterwards: (nothing)") == true)
     // nothing follows the run yet: its account is still to come.
-    #expect(ToolDigest(run, after: nil) == nil)
-    #expect(ToolDigest(Array(run.prefix(2)), after: "") == nil)
-    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)], after: "") == nil)
+    #expect(ToolDigest(run, after: nil, scope: "s") == nil)
+    #expect(ToolDigest(Array(run.prefix(2)), after: "", scope: "s") == nil)
+    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)], after: "", scope: "s") ==
+        nil)
 
     // a long run is its start and its end; the same call repeated reads once.
     let long = try (0 ..< 200).map { try call("n\($0)", "read_file", #"{"path":"/a/f\#($0 / 2).swift"}"#) }
-    let lines = try #require(ToolDigest(long, after: "")).lines
+    let lines = try #require(ToolDigest(long, after: "", scope: "s")).lines
     #expect(lines.count == 10)
     #expect(lines.first == "Read a/f0.swift")
     #expect(lines.last == "Read a/f99.swift")

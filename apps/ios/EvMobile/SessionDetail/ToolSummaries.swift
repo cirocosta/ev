@@ -16,13 +16,20 @@ protocol PhraseEngine: Sendable {
 /// One run is put into words at a time, the one asked for last first: it
 /// is the one on screen. A phrase is kept, in memory and on disk, so a row
 /// that had one shows it at once the next time.
+///
+/// A kept phrase answers for a run only once it is known to be of the
+/// same prompt: one made in this launch is, one read from disk is checked
+/// against the run's digest once, off the row's body. A session whose log
+/// started over checks its phrases again.
 @MainActor
 final class ToolSummaries {
     static let shared = ToolSummaries(engine: ToolSummaries.engine(), file: ToolSummaries.file)
 
     private let engine: any PhraseEngine
     private let file: URL?
-    private var known: [String: String] = [:]
+    private var known: [String: PhraseFile.Entry] = [:]
+    /// The keys whose phrase is known to be of the run's prompt.
+    private var checked: Set<String> = []
     /// Runs the model had no phrase for; not asked again while the app runs.
     private var silent: Set<String> = []
     /// Answers in a row that were no phrase. A model that says it is there
@@ -61,9 +68,36 @@ final class ToolSummaries {
         await loading?.value
     }
 
-    /// The phrase a run already has.
+    /// The phrase a run already has, known to be of its prompt: for a
+    /// row's body, which reads no results.
     func phrase(of key: String) -> String? {
-        known[key]
+        checked.contains(key) ? known[key]?.text : nil
+    }
+
+    /// Whether a phrase is kept under `key`, of whatever prompt.
+    func holds(_ key: String) -> Bool {
+        known[key] != nil
+    }
+
+    /// The phrase kept for the run `digest` reads, when it was made from
+    /// the same prompt. One made from another is let go: the run is
+    /// another, under the same key.
+    func kept(_ digest: ToolDigest) -> String? {
+        guard let entry = known[digest.key] else { return nil }
+        guard entry.prompt == digest.fingerprint else {
+            known[digest.key] = nil
+            checked.remove(digest.key)
+            return nil
+        }
+        checked.insert(digest.key)
+        return entry.text
+    }
+
+    /// The log of the session `scope` names started over: what its keys
+    /// name may be other runs now, and its phrases are checked again.
+    func startedOver(_ scope: String) {
+        checked = checked.filter { !$0.hasPrefix(scope + " ") }
+        silent = silent.filter { !$0.hasPrefix(scope + " ") }
     }
 
     /// Whether `key` could still get a phrase by asking.
@@ -76,14 +110,14 @@ final class ToolSummaries {
     /// the asking task was cancelled while it waited.
     func phrase(for digest: ToolDigest, began: () -> Void = {}) async -> String? {
         await loaded()
-        if let hit = known[digest.key] {
+        if let hit = kept(digest) {
             return hit
         }
         guard mayAsk(digest.key) else { return nil }
         // a cancelled asker gets no turn, and holds no place in the line.
         guard await turns.turn() else { return nil }
         defer { turns.pass() }
-        if let hit = known[digest.key] {
+        if let hit = kept(digest) {
             return hit
         }
         // asked again now that its turn came: the model may have been
@@ -104,7 +138,8 @@ final class ToolSummaries {
             return nil
         }
         misses = 0
-        known[digest.key] = phrase
+        known[digest.key] = PhraseFile.Entry(text: phrase, prompt: digest.fingerprint)
+        checked.insert(digest.key)
         save()
         return phrase
     }
