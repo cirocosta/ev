@@ -41,10 +41,10 @@ protocol RoomSound: AnyObject, Sendable {
 
 extension RoomAudio: RoomSound {
     var summary: String {
-        let a = counted
+        let (a, short) = (counted, shortfall)
         return "running=\(isRunning) restarts=\(a.restarts) \(a.format) taps=\(a.taps) refused=\(a.refused) "
             + "packets=\(a.packets) loudest=\(String(format: "%.5f", a.loudest)) queued=\(a.queued) "
-            + "rendered=\(a.rendered)"
+            + "rendered=\(a.rendered) missed=\(short.misses) starved=\(short.starved)"
     }
 }
 

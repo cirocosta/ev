@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Synchronization
 
 /// What a live room has still to play: sound that arrived and was not yet
 /// heard. Written as packets arrive, read by the speaker once for every
@@ -19,8 +20,34 @@ public final class Playout: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Ring())
+    /// Counted outside the ring's lock, and without one: the speaker's
+    /// thread adds to them, and a miss is by its nature counted without
+    /// the lock it missed.
+    private let misses = Atomic<Int>(0)
+    private let starved = Atomic<Int>(0)
+
+    /// The two ways the speaker was given silence it did not ask for.
+    /// They sound alike and are not: a miss is this ring's own doing, and
+    /// hunger is sound that did not arrive in time.
+    public struct Shortfall: Equatable, Sendable {
+        /// Buffers that found the lock taken by a packet being written:
+        /// silence, though sound may have waited.
+        public var misses = 0
+        /// Samples asked for when nothing waited. Before the room's first
+        /// sound and after a cut-in this is expected.
+        public var starved = 0
+    }
+
+    public var shortfall: Shortfall {
+        Shortfall(misses: misses.load(ordering: .relaxed), starved: starved.load(ordering: .relaxed))
+    }
 
     public init() {}
+
+    /// Runs `body` as a packet being written would: with the ring's lock.
+    func holding(_ body: () -> Void) {
+        state.withLockUnchecked { _ in body() }
+    }
 
     public var waiting: Int {
         state.withLock { $0.count }
@@ -47,9 +74,9 @@ public final class Playout: Sendable {
     }
 
     /// Fills `out` with what waits and silence after it; returns how loud
-    /// what it gave is, as a root-mean-square amplitude. Never waits: it
-    /// is called by the speaker, and a buffer that finds the lock taken is
-    /// silence.
+    /// what it gave is, as a root-mean-square amplitude. Never waits,
+    /// allocates or logs: it is called by the speaker, and a buffer that
+    /// finds the lock taken is silence, counted as a miss.
     public func read(into out: UnsafeMutablePointer<Float>, count: Int) -> Double {
         // a pointer into the speaker's own buffer, used only inside this call.
         nonisolated(unsafe) let out = out
@@ -66,9 +93,13 @@ public final class Playout: Sendable {
             }
             ring.head = (ring.head + given) % Self.most
             ring.count -= given
+            if given < count {
+                starved.wrappingAdd(count - given, ordering: .relaxed)
+            }
             return given > 0 ? (sum / Double(given)).squareRoot() : 0
         }
         if level == nil {
+            misses.wrappingAdd(1, ordering: .relaxed)
             for i in 0 ..< count {
                 out[i] = 0
             }

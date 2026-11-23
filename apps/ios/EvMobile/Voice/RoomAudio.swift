@@ -46,6 +46,11 @@ final class RoomAudio: @unchecked Sendable {
         tally.withLock { $0 }
     }
 
+    /// How often the speaker went without sound, and why.
+    var shortfall: Playout.Shortfall {
+        playout.shortfall
+    }
+
     var isRunning: Bool {
         engine.isRunning
     }
