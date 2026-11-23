@@ -106,7 +106,7 @@ import Testing
     """
     let blocks = MarkdownBlock.parse(source)
     #expect(blocks.count == 3)
-    guard case let .table(header, rows, first, widths) = blocks[1] else {
+    guard case let .table(header, rows, first, plan) = blocks[1] else {
         Issue.record("no table: \(blocks)")
         return
     }
@@ -117,7 +117,7 @@ import Testing
         ["2", "short"],
         ["3", "too", "many"],
     ])
-    #expect(widths == [1, 22, 13])
+    #expect(plan == TablePlan(widths: [1, 22, 13]))
     #expect(blocks[2] == .paragraph("After."))
 
     // no rule under the first line: not a table.
@@ -125,7 +125,7 @@ import Testing
     // a table still being written is text until its rule arrives.
     #expect(MarkdownBlock.parse("| a | b |") == [.paragraph("| a | b |")])
     #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [
-        .table(header: ["a", "b"], rows: [], first: true, widths: [1, 1]),
+        .table(header: ["a", "b"], rows: [], first: true, plan: TablePlan(widths: [1, 1])),
     ])
 }
 
@@ -136,19 +136,37 @@ import Testing
     let header = (1 ... 100).map { "h\($0)" }
     let lines = ["| " + header.joined(separator: " | ") + " |", "|" + String(repeating: "---|", count: 100)]
         + (1 ... 1000).map { "| r\($0) |" }
-    guard case let .table(_, rows, _, widths) = MarkdownBlock.parse(lines.joined(separator: "\n")).first else {
+    guard case let .table(header, rows, _, plan) = MarkdownBlock.parse(lines.joined(separator: "\n")).first else {
         Issue.record("no table")
         return
     }
     #expect(rows.count == 1000)
     #expect(rows.reduce(0) { $0 + $1.count } == 1000)
-    #expect(widths.count == 100)
-    #expect(widths[0] == 5)
+    // records, decided by the header alone: no cell is weighed, and no
+    // column has a weight that nothing lays out.
+    #expect(!plan.isGrid)
+    #expect(plan.weights.isEmpty)
+    #expect(TablePlan.measured(header: header, rows: rows).weighed == 0)
 
     let mixed = MarkdownBlock.parse("| a | b | c |\n|---|---|---|\n| 1 | | 3 |\n| 1 | 2 | 3 | 4 |\n| 1 |")
     #expect(mixed == [.table(
-        header: ["a", "b", "c"], rows: [["1", "", "3"], ["1", "2", "3"], ["1"]], first: true, widths: [1, 1, 1]
+        header: ["a", "b", "c"], rows: [["1", "", "3"], ["1", "2", "3"], ["1"]], first: true,
+        plan: TablePlan(widths: [1, 1, 1])
     )])
+}
+
+/// A grid is weighed once, where it is parsed, and no further than its
+/// first cell too long for one: then it is records.
+@Test func aTableIsWeighedUntilItIsRecords() {
+    let rows = (1 ... 1000).map { ["r\($0)", "x"] }
+    let grid = TablePlan.measured(header: ["a", "b"], rows: rows)
+    // "r1000" and "x", with room for a short cell's widest letters.
+    #expect(grid.plan.isGrid && grid.plan.weights == [7, 4])
+    #expect(grid.weighed == 2 + 2000)
+    let long = [["one", String(repeating: "y", count: 10000)]] + rows
+    let records = TablePlan.measured(header: ["a", "b"], rows: long)
+    #expect(!records.plan.isGrid && records.plan.weights.isEmpty)
+    #expect(records.weighed == 4)
 }
 
 /// One long cell anywhere makes the whole table records, and a grid's
@@ -158,8 +176,8 @@ import Testing
     let long = String(repeating: "x", count: TablePlan.gridCell + 1)
     let plan = { (rows: [String]) -> TablePlan? in
         let source = (["| Name | Port |", "| --- | --- |"] + rows).joined(separator: "\n")
-        guard case let .table(_, _, _, widths) = MarkdownBlock.parse(source).first else { return nil }
-        return TablePlan(widths: widths)
+        guard case let .table(_, _, _, plan) = MarkdownBlock.parse(source).first else { return nil }
+        return plan
     }
     let short = ["| xps | 7448 |", "| studio | 7449 |", "| mini | 7450 |"]
     #expect(plan(short) == TablePlan(widths: [6, 4]))
@@ -173,6 +191,7 @@ import Testing
     // a header counts, and so does the number of columns.
     #expect(!TablePlan(widths: [1, long.count]).isGrid)
     #expect(!TablePlan(widths: [1, 1, 1, 1]).isGrid)
+    #expect(TablePlan(header: ["a", "b", "c", "d"], rows: [["1"]]) == TablePlan(widths: [1, long.count]))
     // a short column keeps room for its widest letters.
     #expect(TablePlan(widths: [1, 0, 24]).weights == [4, 4, 26])
     // columns fill the width between their spacing, by weight.
@@ -306,7 +325,7 @@ private func searched(_ line: String) -> [String] {
         [#"`\d+\.\d+`"#, "Regex"],
         [#"\*literal\*"#, "Plain asterisks"],
         ["`x|y`", "Escaped table pipe"],
-    ], first: true, widths: [11, 18])
+    ], first: true, plan: TablePlan(widths: [11, 18]))
     #expect(MarkdownBlock.parse(source) == [table])
     var stream = GrowingMarkdown()
     #expect(stream.blocks(of: source).blocks == [table])

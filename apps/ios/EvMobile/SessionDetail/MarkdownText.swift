@@ -70,8 +70,8 @@ struct MarkdownText: View {
             CodeBlock(language: language, code: code)
         case .rule:
             Divider()
-        case let .table(header, rows, first, widths):
-            TableBlock(header: header, rows: rows, first: first, plan: TablePlan(widths: widths))
+        case let .table(header, rows, first, plan):
+            TableBlock(header: header, rows: rows, first: first, plan: plan)
         }
     }
 

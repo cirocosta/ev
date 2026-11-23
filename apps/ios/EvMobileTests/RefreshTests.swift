@@ -536,11 +536,12 @@ func aLongTableIsSeveralLines() throws {
     let feed = FeedLine.lines(of: transcript.blocks)
     var seen: [String] = []
     var firsts: [Bool] = []
-    for case let .prose(.table(header, part, first, widths)) in feed.map(\.content) {
+    for case let .prose(.table(header, part, first, plan)) in feed.map(\.content) {
         #expect(header == ["#", "Evidence", "Change"])
         #expect(part.count <= FeedLine.tableRows)
-        // the whole table's widths, whatever the part holds.
-        #expect(widths == [1, 50, 6])
+        // the whole table's plan, whatever the part holds: its long cells
+        // make it records.
+        #expect(!plan.isGrid && plan.weights.isEmpty)
         seen += part.map { $0[0] }
         firsts.append(first)
     }

@@ -192,11 +192,11 @@ struct FeedLine: Identifiable {
                 let some = Array(items[start ..< min(start + listItems, items.count)])
                 return Piece(suffix: "-\(start)", content: .prose(.list(some)), gap: start == 0 ? nil : Space.item)
             }
-        case let .table(header, rows, _, widths) where rows.count > tableRows:
-            // every part with the whole table's widths: one layout for all.
+        case let .table(header, rows, _, plan) where rows.count > tableRows:
+            // every part with the whole table's plan: one layout for all.
             return stride(from: 0, to: rows.count, by: tableRows).map { start in
                 let some = Array(rows[start ..< min(start + tableRows, rows.count)])
-                let part = MarkdownBlock.table(header: header, rows: some, first: start == 0, widths: widths)
+                let part = MarkdownBlock.table(header: header, rows: some, first: start == 0, plan: plan)
                 return Piece(suffix: "-\(start)", content: .prose(part), gap: start == 0 ? nil : Space.block)
             }
         default:

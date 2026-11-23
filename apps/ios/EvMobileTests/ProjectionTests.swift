@@ -105,8 +105,8 @@ func thePartsOfATableShareOnePlan() throws {
         var told = Told()
         try told.say((["| Name | Port |", "|---|---|"] + rows).joined(separator: "\\n"))
         return FeedLine.lines(of: told.transcript.blocks).compactMap { line in
-            guard case let .prose(.table(_, _, _, widths)) = line.content else { return nil }
-            return TablePlan(widths: widths)
+            guard case let .prose(.table(_, _, _, plan)) = line.content else { return nil }
+            return plan
         }
     }
     let short = ["| xps | 7448 |", "| studio | 7449 |", "| mini | 7450 |"]
