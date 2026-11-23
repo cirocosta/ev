@@ -59,17 +59,20 @@ public final class EvClient: Sendable {
     public let cacheScope = UUID()
     private let session: URLSession
     let streams: URLSession
+    /// Where the records of sessions already read are kept, if anywhere.
+    let log: EventLog?
 
     public convenience init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.waitsForConnectivity = false
-        self.init(endpoint: endpoint, clientName: clientName, configuration: config)
+        self.init(endpoint: endpoint, clientName: clientName, configuration: config, log: .standard)
     }
 
-    init(endpoint: Endpoint, clientName: String, configuration: URLSessionConfiguration) {
+    init(endpoint: Endpoint, clientName: String, configuration: URLSessionConfiguration, log: EventLog? = nil) {
         self.endpoint = endpoint
         self.clientName = clientName
+        self.log = log
         session = URLSession(configuration: configuration)
         let streamConfig = URLSessionConfiguration.default
         // the server pings every 15 seconds; the official client treats 45
@@ -279,13 +282,26 @@ public final class EvClient: Sendable {
     // MARK: event stream
 
     /// The session's events after `seq` `after`, then new ones as they
-    /// arrive. Reconnects with jittered backoff when the stream ends, and
+    /// arrive. What this device kept of the log comes first, from disk,
+    /// and the server is asked only for what follows it. Reconnects with jittered backoff when the stream ends, and
     /// restarts from zero when the cursor is past the end of the log
     /// (signalled by a `.reset` element). Cancel the task to stop.
     public func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
         AsyncStream { continuation in
             let task = Task {
                 var position = Position(cursor: after)
+                let key = EventLog.key(base: endpoint.baseURL, session: session)
+                if let log {
+                    // the stream goes on from where the kept log ends, so
+                    // the log stays whole. when that is before `after`,
+                    // the records between come again and are passed over
+                    // by whoever holds them.
+                    let kept = log.kept(key)
+                    for event in kept.events where event.seq > after {
+                        continuation.yield(.event(event))
+                    }
+                    position.cursor = kept.cursor
+                }
                 var wait = 0.2 ... 0.4
                 var attempt = 0
                 while !Task.isCancelled {
@@ -296,7 +312,7 @@ public final class EvClient: Sendable {
                     }
                     attempt += 1
                     do {
-                        try await stream(session, from: &position) {
+                        try await stream(session, key: key, from: &position) {
                             wait = 0.2 ... 0.4
                             continuation.yield($0)
                         }
@@ -307,6 +323,7 @@ public final class EvClient: Sendable {
                         break
                     } catch let e as EvError where e.code == "cursor" {
                         position.cursor = 0
+                        log?.forget(key)
                         continuation.yield(.reset)
                     } catch let e as EvError where [401, 403, 404].contains(e.status) {
                         continuation.yield(.failed(e))
@@ -334,6 +351,7 @@ public final class EvClient: Sendable {
     /// and advancing `position`, until it ends or fails.
     private func stream(
         _ session: String,
+        key: String,
         from position: inout Position,
         yield: (StreamElement) -> Void
     ) async throws {
@@ -341,8 +359,9 @@ public final class EvClient: Sendable {
             "/v1/sessions/\(session)/events",
             query: [URLQueryItem(name: "after", value: String(position.cursor))]
         )
-        // keep the stream unbuffered: gzip would hold lines back.
-        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        // compressed: a long session's replay is megabytes, and half of
+        // that as gzip. the server ends its compression where the replay
+        // ends, so the live lines after it are not held back.
         r.timeoutInterval = 45
         let (bytes, response) = try await streams.bytes(for: r)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
@@ -353,6 +372,11 @@ public final class EvClient: Sendable {
             try Self.check(response, data)
         }
         yield(.connected)
+        // records wait here to be kept: written a batch at a time, and
+        // whenever the stream pauses at a line that is not a record.
+        var unkept: [(seq: UInt64, line: Data)] = []
+        var unkeptBytes = 0
+        defer { log?.keep(key, unkept) }
         for try await line in bytes.lines where !line.isEmpty {
             // an unreadable line may be a record: stop here rather than let
             // the next record's seq skip it. unknown types decode as .other.
@@ -363,6 +387,15 @@ public final class EvClient: Sendable {
             position.undecodable = 0
             if event.seq > 0 {
                 position.cursor = max(position.cursor, event.seq)
+                if log != nil {
+                    unkept.append((event.seq, Data(line.utf8)))
+                    unkeptBytes += line.utf8.count
+                }
+            }
+            if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
+                log.keep(key, unkept)
+                unkept = []
+                unkeptBytes = 0
             }
             yield(.event(event))
         }
