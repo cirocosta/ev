@@ -102,7 +102,7 @@ fn warm_svg_preview() -> (Rig, std::sync::Arc<TextureUploads>) {
     use ev_draw::image::ImageStore;
     use std::sync::Arc;
 
-    let answer = "```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24'/></svg>\n```";
+    let answer = "```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='640' height='320'><rect width='640' height='320'/></svg>\n```";
     let store = ImageStore::new();
     let textures = Arc::new(TextureUploads::default());
     store.attach_textures(textures.clone());
@@ -404,13 +404,13 @@ fn warm_attachment_preview_gestures_allocate_nothing() {
         session: ev_live::SessionKey::new("local", "warm-preview"),
         blob: blob.into(),
         name: "fixture.png".into(),
-        size: 320 * 240 * 4,
-        width: 320,
-        height: 240,
+        size: 1800 * 1100 * 4,
+        width: 1800,
+        height: 1100,
     });
     let key = rig.desk().preview_overview_key().unwrap();
     rig.images
-        .insert_rgba(key, 320, 240, vec![255; 320 * 240 * 4])
+        .insert_rgba(key, 1800, 1100, vec![255; 1800 * 1100 * 4])
         .expect("preview texture");
     rig.nudge();
     let (_, fit) = rig.desk().preview_drawn().expect("preview on screen");

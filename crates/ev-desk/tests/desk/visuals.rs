@@ -268,7 +268,7 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
         }
     }
 
-    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24' opacity='.5'/></svg>";
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='640' height='320'><rect width='640' height='320' opacity='.5'/></svg>";
     let answer = format!("```svg\n{source}\n```");
     let store = ImageStore::new();
     let gate = Arc::new(Gate::default());
@@ -397,7 +397,14 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
     };
     assert_ne!(*key, new);
     assert!(crop.fallback.is_none());
-    assert!(store.size(*key).unwrap().0 > store.size(new).unwrap().0);
+    let crop_density =
+        f64::from(store.size(*key).unwrap().0) * f64::from(crop.src.w) / f64::from(crop.rect.w);
+    let overview_density =
+        f64::from(store.size(new).unwrap().0) / f64::from(rig.desk().preview_drawn().unwrap().1.w);
+    assert!(
+        crop_density > overview_density,
+        "crop increases pixel density"
+    );
     for _ in 0..4 {
         rig.nudge();
     }

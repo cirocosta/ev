@@ -195,10 +195,66 @@ fn has_overlay(rig: &Rig, rect: Rect) -> bool {
 }
 
 #[test]
+fn preview_fills_the_window_below_one_row_of_controls() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    bus.set_blob(SHOT1, png(3000, 2000));
+    rig.send(Event::Resized {
+        size: (1440.0, 900.0),
+        scale: 1.0,
+    });
+    rig.pump();
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
+    rig.pump();
+    let (panel, fit) = rig.desk().preview_drawn().unwrap();
+    let stage = picture_clip(&rig, fit);
+    eprintln!("1440×900: panel {panel:?}, stage {stage:?}, fit {fit:?}");
+    assert_eq!(panel, Rect::new(16.0, 16.0, 1408.0, 868.0));
+    assert_eq!(stage, Rect::new(28.0, 72.0, 1384.0, 800.0));
+    assert_eq!(fit.intersect(stage), fit);
+    assert!((fit.h - stage.h).abs() < 0.01);
+    let close = rig.center_of("Close").unwrap();
+    let fit_button = rig.center_of("Fit").unwrap();
+    assert_eq!(close.y, fit_button.y);
+    assert!(close.y < stage.y);
+
+    let at = (fit.x + fit.w * 0.4, fit.y + fit.h * 0.6);
+    pinch(&mut rig, ev_host::ScrollPhase::Began, at, 1.0);
+    let (zoom_panel, zoom) = rig.desk().preview_drawn().unwrap();
+    assert_eq!(zoom_panel, panel);
+    assert!((zoom.x + zoom.w * 0.4 - at.0).abs() < 0.01);
+    assert!((zoom.y + zoom.h * 0.6 - at.1).abs() < 0.01);
+    assert_eq!(zoom.intersect(stage), stage);
+    rig.click_label("Fit");
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+}
+
+fn picture_clip(rig: &Rig, picture: Rect) -> Rect {
+    use ev_draw::render::Drawn;
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .rev()
+        .find_map(|draw| match draw {
+            Drawn::Image(image, slot, _) if image.rect == picture => {
+                let [x, y, w, h] = slot.clip;
+                Some(Rect::new(x, y, w, h))
+            }
+            _ => None,
+        })
+        .expect("presented picture clip")
+}
+
+#[test]
 fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     use ev_host::{Scroll, ScrollPhase, ScrollUnit};
     let (mut rig, bus) = Rig::with_bus(&journal());
-    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+    bus.set_blob(SHOT1, png(2000, 1200));
+    for reference in [SHOT2, PAGE, SHOT3] {
         bus.set_blob(reference, png(640, 480));
     }
     // settle unrelated thumbnail loads before taking the store-wide counter.
@@ -211,6 +267,7 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     rig.pump();
     let (panel, fit) = rig.desk().preview_drawn().expect("fit picture");
     let at = (fit.x + fit.w / 4.0, fit.y + fit.h / 3.0);
+    let stage = picture_clip(&rig, fit);
     let loads = rig.images.stats().loads;
     for (amount, scale) in [(1.0, 2.0), (-0.5, 1.0), (1.0, 2.0)] {
         pinch(&mut rig, ScrollPhase::Began, at, amount);
@@ -232,8 +289,9 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     }
     rig.pump();
     let (_, draw) = rig.desk().preview_drawn().expect("panned picture");
-    assert_eq!(draw.x, fit.x);
-    assert_eq!(draw.y + draw.h, fit.y + fit.h);
+    assert_eq!(draw.x, stage.x);
+    assert_eq!(draw.y + draw.h, stage.y + stage.h);
+    assert_eq!(draw.intersect(stage), stage);
     let button = rig.center_of("Fit").expect("Fit button");
     pointer(&mut rig, PointerKind::Down, (button.x, button.y));
     rig.send(Event::Scroll(
@@ -257,7 +315,8 @@ fn pinch(rig: &mut Rig, phase: ev_host::ScrollPhase, position: (f32, f32), amoun
 
 fn pinch_preview() -> (Rig, Rect, Rect) {
     let (mut rig, bus) = Rig::with_bus(&journal());
-    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+    bus.set_blob(SHOT1, png(2000, 1200));
+    for reference in [SHOT2, PAGE, SHOT3] {
         bus.set_blob(reference, png(640, 480));
     }
     let first = attachment_rows(&mut rig)[0];
@@ -272,7 +331,7 @@ fn preview_pinch_cannot_acquire_the_picture_from_the_caption() {
     use ev_host::ScrollPhase as Phase;
     let (mut rig, panel, fit) = pinch_preview();
     let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
-    let caption = (inside.0, f32::midpoint(panel.y, fit.y));
+    let caption = (inside.0, rig.center_of("Close").unwrap().y);
     pinch(&mut rig, Phase::Began, caption, 0.0);
     pinch(&mut rig, Phase::Changed, inside, 1.0);
     assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
@@ -286,7 +345,7 @@ fn preview_pinch_keeps_the_picture_after_crossing_into_the_caption() {
     use ev_host::ScrollPhase as Phase;
     let (mut rig, panel, fit) = pinch_preview();
     let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
-    let caption = (fit.x + fit.w / 4.0, f32::midpoint(panel.y, fit.y));
+    let caption = (fit.x + fit.w / 4.0, rig.center_of("Close").unwrap().y);
     pinch(&mut rig, Phase::Began, inside, 0.0);
     pinch(&mut rig, Phase::Changed, caption, 1.0);
     let zoom = rig.desk().preview_drawn().unwrap().1;
@@ -319,7 +378,7 @@ fn preview_pinch_tail_does_not_reach_a_reopened_preview() {
 fn preview_ignores_feed_momentum_and_keeps_its_own_pan_across_the_edge() {
     use ev_host::{Scroll, ScrollPhase as Phase, ScrollUnit};
     let (mut rig, bus) = Rig::with_bus(&journal());
-    bus.set_blob(SHOT1, png(640, 480));
+    bus.set_blob(SHOT1, png(2000, 1200));
     let first = attachment_rows(&mut rig)[0];
     let scroll = |rig: &mut Rig, phase, at, dx| {
         rig.send(Event::Scroll(Scroll {
@@ -331,9 +390,9 @@ fn preview_ignores_feed_momentum_and_keeps_its_own_pan_across_the_edge() {
     scroll(&mut rig, Phase::Began, (400.0, 300.0), 0.0);
     click_hit(&mut rig, first, Hit::Preview(0));
     settle_ready(&mut rig, SHOT1, Variant::Overview);
-    let (panel, fit) = rig.desk().preview_drawn().unwrap();
+    let (_, fit) = rig.desk().preview_drawn().unwrap();
     let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
-    let caption = (inside.0, f32::midpoint(panel.y, fit.y));
+    let caption = (inside.0, rig.center_of("Close").unwrap().y);
     pinch(&mut rig, Phase::Began, inside, 1.0);
     let zoom = rig.desk().preview_drawn().unwrap().1;
     scroll(&mut rig, Phase::Momentum, inside, 20.0);
@@ -749,13 +808,13 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
         std::thread::sleep(Duration::from_millis(5));
     };
     let (width, height) = rig.images.size(detail).unwrap();
-    assert_eq!((width, height), (1024, 640));
+    assert_eq!((width, height), (1024, 768));
     assert_eq!(rig.images.size(overview), Some((2048, 1286)));
     assert!((draw.rect.w - 3420.0).abs() < 0.01);
     assert!((draw.rect.h - 2148.0).abs() < 0.01);
-    let (x, y) = (1792, 768);
+    let (x, y) = (1792, 640);
     assert!((-draw.src.x * 1024.0 - 1792.0).abs() < 0.01);
-    assert!((-draw.src.y * 640.0 - 768.0).abs() < 0.01);
+    assert!((-draw.src.y * 768.0 - 640.0).abs() < 0.01);
     let image = rig.images.resolve(detail).unwrap();
     let rgba = image.gpu::<Vec<u8>>().unwrap();
     for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
