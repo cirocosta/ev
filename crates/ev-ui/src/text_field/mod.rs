@@ -533,6 +533,41 @@ pub(crate) fn is_paste(key: &KeyEvent) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardRequest(u64);
 
+/// Commands of the application inside a field, in the order of the events.
+pub trait TextFieldHook {
+    /// A key press or text commit at `at` in [`Ui::events`], before the
+    /// field sees it. True takes it from the field.
+    fn event(&mut self, at: usize, event: &Event, state: &mut TextFieldState) -> bool;
+
+    /// Whether the field takes the next Tab press, asked after the frame's
+    /// events. `style` is the claim the style made before them.
+    fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
+        let _ = state;
+        style
+    }
+}
+
+struct NoHook;
+
+impl TextFieldHook for NoHook {
+    fn event(&mut self, _: usize, _: &Event, _: &mut TextFieldState) -> bool {
+        false
+    }
+}
+
+struct KeyHook<F> {
+    at: usize,
+    on_key: Option<F>,
+}
+
+impl<F: FnOnce(&mut TextFieldState) -> bool> TextFieldHook for KeyHook<F> {
+    fn event(&mut self, at: usize, event: &Event, state: &mut TextFieldState) -> bool {
+        at == self.at
+            && matches!(event, Event::Key(_))
+            && self.on_key.take().is_some_and(|on_key| on_key(state))
+    }
+}
+
 impl Ui<'_> {
     /// The text of the system clipboard as of the newest paste shortcut
     /// (or copy) the driver saw, since the host cannot be reached while a
@@ -621,16 +656,10 @@ impl Ui<'_> {
         placeholder: &str,
         style: &TextFieldStyle,
     ) -> TextFieldResponse {
-        self.text_field_inner(
-            id,
-            state,
-            placeholder,
-            style,
-            None::<(usize, fn(&mut TextFieldState) -> bool)>,
-        )
+        self.text_field_inner(id, state, placeholder, style, &mut NoHook)
     }
 
-    /// A field with a command at one key press or text commit in [`Ui::events`]. Earlier
+    /// A field with a command at one key press in [`Ui::events`]. Earlier
     /// edits are visible to `on_key`. If it handles the press, later edits
     /// continue on the field it leaves behind.
     pub fn text_field_with_key(
@@ -642,7 +671,24 @@ impl Ui<'_> {
         at: usize,
         on_key: impl FnOnce(&mut TextFieldState) -> bool,
     ) -> TextFieldResponse {
-        self.text_field_inner(id, state, placeholder, style, Some((at, on_key)))
+        let mut hook = KeyHook {
+            at,
+            on_key: Some(on_key),
+        };
+        self.text_field_inner(id, state, placeholder, style, &mut hook)
+    }
+
+    /// A field whose key presses and commits pass through `hook` first, in
+    /// order, each against the text the earlier events left behind.
+    pub fn text_field_with_hook(
+        &mut self,
+        id: Id,
+        state: &mut TextFieldState,
+        placeholder: &str,
+        style: &TextFieldStyle,
+        hook: &mut impl TextFieldHook,
+    ) -> TextFieldResponse {
+        self.text_field_inner(id, state, placeholder, style, hook)
     }
 
     // the steps of one frame of a field, in order
@@ -653,7 +699,7 @@ impl Ui<'_> {
         state: &mut TextFieldState,
         placeholder: &str,
         style: &TextFieldStyle,
-        mut key: Option<(usize, impl FnOnce(&mut TextFieldState) -> bool)>,
+        hook: &mut impl TextFieldHook,
     ) -> TextFieldResponse {
         let full = self.core.scoped(id);
         let viewport = Id::within(full, VIEWPORT);
@@ -708,13 +754,11 @@ impl Ui<'_> {
                     .as_deref()
                     .or_else(|| self.clipboard_sample_at(e.order)),
             };
-            if key.as_ref().is_some_and(|(index, _)| *index == at)
-                && keyboard
+            if keyboard
                 && !e.consumed()
                 && (matches!(&e.event, Event::Key(k) if k.state == KeyState::Down)
                     || matches!(&e.event, Event::Text(TextEvent::Commit(_), _)))
-                && let Some((_, on_key)) = key.take()
-                && on_key(state)
+                && hook.event(at, &e.event, state)
             {
                 e.consume();
                 if let Event::Key(k) = &e.event {
@@ -852,6 +896,7 @@ impl Ui<'_> {
 
         // what the painter and the input method need
         let changed = state.revision != revision;
+        let wants_tabs = hook.wants_tabs(state, style.wants_tabs);
         let active = focused && !self.core.input_suppressed;
         if self.core.presentation_visible {
             self.overlay(state, style, viewport, wrap_to, active, height);
@@ -862,7 +907,7 @@ impl Ui<'_> {
         // response suppression does not hand the actual input-method owner away.
         if focused {
             self.core.secret_focus |= state.secret;
-            if style.wants_tabs {
+            if wants_tabs {
                 self.core.inter.tabs_in = Some(full);
             }
             let frames = self.core.stats.frames;
@@ -878,7 +923,7 @@ impl Ui<'_> {
                         secret: state.secret,
                         collapsed: state.buf.anchor == state.buf.head,
                         epoch: state.epoch,
-                        wants_tabs: style.wants_tabs,
+                        wants_tabs,
                         presentation_visible: self.core.presentation_visible,
                     });
                     caret
