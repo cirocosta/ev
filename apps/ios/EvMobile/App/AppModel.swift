@@ -62,8 +62,6 @@ final class AppModel {
         let candidate = EvClient(endpoint: Endpoint(baseURL: url, token: token))
         let info = try await candidate.info()
         _ = try await candidate.sessions()
-        // the page that asked may have closed: a late answer adds nothing.
-        try Task.checkCancellation()
         try await keep(candidate.endpoint)
         return info
     }
@@ -83,16 +81,13 @@ final class AppModel {
     }
 
     /// Stores one pairing, then shows it. Only this endpoint's credential
-    /// is touched, and a failed write leaves the list as it was.
+    /// is touched, and a failed write leaves the list as it was. The page
+    /// that asked may close while this waits: a pairing canceled before
+    /// its write touches nothing, and one written is shown.
     func keep(_ endpoint: Endpoint) async throws {
         // the list this adds to is the saved one, once it is in.
         await restoration?.value
-        let raw = endpoint.baseURL.absoluteString
-        if endpoint.token.isEmpty {
-            try await vault.delete(account: raw)
-        } else {
-            try await vault.write(endpoint.token, account: raw)
-        }
+        try await vault.keep(endpoint.token, account: endpoint.baseURL.absoluteString)
         // read after the wait: another pairing may have landed meanwhile.
         let rest = clients.filter { $0.endpoint.baseURL != endpoint.baseURL }
         defaults.set((rest.map(\.endpoint) + [endpoint]).map(\.baseURL.absoluteString), forKey: Self.listKey)
@@ -169,8 +164,16 @@ actor Vault {
         accounts.map { (try? store.read(account: $0)) ?? "" }
     }
 
-    func write(_ token: String, account: String) throws {
-        try store.write(token, account: account)
+    /// Writes one pairing's token, or clears it for a machine that needs
+    /// none, unless the pairing was canceled while it waited for its turn
+    /// here: the last moment it can still change nothing.
+    func keep(_ token: String, account: String) throws {
+        try Task.checkCancellation()
+        if token.isEmpty {
+            try store.delete(account: account)
+        } else {
+            try store.write(token, account: account)
+        }
     }
 
     func delete(account: String) throws {
