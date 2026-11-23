@@ -505,10 +505,14 @@ fn journey(backend: &Arc<Microvm>) {
     let total = std::time::Instant::now();
     let id = new_id();
     let session = create(&id, "").unwrap();
+    fixture.settings(&json!({}));
+    assert!(Arc::ptr_eq(&session, &create(&id, "").unwrap()));
     let retry = create(&id, "override")
         .err()
         .expect("retry accepted an override");
     assert!(retry.to_string().contains("remove --image"), "{retry}");
+    assert!(create(&new_id(), "").is_err(), "an unlisted pool admitted a new session");
+    fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
     let pod = Fixture::pod(&session);
     let header = lock(&session.inner).state.session["pod"].clone();
     assert_eq!(header["workspace"], ev_protocol::MICROVM_WORKSPACE);

@@ -96,22 +96,26 @@ impl Manager {
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
-        // one read of settings admits a named pool and places the pod, even
-        // when the request resumes a session. labels choose a pool only for
-        // a new session; a retry resumes the one they chose.
-        let named = request
-            .pod
-            .as_ref()
-            .filter(|pod| pod.on.is_empty())
-            .map(|pod| self.request_pool(pod, listed_only))
-            .transpose()?;
         let existing = {
             let _operation = self.operation();
             self.existing_volumes(&request)?
         };
-        let session = if let Some(session) = existing {
+        let session = if let Some((session, microvm)) = existing {
+            // Ordinary named requests still require current pool admission.
+            // A MicroVM retry resumes immutable recorded placement instead.
+            if !microvm
+                && let Some(pod) = request.pod.as_ref().filter(|pod| pod.on.is_empty())
+            {
+                self.request_pool(pod, listed_only)?;
+            }
             session
         } else {
+            let named = request
+                .pod
+                .as_ref()
+                .filter(|pod| pod.on.is_empty())
+                .map(|pod| self.request_pool(pod, listed_only))
+                .transpose()?;
             // reject placement before input or cluster discovery can have effects.
             if let Some(id) = &request.project_id {
                 let catalog = self.work_projects()?;
@@ -132,7 +136,7 @@ impl Manager {
                 pod.provider == ev_protocol::MICROVM_PROVIDER
             }))?;
             let _operation = self.operation();
-            if let Some(session) = self.existing_volumes(&request)? {
+            if let Some((session, _)) = self.existing_volumes(&request)? {
                 session
             } else {
                 let handle = Volumes::new_handle().map_err(dirty_as_conflict)?;
@@ -206,7 +210,7 @@ impl Manager {
         result.map(|()| session)
     }
 
-    fn existing_volumes(&self, request: &Request) -> Result<Option<Arc<Session>>> {
+    fn existing_volumes(&self, request: &Request) -> Result<Option<(Arc<Session>, bool)>> {
         let Some(session) = self.existing_lifecycle(&request.id)? else {
             return Ok(None);
         };
@@ -220,7 +224,7 @@ impl Manager {
                 "session id belongs to a different request",
             ));
         }
-        Ok(Some(session))
+        Ok(Some((session, microvm)))
     }
 
     /// Pull every resource version the request names, like pulling images
