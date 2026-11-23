@@ -125,7 +125,7 @@ pub(crate) fn get(call: Call) -> Pending {
             .map_err(|_| {
                 ServerError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "unavailable",
+                    "visual_preview_busy",
                     "visual preview queue is full",
                 )
             })?;

@@ -404,6 +404,42 @@ async fn visual_preview_leaves_long_parked_journal_unloaded() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+async fn visual_preview_retries_after_queue_saturation() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"```mermaid\nflowchart LR\nA --> B\n```"}}),
+            json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+        ],
+    );
+    drop(app.sessions.get(&id).unwrap());
+    let route = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
+    let worker = app.previews.hold_worker().await;
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        let mut pending = Box::pin(request(app.clone(), "GET", &route, ""));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        waiting.push(pending);
+    }
+    let ninth = request(app.clone(), "GET", &route, "").await;
+    assert_eq!(ninth.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value(ninth).await["code"], "visual_preview_busy");
+
+    drop(waiting.pop());
+    let mut retry = Box::pin(request(app.clone(), "GET", &route, ""));
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    drop(worker);
+    let (_, response) = tokio::join!(futures_util::future::join_all(waiting), retry);
+    assert!(!preview_bytes(response).await.is_empty());
+    app.sessions.shutdown().unwrap();
+}
+
 async fn preview_bytes(response: Response) -> axum::body::Bytes {
     assert!(
         response.status() == StatusCode::OK,

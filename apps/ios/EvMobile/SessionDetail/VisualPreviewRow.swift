@@ -12,9 +12,13 @@ struct VisualPreviewRow: View {
     let offset: Int
     let language: String
     let source: String
+    var load: @Sendable (VisualPreviewLocator, EvClient) async throws -> CGImage = { locator, client in
+        try await PreviewImages.shared.image(locator, from: client)
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var visible = false
+    @State private var attempt = 0
     @State private var result: VisualPreviewResult?
     @State private var showingPreview = false
     @State private var showingSource = false
@@ -34,6 +38,16 @@ struct VisualPreviewRow: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(language) preview")
+                } else if current?.busy == true {
+                    VStack(spacing: Space.close) {
+                        Text("Preview is busy")
+                        Button("Retry Preview") {
+                            result = nil
+                            attempt += 1
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
                 } else if current != nil {
                     CodeBlock(language: language, code: source, compact: true)
                 } else {
@@ -49,15 +63,17 @@ struct VisualPreviewRow: View {
                 .font(.footnote)
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: visible ? feed : nil) {
-            guard visible, current?.image == nil else { return }
+        .task(id: visible ? Request(identity: feed, attempt: attempt) : nil) {
+            guard visible, current == nil else { return }
             do {
-                let image = try await PreviewImages.shared.image(feed.locator, from: client)
+                let image = try await load(feed.locator, client)
                 try Task.checkCancellation()
                 result = VisualPreviewResult(identity: feed, image: image)
             } catch {
                 guard !Task.isCancelled else { return }
-                result = VisualPreviewResult(identity: feed, image: nil)
+                let refusal = error as? EvError
+                let busy = refusal?.status == 503 && refusal?.code == "visual_preview_busy"
+                result = VisualPreviewResult(identity: feed, image: nil, busy: busy)
             }
         }
         .sheet(isPresented: $showingSource) {
@@ -72,6 +88,11 @@ struct VisualPreviewRow: View {
                 )
             }
         }
+    }
+
+    private struct Request: Equatable {
+        let identity: VisualPreviewIdentity
+        let attempt: Int
     }
 
     private func identity(_ size: VisualPreviewLocator.Size) -> VisualPreviewIdentity {
@@ -97,6 +118,7 @@ struct VisualPreviewIdentity: Hashable, Sendable {
 struct VisualPreviewResult: Sendable {
     let identity: VisualPreviewIdentity
     let image: CGImage?
+    var busy = false
 
     func matching(_ requested: VisualPreviewIdentity) -> Self? {
         identity == requested ? self : nil

@@ -227,7 +227,8 @@ as `seq=<replacement_seq>&block=1`. The original keeps its original fence.
 its source colors. Successful responses are `no-store`; the server caches
 by source and rendition after checking access. Unknown messages or fences
 return `404` and undrawable visuals return `422`. A full preview queue
-returns `503`. A dormant session also returns `503` with code
+returns `503` with code `visual_preview_busy`; the client may offer a retry.
+A dormant session also returns `503` with code
 `visual_preview_dormant`: clients should show source. This route never
 loads or recovers a dormant journal just to draw a preview.
 
