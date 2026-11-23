@@ -125,6 +125,10 @@ final class CodexRoom {
         func adopt(_ epoch: UInt64) -> Bool {
             state.withLock { $0.gate.adopt(epoch) }
         }
+
+        func cut() {
+            state.withLock { $0.gate.cut() }
+        }
     }
 
     func start() async {
@@ -144,6 +148,9 @@ final class CodexRoom {
             self.socket = socket
             socket.resume()
             nonisolated(unsafe) let out = socket
+            audio.failed = { [weak self] reason in
+                Task { @MainActor in self?.finish(reason) }
+            }
             audio.captured = { [media, pacer] sound in
                 guard let sequence = media.next() else { return }
                 guard let data = LiveRoom.Packet(sequence: sequence, audio: sound).data else { return media.sent() }
@@ -166,9 +173,6 @@ final class CodexRoom {
                 try await Task.detached { [audio] in try audio.start() }.value
             }
             HangWatch.note("room audio started running=\(audio.isRunning)")
-            if over {
-                audio.stop()
-            }
         } catch {
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
@@ -247,26 +251,42 @@ final class CodexRoom {
         if media.adopt(snapshot.epoch) {
             audio.flush()
         }
-        media.open = snapshot.state.isJoined && !snapshot.muted
-        audio.muted = snapshot.muted
+        // the person's own mute is the truth here: a status that left the
+        // server before they tapped must not open the microphone again.
+        media.open = snapshot.state.isJoined && !muted
         changed(snapshot, audio.isSpeaking)
     }
 
+    /// What the person last asked of the microphone.
+    private(set) var muted = false
+    /// The controls sent, one after another, in the order they were asked.
+    private var controls: Task<Void, Never>?
+
     func mute(_ muted: Bool) {
-        // the microphone shuts here at once, whatever the server answers.
+        // the microphone shuts here at once, at the tap and at the socket,
+        // whatever the server answers and whenever.
+        self.muted = muted
         audio.muted = muted
+        if muted {
+            media.open = false
+        }
         control(muted ? "mute" : "unmute")
     }
 
     /// Cuts what is being said short: the person has something to say.
+    /// Nothing more of it plays, whatever still arrives, until the server
+    /// speaks again under a newer epoch.
     func interrupt() {
+        media.cut()
         audio.flush()
         control("interrupt")
     }
 
     private func control(_ action: String) {
         guard let key, !over else { return }
-        Task { [weak self, client] in
+        let before = controls
+        controls = Task { [weak self, client] in
+            await before?.value
             if let snapshot = try? await client.controlRoom(key, action) {
                 self?.adopt(snapshot)
             }

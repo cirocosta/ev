@@ -172,9 +172,6 @@ final class LiveVoice {
     /// The room as its server describes it, as what the page shows.
     private func adopt(_ snapshot: LiveRoom.Snapshot, speaking: Bool) {
         guard room != nil, phase != .off else { return }
-        if muted != snapshot.muted {
-            muted = snapshot.muted
-        }
         let now: Phase = switch snapshot.state {
         case .connecting: .connecting
         // the server's packets never stop; the sound says who has the floor.
