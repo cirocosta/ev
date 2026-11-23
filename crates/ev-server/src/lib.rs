@@ -60,6 +60,10 @@ pub struct Config {
     pub tailscale_announce: Option<bool>,
     pub mdns: Option<bool>,
     pub build: String,
+    /// Admits the reads of host folders, which keep their permit until the
+    /// file system answers. A caller's copy can hold them.
+    #[doc(hidden)]
+    pub directory_readers: Arc<tokio::sync::Semaphore>,
 }
 
 impl Config {
@@ -74,6 +78,7 @@ impl Config {
             tailscale_announce: None,
             mdns: None,
             build: env!("CARGO_PKG_VERSION").into(),
+            directory_readers: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }
@@ -146,7 +151,6 @@ struct Shared {
     owner_domain: ev_protocol::OwnerDomain,
     /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
     handlers: Arc<tokio::sync::Semaphore>,
-    directory_readers: Arc<tokio::sync::Semaphore>,
     /// Admits the work that holds a blocking thread for minutes: preparing
     /// a session's volume, and volume transfers.
     transfers: Arc<tokio::sync::Semaphore>,
@@ -528,7 +532,6 @@ fn make_app(
         voice: Arc::new(OnceLock::new()),
         terminals: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
-        directory_readers: Arc::new(tokio::sync::Semaphore::new(2)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
         requests: &routes::REQUESTS,
     };

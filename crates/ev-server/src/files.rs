@@ -105,13 +105,14 @@ pub(crate) fn host_directories(call: crate::routes::Call) -> crate::routes::Pend
     Box::pin(async move {
         let permit = call
             .app
+            .config
             .directory_readers
             .clone()
             .try_acquire_owned()
             .map_err(|_| {
                 ServerError::new(
                     hyper::StatusCode::SERVICE_UNAVAILABLE,
-                    "unavailable",
+                    ev_protocol::DIRECTORY_BUSY,
                     "directory browsing is busy",
                 )
             })?;
@@ -122,6 +123,16 @@ pub(crate) fn host_directories(call: crate::routes::Call) -> crate::routes::Pend
         .await
         .map_err(ServerError::from)?
     })
+}
+
+/// Whether an entry whose type the directory did not say is a folder, when
+/// its lookup tells. One that is gone is none.
+fn folder_by_stat(mode: Result<rustix::fs::RawMode, rustix::io::Errno>) -> Option<bool> {
+    match mode {
+        Ok(mode) => Some(FileType::from_raw_mode(mode) == FileType::Directory),
+        Err(rustix::io::Errno::NOENT) => Some(false),
+        Err(_) => None,
+    }
 }
 
 fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
@@ -158,15 +169,21 @@ fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
         {
             continue;
         }
-        if kind == FileType::Unknown
-            && !rustix::fs::statat(
+        if kind == FileType::Unknown {
+            let stat = rustix::fs::statat(
                 &file,
                 entry.file_name(),
                 rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-            )
-            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
-        {
-            continue;
+            );
+            match folder_by_stat(stat.map(|stat| stat.st_mode)) {
+                Some(true) => {}
+                Some(false) => continue,
+                // it may be a folder: the list is not the whole of them
+                None => {
+                    truncated = true;
+                    continue;
+                }
+            }
         }
         if names.len() == MAX_ENTRIES {
             truncated = true;
@@ -715,5 +732,15 @@ mod tests {
             directory(&open(root.path().to_str().unwrap(), "", true).unwrap()).unwrap(),
             vec![("file".into(), false)]
         );
+    }
+
+    #[test]
+    fn an_entry_of_unknown_type_is_left_out_only_when_its_lookup_tells() {
+        use rustix::io::Errno;
+        let mode = |kind: FileType| Ok(kind.as_raw_mode());
+        assert_eq!(folder_by_stat(mode(FileType::Directory)), Some(true));
+        assert_eq!(folder_by_stat(mode(FileType::RegularFile)), Some(false));
+        assert_eq!(folder_by_stat(Err(Errno::NOENT)), Some(false));
+        assert_eq!(folder_by_stat(Err(Errno::IO)), None);
     }
 }

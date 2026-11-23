@@ -4005,9 +4005,14 @@ async fn host_directories_reports_a_partial_list_and_has_its_own_slots() {
         std::fs::create_dir(root.path().join(format!("folder-{n:04}"))).unwrap();
     }
     let path = format!("/v1/directories?path={}", root.path().display());
-    let permits = app.directory_readers.acquire_many(2).await.unwrap();
+    let permits = app.config.directory_readers.acquire_many(2).await.unwrap();
     let response = request(app.clone(), "GET", &path, "").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        value(response).await["code"],
+        ev_protocol::DIRECTORY_BUSY,
+        "a viewer tells a full server from a failed one by the code"
+    );
     assert_eq!(app.handlers.available_permits(), super::BLOCKING_HANDLERS);
     drop(permits);
 

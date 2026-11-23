@@ -47,7 +47,9 @@ mod transcript;
 pub use thinking::*;
 
 pub use authority::{AuthoritativeState, AuthorityError};
-pub use directory::{DirectoryListing, DirectoryStatus, FileEntry, HostDirectories};
+pub use directory::{
+    DIRECTORY_BUSY, DirectoryListing, DirectoryStatus, FileEntry, HostDirectories,
+};
 pub use event::*;
 pub use goal::*;
 pub use shells::{ShellObservation, ShellOutput, ShellProcess, Shells};
