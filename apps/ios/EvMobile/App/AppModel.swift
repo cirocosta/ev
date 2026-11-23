@@ -20,14 +20,22 @@ final class AppModel {
     private let vault: Vault
     private let defaults: UserDefaults
     @ObservationIgnored private var restoration: Task<Void, Never>?
+    /// Deletes what this device kept of a removed machine's sessions.
+    private let purge: @Sendable (URL) async -> Void
+    /// The purges still running, by address: a machine paired again at
+    /// one is listed after it, or the purge would delete what the new
+    /// pairing keeps, as their logs are named by the address.
+    @ObservationIgnored private var purges: [URL: Task<Void, Never>] = [:]
 
     init(
         store: CredentialStore = Keychain(service: "dev.cirocosta.ev.mobile"),
         defaults: UserDefaults = .standard,
-        environment env: [String: String] = ProcessInfo.processInfo.environment
+        environment env: [String: String] = ProcessInfo.processInfo.environment,
+        purge: @escaping @Sendable (URL) async -> Void = { await EventLog.standard?.forget(base: $0) }
     ) {
         vault = Vault(store: store)
         self.defaults = defaults
+        self.purge = purge
         // for development: `SIMCTL_CHILD_EV_URL=url[,url] SIMCTL_CHILD_EV_TOKEN=token[,token]`.
         if let urls = env["EV_URL"] {
             let tokens = (env["EV_TOKEN"] ?? "").split(separator: ",", omittingEmptySubsequences: false)
@@ -97,7 +105,10 @@ final class AppModel {
         // the list this adds to is the saved one, once it is in.
         await restoration?.value
         try await vault.keep(endpoint.token, account: endpoint.baseURL.absoluteString)
-        // read after the wait: another pairing may have landed meanwhile.
+        // after the write: a removal at this address may have begun its
+        // purge meanwhile.
+        await purges[endpoint.baseURL]?.value
+        // read after the waits: another pairing may have landed meanwhile.
         let rest = clients.filter { $0.endpoint.baseURL != endpoint.baseURL }
         defaults.set((rest.map(\.endpoint) + [endpoint]).map(\.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest + [EvClient(endpoint: endpoint)]
@@ -112,7 +123,12 @@ final class AppModel {
         defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest
         // and what this device kept of its sessions, off the main actor.
-        await EventLog.standard?.forget(base: url)
+        let purging = Task { [purge] in await purge(url) }
+        purges[url] = purging
+        await purging.value
+        if purges[url] == purging {
+            purges[url] = nil
+        }
     }
 
     // MARK: persistence
