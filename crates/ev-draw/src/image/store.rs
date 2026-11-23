@@ -321,6 +321,7 @@ struct Queue {
     #[cfg(test)]
     scoped_retire_visits: usize,
     isolated: VecDeque<Job>,
+    normal_retired: Option<ImageRegistration>,
     isolated_retired: Option<Entry>,
     isolated_started: bool,
     running: usize,
@@ -536,12 +537,15 @@ impl Shared {
             let job = {
                 let mut queue = self.queue.lock();
                 loop {
-                    if class == Class::Isolated
-                        && let Some(retired) = queue.isolated_retired.take()
-                    {
+                    let (registration, entry) = match class {
+                        Class::Normal => (queue.normal_retired.take(), None),
+                        Class::Isolated => (None, queue.isolated_retired.take()),
+                    };
+                    if registration.is_some() || entry.is_some() {
                         queue.running += 1;
                         drop(queue);
-                        drop(retired);
+                        drop(registration);
+                        drop(entry);
                         // A refresh may have been refused while the slot was full.
                         self.notify();
                         queue = self.queue.lock();
@@ -1156,6 +1160,7 @@ impl ImageStore {
         let idle = |queue: &Queue| {
             queue.jobs.is_empty()
                 && queue.isolated.is_empty()
+                && queue.normal_retired.is_none()
                 && queue.isolated_retired.is_none()
                 && queue.running == 0
         };

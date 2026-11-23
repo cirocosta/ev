@@ -70,6 +70,25 @@ impl ImageRegistration {
         }
     }
 
+    /// Hands this owner to the normal image worker without freeing pixels
+    /// on the caller. If the single retirement slot is busy, keep the owner
+    /// and retry after the worker wakes the view.
+    pub fn try_retire(self) -> Result<(), Self> {
+        let Some(handle) = self.handle.upgrade() else {
+            return Ok(());
+        };
+        let shared = &handle.shared;
+        let mut queue = shared.queue.lock();
+        if queue.shutdown || queue.normal_retired.is_some() {
+            return Err(self);
+        }
+        queue.normal_retired = Some(self);
+        drop(queue);
+        shared.ensure_threads();
+        shared.work.notify_one();
+        Ok(())
+    }
+
     /// Retains a ready registration for deferred retirement, or releases it
     /// immediately. Classification and release share the publication lock.
     /// Detached pixels go into `retired`; cancelled loaders drop immediately.

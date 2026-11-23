@@ -335,25 +335,42 @@ impl TextureFactory for Uploads {
     }
 }
 
+struct DropFactory(Sender<String>);
+struct DropTexture(Sender<String>);
+impl Drop for DropTexture {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .send(std::thread::current().name().unwrap_or("").into());
+    }
+}
+impl TextureFactory for DropFactory {
+    fn create(&self, _: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String> {
+        Ok(Box::new(DropTexture(self.0.clone())))
+    }
+}
+
+#[test]
+fn scoped_crop_retires_on_normal_worker() {
+    let store = ImageStore::new();
+    let (tx, rx) = mpsc::channel();
+    store.attach_textures(Arc::new(DropFactory(tx)));
+    let crop = store.register_scoped(key(1), None, pixels).unwrap();
+    store.demand(crop.key());
+    assert!(store.wait_idle(WAIT));
+    assert!(matches!(store.peek(crop.key()), ImageState::Ready(_)));
+    assert!(crop.try_retire().is_ok());
+    let thread = rx.recv_timeout(WAIT).unwrap();
+    assert!(thread.starts_with("ev-image-") && thread != "ev-image-isolated");
+    assert!(store.wait_idle(WAIT));
+    assert!(!store.contains(key(1)));
+}
+
 #[test]
 fn refreshed_texture_retires_on_the_isolated_worker_even_after_removal() {
-    struct Factory(Sender<String>);
-    struct Texture(Sender<String>);
-    impl Drop for Texture {
-        fn drop(&mut self) {
-            let _ = self
-                .0
-                .send(std::thread::current().name().unwrap_or("").into());
-        }
-    }
-    impl TextureFactory for Factory {
-        fn create(&self, _: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String> {
-            Ok(Box::new(Texture(self.0.clone())))
-        }
-    }
     let store = ImageStore::new();
     let (drop_tx, drop_rx) = mpsc::channel();
-    store.attach_textures(Arc::new(Factory(drop_tx)));
+    store.attach_textures(Arc::new(DropFactory(drop_tx)));
     store.register_isolated(key(1), pixels).unwrap();
     store.demand(key(1));
     assert!(store.wait_idle(WAIT));
