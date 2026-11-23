@@ -1,0 +1,123 @@
+# Live voice room protocol (v1 preview)
+
+A native client opens a room on the **same verified EV server and origin as
+its open session**, even if another server is the default. On first Start,
+explain that the microphone sends audio to that EV server and it relays audio
+to Codex. The phone owns capture and playout. The server uses its own Codex
+subscription and does not open an audio device or return provider credentials.
+Do not fall back to another machine, to Dictate, or to on-device ASR/TTS.
+
+Use EV's [existing authentication and trust rules](http-api.md#reach-the-server).
+Use HTTPS/WSS for ordinary routed connections; an explicitly trusted network
+listener is a separate trust boundary. Do not relax ATS. Reject redirects for
+all room requests, including upgrades. Send the existing EV authentication and
+`X-Ev-Client` attachment header on every request. An attachment name is not an
+authentication credential. Treat the verified server identity, origin, session,
+attachment, room ID and generation as one local media ownership key.
+
+## Admission and control
+
+`GET /v1/info` advertises `voice-room-v1` in `capabilities`. This means the server
+speaks the protocol, not that its realtime role or Codex login is configured.
+A working coding role does not imply a working realtime role.
+
+Paths below are relative to `/v1/sessions/{session}/voice/rooms`. The session
+must exist on this server. All responses other than the WebSocket and DELETE
+are JSON snapshots (create/status/control), or EV JSON errors.
+
+| Method and suffix | Request and effect |
+| --- | --- |
+| `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
+| `GET /{room}` | Read the snapshot; does not renew the lease or resume audio. |
+| `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
+| `DELETE /{room}?generation=1` | End or cancel this generation only. Success is `204`; an evicted room returns `404`. |
+| `GET /{room}/media?generation=1` | Binary WebSocket upgrade. Exactly one attachment; never reconnect it. |
+
+Snapshot fields: `room` (opaque server-generated string), `attempt` (echoed),
+`generation` (positive, increasing integer within a server process), `state`
+(string), `muted` (boolean), `epoch` (positive integer), `error` (null or a
+specific error string) and `transcripts` (ordered array of ephemeral events).
+The media format is exactly the one requested, or admission fails. The client
+must serialize control requests and must not automatically retry an uncertain
+`interrupt`. It can read the snapshot to learn the latest epoch.
+
+Use a fresh attempt ID for each explicit Start. Use the same ID after an
+uncertain create receipt to recover the existing admission, not to start a
+second room. The server retains a bounded recent attempt history; clients must
+not retry after the admission window (10 seconds), restart, or origin switch.
+A busy session, duplicate media attachment or stale generation returns `409`.
+Wrong session or attachment returns `404`. Unsupported version/format is a
+client error. Missing realtime configuration/login must surface explicitly,
+not fall back. A distinct session may use another room, up to four active remote
+rooms per server. Local CLI voice against the same server shares admission.
+Legacy CLI voice through a different server against a remote coding target is
+outside this authority; do not use it concurrently with a native room.
+
+## Room state and ephemeral text
+
+- `connecting`: admitted; provider, target or media is not yet ready. Do not send
+  microphone packets and do not buffer pre-join speech.
+- `ready`: provider and target are ready and the client media upgrade is attached.
+  The UI can show Joined only after its local audio path is also ready.
+- `listening` / `speaking`: joined and processing speech / playing a reply.
+- `muted`: joined with capture gated. The `muted` flag remains authoritative
+  even when the assistant is speaking.
+- `ending`: shutdown started. Stop capture and discard playback immediately.
+- `ended` / `error`: terminal. A new room requires a fresh user action.
+
+Attach the socket within 10 seconds of admission. A connected socket must
+remain responsive to WebSocket ping/pong; media loss or prolonged backpressure
+ends the room. End, background/lock, route failure, permission loss, and changing
+server or session must stop capture and discard local playback before switching
+UI context. End the old room best-effort on its own origin. Always check the
+ownership key at playout, even for packets already dispatched to a local queue.
+
+Poll status separately from the media socket. The transcript window contains
+objects with `type:"transcript"`, `id`, `role` (`user` or `assistant`), `text`
+and `final` (boolean). Replace a provisional row by ID; a final supersedes its
+partial. This bounded window is for live display, not durable replay. Finals
+survive skipped polls within the window; recover committed text from the
+session event feed. Do not send commands or approvals based on transcript text.
+
+## Binary media
+
+Each binary WebSocket message is one 976-byte packet. There is no JSON or
+base64 audio, and no audio in logs, analytics or journals.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 8 | Unsigned little-endian sequence, starting at 1 in each direction |
+| 8 | 8 | Unsigned little-endian playback epoch |
+| 16 | 960 | 480 signed little-endian 16-bit samples, mono, 24 kHz (20 ms) |
+
+Sequence increases across epochs; gaps are permitted, repeats and regressions
+are not played. Capture packets set epoch to zero. Playback packets carry the
+server's current epoch. On interruption, flush local playout immediately and
+reject packets older than the returned epoch. The server also increments the
+epoch when it flushes obsolete provider playback. Adopt a newer epoch from a
+packet or status, never a lower one. Ignore packets for a previous ownership
+key regardless of sequence/epoch. Do not retry audio or play accumulated audio
+after a stall. Bound buffering in milliseconds; the server bounds its app
+queues and terminates media whose socket write stalls. Ping, pong and close
+frames are allowed. Text and malformed media messages are not.
+
+## Regular session thread
+
+Keep using `GET /v1/sessions/{session}/events?after={seq}` for durable history.
+Use `seq` to resume the feed and deduplicate on replay. `type:"voice"` records
+with `action:"utterance"` have `role`, `text`, `by`, and a provider utterance
+identifier `id` when available. `role:"user"` is a committed voice utterance;
+`role:"assistant"` is a spoken reply. Render both in the existing thread with
+voice provenance, not as typed turns. `action:"start"` and `action:"end"` are
+lifecycle records, not speech. Never deduplicate by text: different utterances
+can have identical words. A room partial/final preview is not another durable
+row.
+
+Delegation uses the same session input and turn linkage as typed work. An
+input carrying `voice` metadata is a delegated request: use `voice.request`,
+`voice.human`, `voice.revision`, and `voice.correction` for provenance and the
+normal input ID and turn events for linkage. A correction can revise pending
+work; it is not authorization to repeat completed work. Use the usual claim
+and approval flow. Neither joining a room nor cutting in claims the coding
+session, cancels its turn, or answers an approval. Ending the room leaves the
+coding session and its journal open.
