@@ -57,53 +57,7 @@ struct Composer: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            ComposerCard(placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6) {
-                PhotosPicker(
-                    selection: $photos,
-                    maxSelectionCount: max(1, 8 - attachments.count),
-                    matching: .images
-                ) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .medium))
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                // the accent is send's; attaching is neutral.
-                .tint(Theme.inkDim)
-                .disabled(uploading || attachments.count >= 8)
-                .accessibilityLabel("Attach images")
-            } speaking: {
-                DictationButton(text: $draft) { model.error = $0 }
-                // not beside a microphone that is listening: one way to
-                // speak at a time. and not beside a draft: a conversation
-                // by voice starts from an empty field, so it steps aside
-                // for the words being written.
-                if Dictation.shared.owner == nil, draft.isEmpty {
-                    Button(action: startLive) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Theme.inkDim)
-                            .frame(width: 44, height: 44)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Live Voice")
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                }
-            } action: {
-                if running, draft.isEmpty, attachments.isEmpty {
-                    ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
-                        stops += 1
-                        Task { await model.interrupt() }
-                    }
-                } else {
-                    let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
-                    // images still uploading would miss this message.
-                    ComposerAction(title: "Send", symbol: "arrow.up", look: empty || uploading ? .idle : .ready) {
-                        submit(running ? mode : .queue)
-                    }
-                }
-            }
+            card(running: running)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
@@ -114,6 +68,68 @@ struct Composer: View {
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             Task { await upload(items) }
+        }
+    }
+
+    /// At rest, one line: nothing typed, nothing attached, and the field
+    /// not in use. It opens when it is.
+    private var compact: Bool {
+        !focused && draft.isEmpty && attachments.isEmpty && !uploading
+    }
+
+    private func card(running: Bool) -> some View {
+        ComposerCard(
+            placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
+            compact: compact
+        ) {
+            PhotosPicker(
+                selection: $photos,
+                maxSelectionCount: max(1, 8 - attachments.count),
+                matching: .images
+            ) {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            // the accent is send's; attaching is neutral.
+            .tint(Theme.inkDim)
+            .disabled(uploading || attachments.count >= 8)
+            .accessibilityLabel("Attach images")
+            // a conversation by voice is another way to use the page,
+            // not a way to write this message: it sits with what the
+            // message can take, away from the microphone that writes.
+            // not while that microphone listens: one way to speak at a
+            // time. and not beside a draft: it starts from an empty
+            // field, so it steps aside for the words being written.
+            if Dictation.shared.owner == nil, draft.isEmpty {
+                Button(action: startLive) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.inkDim)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Live Voice")
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+        } speaking: {
+            DictationButton(text: $draft) { model.error = $0 }
+        } action: {
+            if running, draft.isEmpty, attachments.isEmpty {
+                ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
+                    stops += 1
+                    Task { await model.interrupt() }
+                }
+            } else if !compact {
+                // at rest there is nothing to send: no button says so.
+                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+                // images still uploading would miss this message.
+                ComposerAction(title: "Send", symbol: "arrow.up", look: empty || uploading ? .idle : .ready) {
+                    submit(running ? mode : .queue)
+                }
+            }
         }
     }
 
