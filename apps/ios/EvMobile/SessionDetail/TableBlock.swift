@@ -77,8 +77,10 @@ struct TableBlock: View {
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 TableColumns(plan: plan) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                        Text(inlineMarkdown(cell))
+                    // a row written short of the header is blank from
+                    // there: a grid has few columns, so this stays small.
+                    ForEach(header.indices, id: \.self) { i in
+                        Text(i < row.count ? inlineMarkdown(row[i]) : AttributedString())
                     }
                 }
             }

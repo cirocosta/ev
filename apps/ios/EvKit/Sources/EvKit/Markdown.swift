@@ -13,6 +13,8 @@ public enum MarkdownBlock: Equatable, Sendable {
     case visual(language: String, text: String, offset: Int)
     case rule
     /// A table: the cells of its header and of each row, as inline text.
+    /// A row has at most the header's cells, and fewer when it was written
+    /// with fewer: the cells it lacks are blank.
     /// `first` is false for a later part of a table shown in parts, which
     /// has the header to name its cells by and does not show it again.
     /// `widths` is the characters of each column's longest cell, the
@@ -303,10 +305,10 @@ struct MarkdownParser {
               })
         else { return .paragraph(lines.joined(separator: "\n")) }
         let header = rows[0]
-        // every row as wide as the header: short ones padded, long ones cut.
-        let body = rows.dropFirst(2).map { row in
-            Array((row + Array(repeating: "", count: max(0, header.count - row.count))).prefix(header.count))
-        }
+        // no row wider than the header: long ones are cut. a short one
+        // stays short, its missing cells blank to whoever draws it; padded,
+        // a wide table of short rows held rows times columns of nothing.
+        let body = rows.dropFirst(2).map { Array($0.prefix(header.count)) }
         // counted here, once for a text: the feed's rows are made again
         // far more often than a table changes.
         var widths = header.map(\.count)

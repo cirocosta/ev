@@ -114,7 +114,7 @@ import Testing
     #expect(header == ["#", "Evidence", "Change"])
     #expect(rows == [
         ["1", "`a | b` stays one cell", "Rename | keep"],
-        ["2", "short", ""],
+        ["2", "short"],
         ["3", "too", "many"],
     ])
     #expect(widths == [1, 22, 13])
@@ -127,6 +127,28 @@ import Testing
     #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [
         .table(header: ["a", "b"], rows: [], first: true, widths: [1, 1]),
     ])
+}
+
+/// A row holds the cells it was written with: a wide table of short rows
+/// costs what its rows hold, not rows times columns. A blank cell between
+/// two others keeps its place, and cells past the header are cut.
+@Test func aSparseTableHoldsOnlyTheCellsWritten() {
+    let header = (1 ... 100).map { "h\($0)" }
+    let lines = ["| " + header.joined(separator: " | ") + " |", "|" + String(repeating: "---|", count: 100)]
+        + (1 ... 1000).map { "| r\($0) |" }
+    guard case let .table(_, rows, _, widths) = MarkdownBlock.parse(lines.joined(separator: "\n")).first else {
+        Issue.record("no table")
+        return
+    }
+    #expect(rows.count == 1000)
+    #expect(rows.reduce(0) { $0 + $1.count } == 1000)
+    #expect(widths.count == 100)
+    #expect(widths[0] == 5)
+
+    let mixed = MarkdownBlock.parse("| a | b | c |\n|---|---|---|\n| 1 | | 3 |\n| 1 | 2 | 3 | 4 |\n| 1 |")
+    #expect(mixed == [.table(
+        header: ["a", "b", "c"], rows: [["1", "", "3"], ["1", "2", "3"], ["1"]], first: true, widths: [1, 1, 1]
+    )])
 }
 
 /// One long cell anywhere makes the whole table records, and a grid's
