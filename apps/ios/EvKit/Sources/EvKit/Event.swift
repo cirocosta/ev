@@ -152,8 +152,8 @@ public struct Input: Decodable, Sendable {
     /// Who wrote the text when a person did not, such as `parent` or `goal`.
     public var from: String
     /// The plan this input accepts, when it is the one that starts a
-    /// presented plan's implementation: its text becomes the goal.
-    public var accepted: String
+    /// presented plan's implementation.
+    public var accepted: Accepted?
     /// Written by the server to compact the conversation, not by anyone.
     public var compact: Bool
 
@@ -165,7 +165,7 @@ public struct Input: Decodable, Sendable {
         attachments = c.lenient(.attachments, [])
         from = c.lenient(.from, "")
         compact = c.lenient(.compact, false)
-        accepted = (try? c.decodeIfPresent(Implementation.self, forKey: .implementation))?.content ?? ""
+        accepted = (try? c.decodeIfPresent(Accepted.self, forKey: .implementation))
         // a request spoken in a live room: the server wraps its text for
         // the model, and keeps the words the person said beside it. The
         // thread shows those words.
@@ -179,8 +179,20 @@ public struct Input: Decodable, Sendable {
         var human: String?
     }
 
-    private struct Implementation: Decodable {
-        var content: String?
+    /// An accepted plan: its text, and whether the handoff made it the
+    /// session's goal. The server omits a false `goal`, and older journals
+    /// have none.
+    public struct Accepted: Decodable, Sendable {
+        public var content: String
+        public var goal: Bool
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            content = c.lenient(.content, "")
+            goal = c.lenient(.goal, false)
+        }
+
+        enum CodingKeys: String, CodingKey { case content, goal }
     }
 
     enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from, voice, compact, implementation }
