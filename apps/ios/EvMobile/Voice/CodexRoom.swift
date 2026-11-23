@@ -20,8 +20,9 @@ final class CodexRoom {
     private var socket: URLSessionWebSocketTask?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
-    /// The room as the server last described it.
-    var changed: (LiveRoom.Snapshot) -> Void = { _ in }
+    /// The room as the server last described it, and whether its voice
+    /// is being heard right now.
+    var changed: (LiveRoom.Snapshot, _ speaking: Bool) -> Void = { _, _ in }
     /// The room is over; with why, when it was not the person's doing.
     var ended: (String?) -> Void = { _ in }
 
@@ -85,7 +86,7 @@ final class CodexRoom {
             }
             self.key = key
             HangWatch.note("room admitted state=\(first.state.rawValue) generation=\(first.generation)")
-            changed(first)
+            changed(first, false)
             let socket = URLSession(configuration: .ephemeral).webSocketTask(with: client.roomMedia(key))
             self.socket = socket
             socket.resume()
@@ -157,11 +158,12 @@ final class CodexRoom {
             } catch {
                 HangWatch.note("room status failed: \(error.localizedDescription)")
                 misses += 1
-                if misses >= 5 {
+                if misses >= 10 {
                     return finish("The room's server stopped answering.")
                 }
             }
-            try? await Task.sleep(for: .milliseconds(300))
+            // often: what is being said arrives a word at a time.
+            try? await Task.sleep(for: .milliseconds(150))
         }
     }
 
@@ -172,7 +174,7 @@ final class CodexRoom {
         }
         media.open = snapshot.state.isJoined && !snapshot.muted
         audio.muted = snapshot.muted
-        changed(snapshot)
+        changed(snapshot, audio.isSpeaking)
     }
 
     func mute(_ muted: Bool) {

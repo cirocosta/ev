@@ -94,6 +94,8 @@ final class RoomAudio: @unchecked Sendable {
     /// Microphone sound not yet a whole packet; the tap's thread only.
     private var pending = Data()
     private let shut = OSAllocatedUnfairLock(initialState: false)
+    /// When the speaker last gave sound that could be heard.
+    private let voiced = OSAllocatedUnfairLock(initialState: 0.0)
     /// One packet of microphone sound, on the tap's thread.
     var captured: (@Sendable (Data) -> Void)?
 
@@ -101,6 +103,13 @@ final class RoomAudio: @unchecked Sendable {
     var muted: Bool {
         get { shut.withLock { $0 } }
         set { shut.withLock { $0 = newValue } }
+    }
+
+    /// The room is speaking: its sound was heard a moment ago. The server
+    /// sends packets all the time, of silence too, so only the sound
+    /// itself says whether anything is being said.
+    var isSpeaking: Bool {
+        CACurrentMediaTime() - voiced.withLock { $0 } < 0.4
     }
 
     func start() throws {
@@ -112,13 +121,17 @@ final class RoomAudio: @unchecked Sendable {
             let input = engine.inputNode
             try input.setVoiceProcessingEnabled(true)
             let playout = playout
+            let voiced = voiced
             let player = AVAudioSourceNode(format: speaker) { _, _, frames, buffers in
                 let out = UnsafeMutableAudioBufferListPointer(buffers)
                 guard let samples = out.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
                 let rms = playout.read(into: samples, count: Int(frames))
-                if rms > 0 {
-                    // the voice shows in the room's ring, as the person's does.
-                    Loudness.shared.feed(Loudness.level(rms: rms))
+                // the voice shows in the room's ring, as the person's does.
+                let level = Loudness.level(rms: rms)
+                if level > 0.08 {
+                    Loudness.shared.feed(level)
+                    let now = CACurrentMediaTime()
+                    voiced.withLockIfAvailable { $0 = now }
                 }
                 return noErr
             }

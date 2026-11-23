@@ -8,11 +8,22 @@ import SwiftUI
 /// stays the record of what was asked and answered.
 struct VoiceRoom: View {
     let live: LiveVoice
+    /// What the session is doing, while it works: in a room with codex the
+    /// voice hands work to the session and waits for it, and the room says
+    /// so in the session's own words.
+    var working: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.block) {
-            if !live.exchange.isEmpty || !live.heard.isEmpty {
+            if live.isRoom {
+                if !live.said.isEmpty || handoff != nil {
+                    conversation
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Space.tight)
+                        .transition(.opacity)
+                }
+            } else if !live.exchange.isEmpty || !live.heard.isEmpty {
                 words
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.tight)
@@ -70,8 +81,51 @@ struct VoiceRoom: View {
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .sensoryFeedback(.selection, trigger: live.phase)
         .animation(Motion.arrive(reduceMotion), value: live.exchange)
+        .animation(Motion.arrive(reduceMotion), value: live.said.isEmpty)
+        .animation(Motion.arrive(reduceMotion), value: live.said.voice.isEmpty)
+        .animation(Motion.arrive(reduceMotion), value: handoff)
         .animation(Motion.arrive(reduceMotion), value: status)
         .modifier(NetworkDictationChoice())
+    }
+
+    /// The exchange under way with codex, as it is said: the person's
+    /// words quieter, growing as they are recognized; under them the
+    /// voice's, each word easing in as it is spoken; and, while the voice
+    /// waits on the session, what the session is doing. When all of it is
+    /// said it leaves: the thread above is the record.
+    private var conversation: some View {
+        VStack(alignment: .leading, spacing: Space.close) {
+            if !live.said.mine.isEmpty {
+                Text(live.said.mine)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(3, reservesSpace: false)
+                    .truncationMode(.head)
+                    .contentTransition(.interpolate)
+                    .animation(.smooth(duration: 0.2), value: live.said.mine)
+            }
+            if !live.said.voice.isEmpty {
+                RevealText(text: Text(live.said.voice).foregroundStyle(Theme.ink), key: live.said.voice)
+                    .lineLimit(5, reservesSpace: false)
+                    .truncationMode(.head)
+            }
+            if let handoff {
+                Label(handoff, systemImage: "arrow.turn.down.right")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(1)
+                    .shimmering()
+                    .transition(.opacity)
+            }
+        }
+        .font(.subheadline)
+        .multilineTextAlignment(.leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What the session is doing for the voice, while it does it.
+    private var handoff: String? {
+        guard live.isRoom, let working else { return nil }
+        return working.isEmpty ? "Working in the session" : working
     }
 
     /// The last of what was said: the person's words quieter, the session's
@@ -112,6 +166,11 @@ struct VoiceRoom: View {
         switch live.phase {
         case .off: return ""
         case .connecting: return "Connecting"
+        case .listening where live.isRoom:
+            if handoff != nil {
+                return "Working"
+            }
+            return live.said.isEmpty ? "Say something" : "Listening"
         case .listening:
             if live.repeats, live.heard.isEmpty {
                 return "Say that again"
@@ -130,6 +189,7 @@ struct VoiceRoom: View {
         }
         switch live.phase {
         case .off, .working, .connecting: return .still
+        case .listening where live.isRoom: return .lively
         case .listening: return live.heard.isEmpty ? .calm : .lively
         case .speaking: return .lively
         }

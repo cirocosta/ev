@@ -120,12 +120,20 @@ struct SessionView: View {
             // then nothing is recognized or spoken on the phone.
             let info = try? await model.client.info()
             HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
-            if info?.capabilities.contains(LiveRoom.capability) == true {
+            if info?.capabilities.contains(LiveRoom.capability) == true || Self.demoRoom {
                 live.start(room: model.client, session: model.id) { model.error = $0 }
             } else {
                 startLocalVoice()
             }
         }
+    }
+
+    private static var demoRoom: Bool {
+        #if DEBUG
+            RoomDemo.isOn
+        #else
+            false
+        #endif
     }
 
     /// The conversation an older server gets: recognized and spoken on
