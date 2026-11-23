@@ -65,6 +65,10 @@ struct SessionBar: View {
                 )
                 .transition(.rise(reduced: reduceMotion))
             }
+            if model.caughtUp, let goal = model.state.goal {
+                GoalBar(goal: goal, model: model)
+                    .transition(.rise(reduced: reduceMotion))
+            }
             // the composer becomes the voice room and comes back: one
             // place at the bottom, for typing or for talking.
             if live.isOn {
@@ -79,6 +83,7 @@ struct SessionBar: View {
         .padding(.bottom, Space.close)
         .sensoryFeedback(.success, trigger: approvals)
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingQuestion?.id)
+        .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
         .animation(Motion.arrive(reduceMotion), value: live.isOn)
     }
