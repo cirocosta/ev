@@ -113,3 +113,21 @@ import Testing
     #expect(traffic.polls == 6 && traffic.unchanged == 2)
     #expect(traffic.summary == "polls=6 unchanged=2 bytes=\(traffic.bytes)")
 }
+
+/// The same status, written another way: a key order or a space more
+/// changes the size of the answer, not what the room is doing.
+@Test func aStatusWrittenAnotherWayIsNotNews() throws {
+    func answer(_ json: String) throws -> LiveRoom.Snapshot {
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        snapshot.bytes = json.utf8.count
+        return snapshot
+    }
+    let tight = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"transcripts":[]}"#
+    let loose = #"{"state": "listening", "room": "r", "generation": 1, "epoch": 1, "muted": false, "transcripts": []}"#
+    var traffic = LiveRoom.Traffic()
+    try traffic.note(answer(tight))
+    try traffic.note(answer(loose))
+    #expect(traffic.polls == 2 && traffic.unchanged == 1)
+    // what was read is still counted, at its own size.
+    #expect(traffic.bytes == tight.utf8.count + loose.utf8.count)
+}

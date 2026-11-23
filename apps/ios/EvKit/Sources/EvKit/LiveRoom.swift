@@ -166,7 +166,8 @@ public enum LiveRoom {
 public extension LiveRoom {
     /// What asking for the room's status cost so far, and how often the
     /// answer was the one before it: the measure of what a quiet room
-    /// spends to learn nothing.
+    /// spends to learn nothing. Kept only while diagnostics are on: it
+    /// holds and compares a whole snapshot each poll.
     struct Traffic: Sendable {
         public private(set) var polls = 0
         /// Answers equal to the one before in everything they say.
@@ -180,10 +181,13 @@ public extension LiveRoom {
         public mutating func note(_ snapshot: Snapshot) {
             polls += 1
             bytes += snapshot.bytes
-            if snapshot == last {
+            // what the room says, not how many bytes said it.
+            var said = snapshot
+            said.bytes = 0
+            if said == last {
                 unchanged += 1
             } else {
-                last = snapshot
+                last = said
             }
         }
 
