@@ -33,6 +33,7 @@ enum HangWatch {
     /// The last notes, newest last.
     private nonisolated(unsafe) static var ring: [String] = []
     private nonisolated(unsafe) static var total = 0
+    private nonisolated(unsafe) static var dumps = 0
     private static let lock = NSLock()
 
     static var file: URL {
@@ -59,6 +60,14 @@ enum HangWatch {
     static func dump(_ why: String) {
         guard enabled else { return }
         lock.lock()
+        // a few, like the hangs: the thing noted may happen thousands of
+        // times a second, and a record without an end filled a phone's
+        // disk with one.
+        dumps += 1
+        guard dumps <= most else {
+            lock.unlock()
+            return
+        }
         let out = "NOTED: \(why) at \(Date())\nLAST NOTES (\(total) in all):\n"
             + ring.suffix(60).joined(separator: "\n") + "\n\n"
         lock.unlock()
