@@ -201,7 +201,13 @@ public extension EvClient {
 
     func endRoom(_ key: RoomKey) async throws {
         let query = [URLQueryItem(name: "generation", value: String(key.generation))]
-        _ = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt, method: "DELETE", query: query))
+        _ = try await roomData(roomRequest(
+            key.session,
+            "/\(key.room)",
+            attempt: key.attempt,
+            method: "DELETE",
+            query: query
+        ))
     }
 
     /// The request that upgrades to the room's media socket.

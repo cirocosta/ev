@@ -200,49 +200,47 @@ struct NewSessionView: View {
     }
 
     private var chipRow: some View {
-        Group {
-            HStack(spacing: 8) {
-                Menu {
-                    Picker("Machine", selection: $machine) {
-                        Text("Least busy").tag(URL?.none)
-                        ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
-                            Text(model.label(i)).tag(Optional(m.id))
-                        }
+        HStack(spacing: 8) {
+            Menu {
+                Picker("Machine", selection: $machine) {
+                    Text("Least busy").tag(URL?.none)
+                    ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
+                        Text(model.label(i)).tag(Optional(m.id))
                     }
-                } label: {
-                    chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
                 }
-                Menu {
-                    Picker("Project", selection: $project) {
-                        Text("No project").tag(String?.none)
-                        ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                } label: {
-                    chip(project ?? "No project", symbol: Library.projectSymbol)
-                }
-                Menu {
-                    Picker("Folder", selection: $place) {
-                        Text("Own folder").tag(Workplace.ownFolder)
-                        ForEach(shortcuts, id: \.path) { d in
-                            Text(d.name).tag(Workplace.directory(d.path))
-                        }
-                    }
-                    // a repository gives the session a checkout of its own,
-                    // on any machine: nothing has to be there beforehand.
-                    Section("Repository") {
-                        Picker("Repository", selection: $place) {
-                            ForEach(repositories, id: \.self) { r in
-                                Text("\(r.name) · \(r.branch)").tag(Workplace.repository(r))
-                            }
-                        }
-                        Button("Add Repository…", systemImage: "plus") { addingRepository = true }
-                    }
-                } label: {
-                    chip(placeName, symbol: placeSymbol)
-                }
+            } label: {
+                chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
             }
-            .padding(.horizontal, 16)
+            Menu {
+                Picker("Project", selection: $project) {
+                    Text("No project").tag(String?.none)
+                    ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
+                }
+            } label: {
+                chip(project ?? "No project", symbol: Library.projectSymbol)
+            }
+            Menu {
+                Picker("Folder", selection: $place) {
+                    Text("Own folder").tag(Workplace.ownFolder)
+                    ForEach(shortcuts, id: \.path) { d in
+                        Text(d.name).tag(Workplace.directory(d.path))
+                    }
+                }
+                // a repository gives the session a checkout of its own,
+                // on any machine: nothing has to be there beforehand.
+                Section("Repository") {
+                    Picker("Repository", selection: $place) {
+                        ForEach(repositories, id: \.self) { r in
+                            Text("\(r.name) · \(r.branch)").tag(Workplace.repository(r))
+                        }
+                    }
+                    Button("Add Repository…", systemImage: "plus") { addingRepository = true }
+                }
+            } label: {
+                chip(placeName, symbol: placeSymbol)
+            }
         }
+        .padding(.horizontal, 16)
         .scrollClipDisabled()
         // menus take the accent; context stays neutral, the accent is send's.
         .tint(.primary)
