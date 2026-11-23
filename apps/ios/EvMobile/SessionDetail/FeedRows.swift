@@ -250,8 +250,8 @@ struct ApprovalCard: View {
 
 struct ToolState: View {
     let tool: ToolItem
-    /// The result as the row decoded it, so this does not decode again.
-    let outcome: ToolOutcome
+    /// How the call went, as the row read it from the result.
+    let outcome: ToolStatus
 
     var body: some View {
         Group {
@@ -274,10 +274,14 @@ struct ToolState: View {
 
 struct ToolDetails: View {
     let tool: ToolItem
-    /// The output the row already decoded from the result.
-    let output: String?
+    /// The output decoded from the result, and the result it is of.
+    @State private var decoded: (of: String, output: String?)?
 
     var body: some View {
+        // a result that is its own output is shown at once. one that is
+        // json is decoded here, for the call that was opened, and not on
+        // the main actor: a line of a run decodes nothing.
+        let output = ToolOutcome.plainOutput(tool.result) ?? decoded.flatMap { $0.of == tool.result ? $0.output : nil }
         VStack(alignment: .leading, spacing: 8) {
             if let effect = tool.approval?.effect, !effect.isEmpty {
                 Text(effect).font(.caption).foregroundStyle(Theme.inkDim)
@@ -290,6 +294,14 @@ struct ToolDetails: View {
             }
         }
         .padding(.leading, 24)
+        .task(id: tool.result) {
+            guard let result = tool.result, ToolOutcome.plainOutput(result) == nil else { return }
+            decoded = await (result, Self.output(of: result))
+        }
+    }
+
+    @concurrent private nonisolated static func output(of result: String) async -> String? {
+        ToolOutcome(result).output
     }
 
     private var argumentsText: String {
