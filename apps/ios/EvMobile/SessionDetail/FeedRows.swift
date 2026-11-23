@@ -8,7 +8,17 @@ struct FeedRow: View {
     var body: some View {
         switch item.kind {
         case let .user(u):
-            UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
+            if u.input.from == "goal" {
+                // the server's own words to the model, to keep it at the
+                // goal: not a message anyone wrote, and not one to read.
+                Label("Continued toward the goal", systemImage: "flag")
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("goal-continues")
+            } else {
+                UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
+            }
         case let .assistant(text):
             // whole: the feed itself shows an answer block by block, as
             // lines of its own (see `FeedLine`).
@@ -21,8 +31,67 @@ struct FeedRow: View {
         case let .turnEnd(summary):
             TurnEndRow(summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id))
         case let .notice(text):
-            Text(text).font(.aside).foregroundStyle(Theme.inkDim)
+            // a live room opening or closing is marked with its sign.
+            Group {
+                if text == Transcript.room.opened || text == Transcript.room.closed {
+                    Label(text, systemImage: "waveform")
+                } else {
+                    Text(text)
+                }
+            }
+            .font(.aside)
+            .foregroundStyle(Theme.inkDim)
+        case let .spoken(line):
+            SpokenRow(line: line)
         }
+    }
+}
+
+/// A line said in a live voice room. It sits where a written one would,
+/// the person's on their side and the voice's on the other, and differs
+/// only as speech does from writing: no filled bubble, and the small
+/// waveform that is live voice's sign everywhere else.
+struct SpokenRow: View {
+    let line: SpokenItem
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if line.mine {
+                Spacer(minLength: 48)
+                words
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    // where a written message is filled, a spoken one is
+                    // only outlined.
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Radius.bubble).strokeBorder(Theme.fillStrong, lineWidth: 1)
+                    }
+            } else {
+                words
+                Spacer(minLength: 0)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(line.mine ? "You said: \(line.text)" : "Voice said: \(line.text)")
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
+        }
+    }
+
+    private var words: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+            mark
+            Text(line.text)
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var mark: some View {
+        Image(systemName: "waveform")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(line.mine ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
+            .accessibilityHidden(true)
     }
 }
 
@@ -35,7 +104,7 @@ struct UserBubble: View {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 6) {
                 if !item.input.from.isEmpty {
-                    Label(fromLabel, systemImage: "arrow.turn.down.right")
+                    Label(fromLabel, systemImage: item.input.from == "voice" ? "waveform" : "arrow.turn.down.right")
                         .font(.caption2)
                         .foregroundStyle(Theme.inkDim)
                 }

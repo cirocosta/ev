@@ -31,6 +31,9 @@ struct SessionView: View {
     @State private var visible: CGFloat = 0
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
+    /// The question to the server that precedes a room: taken back when
+    /// the page is left.
+    @State private var asking: Task<Void, Never>?
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,12 +54,17 @@ struct SessionView: View {
         return Group {
             if model.replayed || model.isNew {
                 feed
+            } else if case let .failed(reason) = model.connection {
+                // a stream that ended for good has nothing more to wait for.
+                ContentUnavailableView(
+                    "Can't Open This Session", systemImage: "exclamationmark.triangle", description: Text(reason)
+                )
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -72,7 +80,7 @@ struct SessionView: View {
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model, live: live, startLive: startLive)
+                SessionMenu(model: model)
             }
         }
         .sheet(item: $answering) { q in
@@ -104,12 +112,46 @@ struct SessionView: View {
         .onAppear { forks.shown = true }
         .onDisappear {
             forks.shown = false
+            asking?.cancel()
             live.end()
         }
     }
 
     /// Starts a conversation by voice with this session.
     private func startLive() {
+        asking?.cancel()
+        asking = Task {
+            // a server that holds rooms with codex gives the real thing:
+            // then nothing is recognized or spoken on the phone.
+            let info = try? await model.client.info()
+            // the page may have been left while the server was asked: a
+            // late answer must not open a microphone nobody is there for.
+            guard !Task.isCancelled else { return }
+            HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
+            guard let info else {
+                // no answer is not an older server: nothing else stands in.
+                model.error = "Live voice could not reach this machine."
+                return
+            }
+            if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
+                live.start(room: model.client, session: model.id) { model.error = $0 }
+            } else {
+                startLocalVoice()
+            }
+        }
+    }
+
+    private static var demoRoom: Bool {
+        #if DEBUG
+            RoomDemo.isOn
+        #else
+            false
+        #endif
+    }
+
+    /// The conversation an older server gets: recognized and spoken on
+    /// the phone, turn by turn.
+    private func startLocalVoice() {
         live.start(with: VoiceSession(
             // while a turn runs, what is said steers it.
             send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
@@ -223,6 +265,13 @@ struct SessionView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
             HangWatch.note("visible \(old) -> \(height)")
             visible = height
+            // something came to stand above the composer, a goal's line or
+            // a plan's: the end of the feed stays in view, not under it.
+            // only when the page was at its end, and only for less room:
+            // more room uncovers by itself.
+            if height < old - 1, old > 0, atBottom {
+                position.scrollTo(edge: .bottom)
+            }
         }
         .onChange(of: model.sent) { _, sent in
             // a message sent, or sent again, from here: hold it near the
@@ -475,16 +524,9 @@ private struct ConnectionSubtitle: ViewModifier {
 
 struct SessionMenu: View {
     let model: SessionModel
-    let live: LiveVoice
-    let startLive: () -> Void
 
     var body: some View {
         Menu {
-            if live.isOn {
-                Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
-            } else {
-                Button("Live Voice", systemImage: "waveform", action: startLive)
-            }
             if model.state.isRunning {
                 Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }

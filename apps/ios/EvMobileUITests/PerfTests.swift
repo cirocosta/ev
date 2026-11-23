@@ -38,12 +38,24 @@ final class PerfTests: XCTestCase {
     /// at the pace of a fast flick, while the app counts its own frames.
     /// The test only waits and reads the result: any probe of the app
     /// while it scrolls would be counted as a hitch.
+    ///
+    /// On a device the bar is Apple's. The simulator loses frames of its
+    /// own when code moves a scroll view, more on some days than others:
+    /// the day the feed lost 10 ms/s there, a system list of plain rows
+    /// lost 15 to 20, commits that had passed weeks before failed too,
+    /// and the phone measured 2. So in the simulator the feed is held to
+    /// what a system list loses in the same run, not to a fixed number.
     @MainActor
     func testScrollingALongFeed() throws {
+        #if targetEnvironment(simulator)
+            let bar = try max(good, listRatio())
+        #else
+            let bar = good
+        #endif
         let app = try open(frames: "scroll")
         sleep(34)
         let ratio = try result(app, "scroll")
-        XCTAssertLessThan(ratio, good, "scrolling hitched")
+        XCTAssertLessThan(ratio, bar, "scrolling hitched")
     }
 
     /// The list of sessions scrolls itself to its last row and back, 20
@@ -54,6 +66,12 @@ final class PerfTests: XCTestCase {
     /// so the number says little about the rows and is no finger's scroll.
     @MainActor
     func testTheListScrollsItself() throws {
+        _ = try listRatio()
+    }
+
+    /// What a system list of sessions loses, scrolled by code.
+    @MainActor
+    private func listRatio() throws -> Double {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"] else {
             throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_TOKEN")
@@ -62,7 +80,7 @@ final class PerfTests: XCTestCase {
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_FRAMES": "list"]
         app.launch()
         sleep(34)
-        _ = try result(app, "list")
+        return try result(app, "list")
     }
 
     /// Reads the result the app published for the measurement `name`.

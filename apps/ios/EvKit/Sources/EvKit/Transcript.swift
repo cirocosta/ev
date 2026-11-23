@@ -15,7 +15,17 @@ public struct FeedItem: Identifiable, Sendable {
         case question(QuestionItem)
         case turnEnd(TurnSummary)
         case notice(String)
+        /// A line said in a live voice room.
+        case spoken(SpokenItem)
     }
+}
+
+/// A line of a live voice room: part of the thread, said rather than
+/// written.
+public struct SpokenItem: Sendable {
+    /// Said by the person; otherwise by the voice.
+    public var mine: Bool
+    public var text: String
 }
 
 public struct UserItem: Sendable {
@@ -80,6 +90,17 @@ public struct Transcript: Sendable {
     public private(set) var pendingQuestion: Question?
     public private(set) var streamed = Streamed()
     public private(set) var cwd = ""
+    /// The goal the session works toward, when it has one.
+    public private(set) var goal: Goal?
+    /// Plan mode: whether it is on, and the plan presented for review.
+    public private(set) var plan = PlanState()
+    /// Plan mode is on: the model drafts a plan instead of changing code.
+    public var planning: Bool {
+        plan.enabled
+    }
+
+    /// The session's id, from its first record.
+    public private(set) var session = ""
     /// When the running turn started, for a live elapsed time.
     public private(set) var turnStartedAt: Date?
     private var editedPaths: Set<String> = []
@@ -94,6 +115,8 @@ public struct Transcript: Sendable {
     /// follows, up to that turn's end, answers it.
     var deliveredAt: [String: Int] = [:]
     private var questionIndex: [String: Int] = [:]
+    /// Where each line of the open room is, by the name its server gave it.
+    private var utterances: [String: Int] = [:]
 
     public init() {}
 
@@ -148,7 +171,8 @@ public struct Transcript: Sendable {
         switch e.payload {
         // these touch no item: settings, what the session does, who
         // controls it, the start of a turn, and what this app does not know.
-        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other: break
+        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other, .goal, .planning,
+             .fileEdit: break
         default: change.insert(.rows)
         }
         fold(e)
@@ -157,7 +181,7 @@ public struct Transcript: Sendable {
 
     private mutating func fold(_ e: Event) {
         switch e.payload {
-        case let .session(s): cwd = s.cwd
+        case let .session(s): (cwd, session) = (s.cwd, s.id)
         case let .input(input): queue(e, input)
         case let .discard(d): discard(d)
         case let .turnStart(t):
@@ -173,15 +197,79 @@ public struct Transcript: Sendable {
         case let .live(l): (activity, controller) = (l.status.activity, l.controller)
         case let .status(s): activity = s.activity
         case let .control(c): controller = c.client
+        case let .voice(v): voice(e, v)
+        case let .goal(change): goal = Goal(set: change) ?? goal?.applying(change)
+        case let .planning(p):
+            // a change of the mode takes back whatever was presented.
+            plan = PlanState()
+            plan.enabled = p.enabled
+        case let .fileEdit(edit):
+            // the draft was saved by hand: what was presented is not it.
+            if edit.path.hasSuffix(PlanState.draft(of: session)) {
+                plan.proposal = nil
+            }
         case .settings, .text, .ping, .other: break
         }
     }
 
+    /// The name of an open room's line in the thread, and of a closed one's.
+    public static let room = (opened: "Live voice", closed: "Live voice ended")
+
+    private mutating func voice(_ e: Event, _ v: Voice) {
+        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch v.action {
+        case "start":
+            // a line's name is its room's: another room starts over. each
+            // boundary shows, as the journal has it: nothing says that a
+            // room which follows an ended one is the same room come back.
+            utterances = [:]
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
+        case "end":
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
+        case "utterance" where !text.isEmpty:
+            let line = SpokenItem(mine: v.role == "user", text: text)
+            // the same line again is a correction of it, where it stands.
+            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+                touch(i)
+                items[i].kind = .spoken(line)
+                return
+            }
+            if !v.utterance.isEmpty {
+                utterances[v.utterance] = items.count
+            }
+            append(e, id: "voice-\(e.seq)", .spoken(line))
+        default:
+            break
+        }
+    }
+
     private mutating func queue(_ e: Event, _ input: Input) {
+        if !input.accepted.isEmpty {
+            // the plan was accepted: plan mode ends and the plan is the goal.
+            plan = PlanState()
+            goal = Goal(plan: input.accepted)
+        } else if !input.compact {
+            // a new message reopens the discussion: nothing stands presented.
+            plan.proposal = nil
+        }
+        let item = FeedItem(
+            id: "input-\(input.id)", seq: e.seq, time: e.time, kind: .user(UserItem(input: input, state: .queued))
+        )
+        // a request spoken in a room is journaled right after the line as
+        // it was said, and names no line: the record that directly
+        // precedes it with the same words is that line, shown once. with
+        // anything between them both stay, rather than guess by words.
+        if input.from == "voice", case let .spoken(said)? = items.last?.kind, said.mine, said.text == input.text {
+            inputIndex[input.id] = items.count - 1
+            touch(items.count - 1)
+            items[items.count - 1] = item
+            return
+        }
         // queued until a user message delivers it or a discard drops it,
         // even when no turn runs: two inputs can arrive before one does.
         inputIndex[input.id] = items.count
-        append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: .queued)))
+        touch(items.count)
+        items.append(item)
     }
 
     private mutating func discard(_ d: Discard) {
@@ -229,6 +317,13 @@ public struct Transcript: Sendable {
     }
 
     private mutating func endTurn(_ e: Event, _ t: TurnEnd) {
+        if t.status != "done" {
+            plan.proposal = nil
+        }
+        // a server without a judge says which turns were goal work.
+        if !t.goal.isEmpty {
+            goal = goal?.afterTurn()
+        }
         runningTurn = nil
         endedTurns += 1
         pendingApproval = nil
@@ -270,6 +365,9 @@ public struct Transcript: Sendable {
             if !text.isEmpty {
                 append(e, id: "msg-\(e.seq)", .assistant(m.text))
             }
+            if plan.enabled {
+                plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
+            }
             // a question record shows an `ask` call better than its arguments.
             for call in m.toolCalls where call.name != "ask" {
                 toolIndex[call.id] = items.count
@@ -280,6 +378,13 @@ public struct Transcript: Sendable {
             // on the request, which may fail or be denied.
             if !m.editedPath.isEmpty, !m.failed, !m.interrupted, !m.skipped {
                 editedPaths.insert(m.editedPath)
+            }
+            // the plan was presented: the result of a `present_plan` call
+            // made in plan mode, with nothing waiting in the queue.
+            if plan.enabled, plan.calls.contains(m.toolCallID), !m.proposal.isEmpty,
+               !m.failed, !m.skipped, !m.interrupted
+            {
+                plan.proposal = m.proposal
             }
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text

@@ -29,7 +29,7 @@ public extension EvClient {
         case created(SessionInfo)
     }
 
-    /// Creates a session from a repository (`POST /v1/volume-sessions`),
+    /// Creates a session from repositories (`POST /v1/volume-sessions`),
     /// reporting each slow step, such as copying the checkout from another
     /// machine. A failure after the stream opened arrives as its last frame.
     ///
@@ -38,7 +38,7 @@ public extension EvClient {
     /// same id resumes that session instead of creating another.
     func createSession(
         id: String,
-        from repository: Repository,
+        from repositories: [Repository],
         project: String? = nil,
         permissions: String? = nil,
         model: String? = nil,
@@ -47,7 +47,8 @@ public extension EvClient {
         let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
         var body: [String: Any] = [
             "id": id,
-            "inputs": [["name": repository.name, "repository": repository.url, "branch": repository.branch]],
+            // each is a checkout of its own, side by side in the session.
+            "inputs": repositories.map { ["name": $0.name, "repository": $0.url, "branch": $0.branch] },
         ]
         body["project_id"] = nonempty(project)
         var settings: [String: String] = [:]
