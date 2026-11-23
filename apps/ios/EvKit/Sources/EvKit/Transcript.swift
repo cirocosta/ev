@@ -29,6 +29,11 @@ public struct SpokenItem: Sendable {
     /// Said by the person; otherwise by the voice.
     public var mine: Bool
     public var text: String
+
+    public init(mine: Bool, text: String) {
+        self.mine = mine
+        self.text = text
+    }
 }
 
 public struct UserItem: Sendable {
@@ -451,6 +456,26 @@ public struct Transcript: Sendable {
 
 /// What a live room adds to the feed.
 extension Transcript {
+    /// Whether the thread has the line the open room's voice is saying:
+    /// then its row is the line, and a preview of it would say it twice.
+    /// By the line's name where the server names lines; where it names
+    /// none, by the last words the voice said in this room.
+    public func records(voice text: String, utterance id: String) -> Bool {
+        guard utterances.isEmpty else {
+            guard let i = utterances[id], items.indices.contains(i), case .spoken = items[i].kind else { return false }
+            return true
+        }
+        for item in items.reversed() {
+            switch item.kind {
+            case let .spoken(line) where !line.mine: return line.text == text
+            // the room's own start: what was said before it is another room's.
+            case .notice(Self.room.opened): return false
+            default: continue
+            }
+        }
+        return false
+    }
+
     private mutating func voice(_ e: Event, _ v: Voice) {
         let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch v.action {

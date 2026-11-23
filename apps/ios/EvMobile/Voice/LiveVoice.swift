@@ -204,6 +204,9 @@ final class LiveVoice {
         var voice = ""
         /// Nothing in it is still being said.
         var settled = true
+        /// The name the room gives the voice's line: the thread's record
+        /// of it carries the same one.
+        var line = ""
 
         var isEmpty: Bool {
             mine.isEmpty && voice.isEmpty
@@ -229,7 +232,8 @@ final class LiveVoice {
         }
         return Turn(
             mine: clean(mine), voice: answered ? clean(voice) : "",
-            settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true))
+            settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true)),
+            line: answered ? voice?.id ?? "" : ""
         )
     }
 

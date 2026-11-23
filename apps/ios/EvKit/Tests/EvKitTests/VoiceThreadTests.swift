@@ -115,3 +115,30 @@ private func spoken(_ t: Transcript) -> [String] {
     ])
     #expect(spoken(apart) == ["said: run the tests", "said: Sure.", "sent: run the tests"])
 }
+
+// MARK: what the voice says now, and the thread
+
+@Test func theThreadKnowsWhichLineOfTheVoiceItHas() throws {
+    // the room previews t2 as it is said; the thread has only the person's.
+    var t = try folded([voice("start"), line("t1", "user", "how are the tests")])
+    #expect(!t.records(voice: "All gre", utterance: "t2"))
+    // recorded: the feed's row is the line now, whatever the preview said.
+    t = try folded([voice("start"), line("t1", "user", "how are the tests"), line("t2", "assistant", "All green.")])
+    #expect(t.records(voice: "All gre", utterance: "t2"))
+    // the same words under another name are another line, not yet here.
+    #expect(!t.records(voice: "All green.", utterance: "t4"))
+    // another room's names start over.
+    t = try folded([voice("start"), line("t2", "assistant", "All green."), voice("end"), voice("start")])
+    #expect(!t.records(voice: "All green.", utterance: "t2"))
+}
+
+@Test func aServerThatNamesNoLinesIsMatchedByTheLastWords() throws {
+    let t = try folded([
+        voice("start"), voice("utterance", "assistant", "Earlier."), voice("end"),
+        voice("start"), voice("utterance", "user", "status?"), voice("utterance", "assistant", "All green."),
+    ])
+    #expect(t.records(voice: "All green.", utterance: "t2"))
+    // still being said, or said in a room before this one.
+    #expect(!t.records(voice: "All gre", utterance: "t2"))
+    #expect(!t.records(voice: "Earlier.", utterance: "t2"))
+}
