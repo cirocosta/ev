@@ -193,10 +193,14 @@ public final class EventLog: Sendable {
         }
     }
 
-    /// Deletes every log of the server at `base`: the app forgot it.
+    /// Deletes every log of the server at `base`: the app forgot it. The
+    /// logs known in memory go too, as their followers may not have made
+    /// their file yet: each is retired under its own lock, so a first
+    /// write either comes before and is deleted, or after and is refused.
     public func forget(base: URL) {
         let prefix = Self.digest(base.absoluteString) + "."
-        for key in keys() where key.hasPrefix(prefix) {
+        let known = entries.withLock { Array($0.keys) }
+        for key in Set(keys() + known) where key.hasPrefix(prefix) {
             delete(key)
         }
     }
