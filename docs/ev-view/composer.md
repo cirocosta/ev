@@ -233,7 +233,10 @@ and starts browsing in its home folder. Type an absolute path or a path
 under `~/` to filter the folders there. Start the current segment with `.`
 to see hidden folders. Tab accepts the suggested completion when the
 server listed the whole folder. Right or `/` opens the highlighted folder.
-Left after a trailing slash moves up, and Enter uses the highlighted path.
+Left after a trailing slash moves up, and Enter uses the highlighted path:
+the row on screen, even if a listing arrives as you press it. A folder
+spelled exactly as typed comes before one that differs in case. Up and Down
+list the folder they rest on in the background, so opening it is immediate.
 Choose **Use this path** to use exactly what you typed, even while the
 listing is pending or the server does not offer browsing.
 
