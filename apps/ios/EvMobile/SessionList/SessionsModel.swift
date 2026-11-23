@@ -88,15 +88,26 @@ final class SessionsModel {
     @ObservationIgnored private var seen: [URL: Date] = [:]
     /// The machines that have not answered the poll's last request yet.
     @ObservationIgnored private var polling: Set<URL> = []
+    /// The server's name for the list each snapshot was made from, to ask
+    /// with: a server whose list is still that one sends no rows. The
+    /// machines, and so their clients and credentials, are this model's
+    /// for as long as it lives.
+    @ObservationIgnored private var tags: [URL: String] = [:]
+    /// The names each snapshot's rows were labelled with.
+    @ObservationIgnored private var labelled: [URL: Labels] = [:]
+    /// How many rows were labelled so far, for tests.
+    @ObservationIgnored private(set) var decorated = 0
 
-    /// Fetches one server's list; production asks the server, tests hold
-    /// responses or fail them.
-    typealias Fetch = @MainActor @Sendable (EvClient, _ info: Bool, _ known: [String: String]?) async throws -> Fetched
+    /// Fetches one server's list, unless it is as it was at `tag`;
+    /// production asks the server, tests hold responses or fail them.
+    typealias Fetch = @MainActor @Sendable (
+        EvClient, _ info: Bool, _ known: [String: String]?, _ tag: String?
+    ) async throws -> Fetched
     private let fetch: Fetch
 
     init(clients: [EvClient], fetch: Fetch? = nil) {
         machines = clients.map { Machine(client: $0) }
-        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2) }
+        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2, tag: $3) }
     }
 
     /// The client of exactly this server: an id means nothing on another.
@@ -134,13 +145,13 @@ final class SessionsModel {
         let jobs = machines.map { machine in
             let generation = started[machine.id, default: 0] + 1
             started[machine.id] = generation
-            return (machine.id, generation, machine.client, projectNames[machine.id])
+            return (machine.id, generation, machine.client, projectNames[machine.id], tags[machine.id])
         }
         let fetch = fetch
         let epoch = epoch
         await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
-            for (id, generation, client, known) in jobs {
-                group.addTask { await (id, generation, Result { try await fetch(client, info, known) }) }
+            for (id, generation, client, known, tag) in jobs {
+                group.addTask { await (id, generation, Result { try await fetch(client, info, known, tag) }) }
             }
             for await (id, generation, result) in group {
                 // a session opened while this was in flight: resting the
@@ -161,9 +172,11 @@ final class SessionsModel {
         var changed = false
         switch result {
         case let .success(fetched):
-            let mine = adopt(fetched, at: i)
-            changed = mine != snapshots[id]
-            snapshots[id] = mine
+            // nil: the server sent no rows, and the ones kept still hold.
+            if let mine = adopt(fetched, at: i) {
+                changed = mine != snapshots[id]
+                snapshots[id] = mine
+            }
         case let .failure(error):
             // a server that did not answer keeps its last sessions.
             if !(error is CancellationError) {
@@ -201,59 +214,6 @@ final class SessionsModel {
         let shared = machines.indices.contains { $0 != i && machines[$0].name == name }
         guard shared, let port = machines[i].id.port else { return name }
         return "\(name):\(port)"
-    }
-
-    /// Records what server `i` said and labels its sessions with it.
-    private func adopt(_ fetched: Fetched, at i: Int) -> [SessionInfo] {
-        // each write to a machine redraws every view that lists machines,
-        // so a poll writes only what changed.
-        if let info = fetched.info {
-            machines[i].info = info
-        }
-        if let names = fetched.projects {
-            projectNames[machines[i].id] = names
-        }
-        if machines[i].error != nil {
-            machines[i].error = nil
-        }
-        seen[machines[i].id] = .now
-        let names = projectNames[machines[i].id] ?? [:]
-        let mine = fetched.sessions.map { s in
-            var s = s
-            s.server = machines[i].id
-            s.machine = label(i)
-            s.projectName = names[s.projectID] ?? ""
-            return s
-        }
-        let running = mine.count { $0.status == "running" }
-        let waiting = mine.count(where: \.needsAttention)
-        if machines[i].running != running {
-            machines[i].running = running
-        }
-        if machines[i].waiting != waiting {
-            machines[i].waiting = waiting
-        }
-        return mine
-    }
-
-    struct Fetched: Sendable {
-        var sessions: [SessionInfo]
-        var info: ServerInfo?
-        var projects: [String: String]?
-    }
-
-    private nonisolated static func fetch(
-        _ client: EvClient,
-        info: Bool,
-        projects known: [String: String]?
-    ) async throws -> Fetched {
-        async let sessions = client.sessions()
-        let info = info ? try? await client.info() : nil
-        var projects: [String: String]?
-        if known == nil, let list = try? await client.projects() {
-            projects = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        }
-        return try await Fetched(sessions: sessions, info: info, projects: projects)
     }
 
     /// While a finger is on the list, rows keep their places and only
@@ -414,6 +374,10 @@ final class SessionsModel {
         // does not bring it back before the archive lands.
         if let server = s.server {
             snapshots[server]?.removeAll { $0.id == s.id }
+            // no longer the list the server named: an answer of
+            // "unchanged" would keep the session out though the archive
+            // failed.
+            tags[server] = nil
         }
         do {
             try await client.archive(s.id)
@@ -423,6 +387,99 @@ final class SessionsModel {
         }
         // the refresh brings the session back when the archive failed.
         await refresh()
+    }
+}
+
+// MARK: answers
+
+extension SessionsModel {
+    /// What one server answered. `sessions` is nil when its list is as it
+    /// was at `tag`, the tag it was asked with: it sent no rows.
+    struct Fetched: Sendable {
+        var sessions: [SessionInfo]?
+        var info: ServerInfo?
+        var projects: [String: String]?
+        /// The server's name for this state of its list, if it gives one.
+        var tag: String?
+    }
+
+    /// The names a machine's rows wear: its own, as told apart from the
+    /// others, and its projects'.
+    fileprivate struct Labels: Equatable {
+        var machine: String
+        var projects: [String: String]
+    }
+
+    /// Records what server `i` said and labels its sessions with it. Nil
+    /// when its sessions are as the snapshot has them: a poll brings the
+    /// same list most times, and a thousand rows are then neither decoded
+    /// nor labelled nor compared.
+    private func adopt(_ fetched: Fetched, at i: Int) -> [SessionInfo]? {
+        // each write to a machine redraws every view that lists machines,
+        // so a poll writes only what changed.
+        if let info = fetched.info {
+            machines[i].info = info
+        }
+        let id = machines[i].id
+        if let names = fetched.projects {
+            projectNames[id] = names
+        }
+        if machines[i].error != nil {
+            machines[i].error = nil
+        }
+        seen[id] = .now
+        let labels = Labels(machine: label(i), projects: projectNames[id] ?? [:])
+        let rows: [SessionInfo]
+        if let sessions = fetched.sessions {
+            rows = sessions
+            tags[id] = fetched.tag
+        } else if let kept = snapshots[id], fetched.tag == tags[id] {
+            // the rows kept are the ones the server would have sent. they
+            // are labelled again only when a machine or a project was
+            // renamed since.
+            guard labels != labelled[id] else { return nil }
+            rows = kept
+        } else {
+            // unchanged since a list this no longer holds: an older answer
+            // was shown in between, or a row was taken out here. the next
+            // request asks in full.
+            tags[id] = nil
+            return nil
+        }
+        labelled[id] = labels
+        decorated += rows.count
+        let mine = rows.map { s in
+            var s = s
+            s.server = id
+            s.machine = labels.machine
+            s.projectName = labels.projects[s.projectID] ?? ""
+            return s
+        }
+        let running = mine.count { $0.status == "running" }
+        let waiting = mine.count(where: \.needsAttention)
+        if machines[i].running != running {
+            machines[i].running = running
+        }
+        if machines[i].waiting != waiting {
+            machines[i].waiting = waiting
+        }
+        return mine
+    }
+
+    fileprivate nonisolated static func fetch(
+        _ client: EvClient,
+        info: Bool,
+        projects known: [String: String]?,
+        tag: String?
+    ) async throws -> Fetched {
+        async let list = client.sessions(unless: tag)
+        let info = info ? try? await client.info() : nil
+        var projects: [String: String]?
+        if known == nil, let list = try? await client.projects() {
+            projects = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        }
+        let listed = try await list
+        return Fetched(sessions: listed.sessions, info: info, projects: projects, tag: listed.tag)
     }
 }
 
@@ -436,6 +493,7 @@ extension SessionsModel {
         var client: EvClient
         var info: Bool
         var known: [String: String]?
+        var tag: String?
         var epoch: Int
     }
 
@@ -476,13 +534,13 @@ extension SessionsModel {
                 id: machine.id, generation: generation, client: machine.client,
                 // a machine that was busy on the rounds that ask who it is.
                 info: info || machine.info == nil,
-                known: projectNames[machine.id], epoch: epoch
+                known: projectNames[machine.id], tag: tags[machine.id], epoch: epoch
             )
         }
     }
 
     private func answer(_ poll: Poll) async {
-        let result = await Result { try await fetch(poll.client, poll.info, poll.known) }
+        let result = await Result { try await fetch(poll.client, poll.info, poll.known, poll.tag) }
         polling.remove(poll.id)
         // the lists left the screen and the request was cancelled, which
         // says nothing of the machine. or a session opened while this was
