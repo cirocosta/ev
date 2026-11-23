@@ -517,3 +517,26 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     #expect(t.apply(message) == [])
     #expect(try t.apply(event(#"{"seq":5,"type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)) == .rows)
 }
+
+/// A failure can be tried again only where the session stopped at it:
+/// not while its turn still ran, and not once something came after.
+@Test func onlyTheFailureASessionStoppedAtCanBeTriedAgain() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    #expect(t.failedLast == nil)
+    try t.apply(line(
+        #"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"turn.end","#
+            + #""turn_end":{"id":"t1","status":"error","error":"provider (server_is_overloaded)"}}"#
+    ))
+    #expect(t.failedLast == "t1")
+    // tried again: the next turn runs, and then ends well.
+    try t.apply(line(#"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.start","turn_start":{"id":"t2"}}"#))
+    #expect(t.failedLast == nil)
+    try t.apply(
+        line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#)
+    )
+    #expect(t.failedLast == nil)
+}

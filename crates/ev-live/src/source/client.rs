@@ -36,6 +36,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Models, Transport};
@@ -45,7 +46,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{Batch, BoxFuture, DocumentImageRequest, Source};
+use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, FolderRoute, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
     Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
@@ -399,7 +400,22 @@ impl Source for ClientSource {
         session: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
-        Box::pin(requests::list_dir(Arc::clone(&self.inner), session, path))
+        let result = requests::list_dir(Arc::clone(&self.inner), session, path, None);
+        Box::pin(async move { result.await?.answer })
+    }
+
+    fn list_dir_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        refresh: Arc<AtomicU64>,
+    ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
+        Box::pin(requests::list_dir(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            Some(refresh),
+        ))
     }
 
     fn file_status(
@@ -411,6 +427,21 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             session,
             path,
+            None,
+        ))
+    }
+
+    fn file_status_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        route: FolderRoute,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        Box::pin(requests::file_status(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            Some(route),
         ))
     }
 

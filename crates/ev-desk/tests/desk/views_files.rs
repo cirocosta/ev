@@ -710,3 +710,284 @@ fn the_keyboard_is_in_the_tree_with_a_cursor_row_that_return_opens() {
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     assert_eq!(bus.file_calls()[0].0, "b.txt");
 }
+
+#[test]
+fn a_fresh_folder_opens_while_repeated_refreshes_coalesce() {
+    for superseded in [
+        Ok(&["obsolete.txt"][..]),
+        Err("superseded transport timeout"),
+    ] {
+        let (mut rig, bus) = listed(&["fresh/", "good.txt"]);
+        let first = rig.desk().listings_consumed();
+        let serial = rig.desk().views().iter().next().unwrap().serial;
+        let show_again = |rig: &mut Rig| {
+            rig.desk().activate_tab(0);
+            rig.pump();
+            rig.desk().show_view(serial);
+            rig.nudge();
+        };
+        show_again(&mut rig);
+        rig.settle("background root reaches the transport", |_| {
+            bus.dir_polled.lock().unwrap().len() == 2
+        });
+        for _ in 0..6 {
+            show_again(&mut rig);
+        }
+        assert_eq!(bus.dir_calls(), ["", ""], "one outstanding root request");
+
+        click(&mut rig, "fresh");
+        rig.settle(
+            "fresh directory reaches the transport while root is held",
+            |_| {
+                bus.dir_polled
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, path)| path == "fresh")
+            },
+        );
+        assert_eq!(bus.dir_calls(), ["", "", "fresh"]);
+        bus.answer_dir(2, Ok(&["current.txt"]));
+        rig.settle("fresh child rendered before releasing the root", |desk| {
+            desk.listings_consumed() == first + 1
+        });
+        assert!(tree_node(&rig, "current.txt").is_some());
+
+        bus.answer_dir(1, superseded);
+        rig.settle("only one replacement root reaches the transport", |_| {
+            bus.dir_polled.lock().unwrap().len() == 4
+        });
+        assert_eq!(bus.dir_calls(), ["", "", "fresh", ""]);
+        assert!(tree_node(&rig, "good.txt").is_some());
+        assert!(tree_node(&rig, "obsolete.txt").is_none());
+        assert!(tree_node(&rig, "superseded transport timeout").is_none());
+        bus.answer_dir(3, Ok(&["fresh/", "latest.txt"]));
+        rig.settle("latest root rendered", |desk| {
+            desk.listings_consumed() == first + 3
+        });
+        assert!(tree_node(&rig, "latest.txt").is_some());
+        assert!(tree_node(&rig, "current.txt").is_some());
+        assert_eq!(bus.dir_calls().len(), 4);
+    }
+}
+
+#[test]
+fn a_refresh_before_the_replacement_starts_uses_its_first_listing() {
+    refresh_across_retarget(false, true);
+}
+
+#[test]
+fn a_refresh_after_the_replacement_starts_reads_it_once_more() {
+    refresh_across_retarget(true, true);
+}
+
+#[test]
+fn a_failed_replacement_does_not_consume_a_pending_refresh() {
+    refresh_across_retarget(false, false);
+}
+
+fn refresh_across_retarget(refresh_after_start: bool, replacement_succeeds: bool) {
+    use std::sync::Arc;
+
+    use crate::fake_server::{FakeServer, machine};
+    use ev_desk::{app::Setup, staged_feed::ID};
+    use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source};
+
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (old, old_addr) = FakeServer::start_loopback("beta");
+    let (new, new_addr) = FakeServer::start_loopback("beta");
+    let advertise = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        local.set_machines(vec![machine("alpha", true, None), remote]);
+    };
+    let dir = |name| {
+        serde_json::json!({
+            "path": "", "entries": [{"name": name, "directory": false}], "truncated": false
+        })
+    };
+    old.set_dir(ID, "", dir("shown.txt"));
+    if replacement_succeeds {
+        new.set_dir(ID, "", dir("replacement.txt"));
+    }
+    advertise(old_addr);
+    let mut config = ClientConfig::new("ev-desk-folder-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_secs(60);
+    let source = Arc::new(ClientSource::new(config));
+    local
+        .block_on(source.refresh_machine("beta".into()))
+        .unwrap();
+    let key = SessionKey::new("beta", ID);
+    let mut setup = Setup::new(source.clone());
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.settle("initial listing", |desk| desk.listings_consumed() == 1);
+    assert!(tree_node(&rig, "shown.txt").is_some());
+    let serial = rig.desk().views().shown.unwrap();
+    let refresh = |rig: &mut Rig| {
+        rig.desk().show_view(serial);
+        rig.nudge();
+    };
+
+    old.set_dir(ID, "", dir("obsolete.txt"));
+    let mut a = old.hold_next_dir(ID, "");
+    refresh(&mut rig);
+    rig.settle("A has started", |_| a.entered.try_recv().is_ok());
+    refresh(&mut rig);
+    let mut b = new.hold_next_dir(ID, "");
+    advertise(new_addr);
+    local
+        .block_on(source.refresh_machine("beta".into()))
+        .unwrap();
+    rig.settle("B has started without releasing A", |_| {
+        b.entered.try_recv().is_ok()
+    });
+    if refresh_after_start {
+        refresh(&mut rig);
+    }
+    let expects_follow_up = refresh_after_start || !replacement_succeeds;
+    let follow_up = expects_follow_up.then(|| {
+        new.set_dir(ID, "", dir("follow-up.txt"));
+        new.hold_next_dir(ID, "")
+    });
+    b.release.send(()).unwrap();
+    rig.settle("first B reply consumed", |desk| {
+        desk.listings_consumed() >= 2
+    });
+    if let Some(mut follow_up) = follow_up {
+        rig.settle("one follow-up has started", |_| {
+            follow_up.entered.try_recv().is_ok()
+        });
+        assert!(tree_node(&rig, "shown.txt").is_some());
+        assert!(tree_node(&rig, "replacement.txt").is_none());
+        follow_up.release.send(()).unwrap();
+        rig.settle("follow-up reply consumed", |desk| {
+            desk.listings_consumed() == 3
+        });
+        assert!(tree_node(&rig, "follow-up.txt").is_some());
+    } else {
+        assert!(
+            tree_node(&rig, "replacement.txt").is_some(),
+            "the first B reply should satisfy the refresh"
+        );
+        assert!(tree_node(&rig, "shown.txt").is_none());
+    }
+    assert!(tree_node(&rig, "obsolete.txt").is_none());
+    let url = format!("/v1/sessions/{ID}/files");
+    assert_eq!(old.seen_where("GET", &url).len(), 2);
+    assert_eq!(
+        new.seen_where("GET", &url).len(),
+        1 + usize::from(expects_follow_up)
+    );
+    a.release.send(()).unwrap();
+}
+
+#[test]
+fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
+    use std::sync::Arc;
+
+    use crate::fake_server::{FakeServer, machine};
+    use ev_desk::{app::Setup, staged_feed::ID};
+    use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source};
+
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (a, a_addr) = FakeServer::start_loopback("beta");
+    let (b, b_addr) = FakeServer::start_loopback("beta");
+    let (c, c_addr) = FakeServer::start_loopback("beta");
+    let mut config = ClientConfig::new("ev-desk-folder-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_secs(60);
+    let source = Arc::new(ClientSource::new(config));
+    let retarget = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        local.set_machines(vec![machine("alpha", true, None), remote]);
+        local
+            .block_on(source.refresh_machine("beta".into()))
+            .unwrap();
+    };
+    let dir = |name| {
+        serde_json::json!({
+            "path": "", "entries": [{"name": name, "directory": false}], "truncated": false
+        })
+    };
+    a.set_dir(ID, "", dir("shown.txt"));
+    b.set_dir(ID, "", dir("obsolete-b.txt"));
+    c.set_dir(ID, "", dir("current.txt"));
+    retarget(a_addr);
+    let mut setup = Setup::new(source.clone());
+    setup.open = vec![SessionKey::new("beta", ID)];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.settle("initial listing", |desk| desk.listings_consumed() == 1);
+    assert!(tree_node(&rig, "shown.txt").is_some());
+
+    a.set_dir(ID, "", dir("obsolete-a.txt"));
+    let mut held_a = a.hold_next_dir(ID, "");
+    let serial = rig.desk().views().shown.unwrap();
+    rig.desk().show_view(serial);
+    rig.nudge();
+    rig.settle("A has started", |_| held_a.entered.try_recv().is_ok());
+    let mut held_b = b.hold_next_dir(ID, "");
+    retarget(b_addr);
+    rig.settle("B has started", |_| held_b.entered.try_recv().is_ok());
+    let mut held_c = c.hold_next_dir(ID, "");
+    retarget(c_addr);
+    rig.settle("B's route loss consumed", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert!(tree_node(&rig, "shown.txt").is_some());
+    rig.settle("C starts before A and B are released", |_| {
+        held_c.entered.try_recv().is_ok()
+    });
+    held_c.release.send(()).unwrap();
+    rig.settle("C adopted", |desk| desk.listings_consumed() == 3);
+    assert!(tree_node(&rig, "current.txt").is_some());
+    held_a.release.send(()).unwrap();
+    held_b.release.send(()).unwrap();
+    rig.pump();
+    assert!(tree_node(&rig, "obsolete-a.txt").is_none());
+    assert!(tree_node(&rig, "obsolete-b.txt").is_none());
+    let url = format!("/v1/sessions/{ID}/files");
+    assert_eq!(c.seen_where("GET", &url).len(), 1);
+}
+
+#[test]
+fn the_same_folder_path_on_another_machine_does_not_join_a_held_refresh() {
+    let (mut rig, bus) = listed(&["alpha.txt"]);
+    let alpha = rig.desk().active_key().unwrap().clone();
+    let alpha_tree = rig.desk().views().shown.unwrap();
+    rig.desk().activate_tab(0);
+    rig.pump();
+    rig.desk().show_view(alpha_tree);
+    rig.nudge();
+    rig.settle("alpha has a held root refresh", |_| {
+        bus.dir_polled.lock().unwrap().len() == 2
+    });
+    // Keep the same session ID, root path and relative request; only the machine differs.
+    let beta = ev_live::SessionKey::new("beta", &alpha.id);
+    rig.desk().open_session(&beta);
+    rig.nudge();
+    assert_eq!(rig.desk().active_key(), Some(&beta));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.settle("beta independently reaches its transport", |_| {
+        bus.dir_polled
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(session, path)| session == &beta && path.is_empty())
+    });
+    assert_eq!(bus.dir_calls(), ["", "", ""]);
+    assert_ne!(rig.desk().views().shown, Some(alpha_tree));
+    bus.answer_dir(2, Ok(&["beta.txt"]));
+    rig.settle("beta accepted while alpha remains held", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert!(tree_node(&rig, "beta.txt").is_some());
+    assert!(tree_node(&rig, "alpha.txt").is_none());
+}

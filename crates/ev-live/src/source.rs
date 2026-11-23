@@ -11,6 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ev_client::{Act, Create, Models, NotifySignal};
 use ev_protocol::command::TitleEdit;
@@ -28,6 +29,70 @@ use crate::request::{
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A folder completion from a particular machine registration and endpoint.
+/// It may wait in a UI mailbox after the source's network read has finished.
+#[derive(Clone, Debug)]
+pub struct FolderRead<T = Arc<DirectoryListing>> {
+    pub(crate) answer: Result<T, RequestError>,
+    pub(crate) current: Option<Arc<AtomicBool>>,
+    pub(crate) dispatched_refresh: Option<u64>,
+}
+
+/// The endpoint that supplied a listing, for reads that must not reroute.
+#[derive(Clone, Debug)]
+pub struct FolderRoute(pub(crate) Arc<AtomicBool>);
+
+impl<T: PartialEq> PartialEq for FolderRead<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let same_route = match (&self.current, &other.current) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        same_route
+            && self.dispatched_refresh == other.dispatched_refresh
+            && self.answer == other.answer
+    }
+}
+
+impl<T> FolderRead<T> {
+    pub(crate) fn unstamped(answer: Result<T, RequestError>) -> Self {
+        Self {
+            answer,
+            current: None,
+            dispatched_refresh: None,
+        }
+    }
+
+    pub(crate) fn map<U>(self, wrap: impl FnOnce(T) -> U) -> FolderRead<U> {
+        FolderRead {
+            answer: self.answer.map(wrap),
+            current: self.current,
+            dispatched_refresh: self.dispatched_refresh,
+        }
+    }
+
+    /// The caller's refresh generation when this read was dispatched.
+    /// Sources without refresh sampling leave this unset.
+    pub fn dispatched_refresh(&self) -> Option<u64> {
+        self.dispatched_refresh
+    }
+
+    /// The route a deferred status request must use, when the source routes reads.
+    pub fn route(&self) -> Option<FolderRoute> {
+        self.current.clone().map(FolderRoute)
+    }
+
+    /// None means the source's route has changed, not a listing failure.
+    /// Check on adoption, not just before the background callback.
+    pub fn take_current(self) -> Option<Result<T, RequestError>> {
+        self.current
+            .as_ref()
+            .is_none_or(|route| route.load(Ordering::Acquire))
+            .then_some(self.answer)
+    }
+}
 
 /// One resolved raster asset and the document that owns its request.
 /// The workspace route uses the original session and the resolved path.
@@ -417,6 +482,17 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source lists no files")) })
     }
 
+    /// List a new folder, with an optional local route stamp for deferred adoption.
+    fn list_dir_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        _refresh: Arc<AtomicU64>,
+    ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
+        let listing = self.list_dir(session, path);
+        Box::pin(async move { Ok(FolderRead::unstamped(listing.await)) })
+    }
+
     /// Git status of the names in a directory that [`Source::list_dir`]
     /// listed with `git_deferred`: clean names are absent.
     fn file_status(
@@ -426,6 +502,17 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
         let _ = (session, path);
         Box::pin(async { Err(RequestError::new("this source lists no files")) })
+    }
+
+    /// Read status on the listing's route, without redirecting to a replacement.
+    fn file_status_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        _route: FolderRoute,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        let _ = (session, path);
+        Box::pin(async { Err(RequestError::new("this source does not route file status")) })
     }
 
     /// The text of one file of `session`'s workspace (`path` is relative
