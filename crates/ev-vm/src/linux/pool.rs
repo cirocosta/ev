@@ -272,7 +272,7 @@ impl Supervisor for Systemd {
                     "--user",
                     "--quiet",
                     "--no-ask-password",
-                    "--no-expand-environment",
+                    "--expand-environment=no",
                     "--unit",
                 ])
                 .arg(generation.unit())

@@ -116,3 +116,60 @@ fn systemd_user_service_is_accounted_for_and_reaped() {
     assert!(blocked.unwrap_err().to_string().contains("at capacity"));
     assert_eq!(pool.generations().unwrap(), []);
 }
+
+#[test]
+#[ignore = "requires local systemd user manager and visible cgroup v2"]
+fn systemd_retains_reservations_across_launcher_death() {
+    use rustix::process::{Signal, getpid, kill_process};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    const TEST: &str = "linux::pool::tests::systemd_retains_reservations_across_launcher_death";
+    if let Some(root) = std::env::var_os("EV_POOL_CRASH_TEST_ROOT") {
+        let pool = Pool::open(Path::new(&root), ONE).unwrap();
+        let die = || -> ! {
+            kill_process(getpid(), Signal::KILL).unwrap();
+            unreachable!("SIGKILL did not terminate launcher");
+        };
+        let before_spawn = std::env::var_os("EV_POOL_CRASH_TEST_BEFORE_SPAWN").is_some();
+        pool.launch(|_, _| {
+            if before_spawn {
+                die();
+            }
+            // bound the fixture even if this test itself is killed.
+            Ok(Launch {
+                program: PathBuf::from("/usr/bin/sleep"),
+                args: vec!["12".into()],
+            })
+        })
+        .unwrap();
+        die();
+    }
+    for before_spawn in [true, false] {
+        let parent = tempfile::Builder::new()
+            .prefix("ev-pool-")
+            .tempdir()
+            .unwrap();
+        let root = parent.path().join("pool");
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--ignored", "--exact", TEST])
+            .env("EV_POOL_CRASH_TEST_ROOT", &root);
+        if before_spawn {
+            child.env("EV_POOL_CRASH_TEST_BEFORE_SPAWN", "1");
+        } else {
+            child.env_remove("EV_POOL_CRASH_TEST_BEFORE_SPAWN");
+        }
+        let exit = child.status().unwrap();
+        let pool = Pool::open(&root, ONE).unwrap();
+        let owned = pool.generations().unwrap();
+        let generation = owned.first().expect("crash lost reservation");
+        let active = control().args(["is-active", &generation.unit()]).output();
+        let blocked = pool.launch(|_, _| Err("prepared beyond capacity".into()));
+        pool.reap(generation).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(exit.signal(), Some(9));
+        assert_eq!(active.unwrap().status.success(), !before_spawn);
+        assert!(blocked.unwrap_err().to_string().contains("at capacity"));
+        assert_eq!(pool.generations().unwrap(), []);
+    }
+}
