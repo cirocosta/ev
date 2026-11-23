@@ -50,7 +50,7 @@ struct SessionMenu: View {
             Button("Stop Turn and Archive") { archive(stoppingTurn: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("A turn is running. Archiving stops it.")
+            Text("A turn is under way. Archiving stops it.")
         }
     }
 
@@ -65,7 +65,7 @@ struct SessionMenu: View {
             do {
                 switch try await model.client.archive(model.id, stoppingTurn: stoppingTurn) {
                 case .wouldStopTurn:
-                    // a turn began since the page last heard: ask.
+                    // a turn is under way, running or waiting on a person: ask.
                     confirming = true
                 case .done:
                     leave(problem: nil)
