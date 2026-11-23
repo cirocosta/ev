@@ -1670,29 +1670,53 @@ impl Hub {
     }
 
     /// Names-only work has its own admission bound and never queues behind Files.
+    /// With `retry_busy` a saturated server is asked again until `request` is
+    /// cancelled, so the latest demand settles without another keystroke.
     pub fn host_directories(
         &self,
         machine: Arc<str>,
         path: String,
         request: CancellationToken,
-        done: impl FnOnce(Result<crate::HostDirectoryReply, RequestError>) + Send + 'static,
+        retry_busy: bool,
+        done: impl FnOnce(crate::HostDirectoryReply) + Send + 'static,
     ) {
         let permits = Arc::clone(&self.inner.host_directories);
         let source = Arc::clone(&self.inner.source);
         let cancel = self.inner.cancel.clone();
-        self.inner.tasks.spawn_on(async move {
-            let answer = tokio::select! {
-                biased;
-                () = request.cancelled() => return,
-                () = cancel.cancelled() => return,
-                answer = tokio::time::timeout(Duration::from_secs(3), async {
-                    let _permit = permits.acquire_owned().await
-                        .map_err(|_| RequestError::new("directory browsing is unavailable"))?;
-                    source.host_directories(machine, path).await
-                }) => answer.unwrap_or_else(|_| Err(RequestError::new("directory listing timed out"))),
-            };
-            done(answer);
-        }, &self.inner.handle);
+        self.inner.tasks.spawn_on(
+            async move {
+                let reply = tokio::select! {
+                    biased;
+                    () = request.cancelled() => return,
+                    () = cancel.cancelled() => return,
+                    reply = host_directories(&*source, &permits, &machine, &path, retry_busy) => reply,
+                };
+                done(reply);
+            },
+            &self.inner.handle,
+        );
+    }
+
+    /// Runs `moved` once `route` no longer reaches its machine, unless
+    /// `cancel` comes first.
+    pub fn on_route_retired(
+        &self,
+        route: crate::DirectoryRoute,
+        cancel: CancellationToken,
+        moved: impl FnOnce() + Send + 'static,
+    ) {
+        let shutdown = self.inner.cancel.clone();
+        self.inner.tasks.spawn_on(
+            async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {}
+                    () = shutdown.cancelled() => {}
+                    () = route.retired() => moved(),
+                }
+            },
+            &self.inner.handle,
+        );
     }
 
     /// One directory of `session`'s workspace for the Files tab: `path`
@@ -2058,6 +2082,57 @@ fn retire(inner: &Inner, old: Retired) {
 enum FileClass {
     Interactive,
     Background,
+}
+
+/// How long one attempt at a host listing may take, with its wait here.
+const DIRECTORY_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a saturated server is asked again for the same listing.
+const DIRECTORY_BUSY_LIMIT: Duration = Duration::from_secs(30);
+
+/// Asks for a host listing. Each attempt is bound to the route it started
+/// on, so that a deadline cannot outlive that route. Only a server whose
+/// readers are all taken is asked again: its refusal has no wake.
+async fn host_directories(
+    source: &dyn Source,
+    permits: &tokio::sync::Semaphore,
+    machine: &Arc<str>,
+    path: &str,
+    retry_busy: bool,
+) -> crate::HostDirectoryReply {
+    use crate::{DirectoryError, DirectoryFailure::Transient, HostDirectoryReply};
+    let give_up = tokio::time::Instant::now() + DIRECTORY_BUSY_LIMIT;
+    let mut wait = Duration::from_millis(100);
+    loop {
+        let started = source.directory_route(machine);
+        let attempt = tokio::time::timeout(DIRECTORY_DEADLINE, async {
+            let _permit = permits
+                .acquire()
+                .await
+                .map_err(|_| RequestError::new("directory browsing is unavailable"))?;
+            source
+                .host_directories(Arc::clone(machine), path.to_owned())
+                .await
+        })
+        .await;
+        let unscoped = |error| HostDirectoryReply {
+            listing: Err(DirectoryError::new(Transient, error)),
+            route: started,
+        };
+        let reply = match attempt {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => unscoped(error),
+            Err(_) => unscoped(RequestError::new("directory listing timed out")),
+        };
+        let busy = matches!(
+            &reply.listing,
+            Err(error) if error.kind == crate::DirectoryFailure::Busy
+        );
+        if !busy || !retry_busy || tokio::time::Instant::now() + wait > give_up {
+            return reply;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(1));
+    }
 }
 
 /// Bounds running and queued requests without letting background work crowd out edits.
@@ -3044,3 +3119,134 @@ mod timeline_graph_tests;
 #[cfg(test)]
 #[path = "timeline/graph_retire_tests.rs"]
 mod timeline_graph_retire_tests;
+
+#[cfg(test)]
+mod directory_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::{DirectoryError, DirectoryFailure, HostDirectoryReply};
+
+    struct Scripted {
+        /// How many attempts are refused busy before one is answered.
+        busy: usize,
+        stuck: bool,
+        asked: AtomicUsize,
+        route: crate::DirectoryRoute,
+    }
+
+    impl Source for Scripted {
+        fn follow(
+            &self,
+            _: SessionKey,
+            _: u64,
+            _: CancellationToken,
+            _: tokio::sync::mpsc::Sender<crate::Batch>,
+        ) -> crate::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+
+        fn watch(
+            &self,
+            _: CancellationToken,
+            _: tokio::sync::mpsc::Sender<crate::DirectoryUpdate>,
+        ) -> crate::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+
+        fn request(
+            &self,
+            _: SessionKey,
+            _: crate::Command,
+        ) -> crate::BoxFuture<'static, Result<(), RequestError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn directory_route(&self, _: &str) -> Option<crate::DirectoryRoute> {
+            Some(self.route.clone())
+        }
+
+        fn host_directories(
+            &self,
+            _: Arc<str>,
+            path: String,
+        ) -> crate::BoxFuture<'static, Result<HostDirectoryReply, RequestError>> {
+            let at = self.asked.fetch_add(1, Ordering::SeqCst);
+            let (busy, stuck) = (at < self.busy, self.stuck);
+            Box::pin(async move {
+                if stuck {
+                    std::future::pending::<()>().await;
+                }
+                let listing = if busy {
+                    Err(DirectoryError::new(
+                        DirectoryFailure::Busy,
+                        RequestError::new("busy"),
+                    ))
+                } else {
+                    Ok(ev_protocol::HostDirectories {
+                        names: vec![path],
+                        truncated: false,
+                    })
+                };
+                Ok(HostDirectoryReply {
+                    listing,
+                    route: None,
+                })
+            })
+        }
+    }
+
+    fn scripted(busy: usize, stuck: bool) -> Scripted {
+        let current = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let changed = tokio::sync::watch::channel(0).1;
+        Scripted {
+            busy,
+            stuck,
+            asked: AtomicUsize::new(0),
+            route: crate::DirectoryRoute::new(current, changed),
+        }
+    }
+
+    async fn ask(source: &Scripted, retry_busy: bool) -> HostDirectoryReply {
+        let permits = tokio::sync::Semaphore::new(2);
+        host_directories(source, &permits, &"alpha".into(), "~/last/", retry_busy).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saturated_server_is_asked_again_until_it_has_a_reader() {
+        let source = scripted(6, false);
+        let reply = ask(&source, true).await;
+        assert_eq!(reply.listing.unwrap().names, ["~/last/"]);
+        assert_eq!(source.asked.load(Ordering::SeqCst), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stays_saturated_ends_as_busy() {
+        let source = scripted(usize::MAX, false);
+        let started = tokio::time::Instant::now();
+        let reply = ask(&source, true).await;
+        assert_eq!(reply.listing.unwrap_err().kind, DirectoryFailure::Busy);
+        assert!(started.elapsed() <= DIRECTORY_BUSY_LIMIT);
+        assert!(
+            source.asked.load(Ordering::SeqCst) < 40,
+            "backoff is bounded"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_guess_is_asked_once() {
+        let source = scripted(1, false);
+        let reply = ask(&source, false).await;
+        assert_eq!(reply.listing.unwrap_err().kind, DirectoryFailure::Busy);
+        assert_eq!(source.asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_keeps_the_route_it_started_on_and_asks_once() {
+        let source = scripted(0, true);
+        let reply = ask(&source, true).await;
+        assert_eq!(reply.listing.unwrap_err().kind, DirectoryFailure::Transient);
+        assert_eq!(reply.route, Some(source.route.clone()));
+        assert_eq!(source.asked.load(Ordering::SeqCst), 1);
+    }
+}

@@ -73,6 +73,8 @@ pub(super) struct State {
     machines: BTreeMap<Arc<str>, Known>,
     beacons: BTreeMap<Arc<str>, Beacon>,
     registrations: u64,
+    /// True until the next registration: what a machine not held is known by.
+    absent: Arc<AtomicBool>,
     /// The local machine's name, once discovery gave it.
     local_name: Option<Arc<str>>,
     /// Why the last discovery failed; cleared by one that succeeded.
@@ -121,7 +123,10 @@ pub(super) struct Registry {
 impl Registry {
     pub(super) fn new() -> Self {
         Self {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                absent: Arc::new(AtomicBool::new(true)),
+                ..State::default()
+            }),
             changed: watch::channel(0).0,
             rediscover: Notify::new(),
             discovering: tokio::sync::Mutex::new(()),
@@ -158,6 +163,18 @@ impl Registry {
             registration: known.registration,
             current: known.current.clone(),
         })
+    }
+
+    /// The stamp a folder listing of `machine` starts under. Without a
+    /// registration it lasts until one is made.
+    pub(super) fn directory_route(&self, machine: &str) -> crate::DirectoryRoute {
+        let changed = self.changed.subscribe();
+        let state = self.state.lock();
+        let current = state
+            .machines
+            .get(machine)
+            .map_or(&state.absent, |known| &known.current);
+        crate::DirectoryRoute::new(Arc::clone(current), changed)
     }
 
     /// Whether this one-shot route still exists in the same registration
@@ -294,6 +311,8 @@ impl Registry {
                     if let Ok(transport) = server.client.transport() {
                         note_endpoint(&mut state.beacons, &name, server.client.endpoint());
                         state.registrations += 1;
+                        state.absent.store(false, Ordering::Release);
+                        state.absent = Arc::new(AtomicBool::new(true));
                         let registration = state.registrations;
                         state.machines.insert(
                             name,
@@ -413,14 +432,16 @@ mod tests {
         };
         let known = Registry::new();
         let now = Instant::now();
+        let absent = known.directory_route("remote");
         known.found(vec![server("http://127.0.0.1:1234")], now);
         let first = known.routed("remote").unwrap();
-        let first_stamp = crate::DirectoryRoute(first.current.clone());
+        let first_stamp = known.directory_route("remote");
         assert!(first_stamp.is_current());
+        assert!(!absent.is_current(), "a registration ends an absence");
 
         known.found(vec![server("http://127.0.0.1:1235")], now);
         let second = known.routed("remote").unwrap();
-        let second_stamp = crate::DirectoryRoute(second.current.clone());
+        let second_stamp = known.directory_route("remote");
         assert!(!first_stamp.is_current());
         assert!(!known.holds_route("remote", &first));
         assert!(second_stamp.is_current());

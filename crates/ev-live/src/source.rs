@@ -30,9 +30,33 @@ use crate::request::{
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Why a folder listing failed, as far as a picker must tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectoryFailure {
+    /// The server's directory readers are all taken: ask again.
+    Busy,
+    /// The answer did not arrive. It says nothing about the folder.
+    Transient,
+    /// The server answered that it does not list this folder.
+    Refused,
+}
+
+/// A failed folder listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryError {
+    pub kind: DirectoryFailure,
+    pub error: RequestError,
+}
+
+impl DirectoryError {
+    pub fn new(kind: DirectoryFailure, error: RequestError) -> Self {
+        Self { kind, error }
+    }
+}
+
 /// A folder listing and, for a live endpoint, its registration lifetime.
 pub struct HostDirectoryReply {
-    pub listing: Result<ev_protocol::HostDirectories, RequestError>,
+    pub listing: Result<ev_protocol::HostDirectories, DirectoryError>,
     pub route: Option<DirectoryRoute>,
 }
 
@@ -48,17 +72,45 @@ impl From<ev_protocol::HostDirectories> for HostDirectoryReply {
 /// A lock-free guard against reusing folders after a route moves. It is the
 /// registration's own stamp, so it and the Files listings agree.
 #[derive(Clone, Debug)]
-pub struct DirectoryRoute(pub(crate) Arc<AtomicBool>);
+pub struct DirectoryRoute {
+    current: Arc<AtomicBool>,
+    /// A hint only: look at `current` after each wake.
+    changed: tokio::sync::watch::Receiver<u64>,
+}
 
 impl DirectoryRoute {
+    pub(crate) fn new(
+        current: Arc<AtomicBool>,
+        changed: tokio::sync::watch::Receiver<u64>,
+    ) -> Self {
+        Self { current, changed }
+    }
+
     pub fn is_current(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.current.load(Ordering::Acquire)
+    }
+
+    /// Waits until another endpoint, or none, has the machine's name.
+    pub(crate) async fn retired(mut self) {
+        while self.is_current() && self.changed.changed().await.is_ok() {}
+    }
+
+    /// A route and the call that retires it, for a source in a test.
+    #[cfg(feature = "probe")]
+    pub fn staged() -> (Self, impl Fn() + Send + Sync + 'static) {
+        let current = Arc::new(AtomicBool::new(true));
+        let (changed, receiver) = tokio::sync::watch::channel(0);
+        let route = Self::new(Arc::clone(&current), receiver);
+        (route, move || {
+            current.store(false, Ordering::Release);
+            changed.send_modify(|n| *n += 1);
+        })
     }
 }
 
 impl PartialEq for DirectoryRoute {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.current, &other.current)
     }
 }
 
@@ -499,6 +551,13 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<ev_protocol::git_review::Answer, RequestError>> {
         let _ = (machine, query);
         Box::pin(async { Err(RequestError::new("this source has no Git review")) })
+    }
+
+    /// The route a folder listing of `machine` would start on now, for a
+    /// failure that comes without one: a deadline that passed.
+    fn directory_route(&self, machine: &str) -> Option<DirectoryRoute> {
+        let _ = machine;
+        None
     }
 
     /// Immediate folders on the selected machine, before a session exists.

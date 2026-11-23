@@ -55,7 +55,12 @@ impl Line {
             .map(|p| width(p) + 2.0 * space::S8)
             .sum::<f32>()
             + 2.0 * width("\u{b7}")
-            + self.remove.iter().flatten().count() as f32 * height::INLINE;
+            + self
+                .remove
+                .iter()
+                .flatten()
+                .map(|_| height::INLINE)
+                .sum::<f32>();
     }
 }
 
@@ -119,6 +124,8 @@ pub fn keys(
             continue;
         }
         match key.key {
+            // the folder picker reads its keys in order with the text
+            Key::Up | Key::Down | Key::Escape if directory.is_some() => continue,
             Key::Up if picking => keys.moved -= 1,
             Key::Down if picking => keys.moved += 1,
             Key::Enter | Key::Tab if picking && directory.is_none() => keys.take = true,
@@ -266,6 +273,7 @@ pub struct PickerOut {
 
 /// The picker, floating above the message box `under` (declared in this scope),
 /// its left edge on that node's.
+#[allow(clippy::too_many_lines)] // one declaration, top to bottom
 pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> PickerOut {
     let mut out = PickerOut::default();
     let float = Id::new("mention-picker");
@@ -298,7 +306,9 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         ..styles.label
     };
     ui.floating(float, at, &panel, |ui| {
-        let rows = view.directory.map_or(view.entries.len(), |dir| dir.len());
+        let rows = view
+            .directory
+            .map_or(view.entries.len(), directory_picker::View::len);
         if let Some(dir) = view.directory {
             let title = if dir.recent.is_empty() {
                 dir.query.parent

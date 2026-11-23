@@ -136,6 +136,8 @@ pub enum Mail {
     /// id, the session or why not.
     Created(String, Result<SessionKey, String>),
     HomeDirectories(u64, crate::directory_picker::Reply),
+    /// The endpoint of a cached Home listing moved.
+    HomeRouteMoved,
     /// The git status of the names of a folder.
     Status(
         Asked,

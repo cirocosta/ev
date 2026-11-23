@@ -27,7 +27,7 @@ use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
 use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
-use crate::directory_picker::{self, Browser, Query, Rows};
+use crate::directory_picker::{self, Browser, Query, Rows, Shown};
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
 use crate::wiring::Mail;
 
@@ -96,6 +96,8 @@ pub(crate) struct Start {
     /// The picker, while the box holds an `@` query.
     pub picker: Option<Picker>,
     browser: Browser,
+    /// The folder rows last on screen, which the keys mean.
+    shown: Shown,
     target_rev: u64,
     /// Escape closed the picker at this revision of the box: it opens
     /// again when the text changes.
@@ -140,6 +142,8 @@ pub(crate) struct Picker {
     directory: Option<Rows>,
     /// The row the keyboard is on.
     pub at: usize,
+    /// The arrow keys put it there.
+    chosen: bool,
     /// A machine's projects are being asked for.
     pub loading: bool,
     /// The machines whose catalog could not be listed, each with the
@@ -207,6 +211,7 @@ impl Start {
             rev: 0,
             picker: None,
             browser: Browser::default(),
+            shown: Shown::default(),
             target_rev: 0,
             dismissed: None,
             replacing: None,
@@ -702,6 +707,7 @@ impl Desk {
     /// Opens, follows or closes Home's picker by the `@` query before the
     /// caret; its rows are made again only when what they come from
     /// changed.
+    #[allow(clippy::too_many_lines)] // what each query opens, in order
     fn refresh_picker(&self, start: &mut Start, ranked: Option<Rows>) {
         let revision = start.message.revision();
         let selection = start.message.selection();
@@ -761,18 +767,42 @@ impl Desk {
             if let Some(request) = start.browser.request(machine, query) {
                 self.ask_home_directories(request);
             }
+            // the folder rows come from the text and the listings alone: a
+            // session or a project elsewhere must not move the highlight
+            let key = PickerKey {
+                machines: 0,
+                projects: 0,
+                ..key
+            };
             if start.picker.as_ref().is_some_and(|p| p.made == key) {
                 return;
             }
             let rows = ranked
                 .filter(|_| painted_version == start.browser.version())
                 .unwrap_or_else(|| start.browser.rank(machine, query));
+            // rows that arrive under the same text keep the row the arrows
+            // chose, by what it is
+            let kept = start
+                .picker
+                .as_ref()
+                .filter(|p| {
+                    p.directory.is_some()
+                        && p.chosen
+                        && (p.made.text, p.made.caret, p.made.target)
+                            == (key.text, key.caret, key.target)
+                })
+                .filter(|_| start.shown.is_of(query))
+                .and_then(|p| {
+                    let row = start.shown.view(query).key(p.at);
+                    start.browser.view(machine, query, &rows).position(row)
+                });
             let picker = start.picker.get_or_insert_with(|| Picker {
                 typed: String::new(),
                 range: 0..0,
                 entries: Vec::new(),
                 directory: None,
                 at: 0,
+                chosen: false,
                 loading: false,
                 failed: Vec::new(),
                 listed: false,
@@ -785,7 +815,8 @@ impl Desk {
             picker.range = range;
             picker.entries.clear();
             picker.directory = Some(rows);
-            picker.at = 0;
+            picker.at = kept.unwrap_or(0);
+            picker.chosen = kept.is_some();
             picker.replacing = replacing;
             picker.made = key;
             return;
@@ -810,6 +841,7 @@ impl Desk {
             entries,
             directory: None,
             at,
+            chosen: false,
             loading: self.wiring.hub().projects_asking(),
             failed: self
                 .catalog_failed
@@ -834,15 +866,17 @@ impl Desk {
             request.machine,
             request.parent.to_string(),
             request.cancel,
-            move |answer| {
-                let (answer, route) = match answer {
-                    Ok(list) => (list.listing, list.route),
-                    Err(error) => (Err(error), None),
-                };
-                let answer = answer
+            !request.speculative,
+            move |reply| {
+                let answer = reply
+                    .listing
                     .map(|list| Arc::new(directory_picker::Listing::pack(list)))
-                    .map_err(|error| error.to_string());
-                let recent = recent.map_or_else(Vec::new, |(snapshot, machine)| {
+                    .map_err(|failure| directory_picker::Failure {
+                        kind: failure.kind,
+                        text: failure.error.to_string(),
+                    });
+                let route = reply.route;
+                let recent = recent.map_or_else(Arc::default, |(snapshot, machine)| {
                     directory_picker::recent(&snapshot.load(), &machine)
                 });
                 inbox.push(
@@ -869,6 +903,10 @@ impl Desk {
         ) else {
             return;
         };
+        if !picker.chosen {
+            start.browser.rest();
+            return;
+        }
         let key = (
             picker.made.folders,
             picker.made.target,
@@ -898,9 +936,19 @@ impl Desk {
         .then(|| mention::query(start.message.text(), start.message.selection()))
         .flatten()
         .and_then(|(_, typed)| Query::new(typed.strip_prefix("dir:")?));
-        start
+        let watch = start
             .browser
             .receive(ticket, start.target.as_deref(), query, answer);
+        if let Some(watch) = watch {
+            // an endpoint can move while nothing else happens: a failure on
+            // the old one must not wait for a key
+            let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+            self.wiring
+                .hub()
+                .on_route_retired(watch.route, watch.cancel, move || {
+                    inbox.push(Mail::HomeRouteMoved, &waker);
+                });
+        }
         self.start = Some(start);
         self.again = true;
     }
@@ -1040,8 +1088,28 @@ impl Desk {
         let rows = start.picker.as_ref().map_or(0, |picker| {
             picker
                 .directory_view(&start.browser, start.target.as_deref())
-                .map_or(picker.entries.len(), |view| view.len())
+                .map_or(picker.entries.len(), directory_picker::View::len)
         });
+        if let Some((at, chosen)) = out.cursor
+            && out.accepted_directory.is_none()
+            && !out.changed
+            && let Some(picker) = &start.picker
+            && picker.directory.is_some()
+            && let Some(query) = picker.directory_query()
+            && let Some(view) = picker.directory_view(&start.browser, start.target.as_deref())
+            && start.shown.is_of(query)
+        {
+            // the keys moved over the rows on screen. These may be others
+            let row = start.shown.view(query).key(at);
+            let found = chosen.then(|| view.position(row)).flatten();
+            if let Some(at) = found
+                && let Some(picker) = &mut start.picker
+                && (picker.at, picker.chosen) != (at, true)
+            {
+                (picker.at, picker.chosen) = (at, true);
+                changed = true;
+            }
+        }
         if out.keys.moved != 0
             && rows > 0
             && let Some(picker) = &mut start.picker
@@ -1272,6 +1340,7 @@ impl Desk {
 
     /// Declares Home, and the page of a session being made, and applies
     /// what the reader did on it.
+    #[allow(clippy::too_many_lines)] // one declaration, top to bottom
     fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> HomeDid {
         // what the frame's edits are measured against
         let edits = (start.rev, start.message.revision());
@@ -1345,11 +1414,13 @@ impl Desk {
                     .mentions
                     .iter()
                     .any(|mention| mention.kind() == MentionKind::Directory);
-                (!locked && (!already_taken || replacing)).then_some((
-                    &start.browser,
+                (!locked && (!already_taken || replacing)).then_some(empty::Directories {
+                    browser: &start.browser,
                     machine,
-                    start.target_rev,
-                ))
+                    target: start.target_rev,
+                    shown: &start.shown,
+                    dismissed: start.dismissed,
+                })
             }),
             notice: if start.kind == Kind::Home {
                 start.notice.or(self.home_image_notice.as_deref())
@@ -1389,7 +1460,20 @@ impl Desk {
                 self.again |=
                     rank.is_none() || out.dismissed || out.retry.is_some() || out.remove.is_some();
                 self.refresh_picker(start, rank);
+                if out.changed
+                    && let Some((at, true)) = out.cursor
+                    && let Some(picker) = &mut start.picker
+                    && picker.directory.is_some()
+                    && start.message.revision() == painted_revision
+                {
+                    (picker.at, picker.chosen) = (at, true);
+                }
             }
+            Self::remember_shown(
+                start,
+                out.painted_route
+                    .filter(|_| start.message.revision() == painted_revision),
+            );
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {
                 start.retry = false;
@@ -1403,6 +1487,32 @@ impl Desk {
             self.again = true;
         }
         self.home_action(start, &out, retry)
+    }
+
+    /// Keeps the folder rows this frame painted, under `route`, for the keys
+    /// of the next.
+    fn remember_shown(start: &mut Start, route: Option<u64>) {
+        let shown = &mut start.shown;
+        shown.version = start.browser.version();
+        shown.target = start.target_rev;
+        shown.place = (start.message.revision(), start.message.selection());
+        let picker = start
+            .picker
+            .as_ref()
+            .filter(|p| p.made.text == shown.place.0);
+        if let Some(route) = route
+            && let Some(picker) = picker
+            && let Some(query) = picker.directory_query()
+            && let Some(rows) = picker.directory
+            && let Some(machine) = start.target.as_deref()
+        {
+            shown.take(&start.browser, machine, query, rows);
+            shown.route = route;
+            (shown.at, shown.chosen) = (picker.at, picker.chosen);
+        } else {
+            shown.clear();
+            (shown.at, shown.chosen) = (0, false);
+        }
     }
 
     fn home_action(&self, start: &Start, out: &empty::HomeOut, retry: bool) -> HomeDid {
