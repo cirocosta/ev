@@ -133,6 +133,7 @@ func fold(_ name: String) throws -> Transcript {
 
 @Test func streamedTextFollowsByteOffsets() {
     var s = Streamed()
+    let first = s.generation
     func extend(_ offset: Int, _ delta: String) -> Bool {
         s.extend(TextDelta(turn: "t", offset: offset, delta: delta))
     }
@@ -146,6 +147,11 @@ func fold(_ name: String) throws -> Transcript {
     #expect(!extend(100, "x"))
     #expect(s.gap)
     #expect(s.text == "héllo wörld")
+    // added to, the text kept its name; replaced, or made anew, it has
+    // another: a parse that trusted it to grow starts over.
+    #expect(s.generation == first)
+    s.clear()
+    #expect(s.generation != first && Streamed().generation != s.generation)
 }
 
 @Test func liveFrameSetsTextAndController() throws {

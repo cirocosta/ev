@@ -82,23 +82,42 @@ public struct GrowingMarkdown: Sendable {
     /// again with every token made a long one cost the square of its
     /// length.
     private var parser = MarkdownParser()
-    /// The last source, and how many of its bytes, all whole lines, were
-    /// fed: a later source that starts with them goes on from there.
+    /// The last source, the stream it is of, and how many of its bytes,
+    /// all whole lines, were fed: a later source that starts with them
+    /// goes on from there.
     private var source = ""
+    private var stream: Int?
     private var fed = 0
+    /// How much of an open fence a reader shows (see `init`).
+    private let shown: Int
     /// How many lines were fed to the parser, over all calls.
     private(set) var parsed = 0
+    /// Bytes of text fed before a call that the call compared or copied,
+    /// over all calls.
+    private(set) var walked = 0
 
-    public init() {}
+    /// `shown` is how much of an open fence's code a reader shows. Past
+    /// it, the line still being written is left out of the fence, where
+    /// nobody would see it, rather than copy all the code to add it.
+    public init(shown: Int = .max) {
+        self.shown = shown
+    }
 
     /// The blocks of `source`, and how many of them, from the start, are
-    /// settled: later calls return those unchanged.
-    public mutating func blocks(of source: String) -> (blocks: [MarkdownBlock], settled: Int) {
-        if !Self.agree(source, self.source, first: fed) {
-            // not the text it grew from: start over.
-            (settled, parser, fed) = ([], MarkdownParser(), 0)
+    /// settled: later calls return those unchanged. `stream` numbers a
+    /// text that only grows: while it is the same, the text fed before is
+    /// not compared again. Under a new number, or none, it is, and a text
+    /// that does not start with it is parsed anew.
+    public mutating func blocks(of source: String, stream: Int? = nil) -> (blocks: [MarkdownBlock], settled: Int) {
+        let grows = stream != nil && stream == self.stream && source.utf8.count >= fed
+        if !grows {
+            walked += fed
+            if !Self.agree(source, self.source, first: fed) {
+                // not the text it grew from: start over.
+                (settled, parser, fed) = ([], MarkdownParser(), 0)
+            }
         }
-        self.source = source
+        (self.source, self.stream) = (source, stream)
         var source = source
         return source.withUTF8 { utf8 in
             while let end = utf8[fed...].firstIndex(of: UInt8(ascii: "\n")) {
@@ -117,7 +136,9 @@ public struct GrowingMarkdown: Sendable {
             // the line still being written, on a copy: the next call will
             // have more of it.
             var rest = parser
-            rest.feed(Self.line(utf8[fed...]), at: fed)
+            // adding to the fence's code copies it: the parser holds it too.
+            walked += parser.fenceBytes < shown ? parser.fenceBytes : 0
+            rest.feed(Self.line(utf8[fed...]), at: fed, shown: shown)
             parsed += 1
             return (settled + rest.finish(), settled.count)
         }
@@ -262,17 +283,25 @@ struct MarkdownParser {
         }
     }
 
+    /// How long the open fence's code is so far, in UTF-8 bytes.
+    var fenceBytes: Int {
+        fence?.text?.utf8.count ?? 0
+    }
+
     /// Nothing is being built: no open fence, paragraph, list or quote.
     var isAtRest: Bool {
         fence == nil && paragraph.isEmpty && items.isEmpty && quote.isEmpty && table.isEmpty
     }
 
-    mutating func feed(_ raw: String, at offset: Int) {
+    /// Reads the line `raw`, which starts at UTF-8 offset `offset`. A
+    /// line of an open fence whose code is `shown` bytes or more long is
+    /// not added to it, unless it closes it.
+    mutating func feed(_ raw: String, at offset: Int, shown: Int = .max) {
         let raw = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
         let line = raw.trimmingCharacters(in: .whitespaces)
         let indent = raw.utf8.prefix(while: { $0 == 32 }).count
         if fence != nil {
-            continueFence(raw, line, indent: indent)
+            continueFence(raw, line, indent: indent, adds: fenceBytes < shown)
         } else if indent <= 3, let open = Fence(raw.dropFirst(indent), offset: offset + indent) {
             flush()
             fence = open
@@ -331,11 +360,11 @@ struct MarkdownParser {
         return blocks
     }
 
-    private mutating func continueFence(_ raw: String, _ line: String, indent: Int) {
+    private mutating func continueFence(_ raw: String, _ line: String, indent: Int, adds: Bool) {
         if raw.utf8.dropFirst(indent).first != 9, indent <= 3, let open = fence, open.closes(with: line) {
             blocks.append(open.block(closed: true))
             fence = nil
-        } else {
+        } else if adds {
             // in place: a copy of the fence would copy its text each time.
             fence?.append(raw)
         }
