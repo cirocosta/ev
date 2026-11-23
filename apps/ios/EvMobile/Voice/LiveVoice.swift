@@ -134,8 +134,10 @@ final class LiveVoice {
         startedAt = .now
         phase = .connecting
         room.changed = { [weak self] in self?.adopt($0, speaking: $1) }
-        room.ended = { [weak self] reason in
-            guard let self, self.room === room else { return }
+        // the room holds this closure: naming the room strongly here would
+        // have it hold itself, and never be let go.
+        room.ended = { [weak self, weak room] reason in
+            guard let self, let room, self.room === room else { return }
             self.room = nil
             isRoom = false
             phase = .off

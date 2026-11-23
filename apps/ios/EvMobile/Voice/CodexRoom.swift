@@ -338,6 +338,11 @@ final class CodexRoom {
             // best effort: a closed socket ends the room there too.
             Task { [link] in await link.end(key) }
         }
+        // said once, and both let go: whatever they hold, the page or the
+        // room itself, is not kept by a room that is over.
+        let ended = ended
+        self.ended = { _ in }
+        changed = { _, _ in }
         ended(reason)
     }
 
