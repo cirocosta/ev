@@ -226,6 +226,24 @@ impl Pool {
         )
     }
 
+    /// Persist final-export loss before releasing the generation's slot.
+    pub fn record_lost_final(&self, generation: &Generation) -> super::Result<()> {
+        durable_file(
+            &self.root,
+            &format!("lost-final-{}", generation.name()),
+            b"1",
+        )
+    }
+
+    pub fn lost_final(&self, uid: &str) -> super::Result<bool> {
+        let generation = Generation::parse(uid)?;
+        Ok(optional_file(
+            &self.root.join(format!("lost-final-{}", generation.name())),
+            1,
+        )?
+        .is_some())
+    }
+
     pub fn final_pending(&self, generation: &Generation) -> super::Result<bool> {
         Ok(optional_file(&self.root.join(generation.name()).join("final-pending"), 1)?.is_some())
     }

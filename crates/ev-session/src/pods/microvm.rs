@@ -101,7 +101,7 @@ impl Microvm {
                     return Err("multiple recoverable microVM generations for one session".into());
                 }
             } else {
-                pool.reap(&generation).map_err(string)?;
+                reap_lost(&pool, &generation).map_err(string)?;
             }
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -432,7 +432,7 @@ impl Pods for Microvm {
         {
             return Ok(Some(live.generation.name().into()));
         }
-        self.pool.reap(&live.generation).map_err(string)?;
+        reap_lost(&self.pool, &live.generation).map_err(string)?;
         *state = None;
         self.forget(&pod.name, &entry);
         Ok(None)
@@ -456,6 +456,13 @@ impl Pods for Microvm {
     }
 
     fn microvm_final_pending(&self, pod: &Pod, uid: &str) -> Result<bool> {
+        if self
+            .pool
+            .lost_final(uid)
+            .map_err(|e| SessionError::unavailable(string(e)))?
+        {
+            return Ok(true);
+        }
         let Some(entry) = self.instance(&pod.name) else {
             return Ok(false);
         };
@@ -474,6 +481,13 @@ impl Pods for Microvm {
         uid: &str,
         commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
     ) -> Result<()> {
+        if self
+            .pool
+            .lost_final(uid)
+            .map_err(|e| SessionError::unavailable(string(e)))?
+        {
+            return Err(lost_final());
+        }
         let Some(entry) = self.instance(&pod.name) else {
             return Ok(());
         };
@@ -493,10 +507,14 @@ impl Pods for Microvm {
                 bytes
             } else {
                 if !self.pool.populated(&live.generation).map_err(unavailable)? {
-                    self.pool.reap(&live.generation).map_err(unavailable)?;
+                    reap_lost(&self.pool, &live.generation).map_err(unavailable)?;
                     *state = None;
                     self.forget(&pod.name, &entry);
-                    return Ok(());
+                    return if self.pool.lost_final(uid).map_err(unavailable)? {
+                        Err(lost_final())
+                    } else {
+                        Ok(())
+                    };
                 }
                 self.pool
                     .mark_final_pending(&live.generation)
@@ -542,6 +560,19 @@ impl Pods for Microvm {
         }
         Ok(())
     }
+}
+
+fn reap_lost(pool: &VmPool, generation: &Generation) -> ev_vm::Result<()> {
+    if pool.final_pending(generation)? && !pool.final_committed(generation)? {
+        pool.record_lost_final(generation)?;
+    }
+    pool.reap(generation)
+}
+
+fn lost_final() -> SessionError {
+    SessionError::unavailable(
+        "the microVM died before final export; the last committed checkpoint is intact; close with explicit discard to keep that checkpoint",
+    )
 }
 
 fn commit_then_reap(

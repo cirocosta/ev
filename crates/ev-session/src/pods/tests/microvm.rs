@@ -129,6 +129,9 @@ fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
                 Ok(())
             })
             .unwrap();
+        let owned = pool.generations().unwrap();
+        assert_eq!(owned.len(), 1);
+        pool.mark_final_pending(&owned[0]).unwrap();
         let status = std::process::Command::new("/usr/bin/timeout")
             .args([
                 "10s",
@@ -145,6 +148,16 @@ fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
         let after_death = open();
         assert_eq!(after_death.uid(&pod).unwrap(), None);
         assert_eq!(pool.generations().unwrap(), []);
+        let loss = after_death
+            .finish_microvm(&pod, &started.uid, &mut |_| {
+                panic!("lost export cannot publish")
+            })
+            .unwrap_err();
+        assert!(
+            loss.to_string()
+                .contains("last committed checkpoint is intact"),
+            "{loss}"
+        );
     });
 }
 
