@@ -17,8 +17,10 @@ extension LiveVoice {
         /// of it carries the same one.
         var line = ""
         /// Which room of the session's journal said that line, as every
-        /// room names its lines from `t1`; 0 when it is not known.
+        /// room names its lines from `t1`; 0 when it is not known. At the
+        /// earliest: it may be up to `doubt` rooms later.
         var room = 0
+        var doubt = 0
         /// Where the voice's line stands among the room's finished ones
         /// (see `LiveRoom.Finals`); 0 when it is not known.
         var order = 0
@@ -59,7 +61,7 @@ extension LiveVoice {
     /// same name is not this one.
     nonisolated static func arriving(_ said: Turn, in shown: LiveRoom.Recorded) -> String? {
         guard !said.voice.isEmpty,
-              !shown.records(utterance: said.line, order: said.order, room: said.room)
+              !shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt)
         else { return nil }
         return said.voice
     }
