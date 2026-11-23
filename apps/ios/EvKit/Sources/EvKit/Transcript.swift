@@ -104,6 +104,8 @@ public struct Transcript: Sendable {
     /// follows, up to that turn's end, answers it.
     var deliveredAt: [String: Int] = [:]
     private var questionIndex: [String: Int] = [:]
+    /// Where each line of the open room is, by the name its server gave it.
+    private var utterances: [String: Int] = [:]
 
     public init() {}
 
@@ -195,17 +197,25 @@ public struct Transcript: Sendable {
         let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch v.action {
         case "start":
-            // a room that dropped and came straight back is one room.
-            if case .notice(Self.room.closed)? = items.last?.kind {
-                items.removeLast()
-                touch(items.count)
-            } else {
-                append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
-            }
+            // a line's name is its room's: another room starts over. each
+            // boundary shows, as the journal has it: nothing says that a
+            // room which follows an ended one is the same room come back.
+            utterances = [:]
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
             append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
         case "utterance" where !text.isEmpty:
-            append(e, id: "voice-\(e.seq)", .spoken(SpokenItem(mine: v.role == "user", text: text)))
+            let line = SpokenItem(mine: v.role == "user", text: text)
+            // the same line again is a correction of it, where it stands.
+            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+                touch(i)
+                items[i].kind = .spoken(line)
+                return
+            }
+            if !v.utterance.isEmpty {
+                utterances[v.utterance] = items.count
+            }
+            append(e, id: "voice-\(e.seq)", .spoken(line))
         default:
             break
         }
@@ -215,8 +225,10 @@ public struct Transcript: Sendable {
         let item = FeedItem(
             id: "input-\(input.id)", seq: e.seq, time: e.time, kind: .user(UserItem(input: input, state: .queued))
         )
-        // a request spoken in a room follows the line as it was said:
-        // the same words twice are one message.
+        // a request spoken in a room is journaled right after the line as
+        // it was said, and names no line: the record that directly
+        // precedes it with the same words is that line, shown once. with
+        // anything between them both stay, rather than guess by words.
         if input.from == "voice", case let .spoken(said)? = items.last?.kind, said.mine, said.text == input.text {
             inputIndex[input.id] = items.count - 1
             touch(items.count - 1)
