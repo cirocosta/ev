@@ -236,10 +236,18 @@ private func deleteFiles(in dir: URL) throws {
     let log = EventLog(directory: dir)
     log.keep("k", (1 ... 5000).map { line($0) }, in: log.kept("k").generation)
 
+    // nothing new since this launch read or wrote the file: not one of
+    // its bytes is looked at, the end it held is the answer. it is still
+    // opened now, the last to be deleted for room.
+    let path = dir.appending(path: "k.ndjson").path
+    try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: path)
     let nothingNew = log.kept("k", after: 5000)
-    #expect(nothingNew.decoded == 0 && nothingNew.events.isEmpty && nothingNew.cursor == 5000)
+    #expect(nothingNew.decoded == 0 && nothingNew.passed == 0)
+    #expect(nothingNew.events.isEmpty && nothingNew.cursor == 5000)
+    let opened = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+    #expect(try #require(opened).timeIntervalSinceNow > -60)
     let some = log.kept("k", after: 4900)
-    #expect(some.decoded == 100 && some.cursor == 5000)
+    #expect(some.decoded == 100 && some.passed > 0 && some.cursor == 5000)
     #expect(some.events.map(\.seq) == Array(4901 ... 5000))
     // the file is shorter than what the view holds: nothing to give, and
     // the server is asked from the file's end.
