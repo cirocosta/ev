@@ -7,9 +7,9 @@ import Testing
         .deletingLastPathComponent().appendingPathComponent("ev-server/tests/fixtures/visual-preview.md")
     let markdown = try String(contentsOf: fixture, encoding: .utf8)
     let blocks = MarkdownBlock.parse(markdown)
-    let visuals = blocks.compactMap { block -> String? in
+    let visuals = try blocks.compactMap { block -> String? in
         guard case let .visual(language, text, offset) = block else { return nil }
-        let tail = String(decoding: markdown.utf8.dropFirst(offset), as: UTF8.self)
+        let tail = try #require(String(bytes: markdown.utf8.dropFirst(offset), encoding: .utf8))
         #expect(tail.first == "~" || tail.first == "`") // never the indentation
         let marker = tail.prefix(while: { !$0.isNewline })
         let firstLine = text.prefix(while: { !$0.isNewline }).prefix(12)
@@ -62,11 +62,11 @@ private final class PreviewStub: URLProtocol, @unchecked Sendable {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII="
     )!
 
-    override class func canInit(with _: URLRequest) -> Bool {
+    override static func canInit(with _: URLRequest) -> Bool {
         true
     }
 
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
         request
     }
 
