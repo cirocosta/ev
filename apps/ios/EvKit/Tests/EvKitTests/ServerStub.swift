@@ -1,8 +1,8 @@
 @testable import EvKit
 import Foundation
 
-/// Stands in for a server: each host has a script that answers its
-/// requests in the order they arrive, and a record of what was asked.
+/// Stands in for a server: each client has a script that answers its
+/// requests in the order they arrive, and a record of what it asked.
 final class ServerStub: URLProtocol, @unchecked Sendable {
     struct Answer {
         var status = 200
@@ -14,31 +14,34 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private struct Host {
-        var script: (Int, URLRequest) -> Answer = { _, _ in Answer() }
+    private struct Asked {
+        var script: (Int, URLRequest) -> Answer
         var requests: [URLRequest] = []
     }
 
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var hosts: [String: Host] = [:]
+    /// By the name a client gives itself: two clients of one address, as
+    /// two launches of the app are, each have their own script.
+    private nonisolated(unsafe) static var clients: [String: Asked] = [:]
 
-    /// A client of a server no other test talks to, answered by `script`,
-    /// which is given how many requests came before.
+    /// A new client of the server at `host`, answered by `script`, which
+    /// is given how many requests of this client came before.
     static func client(
+        host: String = "stub.test",
         log: EventLog? = nil,
         pause: @escaping @Sendable (ClosedRange<Double>) async -> Void = { _ in await Task.yield() },
         script: @escaping (Int, URLRequest) -> Answer
     ) -> EvClient {
-        let host = "stub-\(UUID().uuidString.lowercased()).test"
-        lock.withLock { hosts[host] = Host(script: script) }
+        let name = "test-\(UUID().uuidString)"
+        lock.withLock { clients[name] = Asked(script: script) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ServerStub.self]
         let endpoint = Endpoint(baseURL: URL(string: "http://\(host)")!, token: "")
-        return EvClient(endpoint: endpoint, clientName: "test", configuration: configuration, log: log, pause: pause)
+        return EvClient(endpoint: endpoint, clientName: name, configuration: configuration, log: log, pause: pause)
     }
 
     static func requests(of client: EvClient) -> [URLRequest] {
-        lock.withLock { hosts[client.endpoint.baseURL.host() ?? ""]?.requests ?? [] }
+        lock.withLock { clients[client.clientName]?.requests ?? [] }
     }
 
     override static func canInit(with _: URLRequest) -> Bool {
@@ -50,12 +53,13 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
     }
 
     override func startLoading() {
-        guard let url = request.url, let name = url.host() else { return }
+        guard let url = request.url else { return }
+        let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         let answer = Self.lock.withLock { () -> Answer in
-            guard var host = Self.hosts[name] else { return Answer(status: 500) }
-            let answer = host.script(host.requests.count, request)
-            host.requests.append(request)
-            Self.hosts[name] = host
+            guard var asked = Self.clients[name] else { return Answer(status: 500) }
+            let answer = asked.script(asked.requests.count, request)
+            asked.requests.append(request)
+            Self.clients[name] = asked
             return answer
         }
         let response = HTTPURLResponse(
