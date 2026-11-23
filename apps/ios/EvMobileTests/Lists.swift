@@ -36,6 +36,11 @@ final class Lists {
         waiting.removeValue(forKey: n)?.resume(returning: fetched)
     }
 
+    /// Answers request `n` with whatever a test made.
+    func answer(_ n: Int, with fetched: SessionsModel.Fetched) {
+        waiting.removeValue(forKey: n)?.resume(returning: fetched)
+    }
+
     /// Answers request `n` with no session at all.
     func answerEmpty(_ n: Int) {
         waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [], projects: [:]))
