@@ -76,6 +76,13 @@ final class SessionModel {
     /// The stream has replayed what it missed since it last connected;
     /// before that, a waiting approval may already be decided.
     private(set) var caughtUp = false
+    /// Counts the followers started: the view starts one each time it
+    /// appears, and the one before may not have ended yet.
+    @ObservationIgnored private var follower = 0
+    /// A replay changed rows that are not shown yet.
+    @ObservationIgnored private var unpublished = false
+    /// How often the rows were made anew, for tests.
+    @ObservationIgnored private(set) var projections = 0
     /// Messages sent but not yet acknowledged, and those that failed.
     private(set) var outgoing: [Outgoing] = []
 
@@ -150,34 +157,17 @@ final class SessionModel {
             Task { await deliver(first) }
         }
         scheduleInfoRefresh(delay: .zero)
+        let mine = beginFollowing()
         for await element in client.follow(id, after: transcript.cursor) {
+            // the view came back and follows anew: what this follower
+            // still holds of its stream, the new one asked for too.
+            guard mine == follower else { return }
             receive(element)
         }
         // the session left the screen: nothing waits for its messages.
-        preparation?.cancel()
-    }
-
-    /// Folds one element of the event stream into the session.
-    func receive(_ element: EvClient.StreamElement) {
-        switch element {
-        case .connected:
-            // the stream is open, but live only once it has caught up.
-            break
-        case .disconnected:
-            connection = .reconnecting
-            caughtUp = false
-        case .reset:
-            transcript = Transcript()
-            // the log starts over, and may not hold what the last replay
-            // recorded: those sends stay until this one records them.
-            recorded = []
+        // not when a new follower took over, whose messages these are.
+        if mine == follower {
             preparation?.cancel()
-            caughtUp = false
-            publish(rows: true)
-        case let .event(e):
-            apply(e)
-        case let .failed(e):
-            connection = .failed(e.localizedDescription)
         }
     }
 
@@ -187,9 +177,12 @@ final class SessionModel {
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
             // fold per replayed record made opening a long session cost
-            // the square of its length, on the main actor, mid-push.
-            publish(rows: !caughtUp, text: true)
-        } else if caughtUp {
+            // the square of its length, on the main actor, mid-push. a
+            // replay that brought no row leaves the rows shown as they are.
+            publish(rows: unpublished, text: true)
+        } else if !caughtUp {
+            unpublished = unpublished || change.contains(.rows)
+        } else {
             // only what the event changed: a setting, a ping or a record
             // already held projects no row and decodes no text.
             // all lines anew, not from `transcript.touched`: with the lines
@@ -243,6 +236,7 @@ final class SessionModel {
     private func publish(rows: Bool, text: Bool = true, touched: Int? = nil) {
         if rows {
             FrameMeter.note("rows")
+            (unpublished, projections) = (false, projections + 1)
             blocks = transcript.blocks
             // the lines before the turn that changed are kept.
             projection.update(blocks, touched: touched)
@@ -449,6 +443,41 @@ private extension SessionModel {
 }
 
 extension SessionModel {
+    /// Starts a follower, and names it. Its stream replays what the feed
+    /// missed while nobody followed, so the feed is not caught up, though
+    /// the follower before left it so: the records that come are held
+    /// until the replay is in and become rows once, not once each. The
+    /// rows shown and the messages on their way stay as they are.
+    func beginFollowing() -> Int {
+        follower += 1
+        caughtUp = false
+        return follower
+    }
+
+    /// Folds one element of the event stream into the session.
+    func receive(_ element: EvClient.StreamElement) {
+        switch element {
+        case .connected:
+            // the stream is open, but live only once it has caught up.
+            break
+        case .disconnected:
+            connection = .reconnecting
+            caughtUp = false
+        case .reset:
+            transcript = Transcript()
+            // the log starts over, and may not hold what the last replay
+            // recorded: those sends stay until this one records them.
+            recorded = []
+            preparation?.cancel()
+            caughtUp = false
+            publish(rows: true)
+        case let .event(e):
+            apply(e)
+        case let .failed(e):
+            connection = .failed(e.localizedDescription)
+        }
+    }
+
     /// Whether the failed turn `turn` can be tried again: it is the
     /// failure the session stopped at, the feed is caught up with the
     /// server, and nothing is on its way or waiting, from here or from
@@ -553,43 +582,5 @@ extension SessionModel {
             id = next
         }
         return id
-    }
-}
-
-/// What is asked of the session beyond a message.
-extension SessionModel {
-    func interrupt() async {
-        await run(.interrupt(turn: transcript.runningTurn))
-    }
-
-    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
-        await run(.decide(approval: approval.id, approved: approved, reason: reason))
-    }
-
-    /// Sets, pauses, resumes or clears the goal; the server's refusal,
-    /// such as a machine with no way to check a goal, shows as the error.
-    @discardableResult
-    func goal(_ command: Command) async -> Bool {
-        await run(command)
-    }
-
-    /// Turns Plan mode on or off.
-    func plan(_ on: Bool) async {
-        await run(.setPlanning(on))
-    }
-
-    /// Accepts the plan as read: the session leaves Plan mode and works on
-    /// it as its goal. Nil when the server took it; otherwise why not, for
-    /// the sheet that asked.
-    func accept(plan file: FileContent) async -> String? {
-        do {
-            try await client.commandClaiming(
-                id,
-                .implementPlan(id: EvID.make(), version: file.version, content: file.content)
-            )
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
     }
 }

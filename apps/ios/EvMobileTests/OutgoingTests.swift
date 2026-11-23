@@ -157,6 +157,41 @@ func aReplayBecomesRowsOnceWhenItIsIn() throws {
     #expect(userRows(model).count == 51)
 }
 
+/// A view that comes back follows its session anew, with its rows still
+/// shown. What it missed comes as a replay: the rows stay as they were
+/// until it is in, then are made once, not once for each record; a
+/// replay that brings nothing makes none (#1409).
+@MainActor
+@Test
+func aRetainedSessionCatchesUpInOnePublication() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { _ in })
+    func records(_ range: ClosedRange<Int>) throws {
+        for seq in range {
+            try model.receive(recordedInput(String(format: "%032x", seq), seq: UInt64(seq)))
+        }
+    }
+    try records(1 ... 50)
+    model.receive(liveFrame())
+    #expect(model.caughtUp && model.projections == 1)
+
+    // the view left and came back; a hundred records were added meanwhile.
+    let old = model.beginFollowing()
+    #expect(!model.caughtUp)
+    try records(51 ... 150)
+    #expect(model.projections == 1)
+    #expect(userRows(model).count == 50)
+    model.receive(liveFrame())
+    #expect(model.caughtUp && model.projections == 2)
+    #expect(userRows(model).count == 150)
+
+    // and came back again to a session nothing was added to.
+    #expect(model.beginFollowing() == old + 1)
+    try records(140 ... 150)
+    model.receive(liveFrame())
+    #expect(model.caughtUp && model.projections == 2)
+}
+
 /// A replay holds its rows until it is in, so a send it records stays on
 /// screen until then: gone earlier, it would vanish before its row came.
 /// A second disconnect before the replay is in must not lose or repeat it.
