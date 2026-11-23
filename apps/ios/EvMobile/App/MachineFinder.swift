@@ -56,13 +56,14 @@ final class MachineFinder {
     @ObservationIgnored private var knocked = "none"
     private var ledger = FinderLedger<Offer>()
     /// What the presentation on screen has running.
-    @ObservationIgnored private var work: FinderWork?
+    @ObservationIgnored private var work: Work?
+    private typealias Work = FinderWork<NWEndpoint>
     @ObservationIgnored private let queue = DispatchQueue(label: "ev.finder")
 
     func start() {
         guard work == nil else { return }
         let generation = ledger.start()
-        let work = FinderWork()
+        let work = Work()
         self.work = work
         (listening, browsing, knocked) = ("idle", "idle", "none")
         listen(generation, work)
@@ -77,7 +78,7 @@ final class MachineFinder {
 
     // MARK: tailnet: servers come to the phone
 
-    private func listen(_ generation: Int, _ work: FinderWork) {
+    private func listen(_ generation: Int, _ work: Work) {
         guard let port = NWEndpoint.Port(rawValue: Announcement.port),
               let listener = try? NWListener(using: .tcp, on: port)
         else {
@@ -122,7 +123,7 @@ final class MachineFinder {
 
     // MARK: the same network: the phone looks for servers
 
-    private func browse(_ generation: Int, _ work: FinderWork) {
+    private func browse(_ generation: Int, _ work: Work) {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_ev._tcp", domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self, queue] results, _ in
             // the list comes whole each time: only what is new in it is
@@ -191,15 +192,18 @@ final class MachineFinder {
             }
             return
         }
-        let check = Task {
+        work.check { [weak self] in
             let offer = await Self.ask(name, at: url, place: place)
-            if offer == nil {
-                note(generation, knock: "\(url.absoluteString) did not answer as ev")
-            }
-            // a check of a page that closed ends without a trace.
-            ledger.finish(ticket, with: Task.isCancelled ? nil : offer)
+            await self?.checked(ticket, offer, generation)
         }
-        work.hold { check.cancel() }
+    }
+
+    private func checked(_ ticket: FinderLedger<Offer>.Ticket, _ offer: Offer?, _ generation: Int) {
+        if offer == nil {
+            note(generation, knock: "\(ticket.url.absoluteString) did not answer as ev")
+        }
+        // a check of a page that closed ends without a trace.
+        ledger.finish(ticket, with: Task.isCancelled ? nil : offer)
     }
 
     /// With no credentials, as a search for a typed name asks.
@@ -242,51 +246,5 @@ final class MachineFinder {
         guard !host.lowercased().hasPrefix("fe80:") else { return nil }
         let bare = String(host.prefix { $0 != "%" })
         return URL(string: bare.contains(":") ? "http://[\(bare)]:\(port.rawValue)" : "http://\(bare):\(port.rawValue)")
-    }
-}
-
-/// What one presentation of the finder has running, so that closing the
-/// page stops all of it. Touched from the main actor and from the
-/// network's queue, hence the lock.
-final class FinderWork: @unchecked Sendable {
-    /// The most held at once: a stranger knocking over and over does not
-    /// grow the work without bound.
-    static let limit = 64
-
-    private let lock = NSLock()
-    private var cancels: [UUID: @Sendable () -> Void] = [:]
-    private var seen = Seen<NWEndpoint>()
-    private var done = false
-
-    /// Keeps a way to stop something; nil, with nothing kept, when the
-    /// page has closed or too much is held.
-    @discardableResult
-    func hold(_ cancel: @escaping @Sendable () -> Void) -> UUID? {
-        lock.withLock {
-            guard !done, cancels.count < Self.limit else { return nil }
-            let id = UUID()
-            cancels[id] = cancel
-            return id
-        }
-    }
-
-    /// Lets go of what finished by itself; false when the page closed
-    /// first, and its result is no longer wanted.
-    @discardableResult
-    func release(_ id: UUID) -> Bool {
-        lock.withLock { cancels.removeValue(forKey: id) != nil && !done }
-    }
-
-    func fresh(_ endpoints: Set<NWEndpoint>) -> Set<NWEndpoint> {
-        lock.withLock { seen.fresh(endpoints) }
-    }
-
-    func cancel() {
-        let all = lock.withLock {
-            done = true
-            defer { cancels = [:] }
-            return Array(cancels.values)
-        }
-        all.forEach { $0() }
     }
 }
