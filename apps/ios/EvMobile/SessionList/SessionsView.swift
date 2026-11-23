@@ -41,12 +41,10 @@ struct SessionsView: View {
             section("Needs you", filtered(model.attention), prominent: true)
             section("Running", filtered(model.running), prominent: true)
             // by day, as Mail and Messages date what is behind you.
-            let rest = filtered(model.rest)
-            let day = { (s: SessionInfo) in s.updatedDate.map(Calendar.current.startOfDay) ?? .distantPast }
-            let today = Calendar.current.startOfDay(for: .now)
-            section("Today", rest.filter { day($0) == today })
-            section("Yesterday", rest.filter { Calendar.current.isDateInYesterday(day($0)) })
-            section("Earlier", rest.filter { day($0) < today && !Calendar.current.isDateInYesterday(day($0)) })
+            let rest = Days().sections(of: filtered(model.rest))
+            section("Today", rest.today)
+            section("Yesterday", rest.yesterday)
+            section("Earlier", rest.earlier)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
