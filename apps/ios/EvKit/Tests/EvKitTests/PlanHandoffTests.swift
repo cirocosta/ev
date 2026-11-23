@@ -79,3 +79,23 @@ private func first() -> PlanHandoff {
     handoff.recorded("x")
     #expect(PlanHandoff.attempt(after: handoff, version: "v3", content: "c", id: { "z" }).id == "z")
 }
+
+/// send x, time out, send x again; the first commits while the second
+/// is refused before the server looks for x (a 401 is checked first).
+/// the refusal proves nothing: x stays unconfirmed, with the reason to
+/// show, the next attempt is x again, and the journal's record of x
+/// settles it (#1422).
+@Test func aRefusedRetryKeepsTheHandoffUnconfirmed() {
+    var handoff = first()
+    handoff.answered("x", error: URLError(.timedOut))
+    handoff = PlanHandoff.attempt(after: handoff, version: "v1", content: "# Plan", id: { "y" })
+    handoff.answered("x", error: EvError(status: 401, code: "unauthorized", message: "missing or wrong token"))
+    #expect(handoff.phase == .unconfirmed && handoff.isPending)
+    #expect(handoff.refusal == "missing or wrong token")
+
+    let again = PlanHandoff.attempt(after: handoff, version: "v2", content: "# Newer", id: { "y" })
+    #expect(again.id == "x" && again.version == "v1" && again.content == "# Plan")
+    #expect(again.refusal == nil, "a new send has no answer yet")
+    handoff.recorded("x")
+    #expect(handoff.phase == .settled)
+}

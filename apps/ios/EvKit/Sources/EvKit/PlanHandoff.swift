@@ -10,6 +10,13 @@ public struct PlanHandoff: Equatable, Sendable {
     public let version: String
     public let content: String
     public private(set) var phase: Phase = .sending
+    /// An attempt ended without the server's word. From then on a refusal
+    /// proves nothing: the server checks who asks before it looks for the
+    /// input, so a retry can be refused while an earlier send is recorded.
+    public private(set) var uncertain = false
+    /// Why the server refused the last retry, to show while the attempt
+    /// stays unconfirmed.
+    public private(set) var refusal: String?
 
     public enum Phase: Equatable, Sendable {
         /// A request is on its way.
@@ -36,6 +43,7 @@ public struct PlanHandoff: Equatable, Sendable {
     ) -> PlanHandoff {
         if var pending = last, pending.isPending {
             pending.phase = .sending
+            pending.refusal = nil
             return pending
         }
         return PlanHandoff(id: id(), version: version, content: content)
@@ -55,13 +63,19 @@ public struct PlanHandoff: Equatable, Sendable {
             phase = .settled
             return
         }
-        // only the server's own refusal says nothing was recorded: it
-        // looks for this input before it admits it anew. a lost
-        // connection or a gateway's error leaves the outcome unknown.
-        if let refusal = error as? EvError, refusal.isRefusal {
-            phase = .refused(refusal.localizedDescription)
+        // only the server's own refusal of a first send says nothing was
+        // recorded. a lost connection or a gateway's error leaves the
+        // outcome unknown, and so does any refusal after that: one given
+        // before the server looked for this input, a 401 among them,
+        // says nothing of the send before.
+        guard let refused = error as? EvError, refused.isRefusal else {
+            (phase, uncertain) = (.unconfirmed, true)
+            return
+        }
+        if uncertain {
+            (phase, refusal) = (.unconfirmed, refused.localizedDescription)
         } else {
-            phase = .unconfirmed
+            phase = .refused(refused.localizedDescription)
         }
     }
 
