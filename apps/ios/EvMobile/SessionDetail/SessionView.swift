@@ -51,6 +51,11 @@ struct SessionView: View {
         return Group {
             if model.replayed || model.isNew {
                 feed
+            } else if case let .failed(reason) = model.connection {
+                // a stream that ended for good has nothing more to wait for.
+                ContentUnavailableView(
+                    "Can't Open This Session", systemImage: "exclamationmark.triangle", description: Text(reason)
+                )
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
