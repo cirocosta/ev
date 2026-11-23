@@ -4,9 +4,9 @@
 //! its generation-named units. Do not remove or restore ledger files separately
 //! from the user manager, or share a ledger across machines.
 
-use crate::linux::{Result, check_private, private_file};
+use crate::linux::{Config, Result, check_private, private_file};
 use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,89 @@ impl Generation {
     }
 }
 
+/// Immutable startup definition owned by one private pool ledger.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub version: u16,
+    pub worker_version: u16,
+    pub vm: Config,
+    pub disk_bytes: u64,
+    pub slots: NonZeroUsize,
+}
+
+impl Definition {
+    /// Validate configuration shape without probing or opening KVM or assets.
+    pub fn validate(&self) -> Result<()> {
+        if self.version != 1 || self.worker_version != wire::VERSION {
+            return Err("microVM pool definition or worker protocol version is incompatible".into());
+        }
+        crate::linux::validate_geometry(&self.vm)?;
+        for asset in [&self.vm.firecracker, &self.vm.kernel, &self.vm.rootfs] {
+            if !asset.path.is_absolute()
+                || asset.sha256.len() != 64
+                || !asset.sha256.bytes().all(|byte| {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                })
+            {
+                return Err("microVM pins require absolute paths and lowercase SHA-256".into());
+            }
+        }
+        if self.disk_bytes == 0 || self.slots.get() > 128 {
+            return Err("microVM pools require positive disk bytes and at most 128 slots".into());
+        }
+        if self.vm.boot_args.split_ascii_whitespace().any(|arg| arg.starts_with(wire::BOOT_KEY)) {
+            return Err("microVM boot arguments must not supply a generation".into());
+        }
+        Ok(())
+    }
+}
+
+/// Read only an owned, bounded manifest from an owned ledger directory.
+pub fn definition(root: &Path) -> Result<Option<Definition>> {
+    check_private(root, true)?;
+    let path = root.join("definition.json");
+    match check_private(&path, false) {
+        Ok(()) => (),
+        Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    let mut bytes = Vec::new();
+    private_file(&path, false)?.take(65_537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65_536 {
+        return Err("microVM pool definition exceeds 64 KiB".into());
+    }
+    let definition: Definition = serde_json::from_slice(&bytes)?;
+    definition.validate()?;
+    Ok(Some(definition))
+}
+
+fn bind_definition(root: &Path, requested: &Definition) -> Result<()> {
+    let _lock = lock(root)?;
+    if let Some(recorded) = definition(root)? {
+        if &recorded != requested {
+            return Err("microVM pool definition changed; use a new pool name".into());
+        }
+        return Ok(());
+    }
+    // Never attach pins to a ledger already used with unrecorded settings.
+    if !generations(root)?.is_empty() {
+        return Err("microVM ledger has generations but no durable definition".into());
+    }
+    let bytes = serde_json::to_vec(requested)?;
+    if bytes.len() > 65_536 {
+        return Err("microVM pool definition exceeds 64 KiB".into());
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(root)?;
+    pending.write_all(&bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist_noclobber(root.join("definition.json"))?;
+    sync_dir(root)?;
+    Ok(())
+}
+
 pub struct Pool {
     root: PathBuf,
     capacity: NonZeroUsize,
@@ -70,6 +153,15 @@ impl Pool {
             capacity,
             supervisor,
         })
+    }
+
+    /// Open the named ledger with its durable definition. Settings changes
+    /// cannot silently replace a definition that owns live generations.
+    pub fn open_configured(root: &Path, requested: &Definition) -> Result<Self> {
+        requested.validate()?;
+        let pool = Self::open(root, requested.slots)?;
+        bind_definition(&pool.root, requested)?;
+        Ok(pool)
     }
 
     /// Hold one session adapter's ownership of this ledger across reconciliation.
@@ -411,4 +503,47 @@ impl Supervisor for Systemd {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_pool_ledger_keeps_its_first_pins() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("pool");
+    let root = open_ledger(&path).unwrap();
+    let asset = crate::linux::Asset {
+        path: "/offline/asset".into(),
+        sha256: "a".repeat(64),
+    };
+    let recorded = Definition {
+        version: 1,
+        worker_version: wire::VERSION,
+        vm: Config {
+            firecracker: asset.clone(),
+            kernel: asset.clone(),
+            rootfs: asset,
+            cpus: 1,
+            memory_mib: 256,
+            boot_args: "console=ttyS0".into(),
+        },
+        disk_bytes: 4096,
+        slots: NonZeroUsize::new(2).unwrap(),
+    };
+    recorded.validate().unwrap();
+    assert_eq!(definition(&root).unwrap(), None);
+    bind_definition(&root, &recorded).unwrap();
+    let bytes = fs::read(root.join("definition.json")).unwrap();
+    let mut edited = recorded.clone();
+    edited.vm.rootfs.sha256 = "b".repeat(64);
+    assert!(bind_definition(&root, &edited).is_err());
+    assert_eq!(definition(&root).unwrap(), Some(recorded.clone()));
+    bind_definition(&root, &recorded).unwrap();
+    assert_eq!(fs::read(root.join("definition.json")).unwrap(), bytes);
+
+    let unrecorded = open_ledger(&state.path().join("other")).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(
+        unrecorded.join("ev-microvm-00000000000000000000000000000001"),
+    ).unwrap();
+    assert!(bind_definition(&unrecorded, &recorded).is_err());
+    assert_eq!(definition(&unrecorded).unwrap(), None);
 }

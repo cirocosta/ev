@@ -1,4 +1,4 @@
-//! Linux KVM proof adapter. It is not selectable in a production server.
+//! Linux KVM worker adapter. Startup recovery does not make it selectable.
 use super::*;
 use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
@@ -63,9 +63,10 @@ pub(super) struct Microvm {
     pub config: ev_vm::Config,
     pub disk: u64,
     pub name: String,
-    pub runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
     instances: Mutex<BTreeMap<String, Instance>>,
     _owner: std::fs::File,
+    #[cfg(test)]
     pub cut_export: AtomicBool,
 }
 
@@ -110,11 +111,16 @@ impl Microvm {
             config,
             disk,
             name,
-            runtime,
+            runtime: Some(runtime),
             instances: Mutex::new(instances),
             _owner: owner,
+            #[cfg(test)]
             cut_export: AtomicBool::new(false),
         })
+    }
+
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime.as_ref().expect("live MicroVM adapter")
     }
 
     fn instance(&self, name: &str) -> Option<Instance> {
@@ -177,7 +183,7 @@ impl Microvm {
             .map_err(string)?;
         let launched = Instant::now();
         progress("Waiting for the microVM supervisor");
-        let ready = self.runtime.block_on(async {
+        let ready = self.runtime().block_on(async {
             loop {
                 if cancelled() {
                     return Err("microVM readiness cancelled or timed out".into());
@@ -207,12 +213,10 @@ impl Microvm {
         let admission = admission.ok_or("microVM import not acknowledged")?;
         // A zero budget drops the response after its header, before reading
         // the archive or accepting completion. The guest has already sealed.
-        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
-            0
-        } else {
-            ev_vm::pool::wire::EXPORT_LIMIT
-        };
-        self.runtime
+        let limit = ev_vm::pool::wire::EXPORT_LIMIT;
+        #[cfg(test)]
+        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) { 0 } else { limit };
+        self.runtime()
             .block_on(self.pool.export_workspace(admission, final_copy, limit))
             .map_err(string)
     }
@@ -256,7 +260,7 @@ impl Microvm {
         }
         let cancel = CancellationToken::new();
         let size = bytes.len() as u64;
-        self.runtime
+        self.runtime()
             .block_on(async {
                 let mut source = bytes.as_slice();
                 let transfer = self
@@ -277,6 +281,15 @@ impl Microvm {
 
 fn string(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+impl Drop for Microvm {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            // The owning server can drop its startup registry on a Tokio thread.
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl Pods for Microvm {
@@ -405,7 +418,7 @@ impl Pods for Microvm {
             return Err(io::Error::other("microVM import not acknowledged"));
         };
         let socket = self
-            .runtime
+            .runtime()
             .block_on(self.pool.connect_tools(admitted))?
             .into_std()?;
         socket.set_nonblocking(false)?;
