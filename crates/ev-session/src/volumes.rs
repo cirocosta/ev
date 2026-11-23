@@ -17,6 +17,8 @@ use ev_store::project::{Definition, cached_version, normalize_repository, switch
 use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Deserialize)]
@@ -96,26 +98,28 @@ impl Manager {
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
+        // Keep named admission before lifecycle load. An exact recorded
+        // MicroVM retry can survive a removed pool without replaying a
+        // refused ordinary session merely to tell its provider apart.
+        let named = request
+            .pod
+            .as_ref()
+            .filter(|pod| pod.on.is_empty())
+            .map(|pod| self.request_pool(pod, listed_only))
+            .transpose();
         let existing = {
             let _operation = self.operation();
+            if let Err(error) = &named
+                && !self.recorded_microvm_retry(&request)?
+            {
+                return Err(error.clone());
+            }
             self.existing_volumes(&request)?
         };
-        let session = if let Some((session, microvm)) = existing {
-            // Ordinary named requests still require current pool admission.
-            // A MicroVM retry resumes immutable recorded placement instead.
-            if !microvm
-                && let Some(pod) = request.pod.as_ref().filter(|pod| pod.on.is_empty())
-            {
-                self.request_pool(pod, listed_only)?;
-            }
+        let session = if let Some(session) = existing {
             session
         } else {
-            let named = request
-                .pod
-                .as_ref()
-                .filter(|pod| pod.on.is_empty())
-                .map(|pod| self.request_pool(pod, listed_only))
-                .transpose()?;
+            let named = named?;
             // reject placement before input or cluster discovery can have effects.
             if let Some(id) = &request.project_id {
                 let catalog = self.work_projects()?;
@@ -136,7 +140,7 @@ impl Manager {
                 pod.provider == ev_protocol::MICROVM_PROVIDER
             }))?;
             let _operation = self.operation();
-            if let Some((session, _)) = self.existing_volumes(&request)? {
+            if let Some(session) = self.existing_volumes(&request)? {
                 session
             } else {
                 let handle = Volumes::new_handle().map_err(dirty_as_conflict)?;
@@ -210,7 +214,29 @@ impl Manager {
         result.map(|()| session)
     }
 
-    fn existing_volumes(&self, request: &Request) -> Result<Option<(Arc<Session>, bool)>> {
+    /// Inspect only the first event; replaying a journal can run recovery.
+    fn recorded_microvm_retry(&self, request: &Request) -> Result<bool> {
+        let Some(pod) = &request.pod else {
+            return Ok(false);
+        };
+        let matches = |header: &Value| {
+            if text(&header["pod"], "provider") != ev_protocol::MICROVM_PROVIDER
+                || text(&header["pod"], "pool") != pod.context
+            {
+                return Ok(false);
+            }
+            Ok(text(&header["volume"], "request_hash") == request.identity_hash(true)?)
+        };
+        if let Some(session) = self.loaded(&request.id) {
+            return matches(&lock(&session.inner).state.session);
+        }
+        let Some(header) = passive_volume_header(&self.path(&request.id)) else {
+            return Ok(false);
+        };
+        matches(&header["session"])
+    }
+
+    fn existing_volumes(&self, request: &Request) -> Result<Option<Arc<Session>>> {
         let Some(session) = self.existing_lifecycle(&request.id)? else {
             return Ok(None);
         };
@@ -224,7 +250,7 @@ impl Manager {
                 "session id belongs to a different request",
             ));
         }
-        Ok(Some((session, microvm)))
+        Ok(Some(session))
     }
 
     /// Pull every resource version the request names, like pulling images
@@ -667,3 +693,23 @@ impl Manager {
 
 #[cfg(test)]
 mod tests;
+
+
+fn passive_volume_header(path: &Path) -> Option<Value> {
+    const LIMIT: u64 = 1 << 20;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits().cast_signed())
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut line = Vec::new();
+    BufReader::new(file.take(LIMIT + 1)).read_until(b'\n', &mut line).ok()?;
+    if line.len() as u64 > LIMIT || line.last() != Some(&b'\n') {
+        return None;
+    }
+    let event: Value = serde_json::from_slice(&line).ok()?;
+    (event["seq"] == 1 && event["type"] == "session").then_some(event)
+}

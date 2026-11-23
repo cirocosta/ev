@@ -2322,3 +2322,24 @@ fn the_compute_listing_counts_the_managers_open_sessions() {
         0
     );
 }
+
+
+#[test]
+fn removed_ordinary_pool_retry_does_not_replay_dormant_session() {
+    let mut fixture = Fixture::new();
+    fixture.settings(&json!({"peer":{"provider":"docker","image":"base"}}));
+    let id = new_id();
+    let session = fixture.create(&id, "peer").unwrap();
+    drop(session);
+    fixture.reopen();
+    fixture.settings(&json!({}));
+    assert!(fixture.manager.loaded(&id).is_none());
+    let error = fixture.manager.create_volumes(
+        json!({"id":id,"inputs":[{"name":"checkout","directory":fixture.checkout}],
+            "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+            "pod":{"context":"peer"}}),
+        Vec::new(), true, &CancellationToken::new(), &|_| {},
+    ).err().expect("unlisted pool unexpectedly admitted a retry");
+    assert!(error.to_string().contains("list peer under compute"), "{error}");
+    assert!(fixture.manager.loaded(&id).is_none());
+}
