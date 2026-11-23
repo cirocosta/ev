@@ -15,6 +15,12 @@ const MAX_BACKING_BYTES: u64 = 32 << 20;
 const MAX_BACKING_SIDE: u32 = 4096;
 const MAX_CROP_BYTES: u64 = 16 << 20;
 const GRID: u32 = 128;
+const MAX_CACHED_BLOB: usize = 16 << 20;
+
+// One successfully decoded attachment per fetch binding. Full session
+// identity keeps identical references from unrelated routes apart.
+#[derive(Default)]
+pub(super) struct BlobCache(Mutex<Option<(SessionKey, Arc<str>, Arc<[u8]>)>>);
 
 #[derive(Default)]
 struct Backing {
@@ -38,7 +44,8 @@ impl PreviewRaster {
         fallback: ImageKey,
         fetch: Fetch,
         session: SessionKey,
-        reference: String,
+        reference: Arc<str>,
+        cache: Arc<BlobCache>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let tx = Arc::new(tx);
@@ -46,21 +53,27 @@ impl PreviewRaster {
         let pending = Mutex::new(Some((tx, rx)));
         let cancel = tokio_util::sync::CancellationToken::new();
         let read_cancel = cancel.clone();
-        let mut preview = Self::open(store, fallback, move || {
-            let (tx, rx) = pending
-                .lock()
-                .take()
-                .ok_or("Preview fetch already started")?;
-            fetch(
-                &session,
-                &reference,
-                read_cancel.clone(),
-                Box::new(move |reply| {
-                    let _ = tx.send(reply);
-                }),
-            );
-            wait_for_blob(&rx)
-        });
+        let cache_key = (session.clone(), Arc::clone(&reference));
+        let mut preview = Self::open_with_cache(
+            store,
+            fallback,
+            Some((cache, cache_key, cancel.clone())),
+            move || {
+                let (tx, rx) = pending
+                    .lock()
+                    .take()
+                    .ok_or("Preview fetch already started")?;
+                fetch(
+                    &session,
+                    &reference,
+                    read_cancel.clone(),
+                    Box::new(move |reply| {
+                        let _ = tx.send(reply);
+                    }),
+                );
+                wait_for_blob(&rx)
+            },
+        );
         preview.fetch_reply = fetch_reply;
         preview.cancel = cancel;
         preview
@@ -69,6 +82,19 @@ impl PreviewRaster {
     pub(super) fn open(
         store: &ImageStore,
         fallback: ImageKey,
+        bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::open_with_cache(store, fallback, None, bytes)
+    }
+
+    fn open_with_cache(
+        store: &ImageStore,
+        fallback: ImageKey,
+        cache: Option<(
+            Arc<BlobCache>,
+            (SessionKey, Arc<str>),
+            tokio_util::sync::CancellationToken,
+        )>,
         bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
     ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -81,7 +107,12 @@ impl PreviewRaster {
             if started.swap(true, Ordering::Relaxed) || target.strong_count() == 0 {
                 return Err("Preview pixels are no longer resident".into());
             }
-            let bytes = bytes()?;
+            let cached = cache.as_ref().and_then(|(cache, (session, reference), _)| {
+                let entry = cache.0.lock();
+                let (owner, blob, bytes) = entry.as_ref()?;
+                (owner == session && blob == reference).then(|| Arc::clone(bytes))
+            });
+            let bytes = cached.map_or_else(&bytes, Ok)?;
             if target.strong_count() == 0 {
                 return Err("Preview was dismissed".into());
             }
@@ -108,6 +139,16 @@ impl PreviewRaster {
                 && let Some(target) = target.upgrade()
             {
                 let _ = target.pixels.set((pixels_of(original)?, reservation));
+            }
+            if let Some((cache, (session, reference), cancel)) = &cache
+                && !cancel.is_cancelled()
+                && bytes.len() <= MAX_CACHED_BLOB
+            {
+                let old = cache
+                    .0
+                    .lock()
+                    .replace((session.clone(), Arc::clone(reference), bytes));
+                drop(old);
             }
             Ok(overview)
         });

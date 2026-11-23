@@ -164,6 +164,43 @@ fn a_source_with_no_blobs_refuses() {
 }
 
 #[test]
+fn cancelling_a_held_blob_read_drops_its_callback() {
+    let server = FakeServer::start("alpha");
+    server.set_blob(ID, "abc", b"attachment");
+    let mut held = server.hold_next_blob(ID, "abc");
+    let hub = hub(Arc::new(ClientSource::new(
+        ClientConfig::new("blob-test").socket(server.path()),
+    )));
+    let cancel = CancellationToken::new();
+    let (tx, rx) = mpsc::channel();
+    hub.blobs().load_until(
+        &SessionKey::new("alpha", ID),
+        "abc",
+        cancel.clone(),
+        move |answer| {
+            let _ = tx.send(answer);
+        },
+    );
+    let started = Instant::now();
+    loop {
+        match held.entered.try_recv() {
+            Ok(()) => break,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => panic!("blob gate closed"),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+        }
+        assert!(started.elapsed() < WAIT, "blob GET did not arrive");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cancel.cancel();
+    assert!(matches!(
+        rx.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    let _ = held.release.send(());
+    hub.shutdown();
+}
+
+#[test]
 fn a_blobs_handle_loads_from_another_thread_and_goes_quiet_after_shutdown() {
     let hub = hub(Arc::new(Firehose::new(Params {
         sessions: 1,

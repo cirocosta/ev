@@ -84,7 +84,7 @@ pub struct Pictures {
     pub(crate) refinement: crate::md_preview::expanded::refine::Admissions,
     #[cfg(feature = "probe")]
     pub(crate) overview_gate: crate::md_preview::Gate,
-    fetch: Mutex<Fetch>,
+    fetch: Mutex<(Fetch, Arc<preview_raster::BlobCache>)>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
     svg_ready_seen: AtomicU64,
@@ -139,7 +139,7 @@ impl Pictures {
             refinement: crate::md_preview::expanded::refine::Admissions::default(),
             #[cfg(feature = "probe")]
             overview_gate: crate::md_preview::Gate::default(),
-            fetch: Mutex::new(fetch),
+            fetch: Mutex::new((fetch, Arc::default())),
             rows: Mutex::new(FxHashMap::default()),
             svg_ready_seen,
             dark: AtomicBool::new(true),
@@ -161,7 +161,7 @@ impl Pictures {
     /// Fetches blobs with `fetch` from now on: the data plane was started
     /// again. Loads under way keep the fetch they began with.
     pub fn set_fetch(&self, fetch: Fetch) {
-        *self.fetch.lock() = fetch;
+        *self.fetch.lock() = (fetch, Arc::default());
     }
 
     /// The store the renderer draws from.
@@ -201,7 +201,7 @@ impl Pictures {
             height: double(h),
         };
         let (fetch, session, reference) = (
-            Arc::clone(&self.fetch.lock()),
+            Arc::clone(&self.fetch.lock().0),
             session.clone(),
             reference.to_owned(),
         );
@@ -222,10 +222,17 @@ impl Pictures {
     /// decode. Closing the preview releases the lane from waiting on its
     /// blob; only an in-flight decode or upload can outlive the close.
     pub(crate) fn open_attachment(&self, session: &SessionKey, reference: &str) -> PreviewRaster {
-        let fetch = Arc::clone(&self.fetch.lock());
+        let (fetch, cache) = self.fetch.lock().clone();
         let session = session.clone();
         let fallback = Self::thumbnail_key(reference);
-        PreviewRaster::open_attachment(&self.store, fallback, fetch, session, reference.to_owned())
+        PreviewRaster::open_attachment(
+            &self.store,
+            fallback,
+            fetch,
+            session,
+            reference.into(),
+            cache,
+        )
     }
 
     pub(crate) fn open_document_image(&self, key: ImageKey) -> Option<(PreviewRaster, u64)> {
@@ -270,7 +277,7 @@ impl Pictures {
         source: Arc<OnceLock<Raster>>,
         replacing: bool,
     ) {
-        let fetch = Arc::clone(&self.fetch.lock());
+        let fetch = Arc::clone(&self.fetch.lock().0);
         let _ = self.store.request_isolated(key, move |ctx| {
             if let Some(raster) = source.get() {
                 return pixels_of(raster.clone());
