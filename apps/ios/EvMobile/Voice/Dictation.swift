@@ -410,11 +410,18 @@ struct DictationButton: View {
             // is live voice's sign, beside it in the composer.
             Image(systemName: listening ? "mic.fill" : "mic")
                 .font(.system(size: 17, weight: .medium))
-                // the waveform moves while it listens; no color is needed
-                // to say so.
-                .symbolEffect(.variableColor.iterative, isActive: listening)
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(listening ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.inkDim))
+                .foregroundStyle(listening ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.inkDim))
+                // the voice shows behind it, as in the live room: a disc
+                // that swells with each word, drawn only while it listens.
+                .background {
+                    if listening {
+                        Breath(liveliness: .lively)
+                            .frame(width: 30, height: 30)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    }
+                }
+                .animation(.snappy(duration: 0.25), value: listening)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
