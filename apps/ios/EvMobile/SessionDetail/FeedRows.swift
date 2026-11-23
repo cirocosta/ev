@@ -46,6 +46,8 @@ struct FeedRow: View {
             }
             .font(.aside)
             .foregroundStyle(Theme.inkDim)
+        case let .milestone(text):
+            MilestoneRow(text: text)
         case let .spoken(line):
             SpokenRow(line: line)
         }
