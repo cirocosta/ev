@@ -747,6 +747,103 @@ async fn cold_playback_burst_evicts_old_frames_and_interrupt_frees_slots() {
     provider.close().await;
 }
 
+async fn send_capture(socket: &mut Socket, sequence: u64, epoch: u64, samples: &[u8; 960]) {
+    let frame = Packet {
+        sequence,
+        epoch,
+        pcm: samples,
+    }
+    .encode();
+    socket.send(Message::Binary(frame.into())).await.unwrap();
+}
+
+#[tokio::test]
+async fn capture_epoch_fences_delayed_pcm_across_mute_and_unmute() {
+    let mut provider = Transport::start().await;
+    let (endpoint, room, generation, mut socket) = joined(&provider).await;
+    for (action, epoch) in [("mute", 1), ("unmute", 2)] {
+        let (status, snapshot) = call(
+            &endpoint.app,
+            "POST",
+            &format!("{room}/control"),
+            json!({"generation":generation,"action":action}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{snapshot}");
+        assert_eq!(snapshot["capture_epoch"], epoch);
+    }
+    send_capture(&mut socket, 1, 0, &[0x20; 960]).await;
+    send_capture(&mut socket, 2, 2, &[0; 960]).await;
+    let mut codec = encoder();
+    codec.set_inband_fec(true).unwrap();
+    codec.set_packet_loss_perc(5).unwrap();
+    let expected = codec.encode_vec(&[0; 480], 4000).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), provider.captured.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        expected
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), provider.captured.recv())
+            .await
+            .is_err()
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
+async fn capture_does_not_replay_expired_frames_after_consumer_resumes() {
+    let mut provider = Transport::start().await;
+    let (endpoint, room, _, mut socket) = joined(&provider).await;
+    let lease = lease(&endpoint);
+    lease
+        .media
+        .hold_capture
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    send_capture(&mut socket, 1, 0, &[0x20; 960]).await;
+    endpoint.until(&room, |s| s["state"] == "listening").await;
+    tokio::time::sleep(CAPTURE_AGE).await;
+    lease
+        .media
+        .hold_capture
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    lease.media.release_capture.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !lease
+            .media
+            .state
+            .lock()
+            .unwrap()
+            .capture_queue
+            .frames
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    send_capture(&mut socket, 2, 0, &[0; 960]).await;
+    let mut codec = encoder();
+    codec.set_inband_fec(true).unwrap();
+    codec.set_packet_loss_perc(5).unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(2), provider.captured.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, codec.encode_vec(&[0; 480], 4000).unwrap());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), provider.captured.recv())
+            .await
+            .is_err()
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
 #[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;

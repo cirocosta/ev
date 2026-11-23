@@ -196,7 +196,7 @@ impl Room {
             "ready"
         };
         json!({"room":self.id,"attempt":self.attempt,"generation":self.generation,
-            "state":status,"epoch":media.epoch,"muted":media.muted,"error":state.error,
+            "state":status,"epoch":media.epoch,"capture_epoch":media.generation,"muted":media.muted,"error":state.error,
             "transcripts":state.transcripts})
     }
     fn transcript(&self, frame: Value) {
@@ -324,6 +324,8 @@ struct Media {
     #[cfg(test)]
     hold_capture: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    release_capture: tokio::sync::Notify,
+    #[cfg(test)]
     stalled_writer: Mutex<Option<Arc<tokio::sync::Notify>>>,
     #[cfg(test)]
     release_writer: tokio::sync::Notify,
@@ -395,6 +397,8 @@ impl Media {
             #[cfg(test)]
             hold_capture: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
+            release_capture: tokio::sync::Notify::new(),
+            #[cfg(test)]
             stalled_writer: Mutex::new(None),
             state: Mutex::new(MediaState {
                 generation: 0,
@@ -428,7 +432,7 @@ impl Media {
     }
     fn capture(&self, packet: &Packet<'_>) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap();
-        if !state.closed && !state.muted {
+        if !state.closed && !state.muted && packet.epoch == state.generation {
             let now = Instant::now();
             let generation = state.generation;
             state.capture_queue.push(
@@ -449,7 +453,7 @@ impl Media {
         loop {
             #[cfg(test)]
             if self.hold_capture.load(std::sync::atomic::Ordering::Relaxed) {
-                std::future::pending::<()>().await;
+                self.release_capture.notified().await;
             }
             {
                 let mut state = self.state.lock().unwrap();
@@ -782,7 +786,7 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
             match message.map_err(media_read_error)? {
                 Message::Binary(bytes) => {
                     let packet = Packet::decode(&bytes)
-                        .filter(|p| p.epoch == 0 && p.sequence > sequence)
+                        .filter(|p| p.sequence > sequence)
                         .ok_or("invalid voice capture packet")?;
                     sequence = packet.sequence;
                     let owner = room.state.lock().unwrap().owner.clone();

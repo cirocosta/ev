@@ -39,7 +39,8 @@ are JSON snapshots (create/status/control), or EV JSON errors.
 
 Snapshot fields: `room` (opaque server-generated string), `attempt` (echoed),
 `generation` (positive, increasing integer within a server process), `state`
-(string), `muted` (boolean), `epoch` (positive integer), `error` (null or a
+(string), `muted` (boolean), `epoch` (positive playback epoch), `capture_epoch`
+(nonnegative capture epoch), `error` (null or a
 specific error string) and `transcripts` (ordered array of ephemeral events).
 The media format is exactly the one requested, or admission fails. The client
 must serialize control requests and must not automatically retry an uncertain
@@ -102,16 +103,27 @@ base64 audio, and no audio in logs, analytics or journals.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 8 | Unsigned little-endian sequence, starting at 1 in each direction |
-| 8 | 8 | Unsigned little-endian playback epoch |
+| 8 | 8 | Unsigned little-endian capture or playback epoch, by direction |
 | 16 | 960 | 480 signed little-endian 16-bit samples, mono, 24 kHz (20 ms) |
 
 Sequence increases across epochs; gaps are permitted, repeats and regressions
-are not played. Capture packets set epoch to zero. Playback packets carry the
-server's current epoch. On interruption, flush local playout immediately and
-reject packets older than the returned epoch. This preview gates EV playback
+are not played. Capture starts at the snapshot's `capture_epoch` (zero on
+admission). Gate the microphone and discard local queued capture at mute tap;
+keep it gated through the matching successful unmute reply. Stamp capture with
+the acknowledged epoch at capture time, not when sending. The server drops
+mismatched capture epochs without ending the room. A client must not fall back
+to sending epoch zero when a server snapshot lacks `capture_epoch`; use matched
+preview versions.
+
+Playback carries the server's playback epoch. At interrupt tap, gate sink
+submission before flushing local playout. Discard all packets while waiting
+for that request's reply, including packets with a newer epoch. Reopen only
+after a successful reply, rejecting anything older than its fence or a newer
+already known epoch. A status poll is not a receipt: if a control response
+is lost, end the room and require a fresh Start. This preview gates EV playback
 until a subsequent provider response boundary or speech-stop event. It does
-not promise an explicit cancellation of provider generation. The server also increments the
-epoch when it flushes obsolete provider playback. Adopt a newer epoch from a
+not promise an explicit cancellation of provider generation. The server also
+increments the playback epoch when it flushes obsolete provider playback. Adopt a newer epoch from a
 packet or status, never a lower one. Ignore packets for a previous ownership
 key regardless of sequence/epoch. Do not retry audio or play accumulated audio
 after a stall. The server accepts bursts of capture messages in one TCP write.
@@ -121,9 +133,11 @@ the room with `voice capture backlog persisted` only after at least one second
 of repeated capacity overflow with no gap of 250 ms or more between overflow
 events. Expiry alone does not count toward that limit.
 The server attempts a WebSocket Close with that reason (code `1011`); poll
-status if the transport cannot deliver it. A stalled media socket write can
-also end the room. Ping, pong and close frames are allowed. Text and malformed
-media messages are not.
+status if the transport cannot deliver it. Playback queues at most 80 ms
+(four packets) besides a write in flight. It evicts the oldest on saturation,
+discards frames aged 160 ms and discards obsolete epochs at the fence. The
+250 ms socket write deadline still ends a stalled attachment. Ping, pong and
+close frames are allowed. Text and malformed media messages are not.
 
 ## Regular session thread
 

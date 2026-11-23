@@ -97,7 +97,8 @@ final class RoomAudio: @unchecked Sendable {
     private let setup = DispatchQueue(label: "ev.room.audio")
     /// Microphone sound not yet a whole packet; the tap's thread only.
     private var pending = Data()
-    private let shut = OSAllocatedUnfairLock(initialState: false)
+    private var pendingEpoch: UInt64?
+    private let captureFence = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     /// When the speaker last gave sound that could be heard.
     private let voiced = OSAllocatedUnfairLock(initialState: 0.0)
     /// What the sound did so far, for the record: a room that joins and
@@ -124,12 +125,12 @@ final class RoomAudio: @unchecked Sendable {
     }
 
     /// One packet of microphone sound, on the tap's thread.
-    var captured: (@Sendable (Data) -> Void)?
+    var captured: (@Sendable (UInt64, Data) -> Void)?
 
     /// The microphone is held shut: nothing is captured.
-    var muted: Bool {
-        get { shut.withLock { $0 } }
-        set { shut.withLock { $0 = newValue } }
+    var captureEpoch: UInt64? {
+        get { captureFence.withLock { $0 } }
+        set { captureFence.withLock { $0 = newValue } }
     }
 
     /// The room is speaking: its sound was heard a moment ago. The server
@@ -285,10 +286,13 @@ final class RoomAudio: @unchecked Sendable {
 
     private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, as wire: AVAudioFormat) {
         tally.withLock { $0.taps += 1 }
-        guard !muted, !ended.withLock({ $0 }), let captured else {
+        let epoch = captureEpoch
+        if pendingEpoch != epoch {
             pending.removeAll(keepingCapacity: true)
-            return
+            converter.reset()
+            pendingEpoch = epoch
         }
+        guard let epoch, !ended.withLock({ $0 }), let captured else { return }
         Loudness.shared.hear(buffer)
         let ratio = wire.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
@@ -314,7 +318,7 @@ final class RoomAudio: @unchecked Sendable {
         let size = LiveRoom.samples * 2
         var made = 0
         while pending.count >= size {
-            captured(Data(pending.prefix(size)))
+            captured(epoch, Data(pending.prefix(size)))
             pending.removeFirst(size)
             made += 1
         }
