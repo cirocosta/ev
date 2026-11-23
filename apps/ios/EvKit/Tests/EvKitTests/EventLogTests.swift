@@ -146,12 +146,32 @@ private func deleteFiles(in dir: URL) throws {
     let old = log.kept("k").generation
     log.keep("k", [line(1), line(2)], in: old)
     #expect(log.kept("k").cursor == 2)
-    let new = log.forget("k")
+    let new = log.forget("k", from: old) ?? 0
     #expect(EventLog(directory: dir).kept("k").cursor == 0)
     // a batch of the old log, read before it started over.
     log.keep("k", [line(1, turn: "old"), line(2, turn: "old")], in: old)
     log.keep("k", [line(1, turn: "new")], in: new)
     log.keep("k", [line(2, turn: "old")], in: old)
+    #expect(turns(EventLog(directory: dir).kept("k").events) == ["new"])
+}
+
+/// Followers A and B asked from an obsolete cursor, both against the
+/// same kept log. B's error comes first: B starts the log over and keeps
+/// record 1 of the new journal. A's error then comes late: it was about
+/// the log B already replaced, and deletes nothing. Reopened, the log
+/// still holds record 1, and A cannot add to it (#1422).
+@Test func aLateCursorErrorKeepsTheLogAnotherStarted() {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let asked = log.kept("k").generation
+    log.keep("k", [line(1, turn: "old"), line(2, turn: "old")], in: asked)
+    let b = log.forget("k", from: asked)
+    #expect(b != nil)
+    log.keep("k", [line(1, turn: "new")], in: b ?? 0)
+    #expect(log.forget("k", from: asked) == nil)
+    #expect(turns(EventLog(directory: dir).kept("k").events) == ["new"])
+    // A replays its own view, and its records are not added.
+    log.keep("k", [line(2, turn: "a")], in: asked)
     #expect(turns(EventLog(directory: dir).kept("k").events) == ["new"])
 }
 

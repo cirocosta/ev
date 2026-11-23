@@ -206,13 +206,18 @@ public final class EventLog: Sendable {
         }
     }
 
-    /// Deletes a log: its server's log started over. The answer is the
-    /// generation of the log that starts now, for the follower that saw
-    /// it start over; what the others still hold of the old log is not
-    /// added to the new one.
-    @discardableResult
-    public func forget(_ key: String) -> UInt64 {
+    /// Deletes a log: its server's log started over, as a follower that
+    /// asked against `generation` of it heard. The answer is the
+    /// generation of the log that starts now, for that follower to keep;
+    /// what the others still hold of the old log is not added to it.
+    ///
+    /// Nil when the log is no longer `generation`: another follower
+    /// already started it over, or it was replaced or deleted since. An
+    /// answer about the old log says nothing of that one, which is left
+    /// alone; the follower starts its own view over and keeps nothing.
+    public func forget(_ key: String, from generation: UInt64) -> UInt64? {
         entry(key).state.withLock { state in
+            guard state.generation == generation else { return nil }
             try? FileManager.default.removeItem(at: file(key))
             state.generation += 1
             state.held = Held()
