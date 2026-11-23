@@ -21,7 +21,6 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState};
-use ev_draw::instance::Instance;
 use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase as Phase, ScrollUnit, Time};
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
@@ -98,28 +97,6 @@ impl Zoom {
         (Self::Out, "−"),
         (Self::In, "+"),
     ];
-}
-
-// project the clipped portion of the transformed image into the overview.
-fn minimap(picture: Rect, clip: Rect, image: Rect) -> Option<(Rect, Rect)> {
-    let scale = (120.0 / picture.w)
-        .min(80.0 / picture.h)
-        .min((clip.w - 12.0) / picture.w)
-        .min((clip.h - 12.0) / picture.h);
-    let (w, h) = (picture.w * scale, picture.h * scale);
-    if w < 2.0 || h < 2.0 {
-        return None;
-    }
-    let map = Rect::new(clip.x + clip.w - w - 6.0, clip.y + 6.0, w, h);
-    let visible = image.intersect(clip);
-    let (sx, sy) = (w / image.w, h / image.h);
-    let region = Rect::new(
-        map.x + (visible.x - image.x) * sx,
-        map.y + (visible.y - image.y) * sy,
-        visible.w * sx,
-        visible.h * sy,
-    );
-    Some((map, region))
 }
 
 enum Content {
@@ -785,13 +762,12 @@ impl Desk {
         // replace rather than overlay: translucent source pixels must only
         // blend once. The renderer can still use the overview during upload.
         let store = self.pictures.store();
-        let image = draw.rect;
         let mut partition = None;
         if let Content::Svg(svg) = content {
             if let Some(detail) = svg.detail(
                 store,
                 &mut self.svg_detail_admission,
-                image,
+                draw.rect,
                 clip,
                 self.preview_frame.backing,
                 gesturing,
@@ -819,19 +795,6 @@ impl Desk {
         } else {
             frame.image(draw, slot);
         }
-        if self.preview_frame.viewport.zoom > 1.0
-            && let Some((map, region)) = minimap(picture, clip, image)
-        {
-            frame.layer();
-            frame.mid(Instance::quad(map, SCRIM.into()), slot);
-            frame.image(ImageDraw::new(map, key).opacity(0.65), slot);
-            frame.layer();
-            frame.mid(
-                Instance::quad(region, Rgba::new(255, 255, 255, 36).into())
-                    .border(1.0, Rgba::new(255, 255, 255, 255).into()),
-                slot,
-            );
-        }
     }
 }
 
@@ -851,15 +814,6 @@ fn overview_strips(clip: Rect, covered: Rect) -> [Rect; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn minimap_tracks_visible_source_at_pan_limits() {
-        let clip = Rect::new(40.0, 60.0, 480.0, 240.0);
-        let (map, region) = minimap(clip, clip, Rect::new(40.0, -180.0, 960.0, 480.0)).unwrap();
-        assert_eq!((map.w, map.h), (120.0, 60.0));
-        assert_eq!(region, Rect::new(map.x, map.y + 30.0, 60.0, 30.0));
-        assert_eq!(map.intersect(clip), map);
-    }
 
     #[test]
     fn a_picture_fits_the_window_and_never_grows_past_two_pixels_to_a_point() {
