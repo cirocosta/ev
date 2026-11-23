@@ -14,9 +14,8 @@ extension Dictation: Listening {}
 
 /// What a voice conversation needs to say an answer aloud.
 protocol Speaking: AnyObject, Sendable {
-    /// Says `text`; `progress` is told how many characters are said so
-    /// far, `done` when all are.
-    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void)
+    /// Says `text`; `done` is told when all of it is said.
+    func speak(_ text: String, done: @escaping @Sendable () -> Void)
     func stop()
 }
 
@@ -62,8 +61,6 @@ final class LiveVoice {
     /// What was said in this conversation, by whom, newest last: the room
     /// shows it while it lasts. The session's feed is the record.
     private(set) var exchange: [Line] = []
-    /// How much of the answer being spoken is said, in characters.
-    private(set) var spoken = 0
     private(set) var startedAt: Date?
     /// The microphone is held shut: the room neither hears nor sends.
     private(set) var muted = false
@@ -387,21 +384,13 @@ final class LiveVoice {
             guard mine == epoch, phase == .speaking else { return }
             guard !words.isEmpty else { return listen() }
             note(mine: false, words)
-            spoken = 0
-            speaker.speak(words, progress: { [weak self] count in
+            speaker.speak(words) { [weak self] in
                 Task { @MainActor in
                     if let self, mine == self.epoch, self.phase == .speaking {
-                        self.spoken = count
-                    }
-                }
-            }, done: { [weak self] in
-                Task { @MainActor in
-                    if let self, mine == self.epoch, self.phase == .speaking {
-                        self.spoken = words.count
                         self.listen()
                     }
                 }
-            })
+            }
         }
     }
 
@@ -438,7 +427,6 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
     private var done: (@Sendable () -> Void)?
-    private var progress: (@Sendable (Int) -> Void)?
     private var first: VoiceTrace.Once?
 
     override init() {
@@ -446,10 +434,9 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
         synthesizer.delegate = self
     }
 
-    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void) {
+    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
         lock.withLock {
             self.done = done
-            self.progress = progress
             first = VoiceTrace.Once("speak: first word")
         }
         VoiceTrace.during("speak: session") {
@@ -462,31 +449,17 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
 
     func stop() {
         // its end is not reported: whoever stopped it knows.
-        lock.withLock {
-            done = nil
-            progress = nil
-        }
+        lock.withLock { done = nil }
         VoiceTrace.during("speak: stop") {
             synthesizer.stopSpeaking(at: .immediate)
             _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
-    /// The characters of `text` before a place the synthesizer names. It
-    /// counts in UTF-16 units of the utterance's own string; what is
-    /// shown counts characters, and an emoji is one of these and several
-    /// of those.
-    nonisolated static func characters(upTo utf16: Int, in text: String) -> Int {
-        let units = text.utf16
-        let end = units.index(units.startIndex, offsetBy: max(0, utf16), limitedBy: units.endIndex) ?? units.endIndex
-        return text.distance(from: text.startIndex, to: end)
-    }
-
     func speechSynthesizer(
-        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance
+        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
     ) {
         lock.withLock { first }?.mark()
-        lock.withLock { progress }?(Self.characters(upTo: range.upperBound, in: utterance.speechString))
         // a beat for each word said: the synthesizer gives no level.
         Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
     }
