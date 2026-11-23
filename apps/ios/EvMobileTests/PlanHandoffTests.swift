@@ -98,6 +98,35 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     #expect(handoffs.bodies.count == 1)
 }
 
+/// The first send times out and the journal is held; the retry is refused
+/// before the server looks for the input, as a 401 is. The handoff stays
+/// unconfirmed under its id, the next try sends the same body, and the
+/// journal's record of the first send settles it (#1422).
+@MainActor
+@Test func aRetryRefusedBeforeLookupKeepsTheHandoff() async throws {
+    let handoffs = Handoffs()
+    let model = planning(handoffs)
+    var task = Task { try await model.accept(plan: plan("v1", "# Plan")) }
+    await handoffs.settle(posts: 1)
+    handoffs.answer(URLError(.timedOut))
+    try await task.value
+    task = Task { try await model.accept(plan: plan("v1", "# Plan")) }
+    await handoffs.settle(posts: 2)
+    handoffs.answer(EvError(status: 401, code: "unauthorized", message: "missing or wrong token"))
+    try await task.value
+    #expect(model.handoff?.phase == .unconfirmed)
+    #expect(model.handoff?.refusal == "missing or wrong token")
+
+    task = Task { try await model.accept(plan: plan("v2", "# Newer")) }
+    await handoffs.settle(posts: 3)
+    #expect(handoffs.bodies[2] == handoffs.bodies[0], "the same id, revision and text")
+    try model.receive(recordedInput(handoffs.id(0), seq: 2))
+    #expect(model.handoff?.phase == .settled)
+    handoffs.answer(URLError(.timedOut))
+    try await task.value
+    #expect(model.handoff?.phase == .settled)
+}
+
 /// A request lost before the server recorded anything is admitted when it
 /// goes again under its id; a stale revision is refused, appends nothing,
 /// and the next review goes under a new id.

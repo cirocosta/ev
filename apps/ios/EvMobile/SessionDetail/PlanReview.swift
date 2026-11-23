@@ -111,7 +111,7 @@ struct PlanSheet: View {
             let current = file.version == presented
             let unconfirmed = phase == .unconfirmed
             VStack(spacing: Space.close) {
-                PlanNotice(phase: phase, asked: asked, current: current)
+                PlanNotice(phase: phase, refusal: model.handoff?.refusal, asked: asked, current: current)
                 Button {
                     accept(file)
                 } label: {
@@ -163,6 +163,8 @@ struct PlanSheet: View {
 /// a handoff that could not be confirmed, a refusal, or a changed draft.
 private struct PlanNotice: View {
     let phase: PlanHandoff.Phase?
+    /// The server refused a retry: said, though the first send may stand.
+    let refusal: String?
     let asked: Bool
     let current: Bool
 
@@ -182,11 +184,14 @@ private struct PlanNotice: View {
         return false
     }
 
+    private static let unconfirmed =
+        "Couldn't confirm that the plan was taken. Trying again sends the same request, so it can't start twice."
+
     private var text: String? {
         switch phase {
         case .unconfirmed:
             // calm: nothing failed for certain, and trying again is safe.
-            "Couldn't confirm that the plan was taken. Trying again sends the same request, so it can't start twice."
+            [refusal, Self.unconfirmed].compactMap(\.self).joined(separator: " ")
         case let .refused(reason) where asked:
             reason
         default:
