@@ -28,7 +28,7 @@ use crate::request::{
     Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
     Refreshed, RequestError, UploadError, client_error_text,
 };
-use crate::source::{DocumentImageRequest, FolderRead};
+use crate::source::{DocumentImageRequest, FolderRead, FolderRoute};
 
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -680,34 +680,43 @@ pub(super) async fn list_dir(
             }
         };
         let read = async {
-            // Only a replacement can cover a refresh joined to this ticket.
-            // Sample before dispatch, not when the reply arrives.
-            let replacement_refresh = refresh
+            // The first GET can also wait for an admission slot. Sample
+            // at dispatch so it covers refreshes that joined while queued.
+            let dispatched_refresh = refresh
                 .as_ref()
-                .filter(|_| attempt != 0)
                 .map(|refresh| refresh.load(Ordering::Relaxed));
             let answer = route.transport.files(&session.id, &path).await;
-            (answer, replacement_refresh)
+            (answer, dispatched_refresh)
         };
         let answer = tokio::select! {
             biased;
             () = route_lost => None,
             answer = read => Some(answer),
         };
-        if let Some((answer, replacement_refresh)) = answer
+        if let Some((answer, dispatched_refresh)) = answer
             && registry.holds_route(&session.machine, &route)
         {
             return Ok(FolderRead {
                 answer: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
                 current: Some(route.current),
-                replacement_refresh,
+                dispatched_refresh,
             });
         }
-        if attempt == 0 {
-            route = registry.routed(&session.machine).ok_or_else(moved)?;
+        if attempt == 0
+            && let Some(replacement) = registry.routed(&session.machine)
+        {
+            route = replacement;
+        } else {
+            break;
         }
     }
-    Err(moved())
+    // Preserve the obsolete stamp so Desk retires the ticket without
+    // applying a connection change as an error from the current server.
+    Ok(FolderRead {
+        answer: Err(moved()),
+        current: Some(route.current),
+        dispatched_refresh: None,
+    })
 }
 
 /// The git status of the names of one directory.
@@ -715,9 +724,19 @@ pub(super) async fn file_status(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
+    listing_route: Option<FolderRoute>,
 ) -> Result<ev_protocol::DirectoryStatus, RequestError> {
-    transport_of(&inner, &session.machine)
-        .await?
+    let transport = if let Some(listing_route) = listing_route {
+        inner
+            .registry
+            .routed(&session.machine)
+            .filter(|route| Arc::ptr_eq(&route.current, &listing_route.0))
+            .ok_or_else(|| RequestError::new("The listing's machine connection changed."))?
+            .transport
+    } else {
+        transport_of(&inner, &session.machine).await?
+    };
+    transport
         .file_status(&session.id, &path)
         .await
         .map_err(|error| RequestError::new(&client_error_text(&error)))

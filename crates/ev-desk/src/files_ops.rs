@@ -90,7 +90,8 @@ impl Desk {
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
-        let replacement_refresh = answer.replacement_refresh();
+        let dispatched_refresh = answer.dispatched_refresh();
+        let route = answer.route();
         let Some(answer) = answer.take_current() else {
             if tree.discard_request(path, asked.ticket) {
                 self.list_folder(key, path);
@@ -100,7 +101,7 @@ impl Desk {
         match tree.listed(
             path,
             asked.ticket,
-            replacement_refresh,
+            dispatched_refresh,
             answer.map_err(|error| error.to_string()),
         ) {
             Listed::Stale => return,
@@ -110,10 +111,11 @@ impl Desk {
         if tree.wants_status(path) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
             let (reply, at) = (asked.clone(), path.to_owned());
-            self.wiring.hub().file_status(key, path, move |answer| {
-                let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Status(reply, at, answer), &waker);
-            });
+            self.wiring
+                .hub()
+                .file_status_for_listing(key, path, route, move |answer| {
+                    inbox.push(Mail::Status(reply, at, answer), &waker);
+                });
         }
         self.again = true;
     }
@@ -124,10 +126,12 @@ impl Desk {
         &mut self,
         asked: &Asked,
         path: &str,
-        answer: &Result<Arc<DirectoryStatus>, String>,
+        answer: FolderRead<Arc<DirectoryStatus>>,
     ) {
-        if let (Some(tree), Ok(status)) = (self.files.get_mut(&asked.key), answer) {
-            tree.statused(path, asked.ticket, status);
+        if let (Some(tree), Some(Ok(status))) =
+            (self.files.get_mut(&asked.key), answer.take_current())
+        {
+            tree.statused(path, asked.ticket, &status);
             self.again = true;
         }
     }

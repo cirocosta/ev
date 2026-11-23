@@ -46,7 +46,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, Source};
+use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, FolderRoute, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
     Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
@@ -427,6 +427,21 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             session,
             path,
+            None,
+        ))
+    }
+
+    fn file_status_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        route: FolderRoute,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        Box::pin(requests::file_status(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            Some(route),
         ))
     }
 

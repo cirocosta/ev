@@ -36,8 +36,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct FolderRead<T = Arc<DirectoryListing>> {
     pub(crate) answer: Result<T, RequestError>,
     pub(crate) current: Option<Arc<AtomicBool>>,
-    pub(crate) replacement_refresh: Option<u64>,
+    pub(crate) dispatched_refresh: Option<u64>,
 }
+
+/// The endpoint that supplied a listing, for reads that must not reroute.
+#[derive(Clone, Debug)]
+pub struct FolderRoute(pub(crate) Arc<AtomicBool>);
 
 impl<T: PartialEq> PartialEq for FolderRead<T> {
     fn eq(&self, other: &Self) -> bool {
@@ -47,7 +51,7 @@ impl<T: PartialEq> PartialEq for FolderRead<T> {
             _ => false,
         };
         same_route
-            && self.replacement_refresh == other.replacement_refresh
+            && self.dispatched_refresh == other.dispatched_refresh
             && self.answer == other.answer
     }
 }
@@ -57,7 +61,7 @@ impl<T> FolderRead<T> {
         Self {
             answer,
             current: None,
-            replacement_refresh: None,
+            dispatched_refresh: None,
         }
     }
 
@@ -65,14 +69,19 @@ impl<T> FolderRead<T> {
         FolderRead {
             answer: self.answer.map(wrap),
             current: self.current,
-            replacement_refresh: self.replacement_refresh,
+            dispatched_refresh: self.dispatched_refresh,
         }
     }
 
-    /// The caller's refresh generation when a replacement endpoint read started.
-    /// Initial attempts and sources without rerouting leave this unset.
-    pub fn replacement_refresh(&self) -> Option<u64> {
-        self.replacement_refresh
+    /// The caller's refresh generation when this read was dispatched.
+    /// Sources without refresh sampling leave this unset.
+    pub fn dispatched_refresh(&self) -> Option<u64> {
+        self.dispatched_refresh
+    }
+
+    /// The route a deferred status request must use, when the source routes reads.
+    pub fn route(&self) -> Option<FolderRoute> {
+        self.current.clone().map(FolderRoute)
     }
 
     /// None means the source's route has changed, not a listing failure.
@@ -493,6 +502,17 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
         let _ = (session, path);
         Box::pin(async { Err(RequestError::new("this source lists no files")) })
+    }
+
+    /// Read status on the listing's route, without redirecting to a replacement.
+    fn file_status_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        _route: FolderRoute,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        let _ = (session, path);
+        Box::pin(async { Err(RequestError::new("this source does not route file status")) })
     }
 
     /// The text of one file of `session`'s workspace (`path` is relative

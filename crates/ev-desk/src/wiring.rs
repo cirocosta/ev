@@ -136,7 +136,11 @@ pub enum Mail {
     /// id, the session or why not.
     Created(String, Result<SessionKey, String>),
     /// The git status of the names of a folder.
-    Status(Asked, String, Result<Arc<ev_live::DirectoryStatus>, String>),
+    Status(
+        Asked,
+        String,
+        ev_live::FolderRead<Arc<ev_live::DirectoryStatus>>,
+    ),
     /// A server's answer to a request of the notification inbox.
     Noticed(crate::inbox::Ask, crate::inbox::Answer),
     /// What a file tab's adapter answered: the tab's serial, the

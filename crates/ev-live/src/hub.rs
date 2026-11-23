@@ -1692,7 +1692,7 @@ impl Hub {
 
     /// Like [`Hub::list_dir`], but keeps the endpoint identity until the
     /// directory is adopted on the UI thread. The caller advances `refresh`
-    /// when a refresh joins this read; a reroute samples it before dispatch.
+    /// when a refresh joins this read; each GET samples it before dispatch.
     pub fn list_dir_routed(
         &self,
         session: &SessionKey,
@@ -1726,6 +1726,31 @@ impl Hub {
             .source
             .file_status(session.clone(), path.to_owned());
         self.files(future, done);
+    }
+
+    /// Status for an accepted listing. A routed source must use the same
+    /// endpoint, and the reply must still be current when the caller adopts it.
+    pub fn file_status_for_listing(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        route: Option<crate::FolderRoute>,
+        done: impl FnOnce(crate::FolderRead<Arc<DirectoryStatus>>) + Send + 'static,
+    ) {
+        let source = &self.inner.source;
+        let future = match &route {
+            Some(route) => {
+                source.file_status_routed(session.clone(), path.to_owned(), route.clone())
+            }
+            None => source.file_status(session.clone(), path.to_owned()),
+        };
+        self.files(future, move |answer| {
+            done(crate::FolderRead {
+                answer,
+                current: route.map(|route| route.0),
+                dispatched_refresh: None,
+            });
+        });
     }
 
     /// The file requests of this hub as a handle that can be kept and

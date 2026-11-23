@@ -467,7 +467,7 @@ fn join(parent: &str, name: &str) -> String {
 
 impl Tree {
     /// Joins a read already in flight. A refresh schedules one follow-up
-    /// unless a replacement endpoint starts late enough to cover it.
+    /// unless the GET starts late enough to cover it.
     pub(crate) fn ask(&mut self, path: &str, refresh: bool) -> Option<(u64, Arc<AtomicU64>)> {
         if let Some(FolderRequest {
             state: FolderState::Waiting(generation),
@@ -500,7 +500,7 @@ impl Tree {
         &mut self,
         path: &str,
         ticket: u64,
-        replacement_refresh: Option<u64>,
+        dispatched_refresh: Option<u64>,
         answer: Result<Arc<DirectoryListing>, String>,
     ) -> Listed {
         let Some(request) = self
@@ -516,7 +516,7 @@ impl Tree {
             return Listed::Stale;
         };
         let latest = generation.load(Ordering::Relaxed);
-        if latest != 0 && (answer.is_err() || replacement_refresh != Some(latest)) {
+        if latest != 0 && (answer.is_err() || dispatched_refresh != Some(latest)) {
             return Listed::Refresh;
         }
         self.listed_from.insert(path.to_owned(), ticket);
@@ -1278,6 +1278,41 @@ mod tests {
         );
         tree.build();
         assert_eq!(names(&tree), ["new"]);
+    }
+
+    #[test]
+    fn a_joined_refresh_only_reruns_if_it_missed_dispatch() {
+        let mut tree = Tree::default();
+        let (ticket, generation) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", true).is_none());
+        let dispatched = generation.load(Ordering::Relaxed);
+        let answer = listing(&[("first", false, "")], false);
+        assert_eq!(
+            tree.listed("", ticket, Some(dispatched), Ok(answer)),
+            Listed::Applied
+        );
+
+        let (ticket, generation) = tree.ask("", true).unwrap();
+        let dispatched = generation.load(Ordering::Relaxed);
+        let queued_answer = listing(&[("superseded", false, "")], false);
+        assert!(tree.ask("", true).is_none());
+        assert_eq!(
+            tree.listed("", ticket, Some(dispatched), Ok(queued_answer)),
+            Listed::Refresh
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["first"]);
+    }
+
+    #[test]
+    fn plain_asks_do_not_schedule_a_follow_up() {
+        let mut tree = Tree::default();
+        let (ticket, _) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", false).is_none());
+        assert_eq!(
+            tree.listed("", ticket, None, Ok(listing(&[], false))),
+            Listed::Applied
+        );
     }
 
     #[test]
