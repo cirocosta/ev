@@ -24,6 +24,9 @@ final class CodexRoom {
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
+    /// What polling the room's status costs, for the diagnostics notes;
+    /// nil, and not collected, while they are off.
+    private(set) var traffic: LiveRoom.Traffic?
     /// The room as the server last described it, and whether its voice
     /// is being heard right now.
     var changed: (LiveRoom.Snapshot, _ speaking: Bool) -> Void = { _, _ in }
@@ -32,7 +35,7 @@ final class CodexRoom {
 
     init(
         link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
-        every: Duration = .milliseconds(150),
+        every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled,
         allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
     ) {
         self.link = link
@@ -40,6 +43,7 @@ final class CodexRoom {
         audio = sound
         self.every = every
         self.allowed = allowed
+        traffic = diagnosing ? LiveRoom.Traffic() : nil
     }
 
     /// Sends the microphone's packets one every 20 ms, however they come.
@@ -230,13 +234,12 @@ final class CodexRoom {
     private func watch(_ key: RoomKey) async {
         var misses = 0
         var last: LiveRoom.State?
-        var traffic = LiveRoom.Traffic()
         while !Task.isCancelled, !over {
             do {
                 let snapshot = try await link.status(key)
                 misses = 0
-                traffic.note(snapshot)
-                if traffic.polls % 14 == 1 {
+                traffic?.note(snapshot)
+                if let traffic, traffic.polls % 14 == 1 {
                     // every two seconds: which half of the sound moves, and
                     // how many of the answers so far said nothing new.
                     HangWatch.note(

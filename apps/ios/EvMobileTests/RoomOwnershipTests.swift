@@ -193,6 +193,23 @@ private func settle(_ milliseconds: Int = 120) async {
     room.end()
 }
 
+/// A quiet room polls on the main actor a few times a second: with the
+/// diagnostics off, no answer is kept or compared for their notes.
+@MainActor @Test(arguments: [false, true]) func pollsAreCountedOnlyForTheNotes(diagnosing: Bool) async {
+    let link = FakeLink()
+    let room = CodexRoom(
+        link: link, session: "s", sound: FakeSound(), every: .milliseconds(20), diagnosing: diagnosing
+    ) { true }
+    await room.start()
+    await settle()
+    if diagnosing {
+        #expect((room.traffic?.polls ?? 0) > 1)
+    } else {
+        #expect(room.traffic == nil)
+    }
+    room.end()
+}
+
 @MainActor @Test func afterACutInOldSoundIsNotPlayed() async {
     let (link, sound) = (FakeLink(), FakeSound())
     link.heldAction = "interrupt"
