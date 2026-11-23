@@ -40,7 +40,7 @@ struct NewSessionView: View {
     @State private var attempt: Attempt?
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
-    @State private var visible = false
+    @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
@@ -109,8 +109,8 @@ struct NewSessionView: View {
             }
         }
         .animation(.smooth, value: progress)
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .onAppear { showing.appear() }
+        .onDisappear { showing.disappear() }
         .modifier(LiveEntry(
             request: liveRequest, machine: target.map { name(of: $0.id) }, opening: $opening, error: $error
         ) { await start(live: true) })
@@ -298,6 +298,7 @@ struct NewSessionView: View {
     private func start(live: Bool = false) async {
         guard let target, !starting else { return }
         let message = live ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let asked = showing.current
         starting = true
         error = nil
         defer {
@@ -312,10 +313,11 @@ struct NewSessionView: View {
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
             let ref = SessionRef(server: machine, id: session.id)
-            guard visible else {
-                // this page no longer owns the screen; it offers the
-                // session when it is next in view. without its room: a
-                // microphone opens for a tap made in front of it.
+            guard showing.isOn(asked) else {
+                // this page no longer owns the screen, or left it and
+                // came back since the tap; it offers the session when it
+                // is in view. without its room: a microphone opens for a
+                // tap made in front of it.
                 waiting = Started(ref: ref, message: message)
                 return
             }
@@ -378,7 +380,7 @@ private extension NewSessionView {
     /// it (see `LiveEntry`). It waits for the machine's catalog as well:
     /// the start checks the choice against it, and would refuse without.
     var liveRequest: LiveRoom.Request? {
-        guard opening == .live, visible else { return nil }
+        guard opening == .live, showing.visible else { return nil }
         let request = LiveRoom.request(
             capabilities: roomCapabilities, unreachable: target == nil || target?.error != nil
         )
