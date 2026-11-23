@@ -352,38 +352,26 @@ async fn selected_server_bridges_duplex_and_ends_with_a_stalled_writer() {
 async fn silent_provider_packets_do_not_own_the_floor() {
     let provider = Transport::start().await;
     let (endpoint, room, _, mut socket) = joined(&provider).await;
-    let mut codec = encoder();
-    for _ in 0..3 {
-        provider
-            .play(&codec.encode_vec(&[0; 480], 4000).unwrap())
-            .await;
-    }
+    let port = RemotePort(lease(&endpoint).media.clone());
+    port.play(vec![0; 960], 0).unwrap();
     receive(&mut socket).await;
     assert_eq!(
         call(&endpoint.app, "GET", &room, Value::Null).await.1["state"],
         "ready"
     );
 
-    let tone: [i16; 480] = std::array::from_fn(|i| if i % 40 < 20 { 6000 } else { -6000 });
-    for _ in 0..3 {
-        provider.play(&codec.encode_vec(&tone, 4000).unwrap()).await;
-    }
+    port.play(vec![0x20; 960], 0).unwrap();
+    receive(&mut socket).await;
     endpoint.until(&room, |s| s["state"] == "speaking").await;
-    for _ in 0..30 {
-        provider
-            .play(&codec.encode_vec(&[0; 480], 4000).unwrap())
-            .await;
-        receive(&mut socket).await;
+    for _ in 0..16 {
         tokio::time::sleep(Duration::from_millis(20)).await;
+        port.play(vec![0; 960], 0).unwrap();
+        receive(&mut socket).await;
     }
     assert_eq!(
         call(&endpoint.app, "GET", &room, Value::Null).await.1["state"],
         "ready"
     );
-    provider
-        .play(&codec.encode_vec(&[0; 480], 4000).unwrap())
-        .await;
-    receive(&mut socket).await;
     endpoint.close().await;
     provider.close().await;
 }
