@@ -308,46 +308,32 @@ struct MonoBox: View {
     let text: String
     @State private var showingAll = false
 
-    private static let inlineLines = 8
+    nonisolated static let inlineLines = 8
+    /// And as much text at most: a result of one-line JSON is one line of
+    /// 64 KiB, which is neither a few lines nor light to draw.
+    nonisolated static let inlineBytes = 2048
 
-    /// How many lines the text has, and where its last few begin: a scan
-    /// of its bytes rather than a split, which would copy every line of a
-    /// long log on each body.
-    private static func lines(of text: String) -> (count: Int, tail: String.Index) {
-        let bytes = text.utf8
-        var count = 1
-        var tail = text.startIndex
-        var i = bytes.endIndex
-        while i > bytes.startIndex {
-            let newline = bytes.index(before: i)
-            i = newline
-            // "\r\n" is one Character, which a split on "\n" keeps whole.
-            guard bytes[newline] == 0x0A,
-                  newline == bytes.startIndex || bytes[bytes.index(before: newline)] != 0x0D
-            else { continue }
-            if count == inlineLines {
-                tail = bytes.index(after: newline)
-            }
-            count += 1
-        }
-        return (count, tail)
+    /// The last lines of `text`, where a command says how it went; nil
+    /// when it is short enough to show whole. It reads the text's end
+    /// only: a body is evaluated often, and a log is long.
+    nonisolated static func tail(of text: String) -> String? {
+        Excerpt.tail(of: text, lines: inlineLines, bytes: inlineBytes)
     }
 
     var body: some View {
-        let lines = Self.lines(of: text)
-        let long = lines.count > Self.inlineLines
+        let tail = Self.tail(of: text)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.faint)
                 Spacer()
-                if long {
-                    ShowAllButton(lines: lines.count) { showingAll = true }
+                if tail != nil {
+                    ShowAllButton { showingAll = true }
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(long ? String(text[lines.tail...]) : text)
+                Text(tail ?? text)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

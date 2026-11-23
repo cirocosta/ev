@@ -120,15 +120,14 @@ struct CopyToolbarButton: View {
 
 /// The small text button that opens the whole of something shown in
 /// part: a long message, a long output, a long block of code. One look
-/// and one wording for all three, "Show All" or "Show All 120 Lines".
+/// and one wording for all three. It does not say how many lines there
+/// are: counting them reads the whole of a long text for each drawing.
 struct ShowAllButton: View {
-    /// How many lines there are, when that is known and worth saying.
-    var lines: Int?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(lines.map { "Show All \($0) Lines" } ?? "Show All").hitTarget()
+            Text("Show All").hitTarget()
         }
         .font(.meta.weight(.medium))
         .buttonStyle(.borderless)

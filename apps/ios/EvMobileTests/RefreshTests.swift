@@ -160,16 +160,20 @@ func aLongListIsSeveralLines() throws {
     #expect(Set(feed.map(\.id)).count == feed.count)
 }
 
-/// A long block of code shows its first lines and says how many it has.
+/// A long block of code shows its first lines, and one line as long as
+/// a page shows its start: neither is whole in the feed.
 @Test
 func aLongBlockOfCodeStartsFolded() {
     let short = (1 ... 30).map { "line \($0)" }.joined(separator: "\n")
     #expect(CodeBlock.head(of: short) == nil)
     let long = (1 ... 200).map { "line \($0)" }.joined(separator: "\n")
     let head = CodeBlock.head(of: long)
-    #expect(head?.count == 200)
-    #expect(head?.text.split(separator: "\n").count == 30)
-    #expect(head?.text.hasSuffix("line 30") == true)
+    #expect(head?.split(separator: "\n").count == 30)
+    #expect(head?.hasSuffix("line 30") == true)
+    let line = String(repeating: "x", count: 64 << 10)
+    #expect(CodeBlock.head(of: line)?.utf8.count == CodeBlock.inlineBytes + 3)
+    #expect(MonoBox.tail(of: line)?.utf8.count == MonoBox.inlineBytes + 3)
+    #expect(MonoBox.tail(of: short) == (23 ... 30).map { "line \($0)" }.joined(separator: "\n"))
 }
 
 /// A paragraph of a page or more is several lines, cut after it is styled:
