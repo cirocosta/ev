@@ -36,6 +36,8 @@ public struct Event: Decodable, Sendable {
         case status(Status)
         case control(Control)
         case voice(Voice)
+        case goal(GoalChange)
+        case planning(Planning)
         case ping
         case other
     }
@@ -85,6 +87,8 @@ public struct Event: Decodable, Sendable {
         case "status": p(Status.self).map(Payload.status)
         case "control": p(Control.self).map(Payload.control)
         case "voice": p(Voice.self).map(Payload.voice)
+        case "goal": p(GoalChange.self).map(Payload.goal)
+        case "planning": p(Planning.self).map(Payload.planning)
         case "ping": .ping
         default: nil
         }

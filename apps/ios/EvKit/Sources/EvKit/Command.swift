@@ -14,6 +14,11 @@ public enum Command: Encodable, Sendable {
     case answer(question: String, answers: [Reply], reason: String? = nil)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
     case setPlanning(Bool)
+    /// Sets the objective the session works toward until it is done.
+    case setGoal(id: String, objective: String)
+    case pauseGoal
+    case resumeGoal
+    case clearGoal
 
     public enum InputMode: String, Encodable, Sendable {
         /// Reaches the model at its next step during a running turn.
@@ -25,7 +30,7 @@ public enum Command: Encodable, Sendable {
     private enum Keys: String, CodingKey {
         case type, id, text, mode, attachments, input, expect, turn
         case approval, approved, reason, question, answers
-        case provider, model, effort, enabled
+        case provider, model, effort, enabled, objective
     }
 
     private struct SentAttachment: Encodable {
@@ -75,6 +80,14 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
+        case let .setGoal(id, objective):
+            try c.encode("goal.set", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(objective, forKey: .objective)
+        // these three refuse any field.
+        case .pauseGoal: try c.encode("goal.pause", forKey: .type)
+        case .resumeGoal: try c.encode("goal.resume", forKey: .type)
+        case .clearGoal: try c.encode("goal.clear", forKey: .type)
         }
     }
 }
