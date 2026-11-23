@@ -77,4 +77,17 @@ extension SessionModel {
             return false
         }
     }
+
+    /// Saves a title. Nil when the server took it; otherwise the error,
+    /// for the sheet that asked: it tells a refusal from an answer lost.
+    func rename(_ request: Rename) async -> Error? {
+        do {
+            try await client.commandClaiming(id, request.command)
+            // the title shows from the session's entry: read it back.
+            await refreshInfo()
+            return nil
+        } catch {
+            return error
+        }
+    }
 }

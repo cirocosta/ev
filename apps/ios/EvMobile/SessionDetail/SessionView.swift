@@ -78,11 +78,6 @@ struct SessionView: View {
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(SessionHeader(model: model))
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model)
-            }
-        }
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }

@@ -22,6 +22,11 @@ public enum Command: Encodable, Sendable {
     /// Accepts the plan as presented and starts its implementation as a
     /// goal: the exact revision and text that were reviewed.
     case implementPlan(id: String, version: String, content: String)
+    /// Sets the session's title; empty resets it to the automatic one.
+    /// `seen` is the title this client last saw, which the server checks
+    /// so one rename does not overwrite another. `request` makes a repeat
+    /// answer the recorded change.
+    case changeTitle(String, seen: TitleSeen, request: String)
 
     public enum InputMode: String, Encodable, Sendable {
         /// Reaches the model at its next step during a running turn.
@@ -34,6 +39,8 @@ public enum Command: Encodable, Sendable {
         case type, id, text, mode, attachments, input, expect, turn
         case approval, approved, reason, question, answers
         case provider, model, effort, enabled, objective, implementation, version, content, goal
+        case title
+        case request = "request_id"
     }
 
     private struct SentAttachment: Encodable {
@@ -83,7 +90,7 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
-        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan:
+        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .changeTitle:
             try encodeWork(into: &c)
         }
     }
@@ -111,6 +118,18 @@ extension Command {
             try plan.encode(version, forKey: .version)
             try plan.encode(content, forKey: .content)
             try plan.encode(true, forKey: .goal)
+        case let .changeTitle(title, seen, request):
+            try c.encode("meta.change", forKey: .type)
+            // an empty title is sent: it is how the title is reset.
+            try c.encode(title, forKey: .title)
+            try c.encode(request, forKey: .request)
+            switch seen {
+            case let .custom(title): try c.encode(["title": title], forKey: .expect)
+            // said as null: left out, it would guard nothing.
+            case .automatic: try c.encode(["title": JSONValue.null], forKey: .expect)
+            // an empty `expect` is refused: none is sent.
+            case .unknown: break
+            }
         default: break
         }
     }

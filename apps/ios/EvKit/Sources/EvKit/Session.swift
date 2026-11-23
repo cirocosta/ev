@@ -56,10 +56,17 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?
         public var description: String?
+        /// The title whole, as sent: what a rename is checked against.
+        public var titleSeen: TitleSeen
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = Self.text(c, .title)
             description = Self.text(c, .description)
+            titleSeen = switch try? c.decodeIfPresent(JSONValue.self, forKey: .title) {
+            case let .object(fields)?: .custom(.object(fields))
+            case nil, .null?: .automatic
+            default: .unknown
+            }
         }
 
         /// a person's title is an object with `text`; older servers sent a

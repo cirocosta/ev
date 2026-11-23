@@ -4,6 +4,9 @@ import SwiftUI
 /// The session's one menu: what can be done with it, then what it is.
 struct SessionMenu: View {
     let model: SessionModel
+    /// Opens the rename sheet, which hangs on the page: a menu is gone
+    /// once it is tapped.
+    let rename: () -> Void
     @Environment(\.dismiss) private var dismiss
     /// The lists the session is shown in; none in a fixture.
     @Environment(SessionsModel.self) private var sessions: SessionsModel?
@@ -13,10 +16,11 @@ struct SessionMenu: View {
 
     var body: some View {
         Menu {
-            if model.state.isRunning {
-                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                    Task { await model.interrupt() }
-                }
+            // what is done with the thread: its name, then putting it
+            // away, then the one act that is red, last. the title is
+            // known once the session's entry is.
+            if model.info != nil {
+                Button("Rename", systemImage: "pencil", action: rename)
             }
             // as in the list: archiving destroys nothing, so it is not red.
             Button("Archive", systemImage: "archivebox") {
@@ -29,6 +33,11 @@ struct SessionMenu: View {
                 }
             }
             .disabled(archiving)
+            if model.state.isRunning {
+                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
+                    Task { await model.interrupt() }
+                }
+            }
             // one menu for the session: a second one beside it, under the
             // title, was two places to look for one thing.
             SessionDetails(model: model)
