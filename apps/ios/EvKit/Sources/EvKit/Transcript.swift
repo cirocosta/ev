@@ -235,10 +235,8 @@ public struct Transcript: Sendable {
         case let .control(c): controller = c.client
         case let .voice(v): voice(e, v)
         case let .goal(change):
-            // a new goal starts without the steps of what came before.
             if change.action == "set" {
-                checklist = nil
-                milestones = []
+                startGoal()
             }
             goal = Goal(set: change) ?? goal?.applying(change)
             if change.action == "milestone", !change.reason.isEmpty {
@@ -263,6 +261,13 @@ public struct Transcript: Sendable {
         }
     }
 
+    /// A new goal starts without the steps and milestones of what came
+    /// before, whether it was set or an accepted plan became it.
+    private mutating func startGoal() {
+        checklist = nil
+        milestones = []
+    }
+
     /// The name of an open room's line in the thread, and of a closed one's.
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
@@ -272,6 +277,7 @@ public struct Transcript: Sendable {
             // fold, the plan is the goal only when the handoff says so and
             // the mode was on; a plain handoff leaves the goal there was.
             if plan.enabled, accepted.goal {
+                startGoal()
                 goal = Goal(plan: accepted.content)
             }
             plan = PlanState()
