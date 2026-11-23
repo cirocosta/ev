@@ -364,11 +364,17 @@ struct SessionRow: View {
         }
         // at rest without having finished: the row says why, so it does
         // not pass for a session that is done.
+        // in plain words, as a question is: a reason is written in
+        // Markdown, and its marks have no place in a row.
         switch session.setback {
-        case let .failed(why): return why.isEmpty ? "Failed" : "Failed: \(why)"
-        case let .blocked(why): return why.isEmpty ? "Blocked" : "Blocked: \(why)"
+        case let .failed(why): return why.isEmpty ? "Failed" : "Failed: \(Self.plain(why))"
+        case let .blocked(why): return why.isEmpty ? "Blocked" : "Blocked: \(Self.plain(why))"
         case nil: return nil
         }
+    }
+
+    private static func plain(_ text: String) -> String {
+        String(inlineMarkdown(text).characters)
     }
 }
 
