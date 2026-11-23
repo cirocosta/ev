@@ -175,6 +175,7 @@ public final class EvClient: Sendable {
         place: Place,
         project: String? = nil,
         permissions: String? = nil,
+        provider: String? = nil,
         model: String? = nil,
         effort: String? = nil
     ) async throws -> SessionInfo {
@@ -184,18 +185,20 @@ public final class EvClient: Sendable {
             var cwd: String
             var general: Bool?
             var permissions: String?
+            var provider: String?
             var model: String?
             var effort: String?
 
             enum CodingKeys: String, CodingKey {
                 case projectID = "project_id"
-                case id, cwd, general, permissions, model, effort
+                case id, cwd, general, permissions, provider, model, effort
             }
         }
         let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
         var body = Body(
             projectID: nonempty(project), id: id, cwd: "",
-            permissions: nonempty(permissions), model: nonempty(model), effort: nonempty(effort)
+            permissions: nonempty(permissions), provider: nonempty(provider),
+            model: nonempty(model), effort: nonempty(effort)
         )
         switch place {
         case .ownFolder: body.general = true
