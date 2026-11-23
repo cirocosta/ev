@@ -1348,6 +1348,8 @@ impl Desk {
         self.refresh_line(start);
         if locked {
             start.picker = None;
+            // the first key after a failed Start must not use a pre-lock row
+            start.shown = Shown::default();
             start.browser.cancel();
             start.open = None;
         } else {
