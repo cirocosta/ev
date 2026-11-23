@@ -632,12 +632,16 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     assert_ne!(oversize, old);
     assert_eq!(
         rig.images.stats().entries,
-        6,
-        "only thumbnails, the new overview and its idle detail registration"
+        7,
+        "only thumbnails, the new overview and two idle detail slots"
     );
     assert!(rig.rect_of("1:1").is_none());
-    assert_eq!(shown_picture_key(&rig), oversize, "oversize uses the overview");
-    assert_eq!(rig.images.stats().entries, 6);
+    assert_eq!(
+        shown_picture_key(&rig),
+        oversize,
+        "oversize uses the overview"
+    );
+    assert_eq!(rig.images.stats().entries, 7);
 
     rig.click_label("Close");
     click_hit(&mut rig, first, Hit::Preview(0));
@@ -711,6 +715,23 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
         "one crop per covered pose"
     );
     assert!(image.bytes() <= 16 << 20);
+
+    // Unlike the first upload, this one has a previously presented crop.
+    // It must keep drawing at its own UV while the new crop is held.
+    rig.send(Event::Scroll(
+        Scroll::new((300.0, 0.0), ScrollUnit::Pixels).with_position(center),
+    ));
+    rig.pump();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let resolved = rig.script.handler().presenter().0.resolved_all();
+    assert!(
+        resolved.into_iter().any(|item| match item {
+            ev_draw::render::Drawn::Image(held, _, key) => key == detail && held.src == draw.src,
+            _ => false,
+        }),
+        "the old crop keeps its own source mapping during replacement"
+    );
+    release.send(()).unwrap();
     eprintln!(
         "crop {width}×{height} from ({x}, {y}): {} exact bytes; 2 held worker loads",
         rgba.len()

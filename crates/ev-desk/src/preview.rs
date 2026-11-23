@@ -786,6 +786,7 @@ impl Desk {
         // blend once. The renderer can still use the overview during upload.
         let store = self.pictures.store();
         let image = draw.rect;
+        let mut partition = None;
         if let Content::Svg(svg) = content {
             if let Some(detail) = svg.detail(
                 store,
@@ -801,11 +802,23 @@ impl Desk {
             && let Some((width, height)) = store.size(key)
             && (draw.rect.w * self.preview_frame.backing > width as f32 + 0.5
                 || draw.rect.h * self.preview_frame.backing > height as f32 + 0.5)
-            && let Some(detail) = raster.detail(store, draw, clip, self.preview_frame.backing)
+            && let Some((detail, covered)) =
+                raster.detail(store, draw, clip, self.preview_frame.backing)
         {
-            draw = detail;
+            partition = Some((detail, covered));
         }
-        frame.image(draw, slot);
+        if let Some((detail, covered)) = partition {
+            for strip in overview_strips(clip, covered) {
+                if !strip.is_empty() {
+                    let slot = frame.slot(Slot::new(Point::default(), strip, 1.0));
+                    frame.image(draw, slot);
+                }
+            }
+            let slot = frame.slot(Slot::new(Point::default(), covered, 1.0));
+            frame.image(detail, slot);
+        } else {
+            frame.image(draw, slot);
+        }
         if self.preview_frame.viewport.zoom > 1.0
             && let Some((map, region)) = minimap(picture, clip, image)
         {
@@ -820,6 +833,19 @@ impl Desk {
             );
         }
     }
+}
+
+// Use disjoint clips on the original image quad: translucent pixels and
+// rounded corners must not blend a second time over the overview.
+fn overview_strips(clip: Rect, covered: Rect) -> [Rect; 4] {
+    let right = covered.x + covered.w;
+    let bottom = covered.y + covered.h;
+    [
+        Rect::new(clip.x, clip.y, clip.w, covered.y - clip.y),
+        Rect::new(clip.x, bottom, clip.w, clip.y + clip.h - bottom),
+        Rect::new(clip.x, covered.y, covered.x - clip.x, covered.h),
+        Rect::new(right, covered.y, clip.x + clip.w - right, covered.h),
+    ]
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! One oriented backing and one visible crop per open raster preview.
+//! One oriented backing and two alternating crop slots per raster preview.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak, mpsc};
@@ -19,13 +19,14 @@ const GRID: u32 = 128;
 #[derive(Default)]
 struct Backing {
     pixels: OnceLock<Pixels>,
-    requested: Mutex<Option<Crop>>,
+    requested: Mutex<[Option<Crop>; 2]>,
 }
 
 pub(crate) struct PreviewRaster {
     pub(crate) overview: ImageKey,
     pub(crate) fallback: ImageKey,
-    detail: ImageKey,
+    detail: [ImageKey; 2],
+    resident: Option<usize>,
     backing: Arc<Backing>,
     fetch_reply: Weak<mpsc::Sender<BlobReply>>,
 }
@@ -67,7 +68,7 @@ impl PreviewRaster {
     ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let overview = fallback.derive(&[NEXT.fetch_add(1, Ordering::Relaxed), 5]);
-        let detail = overview.derive(&[5]);
+        let detail = [overview.derive(&[5]), overview.derive(&[6])];
         let backing = Arc::<Backing>::default();
         let target = Arc::downgrade(&backing);
         let started = AtomicBool::new(false);
@@ -97,16 +98,19 @@ impl PreviewRaster {
             }
             Ok(overview)
         });
-        let target = Arc::downgrade(&backing);
-        let _ = store.register_isolated(detail, move |_| {
-            let backing = target.upgrade().ok_or("Preview was dismissed")?;
-            let crop = (*backing.requested.lock()).ok_or("No preview crop requested")?;
-            crop.copy(backing.pixels.get().ok_or("No preview backing pixels")?)
-        });
+        for (index, key) in detail.into_iter().enumerate() {
+            let target = Arc::downgrade(&backing);
+            let _ = store.register_isolated(key, move |_| {
+                let backing = target.upgrade().ok_or("Preview was dismissed")?;
+                let crop = backing.requested.lock()[index].ok_or("No preview crop requested")?;
+                crop.copy(backing.pixels.get().ok_or("No preview backing pixels")?)
+            });
+        }
         Self {
             overview,
             fallback,
             detail,
+            resident: None,
             backing,
             fetch_reply: Weak::new(),
         }
@@ -117,41 +121,55 @@ impl PreviewRaster {
     }
 
     pub(crate) fn detail(
-        &self,
+        &mut self,
         store: &ImageStore,
         draw: ImageDraw,
         clip: Rect,
         scale: f32,
-    ) -> Option<ImageDraw> {
+    ) -> Option<(ImageDraw, Rect)> {
         let pixels = self.backing.pixels.get()?;
         let source = (pixels.width(), pixels.height());
         let required = Crop::visible(draw.rect, clip, scale, source)?;
         let mut requested = self.backing.requested.try_lock()?;
-        if let Some(crop) = *requested
-            && crop.contains(required)
-        {
-            // Protect the texture through presentation and don't demand an
-            // evicted or failed crop again while it still covers this view.
-            store.resolve(self.detail)?;
-            return Some(
-                ImageDraw::new(draw.rect, self.detail)
+        let covers = |index: usize| requested[index].is_some_and(|crop| crop.contains(required));
+        let next = self.resident.map_or(0, |index| 1 - index);
+        let covered = self
+            .resident
+            .filter(|&index| covers(index) && store.resolve(self.detail[index]).is_some());
+        if covered.is_none() {
+            if covers(next) && store.resolve(self.detail[next]).is_some() {
+                self.resident = Some(next);
+            } else {
+                let crop = required.quantized(source);
+                if store.refresh_isolated(self.detail[next]) {
+                    // The worker reads the pose only after acquiring this lock.
+                    requested[next] = Some(crop);
+                }
+            }
+        }
+        let index = self.resident?;
+        let crop = requested[index]?;
+        store.resolve(self.detail[index])?;
+        let covered = if crop.contains(required) {
+            clip
+        } else {
+            crop.screen_clip(draw.rect, scale, source).intersect(clip)
+        };
+        (!covered.is_empty()).then(|| {
+            (
+                ImageDraw::new(draw.rect, self.detail[index])
                     .radius(draw.radius)
                     .source(crop.uv(source)),
-            );
-        }
-        let crop = required.quantized(source);
-        let previous = requested.replace(crop);
-        if !store.refresh_isolated(self.detail) {
-            // A running crop keeps its inputs. Its completion wakes paint,
-            // which will ask for the latest visible region, not a pan queue.
-            *requested = previous;
-        }
-        None
+                covered,
+            )
+        })
     }
 
     pub(crate) fn remove(self, store: &ImageStore) {
         store.remove(self.overview);
-        store.remove(self.detail);
+        for key in self.detail {
+            store.remove(key);
+        }
     }
 }
 
@@ -226,6 +244,26 @@ impl Crop {
         } else {
             self
         }
+    }
+
+    #[allow(clippy::cast_precision_loss)] // bounded sides
+    fn screen_clip(self, image: Rect, scale: f32, (w, h): (u32, u32)) -> Rect {
+        let axis = |at: f32, extent: f32, lo: u32, hi: u32, size: u32| {
+            let a = at * scale;
+            let b = (at + extent) * scale;
+            let edge = |px: u32, a: f32, b: f32| a + (b - a) * px as f32 / size as f32;
+            // Exclude an artificial edge's guard texel. Account for both
+            // the snapped and unsnapped image transform, as in visible().
+            let lo = lo + u32::from(lo > 0);
+            let hi = hi - u32::from(hi < size);
+            let snap = |v: f32| (v + 0.5).floor();
+            let l = edge(lo, a, b).max(edge(lo, snap(a), snap(b))).ceil() / scale;
+            let r = edge(hi, a, b).min(edge(hi, snap(a), snap(b))).floor() / scale;
+            (l, (r - l).max(0.0))
+        };
+        let (x, w) = axis(image.x, image.w, self.left, self.right, w);
+        let (y, h) = axis(image.y, image.h, self.top, self.bottom, h);
+        Rect::new(x, y, w, h)
     }
 
     fn contains(self, inner: Self) -> bool {
