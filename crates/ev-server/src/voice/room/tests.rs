@@ -490,6 +490,186 @@ async fn media_eof_without_close_is_an_error() {
     provider.close().await;
 }
 
+async fn send_capture_burst(socket: &mut Socket, next: &mut u64, count: usize) {
+    use tokio::io::AsyncWriteExt as _;
+    use tungstenite::protocol::frame::{
+        Frame,
+        coding::{Data, OpCode},
+    };
+
+    let mut batch = Vec::new();
+    for _ in 0..count {
+        let packet = Packet {
+            sequence: *next,
+            epoch: 0,
+            pcm: &[0; 960],
+        }
+        .encode();
+        *next += 1;
+        let mut frame = Frame::message(packet, OpCode::Data(Data::Binary), true);
+        frame.header_mut().mask = Some([1, 2, 3, 4]);
+        frame.format(&mut batch).unwrap();
+    }
+    let MaybeTlsStream::Plain(stream) = socket.get_mut() else {
+        unreachable!("loopback is plain TCP")
+    };
+    stream.write_all(&batch).await.unwrap();
+}
+
+#[tokio::test]
+async fn room_stays_joined_with_repeated_100ms_capture_bursts() {
+    let mut provider = Transport::start().await;
+    let (endpoint, room, _, mut socket) = joined(&provider).await;
+    let mut next = 1;
+    for _ in 0..8 {
+        let sent = tokio::time::Instant::now();
+        send_capture_burst(&mut socket, &mut next, 5).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            for _ in 0..5 {
+                assert!(provider.captured.recv().await.is_some());
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "capture was not forwarded; snapshot: {:?}",
+                endpoint
+                    .app
+                    .voice
+                    .get()
+                    .unwrap()
+                    .rooms
+                    .admissions
+                    .lock()
+                    .unwrap()
+                    .front()
+                    .unwrap()
+                    .snapshot()
+            )
+        });
+        tokio::time::sleep_until(sent + Duration::from_millis(100)).await;
+        let (_, state) = call(&endpoint.app, "GET", &room, Value::Null).await;
+        assert_eq!(state["state"], "ready", "{state}");
+    }
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[test]
+fn capture_queue_keeps_newest_and_forgets_recovered_overflow() {
+    let mut queue = CaptureQueue::default();
+    let now = Instant::now();
+    for sequence in 1..=6 {
+        queue
+            .push(
+                now,
+                Captured {
+                    generation: sequence,
+                    pcm: Vec::new(),
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        queue
+            .frames
+            .iter()
+            .map(|(_, frame)| frame.generation)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6]
+    );
+    queue.discard_expired(now + CAPTURE_AGE);
+    assert!(queue.frames.is_empty());
+    // Overflows spaced far apart must not accumulate toward the teardown threshold.
+    for elapsed in [500, 1000, 1500, 2000] {
+        for sequence in 1..=6 {
+            queue
+                .push(
+                    now + Duration::from_millis(elapsed),
+                    Captured {
+                        generation: sequence,
+                        pcm: Vec::new(),
+                    },
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn capture_queue_requires_a_full_second_of_repeated_capacity_loss() {
+    let mut queue = CaptureQueue::default();
+    let start = Instant::now();
+    for batch in 0..=10 {
+        let now = start + Duration::from_millis(batch * 100);
+        for index in 0..=CAPTURE_FRAMES {
+            let result = queue.push(
+                now,
+                Captured {
+                    generation: 0,
+                    pcm: Vec::new(),
+                },
+            );
+            if batch == 10 && index == CAPTURE_FRAMES {
+                assert_eq!(result, Err(CAPTURE_BACKLOG));
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn sustained_capture_overflow_sends_a_close_reason() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, mut socket) = joined(&provider).await;
+    let lease = crate::voice::service(&endpoint.app)
+        .rooms
+        .admissions
+        .lock()
+        .unwrap()
+        .front()
+        .unwrap()
+        .clone();
+    // prevent TCP segmentation or consumer scheduling from draining the queue mid-burst.
+    lease
+        .media
+        .hold_capture
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut next = 1;
+    // A burst alone is harmless, but repeated overflow below the recovery gap is not.
+    for batch in 0..18 {
+        send_capture_burst(&mut socket, &mut next, 12).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (_, state) = call(&endpoint.app, "GET", &room, Value::Null).await;
+        if batch == 0 {
+            assert_eq!(state["state"], "ready", "{state}");
+        }
+        if state["error"] == CAPTURE_BACKLOG {
+            break;
+        }
+    }
+    let close = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Ping(_) => {
+                    let _ = socket.flush().await;
+                }
+                Message::Close(Some(close)) => break close,
+                other => panic!("expected Close, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(close.code, CloseCode::Error);
+    assert_eq!(close.reason.as_str(), CAPTURE_BACKLOG);
+    let state = endpoint.until(&room, |s| s["state"] == "error").await;
+    assert_eq!(state["error"], CAPTURE_BACKLOG);
+    endpoint.close().await;
+    provider.close().await;
+}
+
 #[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;

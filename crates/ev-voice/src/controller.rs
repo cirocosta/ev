@@ -6,6 +6,7 @@ use crate::{
     media,
     realtime::{self, Event, TokenSource},
 };
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -215,11 +216,11 @@ impl Controller {
     }
     async fn capture(
         &self,
-        mut capture: mpsc::Receiver<media::Captured>,
+        mut capture: media::Capture,
         mic_tx: mpsc::Sender<f64>,
     ) -> Result<(), Error> {
         loop {
-            let frame = capture.recv().await.ok_or("voice capture closed")?;
+            let frame = capture.next().await.ok_or("voice capture closed")?;
             let current = self.media.lock().expect("voice media mutex").generation();
             if frame.generation == current {
                 let _ = mic_tx.try_send(audio::level(&frame.pcm));
@@ -232,7 +233,7 @@ impl Controller {
     async fn run(
         self: Arc<Self>,
         config: Config,
-        capture: mpsc::Receiver<media::Captured>,
+        capture: media::Capture,
         mut events: mpsc::Receiver<Event>,
         mut audio: mpsc::Receiver<Event>,
     ) {

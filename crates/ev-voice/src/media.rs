@@ -3,7 +3,9 @@ use crate::{
     Error,
     audio::device::{Config, Device},
 };
-use tokio::sync::mpsc;
+use std::pin::Pin;
+
+use futures_util::{Stream, stream};
 use tokio_util::sync::CancellationToken;
 
 pub struct Captured {
@@ -21,8 +23,10 @@ pub trait Port: Send {
     fn close(&mut self) -> Result<(), Error>;
 }
 
+pub type Capture = Pin<Box<dyn Stream<Item = Captured> + Send>>;
+
 pub struct Opened {
-    pub capture: mpsc::Receiver<Captured>,
+    pub capture: Capture,
     pub port: Box<dyn Port>,
 }
 
@@ -30,8 +34,11 @@ pub type Open = dyn Fn(&CancellationToken) -> Result<Opened, Error> + Send + Syn
 
 pub(crate) fn device(config: Config, stop: &CancellationToken) -> Result<Opened, Error> {
     let mut device = Device::open_cancellable(config, stop)?;
+    let receiver = device.take_capture()?;
     Ok(Opened {
-        capture: device.take_capture()?,
+        capture: Box::pin(stream::unfold(receiver, |mut rx| async {
+            rx.recv().await.map(|frame| (frame, rx))
+        })),
         port: Box::new(device),
     })
 }

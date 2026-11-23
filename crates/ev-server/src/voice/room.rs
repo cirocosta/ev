@@ -44,7 +44,14 @@ const MAX_ROOMS: usize = 4;
 const RECEIPTS: usize = 64;
 const MAX_AGE: Duration = Duration::from_millis(160);
 const WRITE: Duration = Duration::from_millis(250);
-const QUEUE: usize = 4;
+const PLAYBACK_FRAMES: usize = 4;
+const CAPTURE_PACKET_MS: u64 = 20;
+const CAPTURE_QUEUE_MS: u64 = 100;
+const CAPTURE_FRAMES: usize = (CAPTURE_QUEUE_MS / CAPTURE_PACKET_MS) as usize;
+const CAPTURE_AGE: Duration = Duration::from_millis(CAPTURE_QUEUE_MS);
+const CAPTURE_RECOVERY: Duration = Duration::from_millis(250);
+const CAPTURE_OVERLOAD: Duration = Duration::from_secs(1);
+const CAPTURE_BACKLOG: &str = "voice capture backlog persisted";
 // floor indication is a level heuristic, not voice activity detection.
 const ACTIVE_LEVEL: f64 = 0.003;
 
@@ -225,6 +232,7 @@ impl Room {
         if let Err(error) = outcome {
             let error = error.to_string();
             let reason = match error.as_str() {
+                "realtime capture stalled" => "realtime capture stalled",
                 "voice playback backed up" => "voice playback backed up",
                 "voice media attachment timed out" => "voice media attachment timed out",
                 "voice room startup timed out" => "voice room startup timed out",
@@ -260,14 +268,10 @@ impl Room {
                 if stop.is_cancelled() {
                     return Err("voice room startup cancelled".into());
                 }
-                let capture = media
-                    .capture_rx
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or("capture already opened")?;
                 Ok(Opened {
-                    capture,
+                    capture: Box::pin(futures_util::stream::unfold(media.clone(), |media| async {
+                        media.next_capture().await.map(|frame| (frame, media))
+                    })),
                     port: Box::new(RemotePort(media.clone())),
                 })
             }),
@@ -314,11 +318,12 @@ fn recent(time: Option<Instant>) -> bool {
 }
 
 struct Media {
-    capture: mpsc::Sender<Captured>,
-    capture_rx: Mutex<Option<mpsc::Receiver<Captured>>>,
+    capture_ready: tokio::sync::Notify,
     playback: mpsc::Sender<Playback>,
     playback_rx: Mutex<Option<mpsc::Receiver<Playback>>>,
     state: Mutex<MediaState>,
+    #[cfg(test)]
+    hold_capture: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     stalled_writer: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
@@ -330,6 +335,44 @@ struct MediaState {
     closed: bool,
     played: Option<Instant>,
     captured: Option<Instant>,
+    capture_queue: CaptureQueue,
+}
+#[derive(Default)]
+struct CaptureQueue {
+    frames: VecDeque<(Instant, Captured)>,
+    overflow: Option<(Instant, Instant)>,
+}
+impl CaptureQueue {
+    fn discard_expired(&mut self, now: Instant) {
+        while self
+            .frames
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) >= CAPTURE_AGE)
+        {
+            self.frames.pop_front();
+        }
+    }
+    fn push(&mut self, now: Instant, frame: Captured) -> Result<(), &'static str> {
+        self.discard_expired(now);
+        if self.frames.len() == CAPTURE_FRAMES {
+            self.frames.pop_front();
+            // tolerate isolated bursts; only repeated loss with no recovery gap closes the room.
+            let first = self
+                .overflow
+                .filter(|(_, last)| now.duration_since(*last) < CAPTURE_RECOVERY)
+                .map_or(now, |(first, _)| first);
+            self.overflow = Some((first, now));
+            if now.duration_since(first) >= CAPTURE_OVERLOAD {
+                return Err(CAPTURE_BACKLOG);
+            }
+        }
+        self.frames.push_back((now, frame));
+        Ok(())
+    }
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.overflow = None;
+    }
 }
 struct Playback {
     queued: Instant,
@@ -338,13 +381,13 @@ struct Playback {
 }
 impl Media {
     fn new() -> Self {
-        let (capture, capture_rx) = mpsc::channel(QUEUE);
-        let (playback, playback_rx) = mpsc::channel(QUEUE);
+        let (playback, playback_rx) = mpsc::channel(PLAYBACK_FRAMES);
         Self {
-            capture,
-            capture_rx: Mutex::new(Some(capture_rx)),
+            capture_ready: tokio::sync::Notify::new(),
             playback,
             playback_rx: Mutex::new(Some(playback_rx)),
+            #[cfg(test)]
+            hold_capture: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             stalled_writer: Mutex::new(None),
             state: Mutex::new(MediaState {
@@ -355,23 +398,48 @@ impl Media {
                 closed: false,
                 played: None,
                 captured: None,
+                capture_queue: CaptureQueue::default(),
             }),
         }
     }
     fn capture(&self, packet: &Packet<'_>) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap();
         if !state.closed && !state.muted {
-            self.capture
-                .try_send(Captured {
+            let now = Instant::now();
+            let generation = state.generation;
+            state.capture_queue.push(
+                now,
+                Captured {
                     pcm: packet.pcm.to_vec(),
-                    generation: state.generation,
-                })
-                .map_err(|_| "voice capture backed up")?;
+                    generation,
+                },
+            )?;
+            self.capture_ready.notify_one();
             if ev_voice::audio::level(packet.pcm) >= ACTIVE_LEVEL {
-                state.captured = Some(Instant::now());
+                state.captured = Some(now);
             }
         }
         Ok(())
+    }
+    async fn next_capture(&self) -> Option<Captured> {
+        loop {
+            #[cfg(test)]
+            if self.hold_capture.load(std::sync::atomic::Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.closed {
+                    return None;
+                }
+                state.capture_queue.discard_expired(Instant::now());
+                if let Some((_, frame)) = state.capture_queue.frames.pop_front() {
+                    return Some(frame);
+                }
+            }
+            // one capture reader; a producer notification before the wait leaves a permit.
+            self.capture_ready.notified().await;
+        }
     }
 }
 struct RemotePort(Arc<Media>);
@@ -421,13 +489,17 @@ impl Port for RemotePort {
             state.muted = muted;
             state.generation += 1;
             state.captured = None;
+            state.capture_queue.clear();
         }
     }
     fn error(&self) -> Option<String> {
         None
     }
     fn close(&mut self) -> Result<(), Error> {
-        self.0.state.lock().unwrap().closed = true;
+        let mut state = self.0.state.lock().unwrap();
+        state.closed = true;
+        state.capture_queue.clear();
+        self.0.capture_ready.notify_one();
         Ok(())
     }
 }
