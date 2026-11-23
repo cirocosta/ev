@@ -123,7 +123,7 @@ final class LiveVoice {
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
         }
-        let room = CodexRoom(client: client, session: id)
+        let room = CodexRoom(link: ServerLink(client: client), session: id)
         self.room = room
         isRoom = true
         exchange = []

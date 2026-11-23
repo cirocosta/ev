@@ -12,12 +12,16 @@ import os
 /// another tap.
 @MainActor
 final class CodexRoom {
-    private let client: EvClient
+    private let link: any RoomLink
     private let session: String
-    private let audio = RoomAudio()
+    private let audio: any RoomSound
+    /// Asks for the microphone; the system's question, unless a test answers.
+    private let allowed: @Sendable () async -> Bool
+    /// How often the server is asked how the room stands.
+    private let every: Duration
     private let media = Media()
     private var key: RoomKey?
-    private var socket: URLSessionWebSocketTask?
+    private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
     /// The room as the server last described it, and whether its voice
@@ -26,9 +30,16 @@ final class CodexRoom {
     /// The room is over; with why, when it was not the person's doing.
     var ended: (String?) -> Void = { _ in }
 
-    init(client: EvClient, session: String) {
-        self.client = client
+    init(
+        link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
+        every: Duration = .milliseconds(150),
+        allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
+    ) {
+        self.link = link
         self.session = session
+        audio = sound
+        self.every = every
+        self.allowed = allowed
     }
 
     /// Sends the microphone's packets one every 20 ms, however they come.
@@ -132,22 +143,20 @@ final class CodexRoom {
     }
 
     func start() async {
-        guard await AVAudioApplication.requestRecordPermission() else {
+        guard await allowed() else {
             return finish("ev needs the microphone for live voice. Allow it in Settings.")
         }
         do {
-            let (key, first) = try await client.openRoom(session: session, attempt: UUID().uuidString.lowercased())
+            let (key, first) = try await link.open(session: session, attempt: UUID().uuidString.lowercased())
             guard !over else {
-                try? await client.endRoom(key)
+                await link.end(key)
                 return
             }
             self.key = key
             HangWatch.note("room admitted state=\(first.state.rawValue) generation=\(first.generation)")
             changed(first, false)
-            let socket = URLSession(configuration: .ephemeral).webSocketTask(with: client.roomMedia(key))
-            self.socket = socket
-            socket.resume()
-            nonisolated(unsafe) let out = socket
+            let out = link.socket(key)
+            socket = out
             audio.failed = { [weak self] reason in
                 Task { @MainActor in self?.finish(reason) }
             }
@@ -155,7 +164,7 @@ final class CodexRoom {
                 guard let sequence = media.next() else { return }
                 guard let data = LiveRoom.Packet(sequence: sequence, audio: sound).data else { return media.sent() }
                 let paced = pacer.schedule {
-                    out.send(.data(data)) { failure in media.sent(failed: failure != nil) }
+                    out.send(data) { media.sent(failed: $0) }
                 }
                 if !paced {
                     media.sent(failed: true)
@@ -172,7 +181,7 @@ final class CodexRoom {
             if ProcessInfo.processInfo.environment["EV_ROOM_NOAUDIO"] == nil {
                 try await Task.detached { [audio] in try audio.start() }.value
             }
-            HangWatch.note("room audio started running=\(audio.isRunning)")
+            HangWatch.note("room audio started")
         } catch {
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
@@ -181,21 +190,17 @@ final class CodexRoom {
 
     /// Plays what the room says, as long as the socket lasts.
     private nonisolated static func receive(
-        from socket: URLSessionWebSocketTask, into audio: RoomAudio, through media: Media
+        from socket: any RoomSocket, into audio: any RoomSound, through media: Media
     ) async {
-        nonisolated(unsafe) let socket = socket
         while !Task.isCancelled {
-            let message: URLSessionWebSocketTask.Message
+            let data: Data?
             do {
-                message = try await socket.receive()
+                data = try await socket.receive()
             } catch {
-                HangWatch.note("room socket error: \(error)")
-                let why = socket.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                let close = "\(socket.closeCode.rawValue) \(why)"
-                HangWatch.note("room socket ended: \(error.localizedDescription) close=\(close)")
+                HangWatch.note("room socket ended: \(error) close=\(socket.closing)")
                 return
             }
-            guard case let .data(data) = message, let packet = LiveRoom.Packet(data) else { continue }
+            guard let data, let packet = LiveRoom.Packet(data) else { continue }
             switch media.admit(packet) {
             case .drop: continue
             case .flushThenPlay:
@@ -213,18 +218,12 @@ final class CodexRoom {
         var polls = 0
         while !Task.isCancelled, !over {
             do {
-                let snapshot = try await client.room(key)
+                let snapshot = try await link.status(key)
                 misses = 0
                 polls += 1
                 if polls % 14 == 1 {
                     // every two seconds: which half of the sound moves.
-                    let a = audio.counted
-                    HangWatch.note(
-                        "room sound running=\(audio.isRunning) restarts=\(a.restarts) \(a.format) "
-                            + "taps=\(a.taps) refused=\(a.refused) packets=\(a.packets) "
-                            + "loudest=\(String(format: "%.5f", a.loudest)) queued=\(a.queued) "
-                            + "rendered=\(a.rendered) | \(media.counted) lines=\(snapshot.transcripts.count)"
-                    )
+                    HangWatch.note("room sound \(audio.summary) | \(media.counted) lines=\(snapshot.transcripts.count)")
                 }
                 if snapshot.state != last {
                     last = snapshot.state
@@ -242,7 +241,7 @@ final class CodexRoom {
                 }
             }
             // often: what is being said arrives a word at a time.
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: every)
         }
     }
 
@@ -285,9 +284,9 @@ final class CodexRoom {
     private func control(_ action: String) {
         guard let key, !over else { return }
         let before = controls
-        controls = Task { [weak self, client] in
+        controls = Task { [weak self, link] in
             await before?.value
-            if let snapshot = try? await client.controlRoom(key, action) {
+            if let snapshot = try? await link.control(key, action) {
                 self?.adopt(snapshot)
             }
         }
@@ -307,10 +306,10 @@ final class CodexRoom {
         media.open = false
         audio.stop()
         tasks.forEach { $0.cancel() }
-        socket?.cancel(with: .normalClosure, reason: nil)
+        socket?.close()
         if let key {
             // best effort: a closed socket ends the room there too.
-            Task { [client] in try? await client.endRoom(key) }
+            Task { [link] in await link.end(key) }
         }
         ended(reason)
     }
