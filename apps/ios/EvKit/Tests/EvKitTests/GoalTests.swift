@@ -173,6 +173,47 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(!t.plan.enabled && t.goal?.objective == "ship it" && t.goal?.status == .paused)
 }
 
+/// A plan that becomes the goal starts it without the steps and
+/// milestones of the goal before, as a goal that is set does; a plain
+/// handoff leaves them. The milestone stays in the feed, where it
+/// happened.
+@Test func aGoalFromAnAcceptedPlanStartsWithoutTheLastOnesSteps() throws {
+    func accept(_ flag: String) -> String {
+        #""type":"input","input":{"id":"i9","text":"Implement the saved plan.","mode":"steer","#
+            + ##""implementation":{"version":"v1","content":"# Plan\nAdd the flag."\##(flag)}}"##
+    }
+    let step = #"[{"id":"p1","name":"plan","arguments":{"steps":[{"text":"Step of A","status":"done"}]}}]"#
+    let reached = [
+        begun,
+        goal(#""action":"set","objective":"goal A""#),
+        #""type":"message","message":{"role":"assistant","text":"","tool_calls":\#(step)}"#,
+        goal(#""action":"milestone","reason":"Milestone of A""#),
+        goal(#""action":"complete","reason":"done""#),
+        planOn, presents("c1"), presented("c1", "v1"),
+    ]
+    let a = try folded(reached)
+    #expect(a.checklist?.steps.map(\.text) == ["Step of A"] && a.milestones.map(\.text) == ["Milestone of A"])
+
+    let b = try folded(reached + [accept(#","goal":true"#)])
+    #expect(b.goal?.objective == "# Plan\nAdd the flag." && b.goal?.status == .working)
+    #expect(b.checklist == nil, "goal B shows no step of goal A")
+    #expect(b.milestones.isEmpty && b.goal?.milestones == 0, "nor its milestone")
+    let rows = b.items.compactMap { item -> String? in
+        if case let .milestone(text) = item.kind {
+            text
+        } else {
+            nil
+        }
+    }
+    #expect(rows == ["Milestone of A"], "the feed keeps it where it happened")
+
+    for (what, flag) in [("false", #","goal":false"#), ("omitted", "")] {
+        let kept = try folded(reached + [accept(flag)])
+        #expect(kept.goal?.objective == "goal A" && kept.goal?.status == .done, "\(what)")
+        #expect(kept.checklist == a.checklist && kept.milestones == a.milestones, "\(what)")
+    }
+}
+
 @Test func acceptingAPlanIsTheExactInputTheServerTakes() throws {
     let data = try JSONEncoder().encode(Command.implementPlan(id: "abc", version: "v1", content: "# Plan"))
     let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
