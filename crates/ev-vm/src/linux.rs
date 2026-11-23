@@ -1,5 +1,7 @@
 mod image;
 pub use image::{check_kvm, doctor};
+#[cfg(target_arch = "x86_64")]
+pub mod pool;
 
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use serde::{Deserialize, Serialize};
