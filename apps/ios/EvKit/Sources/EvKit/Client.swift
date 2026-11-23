@@ -55,16 +55,22 @@ public final class EvClient: Sendable {
     /// Names this process to the server, which records it on what we do
     /// and holds session control by it.
     public let clientName: String
+    /// Scopes local caches to this connection and its credentials.
+    public let cacheScope = UUID()
     private let session: URLSession
     let streams: URLSession
 
-    public init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
-        self.endpoint = endpoint
-        self.clientName = clientName
+    public convenience init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.waitsForConnectivity = false
-        session = URLSession(configuration: config)
+        self.init(endpoint: endpoint, clientName: clientName, configuration: config)
+    }
+
+    init(endpoint: Endpoint, clientName: String, configuration: URLSessionConfiguration) {
+        self.endpoint = endpoint
+        self.clientName = clientName
+        session = URLSession(configuration: configuration)
         let streamConfig = URLSessionConfiguration.default
         // the server pings every 15 seconds; the official client treats 45
         // seconds of silence as a lost connection.
@@ -245,6 +251,16 @@ public final class EvClient: Sendable {
             request("/v1/sessions/\(session)/forks", method: "POST", body: body),
             as: SessionInfo.self
         )
+    }
+
+    /// Fetches the closed fence at a UTF-8 offset in a recorded message.
+    public func visualPreview(_ locator: VisualPreviewLocator) async throws -> PreviewPNG {
+        var r = request("/v1/sessions/\(locator.session)/visual-preview", query: locator.query)
+        r.setValue("image/png", forHTTPHeaderField: "Accept")
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await session.data(for: r)
+        try Self.check(response, data)
+        return try PreviewPNG(data, mime: response.mimeType, maxSide: locator.size.maxSide)
     }
 
     public func archive(_ session: String) async throws {
