@@ -89,7 +89,11 @@ final class AccessibilityTests: XCTestCase {
                 // grow with their words: seen whole at the largest size.
                 let preview = issue.auditType == .textClipped
                     && (page == "list" || issue.element?.elementType == .staticText)
-                if issue.auditType == .contrast || issue.auditType == .dynamicType || preview {
+                // what a session said is the model's words, not a label
+                // of the app's: "notes/moss.md:" reads as it was written.
+                let said = issue.auditType == .sufficientElementDescription
+                    && page == "session" && issue.element?.elementType == .staticText
+                if issue.auditType == .contrast || issue.auditType == .dynamicType || preview || said {
                     print("REPORTED, not asserted. \(line)")
                 } else if !self.isTheSystems(issue, page: page, in: app) {
                     lines.append(line)
