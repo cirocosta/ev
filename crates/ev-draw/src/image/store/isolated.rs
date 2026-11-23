@@ -158,6 +158,7 @@ impl ImageStore {
         let mut queue = shared.queue.lock();
         if !queue.isolated_started
             || queue.shutdown
+            || queue.isolated_retired.is_some()
             || queue.isolated.len() >= PENDING
             || queue.isolated.len() == queue.isolated.capacity()
         {
@@ -181,9 +182,11 @@ impl ImageStore {
             class: Class::Isolated,
             incarnation,
         });
+        // keep the old payload off the paint thread, even if this job
+        // is removed from the queue before the worker sees it.
+        queue.isolated_retired = Some(retired);
         drop(queue);
         drop(table);
-        drop(retired);
         shared.isolated_work.notify_one();
         true
     }
