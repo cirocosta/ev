@@ -301,6 +301,14 @@ curl -N --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
   "http://localhost/v1/sessions/$id/events?after=0"
 ```
 
+Clients that only display events can add `view=compact` to the events URL.
+In both replayed and newly published `message` records, this omits
+`message.replay` (provider replay data) and keeps only `path` in
+`message.facts.edit`. Other facts, including `message.facts.proposal`, are
+unchanged. The option does not change sequence numbers, ordering, transient
+frames, or the journal. Use it on each reconnect if desired. Without
+`view=compact`, the response still forwards the original record bytes.
+
 Each line has a `type` and a `time`. Two kinds of line arrive:
 
 | Kind | Has `seq` | Types | Use |
