@@ -606,8 +606,10 @@ fn a_geometry_rejected_answer_keeps_the_modal_and_reader_pan() {
     let posted = gate.posted();
     gate.pass(1);
     gate.wait_posted(posted);
+    // narrower: a build for the old width no longer fits. a change of
+    // height alone would be adopted.
     rig.send(Event::Resized {
-        size: (1200.0, 600.0),
+        size: (1000.0, 800.0),
         scale: 2.0,
     });
     frame(&mut rig);
