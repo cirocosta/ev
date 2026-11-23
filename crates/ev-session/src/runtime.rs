@@ -574,7 +574,7 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, usize) {
-        let (session, conversation, record_end, notice, has_goal) = {
+        let (session, conversation, record_end, notice, has_goal, working_goal) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
@@ -590,6 +590,9 @@ impl Session {
                     .goal
                     .as_ref()
                     .is_some_and(|goal| goal.status != "cleared"),
+                owner.state.view.goal.as_ref().is_some_and(|goal| {
+                    goal.status == "working" && Some(&goal.id) == owner.turn_goal.as_ref()
+                }),
             )
         };
         // the records decode outside the session's lock.
@@ -605,7 +608,12 @@ impl Session {
                 if has_goal {
                     specs.extend(crate::goals::goal_specs());
                 }
-                (crate::prompts::compose(&session, &specs, lab), specs)
+                let mut instructions = crate::prompts::compose(&session, &specs, lab);
+                if working_goal {
+                    instructions.push_str("\n\n");
+                    instructions.push_str(crate::goals::GOAL_POLICY);
+                }
+                (instructions, specs)
             }
             Offer::Nothing => (crate::prompts::compose(&session, &[], lab), Vec::new()),
             Offer::Hosted => (crate::prompts::compose_claude(&session, lab), Vec::new()),
