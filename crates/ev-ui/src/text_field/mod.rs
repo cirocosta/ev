@@ -804,6 +804,7 @@ impl Ui<'_> {
             };
             if keyboard
                 && !e.consumed()
+                && !self.core.input_suppressed
                 && (matches!(&e.event, Event::Key(k) if k.state == KeyState::Down)
                     || matches!(&e.event, Event::Text(TextEvent::Commit(_), _)))
                 && hook.event(at, &e.event, state)
