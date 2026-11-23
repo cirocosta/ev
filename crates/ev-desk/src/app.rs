@@ -613,7 +613,9 @@ fn open_url(url: &str) {
 /// How the pictures fetch a blob: through the hub that `wiring` holds.
 fn fetch_of(wiring: &Wiring) -> Fetch {
     let blobs = wiring.hub().blobs();
-    Arc::new(move |session, reference, done| blobs.load(session, reference, done))
+    Arc::new(move |session, reference, cancel, done| {
+        blobs.load_until(session, reference, cancel, done)
+    })
 }
 
 /// The directory snapshots show the same totals and machines.

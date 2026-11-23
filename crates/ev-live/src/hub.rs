@@ -2240,11 +2240,28 @@ impl Blobs {
         reference: &str,
         done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
     ) {
+        self.load_until(session, reference, CancellationToken::new(), done);
+    }
+
+    /// Drops an unfinished blob read and its callback when cancelled.
+    pub fn load_until(
+        &self,
+        session: &SessionKey,
+        reference: &str,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
         let inner = &self.inner;
+        let shutdown = inner.cancel.clone();
         let load = inner.source.blob(session.clone(), Arc::from(reference));
         inner.tasks.spawn_on(
             async move {
-                done(load.await);
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {},
+                    () = shutdown.cancelled() => {},
+                    answer = load => done(answer),
+                }
             },
             &inner.handle,
         );

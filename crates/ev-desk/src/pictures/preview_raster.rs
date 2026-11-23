@@ -29,6 +29,7 @@ pub(crate) struct PreviewRaster {
     resident: Option<usize>,
     backing: Arc<Backing>,
     fetch_reply: Weak<mpsc::Sender<BlobReply>>,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 impl PreviewRaster {
@@ -43,6 +44,8 @@ impl PreviewRaster {
         let tx = Arc::new(tx);
         let fetch_reply = Arc::downgrade(&tx);
         let pending = Mutex::new(Some((tx, rx)));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let read_cancel = cancel.clone();
         let mut preview = Self::open(store, fallback, move || {
             let (tx, rx) = pending
                 .lock()
@@ -51,6 +54,7 @@ impl PreviewRaster {
             fetch(
                 &session,
                 &reference,
+                read_cancel.clone(),
                 Box::new(move |reply| {
                     let _ = tx.send(reply);
                 }),
@@ -58,6 +62,7 @@ impl PreviewRaster {
             wait_for_blob(&rx)
         });
         preview.fetch_reply = fetch_reply;
+        preview.cancel = cancel;
         preview
     }
 
@@ -121,6 +126,7 @@ impl PreviewRaster {
             resident: None,
             backing,
             fetch_reply: Weak::new(),
+            cancel: tokio_util::sync::CancellationToken::new(),
         }
     }
 
@@ -183,7 +189,8 @@ impl PreviewRaster {
 
 impl Drop for PreviewRaster {
     fn drop(&mut self) {
-        // Wake the isolated worker even if the Hub's GET is still held.
+        self.cancel.cancel();
+        // Wake the isolated worker without waiting for the runtime to cancel the GET.
         // Keep only a weak sender so Hub shutdown still disconnects the wait.
         if let Some(reply) = self.fetch_reply.upgrade() {
             let _ = reply.send(Err(RequestError::new("Preview was dismissed")));
