@@ -456,6 +456,7 @@ extension SessionModel {
             recorded = []
             preparation?.cancel()
             caughtUp = false
+            ToolSummaries.shared.startedOver(phraseScope)
             publish(rows: true)
         case let .event(e):
             apply(e)

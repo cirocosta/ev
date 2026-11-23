@@ -409,7 +409,8 @@ func oneMachineThatAnswersIsNotAnOutage() async throws {
 func keptPhrasesAreReadBeforeTheModelIsAsked() async throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "phrases-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: file) }
-    try #require(PhraseFile.data(["a": "Read the first files"])).write(to: file)
+    let kept = PhraseFile.Entry(text: "Read the first files", prompt: run("a").fingerprint)
+    try #require(PhraseFile.data(["a": kept])).write(to: file)
     let engine = Scripted()
     let phrases = ToolSummaries(engine: engine, file: file)
     // asked at once, before the file can have been read.

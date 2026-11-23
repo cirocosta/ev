@@ -27,17 +27,31 @@ public enum PhraseFile {
     /// be made again, so one of another revision is simply not read.
     /// 2: the agent's words after the run go into the prompt, and the key
     /// names their record.
-    public static let revision = 2
+    /// 3: the key names the server and the session, and each phrase the
+    /// prompt it was made from.
+    public static let revision = 3
+
+    /// A phrase, and the fingerprint of the prompt that made it (see
+    /// `ToolDigest.fingerprint`).
+    public struct Entry: Codable, Equatable, Sendable {
+        public var text: String
+        public var prompt: String
+
+        public init(text: String, prompt: String) {
+            self.text = text
+            self.prompt = prompt
+        }
+    }
 
     private struct Kept: Codable {
         var revision: Int
-        var phrases: [String: String]
+        var phrases: [String: Entry]
     }
 
     /// The phrases in a file's bytes, when the file is of `revision`.
     /// A file of another revision, or of the flat shape from before
     /// phrases had one, holds none.
-    public static func phrases(in data: Data, revision: Int = revision) -> [String: String] {
+    public static func phrases(in data: Data, revision: Int = revision) -> [String: Entry] {
         guard let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.revision == revision else {
             return [:]
         }
@@ -45,7 +59,7 @@ public enum PhraseFile {
     }
 
     /// The bytes of a file that holds `phrases`.
-    public static func data(_ phrases: [String: String], revision: Int = revision) -> Data? {
+    public static func data(_ phrases: [String: Entry], revision: Int = revision) -> Data? {
         try? JSONEncoder().encode(Kept(revision: revision, phrases: phrases))
     }
 }

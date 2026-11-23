@@ -345,7 +345,7 @@ struct FeedLineRow: View {
             case let .text(part):
                 prose(Text(part))
             case let .tools(tools, after, record):
-                ToolGroupRow(tools: tools, after: after, record: record)
+                ToolGroupRow(tools: tools, after: after, record: record, scope: model.phraseScope)
             }
         }
         .padding(.top, line.gap)

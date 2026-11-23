@@ -17,6 +17,9 @@ public struct ToolDigest: Sendable, Equatable {
     /// What the agent said right after the run; empty when what follows
     /// is not its words.
     public let after: String
+    /// Names the prompt: a phrase kept under `key` answers for this run
+    /// only when it was made from the same one.
+    public let fingerprint: String
 
     /// The calls a run needs before a sentence says more than its tally.
     public static let least = 3
@@ -37,11 +40,15 @@ public struct ToolDigest: Sendable, Equatable {
     /// from those words too, so a run that another record follows, as
     /// after a reset or a resume, is another run. The record's number
     /// stands for the words; a reply of any length is not hashed here.
-    public static func key(of tools: [ToolItem], after: String?, record: UInt64 = 0) -> String? {
+    ///
+    /// `scope` names the server and the session: a fork copies its
+    /// source's call ids, and its own results for them, and two servers
+    /// can hand out the same ids.
+    public static func key(of tools: [ToolItem], after: String?, record: UInt64 = 0, scope: String) -> String? {
         guard after != nil, tools.count >= least, let first = tools.first, let last = tools.last,
               !tools.contains(where: \.isRunning)
         else { return nil }
-        let run = "\(first.call.id)-\(last.call.id)-\(tools.count)"
+        let run = "\(scope) \(first.call.id)-\(last.call.id)-\(tools.count)"
         return record == 0 ? run : "\(run)@\(record)"
     }
 
@@ -49,11 +56,12 @@ public struct ToolDigest: Sendable, Equatable {
         self.key = key
         self.lines = lines
         self.after = after
+        fingerprint = Self.fingerprint(Self.prompt(lines, after))
     }
 
     /// Reads every call's result, which can be large: not for a view's body.
-    public init?(_ tools: [ToolItem], after: String?, record: UInt64 = 0) {
-        guard let key = Self.key(of: tools, after: after, record: record) else { return nil }
+    public init?(_ tools: [ToolItem], after: String?, record: UInt64 = 0, scope: String) {
+        guard let key = Self.key(of: tools, after: after, record: record, scope: scope) else { return nil }
         self.key = key
         var all: [String] = []
         for tool in tools {
@@ -68,6 +76,14 @@ public struct ToolDigest: Sendable, Equatable {
         lines = all
         let words = (after ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         self.after = String(words.prefix(Self.said))
+        fingerprint = Self.fingerprint(Self.prompt(lines, self.after))
+    }
+
+    /// FNV-1a of the prompt's bytes: the same on every launch, as a
+    /// phrase kept on disk is checked against it.
+    static func fingerprint(_ prompt: String) -> String {
+        let hash = prompt.utf8.reduce(UInt64(0xCBF2_9CE4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
+        return String(hash, radix: 16)
     }
 
     /// What the model is asked to do with `prompt`. The examples have the
@@ -108,6 +124,10 @@ public struct ToolDigest: Sendable, Equatable {
     """
 
     public var prompt: String {
+        Self.prompt(lines, after)
+    }
+
+    private static func prompt(_ lines: [String], _ after: String) -> String {
         (["Calls:"] + lines + ["", "What the agent said afterwards: " + (after.isEmpty ? "(nothing)" : after), ""]
             + ["Answer:"]).joined(separator: "\n")
     }
