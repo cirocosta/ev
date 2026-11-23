@@ -97,3 +97,15 @@ func aFrameIsJudgedByTheIntervalItWasGiven() throws {
     // slowing down: 8.3 ms was allowed before, 16.7 ms now; a frame 16.7 ms on is on time.
     #expect(FrameMeter.lateness(gap: slow, interval: slow, previous: fast) == nil)
 }
+
+/// A row's place is taken only when it can be one: inside its stack. The
+/// places measured on a phone during the freeze were thousands of points
+/// down a stack a few lines tall.
+@Test
+func aPlaceOutsideTheStackIsNotTaken() {
+    #expect(AnchorMark.place(0, inStackOf: 79) == 0)
+    #expect(AnchorMark.place(64, inStackOf: 79) == 64)
+    #expect(AnchorMark.place(1973.8, inStackOf: 79) == nil)
+    #expect(AnchorMark.place(99_999_137, inStackOf: 2248) == nil)
+    #expect(AnchorMark.place(-40, inStackOf: 79) == nil)
+}
