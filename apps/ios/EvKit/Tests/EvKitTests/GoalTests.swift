@@ -78,3 +78,74 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     #expect(try json(.resumeGoal) == #"{"type":"goal.resume"}"#)
     #expect(try json(.clearGoal) == #"{"type":"goal.clear"}"#)
 }
+
+// MARK: plan mode
+
+private let planOn = #""type":"planning","planning":{"enabled":true}"#
+private let begun = #""type":"session","session":{"id":"s1","cwd":"/w"}"#
+
+private func presents(_ call: String) -> String {
+    let calls = #"[{"id":"\#(call)","name":"present_plan","arguments":{}}]"#
+    return #""type":"message","message":{"role":"assistant","text":"","tool_calls":\#(calls)}"#
+}
+
+private func presented(_ call: String, _ version: String, failed: Bool = false) -> String {
+    let facts = failed ? "" : #","facts":{"proposal":{"version":"\#(version)"}}"#
+    let result = #""role":"tool","tool_call_id":"\#(call)","text":"x","failed":\#(failed)\#(facts)"#
+    return #""type":"message","message":{\#(result)}"#
+}
+
+@Test func aPlanIsPresentedByItsToolInPlanMode() throws {
+    var t = try folded([begun, planOn, presents("c1"), presented("c1", "v1")])
+    #expect(t.plan.enabled && t.plan.proposal == "v1")
+    // a call that failed presents nothing.
+    t = try folded([begun, planOn, presents("c1"), presented("c1", "", failed: true)])
+    #expect(t.plan.proposal == nil)
+    // nor one made with the mode off.
+    t = try folded([begun, presents("c1"), presented("c1", "v1")])
+    #expect(t.plan.proposal == nil)
+}
+
+@Test func whatWasPresentedIsTakenBackAsTheServerTakesIt() throws {
+    let ready = [begun, planOn, presents("c1"), presented("c1", "v1")]
+    let message = #""type":"input","input":{"id":"i1","text":"one more thing","mode":"queue"}"#
+    let cases: [(String, String)] = [
+        ("a new message", message),
+        ("the mode switched", #""type":"planning","planning":{"enabled":false}"#),
+        (
+            "the draft saved by hand",
+            #""type":"file.edit","file_edit":{"client":"c","edit":{"path":".ev.local/plans/s1.md"}}"#
+        ),
+        ("a turn that was stopped", #""type":"turn.end","turn_end":{"id":"t","status":"interrupted"}"#),
+    ]
+    for (what, record) in cases {
+        #expect(try folded(ready + [record]).plan.proposal == nil, "\(what)")
+    }
+    // a turn that ends well, another file saved, and a compaction leave it.
+    let kept = [
+        #""type":"turn.end","turn_end":{"id":"t","status":"done"}"#,
+        #""type":"file.edit","file_edit":{"client":"c","edit":{"path":"src/main.rs"}}"#,
+        #""type":"input","input":{"id":"i2","text":"","mode":"queue","compact":true}"#,
+    ]
+    #expect(try folded(ready + kept).plan.proposal == "v1")
+}
+
+@Test func anAcceptedPlanBecomesTheGoal() throws {
+    let accept = #""type":"input","input":{"id":"i9","text":"Implement the saved plan.","mode":"steer","#
+        + ##""implementation":{"version":"v1","content":"# Plan\nAdd the flag.","goal":true}}"##
+    let t = try folded([begun, planOn, presents("c1"), presented("c1", "v1"), accept])
+    #expect(!t.plan.enabled && t.plan.proposal == nil)
+    #expect(t.goal?.objective == "# Plan\nAdd the flag." && t.goal?.status == .working)
+}
+
+@Test func acceptingAPlanIsTheExactInputTheServerTakes() throws {
+    let data = try JSONEncoder().encode(Command.implementPlan(id: "abc", version: "v1", content: "# Plan"))
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["type"] as? String == "input.submit" && object["mode"] as? String == "steer")
+    #expect(object["text"] as? String == "Implement the saved plan." && object["id"] as? String == "abc")
+    let plan = try #require(object["implementation"] as? [String: Any])
+    #expect(plan["version"] as? String == "v1" && plan["content"] as? String == "# Plan" && plan["goal"] as? Bool ==
+        true)
+    #expect(object.count == 5 && plan.count == 3)
+    #expect(PlanState.draft(of: "s1") == ".ev.local/plans/s1.md")
+}

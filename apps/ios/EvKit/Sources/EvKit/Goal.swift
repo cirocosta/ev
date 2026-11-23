@@ -95,6 +95,12 @@ public struct Goal: Equatable, Sendable {
         return next
     }
 
+    /// The goal an accepted plan becomes: its text is the objective.
+    public init(plan: String) {
+        objective = plan
+        status = .working
+    }
+
     /// The goal a `set` makes.
     public init?(set change: GoalChange) {
         guard change.action == "set", !change.objective.isEmpty else { return nil }
@@ -114,4 +120,57 @@ public struct Planning: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case enabled }
+}
+
+/// `file.edit`: someone saved a file of the session through a client.
+public struct FileEdit: Decodable, Sendable {
+    public var path: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = c.lenient(.edit, Edit()).path ?? ""
+    }
+
+    private struct Edit: Decodable {
+        var path: String?
+    }
+
+    enum CodingKeys: String, CodingKey { case edit }
+}
+
+/// Plan mode as the journal leaves it, folded the way the server folds it
+/// (crates/ev-protocol/src/state.rs): whether it is on, and the revision
+/// of the plan the model presented for review, while that still stands.
+public struct PlanState: Equatable, Sendable {
+    public var enabled = false
+    /// The saved revision the model presented; nil when nothing presented
+    /// stands. A new message, a save of the draft, a change of the mode
+    /// and a turn that did not end well each take it back.
+    public var proposal: String?
+    /// `present_plan` calls seen while the mode was on, awaiting results.
+    var calls: Set<String> = []
+
+    public init() {}
+
+    /// Where the draft is, relative to the session's directory.
+    public static func draft(of session: String) -> String {
+        ".ev.local/plans/\(session).md"
+    }
+}
+
+/// `GET /v1/sessions/{id}/file`: a text file of the session.
+public struct FileContent: Decodable, Sendable, Equatable {
+    public var path: String
+    public var content: String
+    /// Names this revision; opaque, the server's to compute.
+    public var version: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = c.lenient(.path, "")
+        content = c.lenient(.content, "")
+        version = c.lenient(.version, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case path, content, version }
 }
