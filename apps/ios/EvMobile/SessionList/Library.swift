@@ -56,7 +56,7 @@ struct Library: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         .navigationTitle("ev")
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
