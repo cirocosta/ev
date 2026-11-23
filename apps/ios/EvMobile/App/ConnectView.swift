@@ -140,11 +140,14 @@ struct ConnectView: View {
                 finder.stop()
             }
             .background {
-                // read by tests: whether the phone lets the page look.
-                Color.clear
-                    .accessibilityElement()
-                    .accessibilityIdentifier("finder-status")
-                    .accessibilityValue(finder.status)
+                // read by a ui test that asks (EV_FINDER_STATUS): whether
+                // the phone lets the page look. no one else meets it.
+                if MachineFinder.diagnoses {
+                    Color.clear
+                        .accessibilityElement()
+                        .accessibilityIdentifier("finder-status")
+                        .accessibilityValue(finder.status)
+                }
             }
             .task {
                 try? await Task.sleep(for: .seconds(12))
