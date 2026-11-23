@@ -30,10 +30,16 @@ struct VisualPreviewRow: View {
             Group {
                 if let image = current?.image {
                     Button { showingPreview = true } label: {
+                        // the picture's own ground, carried to the edges of
+                        // its place: a wide diagram or a tall one then sits
+                        // in a card, not as a patch on the page.
                         Image(decorative: image, scale: 1)
                             .resizable()
                             .scaledToFit()
+                            .padding(Space.close)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(current?.ground.map { Color(cgColor: $0) } ?? Theme.fill)
+                            .clipShape(.rect(cornerRadius: Radius.card))
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -116,7 +122,33 @@ struct VisualPreviewIdentity: Hashable, Sendable {
 struct VisualPreviewResult: Sendable {
     let identity: VisualPreviewIdentity
     let image: CGImage?
+    /// The color the picture is drawn on, read once from its corner; nil
+    /// when the corner is clear.
+    let ground: CGColor?
     var again: Again?
+
+    init(identity: VisualPreviewIdentity, image: CGImage?, again: Again? = nil) {
+        self.identity = identity
+        self.image = image
+        ground = image.flatMap(Self.ground)
+        self.again = again
+    }
+
+    /// The corner pixel's color, when it is opaque.
+    static func ground(of image: CGImage) -> CGColor? {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let corner = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)),
+              let context = CGContext(
+                  data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+        context.draw(corner, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard pixel[3] == 255 else { return nil }
+        let parts = pixel.map { CGFloat($0) / 255 }
+        return CGColor(colorSpace: space, components: parts)
+    }
 
     /// Why a preview that did not come may still come when asked again.
     /// A server that answers that the block cannot be drawn, or that its
