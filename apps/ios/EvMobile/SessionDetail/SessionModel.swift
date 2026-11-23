@@ -52,6 +52,8 @@ final class SessionModel {
         var goal: Goal?
         /// Plan mode is on.
         var planning = false
+        /// The revision of the plan presented for review, while it stands.
+        var proposal: String?
 
         var isRunning: Bool {
             runningTurn != nil
@@ -267,6 +269,7 @@ final class SessionModel {
         next.runningTool = runningTool
         next.goal = transcript.goal
         next.planning = transcript.planning
+        next.proposal = transcript.plan.proposal
         if next != state {
             FrameMeter.note("state")
             state = next
@@ -550,5 +553,20 @@ extension SessionModel {
     /// Turns Plan mode on or off.
     func plan(_ on: Bool) async {
         await run(.setPlanning(on))
+    }
+
+    /// Accepts the plan as read: the session leaves Plan mode and works on
+    /// it as its goal. Nil when the server took it; otherwise why not, for
+    /// the sheet that asked.
+    func accept(plan file: FileContent) async -> String? {
+        do {
+            try await client.commandClaiming(
+                id,
+                .implementPlan(id: EvID.make(), version: file.version, content: file.content)
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 }
