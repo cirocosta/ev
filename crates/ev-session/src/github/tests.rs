@@ -1,0 +1,819 @@
+//! Fixture GitHub: a loopback HTTP server with a small world of issues,
+//! comments, pull requests, checks and logs, which can apply a write and
+//! then drop or hold its reply. Every test here is fixture evidence.
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Condvar;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+const OWNER: &str = "o";
+const REPO: &str = "r";
+const HEAD: &str = "1111111111111111111111111111111111111111";
+
+pub(crate) struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub authorization: Option<String>,
+    pub body: Value,
+}
+
+pub(crate) enum Reply {
+    Json(u16, Value),
+    Paged(Value, Option<u32>),
+    Redirect(String),
+    Text(u16, String),
+    /// Close the connection without an answer.
+    Drop,
+    /// Wait until the gate opens, then close without an answer.
+    Hold,
+}
+
+/// What a test can arrange and observe.
+#[derive(Default)]
+pub(crate) struct World {
+    pub comments: Vec<Value>,
+    pub next_id: u64,
+    /// Requests by method and path, without the query.
+    pub seen: Vec<(String, String, Option<String>)>,
+    /// The next write is applied, and then its reply is dropped or held.
+    pub after_apply: Option<&'static str>,
+    /// Lists leave out comments created after this many, as a lagging index.
+    pub listed: Option<usize>,
+    /// Reads of one comment are held, to stop a dispatcher before its claim.
+    pub hold_reads: bool,
+    pub statuses_fail: bool,
+    /// The download signature that is still valid.
+    pub signature: u32,
+    pub log_status: u16,
+    pub job_status: &'static str,
+}
+
+pub(crate) struct Fixture {
+    pub url: String,
+    pub world: Arc<Mutex<World>>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    stop: Arc<AtomicBool>,
+    accept: Option<thread::JoinHandle<()>>,
+}
+
+impl Fixture {
+    pub fn start(route: fn(&mut World, &Request, &str) -> Reply) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let world = Arc::new(Mutex::new(World {
+            next_id: 100,
+            signature: 1,
+            log_status: 302,
+            job_status: "completed",
+            ..World::default()
+        }));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let accept = thread::spawn({
+            let (world, gate, stop, url) = (world.clone(), gate.clone(), stop.clone(), url.clone());
+            move || {
+                while !stop.load(Ordering::Acquire) {
+                    let Ok((stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    };
+                    let (world, gate, url) = (world.clone(), gate.clone(), url.clone());
+                    thread::spawn(move || serve(stream, &world, &gate, route, &url));
+                }
+            }
+        });
+        Self {
+            url,
+            world,
+            gate,
+            stop,
+            accept: Some(accept),
+        }
+    }
+
+    pub fn open_gate(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+
+    pub fn count(&self, method: &str, path: &str) -> usize {
+        let world = self.world.lock().unwrap();
+        world
+            .seen
+            .iter()
+            .filter(|(m, p, _)| m == method && p == path)
+            .count()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.open_gate();
+        self.stop.store(true, Ordering::Release);
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+fn serve(
+    stream: TcpStream,
+    world: &Mutex<World>,
+    gate: &(Mutex<bool>, Condvar),
+    route: fn(&mut World, &Request, &str) -> Reply,
+    url: &str,
+) {
+    stream.set_nonblocking(false).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let target = parts.next().unwrap_or_default().to_owned();
+    let mut length = 0;
+    let mut authorization = None;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':').unwrap_or_default();
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().unwrap_or(0),
+            "authorization" => authorization = Some(value.trim().to_owned()),
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let query = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| {
+            let v = percent_decode(v);
+            (k.to_owned(), v)
+        })
+        .collect();
+    let request = Request {
+        method,
+        path: path.to_owned(),
+        query,
+        authorization,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    };
+    let reply = {
+        let mut world = world.lock().unwrap();
+        world.seen.push((
+            request.method.clone(),
+            request.path.clone(),
+            request.authorization.clone(),
+        ));
+        route(&mut world, &request, url)
+    };
+    let mut stream = stream;
+    let (status, headers, body) = match reply {
+        Reply::Drop => return,
+        Reply::Hold => {
+            let mut open = gate.0.lock().unwrap();
+            while !*open {
+                open = gate.1.wait(open).unwrap();
+            }
+            return;
+        }
+        Reply::Json(status, value) => (status, String::new(), value.to_string()),
+        Reply::Paged(value, next) => {
+            let next_link = next.map_or_else(String::new, |page| {
+                format!(
+                    "Link: <{url}{}?page={page}>; rel=\"next\"\r\n",
+                    request.path
+                )
+            });
+            (200, next_link, value.to_string())
+        }
+        Reply::Redirect(location) => (302, format!("Location: {location}\r\n"), String::new()),
+        Reply::Text(status, text) => (status, String::new(), text),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+        body.len()
+    );
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The world most tests share: issue 7 and its comments, pull request 3
+/// whose lint check failed, then passed on a rerun of its job.
+#[allow(clippy::too_many_lines)] // one table of the fixture's routes.
+pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
+    let repo = format!("/repos/{OWNER}/{REPO}");
+    let path = request.path.strip_prefix(&repo).unwrap_or(&request.path);
+    let page = request
+        .query
+        .get("page")
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(1);
+    match (request.method.as_str(), path) {
+        ("GET", "/user") => Reply::Json(200, json!({"login": "owner"})),
+        ("GET", "") => Reply::Json(
+            200,
+            json!({"permissions": {"push": true, "pull": true}, "private": false, "default_branch": "main"}),
+        ),
+        ("GET", "/issues") => {
+            // page 1 holds only a pull request, as the issues endpoint does.
+            if page == 1 {
+                Reply::Paged(
+                    json!([{"id": 1, "number": 3, "title": "a pull", "state": "open", "pull_request": {}, "user": {"login": "x"}}]),
+                    Some(2),
+                )
+            } else {
+                Reply::Paged(
+                    json!([{"id": 2, "number": 7, "title": "an issue", "state": "open", "user": {"login": "owner"}}]),
+                    None,
+                )
+            }
+        }
+        ("GET", "/issues/7") => Reply::Json(
+            200,
+            json!({"id": 2, "number": 7, "title": "an issue", "body": "body", "state": "open", "user": {"login": "owner"}}),
+        ),
+        ("GET", "/issues/7/comments") => {
+            let shown = world
+                .listed
+                .unwrap_or(world.comments.len())
+                .min(world.comments.len());
+            Reply::Paged(json!(world.comments[..shown]), None)
+        }
+        ("POST", "/issues/7/comments") => {
+            world.next_id += 1;
+            let comment = json!({
+                "id": world.next_id,
+                "body": request.body["body"],
+                "user": {"login": "owner"},
+                "html_url": format!("https://github.com/o/r/issues/7#issuecomment-{}", world.next_id),
+            });
+            world.comments.push(comment.clone());
+            match world.after_apply.take() {
+                Some("drop") => Reply::Drop,
+                Some("hold") => Reply::Hold,
+                _ => Reply::Json(201, comment),
+            }
+        }
+        ("GET", p) if p.starts_with("/issues/comments/") => {
+            if world.hold_reads {
+                return Reply::Hold;
+            }
+            let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+            match world.comments.iter().find(|c| c["id"] == id) {
+                Some(comment) => Reply::Json(200, comment.clone()),
+                None => Reply::Json(404, json!({"message": "Not Found"})),
+            }
+        }
+        ("PATCH", p) if p.starts_with("/issues/comments/") => {
+            let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+            let Some(comment) = world.comments.iter_mut().find(|c| c["id"] == id) else {
+                return Reply::Json(404, json!({"message": "Not Found"}));
+            };
+            comment["body"] = request.body["body"].clone();
+            Reply::Json(200, comment.clone())
+        }
+        ("GET", "/pulls/3") => Reply::Json(
+            200,
+            json!({
+                "id": 30, "number": 3, "title": "a pull", "body": "fix", "state": "open", "draft": false,
+                "user": {"login": "x"},
+                "head": {"ref": "topic", "sha": HEAD, "repo": {"full_name": "fork/r"}},
+                "base": {"ref": "main", "sha": "2222222222222222222222222222222222222222", "repo": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git"}},
+            }),
+        ),
+        ("GET", "/pulls/3/reviews" | "/pulls/3/comments") => Reply::Paged(json!([]), None),
+        ("GET", p) if p == format!("/commits/{HEAD}/check-runs") => Reply::Paged(
+            json!({"check_runs": [
+                // the rerun of lint replaced its check run; build kept attempt 1.
+                {"id": 502, "name": "lint", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}, "details_url": "https://github.com/o/r/actions/runs/9/job/502"},
+                {"id": 400, "name": "build", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}, "details_url": "https://github.com/o/r/actions/runs/9/job/400"},
+                {"id": 77, "name": "deploy", "status": "completed", "conclusion": "failure", "app": {"slug": "netlify"}, "details_url": "https://netlify.example/deploys/1"},
+            ]}),
+            None,
+        ),
+        ("GET", p) if p == format!("/commits/{HEAD}/status") => {
+            if world.statuses_fail {
+                Reply::Json(502, json!({"message": "Bad Gateway"}))
+            } else {
+                // a status may share a check run's name.
+                Reply::Paged(
+                    json!({"statuses": [{"id": 5, "context": "lint", "state": "success", "target_url": "https://ci.example/5"}]}),
+                    None,
+                )
+            }
+        }
+        ("GET", "/actions/runs/9/jobs") => Reply::Json(
+            200,
+            json!({"jobs": [
+                {"id": 501, "name": "lint", "run_attempt": 1, "status": "completed", "conclusion": "failure"},
+                {"id": 400, "name": "build", "run_attempt": 1, "status": "completed", "conclusion": "success"},
+                {"id": 502, "name": "lint", "run_attempt": 2, "status": "completed", "conclusion": "success"},
+            ]}),
+        ),
+        ("GET", p) if p.starts_with("/actions/jobs/") && !p.ends_with("/logs") => {
+            let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+            let attempt = if id == 501 { 1 } else { 2 };
+            let conclusion = if id == 501 { "failure" } else { "success" };
+            Reply::Json(
+                200,
+                json!({
+                    "id": id, "run_id": 9, "run_attempt": attempt, "name": "lint",
+                    "status": world.job_status, "conclusion": conclusion, "head_sha": HEAD,
+                    "check_run_url": format!("https://api.github.com/repos/o/r/check-runs/{id}"),
+                    "steps": [{"number": 1, "name": "checkout", "status": "completed", "conclusion": "success"},
+                              {"number": 2, "name": "clippy", "status": "completed", "conclusion": conclusion}],
+                }),
+            )
+        }
+        ("GET", p) if p.starts_with("/check-runs/") => Reply::Json(
+            200,
+            json!([
+                {"path": "src/lib.rs", "start_line": 4, "end_line": 4, "annotation_level": "failure", "message": "unused variable"}
+            ]),
+        ),
+        ("GET", p) if p.ends_with("/logs") => match world.log_status {
+            302 => {
+                let id = p
+                    .trim_end_matches("/logs")
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                Reply::Redirect(format!("{url}/download/{id}?sig={}", world.signature))
+            }
+            status => Reply::Json(status, json!({"message": "no"})),
+        },
+        ("GET", p) if p.starts_with("/download/") => {
+            if request.authorization.is_some() {
+                return Reply::Text(400, "credential sent to the download host".into());
+            }
+            let signature: u32 = request
+                .query
+                .get("sig")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if signature != world.signature {
+                // a stale address: it has expired.
+                return Reply::Text(403, "expired".into());
+            }
+            let id = p.rsplit('/').next().unwrap();
+            Reply::Text(
+                200,
+                format!(
+                    "job {id}\nstep checkout\n2026-11-23T10:00:00Z ##[error]src/lib.rs:4: unused variable\nend\n"
+                ),
+            )
+        }
+        _ => Reply::Json(404, json!({"message": "Not Found"})),
+    }
+}
+
+pub(crate) fn service(fixture: &Fixture, home: &std::path::Path, token: &str) -> Service {
+    let settings = home.join(SETTINGS_FILE);
+    ev_store::fs::replace(
+        &settings,
+        json!({"token": token, "repositories": ["o/r"], "api_url": fixture.url})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    Service::new(settings, home.join("state"))
+}
+
+pub(crate) fn run<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn comment_request(id: &str, body: &str) -> OperationRequest {
+    OperationRequest {
+        id: id.into(),
+        kind: "comment.create".into(),
+        number: Some(7),
+        body: Some(body.into()),
+        ..OperationRequest::default()
+    }
+}
+
+/// A private scratch directory, removed when dropped.
+pub(crate) struct Home(PathBuf);
+impl Home {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+pub(crate) fn home() -> Home {
+    let dir = std::env::temp_dir().join(format!("ev-github-{}", crate::new_id()));
+    ev_store::fs::private_dir(&dir).unwrap();
+    Home(dir)
+}
+
+#[test]
+fn a_held_reply_and_a_restart_leave_exactly_one_comment() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "a1".repeat(16);
+    fixture.world.lock().unwrap().after_apply = Some("hold");
+    // the server stops after GitHub applied the comment, before its reply.
+    run(async {
+        let first = service(&fixture, home.path(), "t1");
+        let request = comment_request(&id, "looks good");
+        let attempt = tokio::time::timeout(
+            Duration::from_millis(1500),
+            first.submit(OWNER, REPO, "ios", request),
+        )
+        .await;
+        assert!(attempt.is_err(), "the reply is held");
+    });
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+    // a new process: the claim on disk says the write may have gone out.
+    let status = run(async {
+        let second = service(&fixture, home.path(), "t1");
+        second
+            .submit(OWNER, REPO, "ios", comment_request(&id, "looks good"))
+            .await
+            .unwrap()
+    });
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(status["reconciled"], true);
+    assert_eq!(status["receipt"]["body"], "looks good");
+    assert_eq!(
+        fixture.count("POST", "/repos/o/r/issues/7/comments"),
+        1,
+        "never sent twice"
+    );
+    assert_eq!(fixture.world.lock().unwrap().comments.len(), 1);
+}
+
+#[test]
+fn a_lost_reply_stays_unknown_until_the_marker_is_listed() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "b2".repeat(16);
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world.after_apply = Some("drop");
+        // the index lags: the new comment is not listed yet.
+        world.listed = Some(0);
+    }
+    let service = service(&fixture, home.path(), "t1");
+    let status = run(service.submit(OWNER, REPO, "ios", comment_request(&id, "hi"))).unwrap();
+    assert_eq!(status["phase"], "unknown", "{status}");
+    // a retry observes; it does not send.
+    let again = run(service.submit(OWNER, REPO, "ios", comment_request(&id, "hi"))).unwrap();
+    assert_eq!(again["phase"], "unknown");
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+    fixture.world.lock().unwrap().listed = None;
+    let found = run(service.operation(&id)).unwrap();
+    assert_eq!(found["phase"], "applied", "{found}");
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+}
+
+#[test]
+fn a_marker_by_another_account_is_no_evidence() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "c3".repeat(16);
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world.after_apply = Some("drop");
+        world.listed = Some(0);
+    }
+    let service = service(&fixture, home.path(), "t1");
+    let status = run(service.submit(OWNER, REPO, "ios", comment_request(&id, "x"))).unwrap();
+    assert_eq!(status["phase"], "unknown");
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world.comments[0]["user"]["login"] = json!("mallory");
+        world.listed = None;
+    }
+    assert_eq!(run(service.operation(&id)).unwrap()["phase"], "unknown");
+}
+
+#[test]
+fn concurrent_retries_send_once() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "d4".repeat(16);
+    let service = Arc::new(service(&fixture, home.path(), "t1"));
+    let statuses = run(async {
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let service = service.clone();
+                let request = comment_request(&id, "once");
+                tokio::spawn(async move { service.submit(OWNER, REPO, "ios", request).await })
+            })
+            .collect();
+        let mut out = Vec::new();
+        for task in tasks {
+            out.push(task.await.unwrap().unwrap());
+        }
+        out
+    });
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+    let receipts: std::collections::HashSet<String> = statuses
+        .iter()
+        .map(|s| s["receipt"]["id"].to_string())
+        .collect();
+    assert_eq!(receipts.len(), 1, "{statuses:?}");
+    assert!(statuses.iter().all(|s| s["phase"] == "applied"));
+}
+
+#[test]
+fn an_id_reused_for_other_content_conflicts() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "e5".repeat(16);
+    let service = service(&fixture, home.path(), "t1");
+    run(service.submit(OWNER, REPO, "ios", comment_request(&id, "one"))).unwrap();
+    let error = run(service.submit(OWNER, REPO, "ios", comment_request(&id, "two"))).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+}
+
+#[test]
+fn a_new_credential_never_sends_a_queued_write() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    fixture
+        .world
+        .lock()
+        .unwrap()
+        .comments
+        .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+    let id = "f6".repeat(16);
+    let edit = OperationRequest {
+        id: id.clone(),
+        kind: "comment.update".into(),
+        comment_id: Some(9),
+        body: Some("new".into()),
+        expect: Some(writes::Expect {
+            title: None,
+            body: Some("old".into()),
+        }),
+        ..OperationRequest::default()
+    };
+    // stop the server while the edit is recorded but not yet claimed.
+    fixture.world.lock().unwrap().hold_reads = true;
+    run(async {
+        let first = service(&fixture, home.path(), "t1");
+        let attempt = tokio::time::timeout(
+            Duration::from_millis(800),
+            first.submit(OWNER, REPO, "ios", edit.clone()),
+        )
+        .await;
+        assert!(attempt.is_err());
+    });
+    fixture.world.lock().unwrap().hold_reads = false;
+    let status =
+        run(service(&fixture, home.path(), "t2").submit(OWNER, REPO, "ios", edit)).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    assert_eq!(status["error"]["code"], "forbidden");
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
+}
+
+#[test]
+fn an_edit_of_a_changed_comment_is_a_conflict_with_the_current_text() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    fixture
+        .world
+        .lock()
+        .unwrap()
+        .comments
+        .push(json!({"id": 9, "body": "theirs", "user": {"login": "owner"}}));
+    let service = service(&fixture, home.path(), "t1");
+    let edit = OperationRequest {
+        id: "a7".repeat(16),
+        kind: "comment.update".into(),
+        comment_id: Some(9),
+        body: Some("mine".into()),
+        expect: Some(writes::Expect {
+            title: None,
+            body: Some("original".into()),
+        }),
+        ..OperationRequest::default()
+    };
+    let status = run(service.submit(OWNER, REPO, "ios", edit)).unwrap();
+    assert_eq!(status["phase"], "rejected");
+    assert_eq!(status["error"]["code"], "conflict");
+    assert_eq!(status["current"]["body"], "theirs");
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
+}
+
+#[test]
+fn an_unlisted_repository_is_refused_before_github_is_asked() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let error = run(service.list("other", "repo", Kind::Issue, "open", 1)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert_eq!(fixture.world.lock().unwrap().seen.len(), 0);
+}
+
+#[test]
+fn an_issue_list_follows_pages_of_pull_requests() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let page = run(service.list(OWNER, REPO, Kind::Issue, "open", 1)).unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{page}");
+    assert_eq!(items[0]["number"], 7);
+    assert_eq!(page["next"], Value::Null);
+}
+
+#[test]
+fn checks_keep_sources_attempts_and_read_no_logs() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let checks = run(service.checks(OWNER, REPO, 3)).unwrap();
+    assert_eq!(checks["head_sha"], HEAD);
+    assert_eq!(checks["summary"], "failed", "the external deploy failed");
+    let runs = checks["check_runs"].as_array().unwrap();
+    let lint = runs.iter().find(|r| r["name"] == "lint").unwrap();
+    assert_eq!(lint["actions"]["attempt"], 2);
+    let attempts = lint["actions"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(
+        (
+            attempts[0]["job_id"].as_u64(),
+            attempts[0]["conclusion"].as_str()
+        ),
+        (Some(501), Some("failure"))
+    );
+    let build = runs.iter().find(|r| r["name"] == "build").unwrap();
+    assert_eq!(
+        build["actions"]["attempt"], 1,
+        "a partial rerun keeps earlier jobs"
+    );
+    let deploy = runs.iter().find(|r| r["name"] == "deploy").unwrap();
+    assert_eq!(
+        (deploy["provider"].as_str(), deploy["actions"].is_null()),
+        (Some("netlify"), true)
+    );
+    // a status named like a check run stays its own row.
+    assert_eq!(checks["statuses"][0]["name"], "lint");
+    assert_eq!(checks["statuses"][0]["kind"], "status");
+    run(service.job(OWNER, REPO, 501)).unwrap();
+    let logs = fixture
+        .world
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/logs"))
+        .count();
+    assert_eq!(logs, 0, "list and detail reads fetch no log");
+}
+
+#[test]
+fn an_unread_source_keeps_the_summary_from_green() {
+    let fixture = Fixture::start(|world, request, url| {
+        // only passing check runs here.
+        if request.path.ends_with("/check-runs") {
+            return Reply::Paged(
+                json!({"check_runs": [{"id": 1, "name": "lint", "status": "completed", "conclusion": "success", "app": {"slug": "x"}}]}),
+                None,
+            );
+        }
+        github(world, request, url)
+    });
+    fixture.world.lock().unwrap().statuses_fail = true;
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let checks = run(service.checks(OWNER, REPO, 3)).unwrap();
+    assert_eq!(checks["summary"], "partial", "{checks}");
+    assert_eq!(checks["coverage"]["statuses"], "partial");
+    assert_eq!(checks["missing"][0]["source"], "statuses");
+}
+
+#[test]
+fn a_job_log_is_read_without_the_credential_and_shows_the_error() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+    assert_eq!(log["state"], "readable", "{log}");
+    assert_eq!(log["job"]["attempt"], 1);
+    assert_eq!(log["job"]["failing_step"], 2);
+    assert!(
+        log["segment"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("##[error]src/lib.rs:4")
+    );
+    let world = fixture.world.lock().unwrap();
+    let download = world
+        .seen
+        .iter()
+        .find(|(_, p, _)| p.starts_with("/download/"))
+        .unwrap();
+    assert!(
+        download.2.is_none(),
+        "no credential crosses to the download host"
+    );
+    let api = world
+        .seen
+        .iter()
+        .find(|(_, p, _)| p.ends_with("/logs"))
+        .unwrap();
+    assert_eq!(api.2.as_deref(), Some("Bearer t1"));
+}
+
+#[test]
+fn an_expired_download_address_is_asked_for_again() {
+    let fixture = Fixture::start(|world, request, url| {
+        let reply = github(world, request, url);
+        // each address expires as soon as it is handed out.
+        if request.path.ends_with("/logs") && world.signature == 1 {
+            world.signature = 2;
+            return Reply::Redirect(format!("{url}/download/501?sig=1"));
+        }
+        reply
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+    assert_eq!(log["state"], "readable", "{log}");
+    assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501/logs"), 2);
+}
+
+#[test]
+fn log_states_say_why_there_is_no_text() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    for (status, state) in [
+        (403, "inaccessible"),
+        (410, "unavailable"),
+        (404, "unavailable"),
+        (500, "error"),
+    ] {
+        fixture.world.lock().unwrap().log_status = status;
+        let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+        assert_eq!(log["state"], state, "{status}");
+        assert_eq!(
+            log["job"]["conclusion"], "failure",
+            "the conclusion stays visible"
+        );
+    }
+    fixture.world.lock().unwrap().job_status = "in_progress";
+    let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+    assert_eq!(log["state"], "not_yet");
+}
+
+#[test]
+fn the_settings_file_names_the_repositories_and_never_the_token() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "secret-token");
+    let connection = run(service.connection()).unwrap();
+    assert_eq!(connection["login"], "owner");
+    assert_eq!(connection["repositories"][0]["full_name"], "o/r");
+    assert!(!connection.to_string().contains("secret-token"));
+    let missing = Service::new(home.path().join("none.json"), home.path().join("s"));
+    assert_eq!(
+        run(missing.connection()).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+}
