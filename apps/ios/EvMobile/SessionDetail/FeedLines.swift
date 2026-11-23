@@ -17,8 +17,9 @@ struct FeedLine: Identifiable {
         case text(AttributedString)
         /// A run of calls, and what the agent said right after it: nil
         /// while nothing follows the run, empty when what follows is not
-        /// the agent's words.
-        case tools([ToolItem], after: String?)
+        /// the agent's words. `record` is the journal record of those
+        /// words, 0 without them: it names them for the phrase's cache.
+        case tools([ToolItem], after: String?, record: UInt64)
     }
 
     let id: String
@@ -54,13 +55,13 @@ struct FeedLine: Identifiable {
 
     /// What the agent said right after block `n`: its account of the run
     /// of calls there. Nil while the run is the feed's last block; empty
-    /// when something else follows it.
-    private static func said(after n: Int, in blocks: [FeedBlock]) -> String? {
-        guard n + 1 < blocks.count else { return nil }
+    /// when something else follows it. With its words, their record.
+    private static func said(after n: Int, in blocks: [FeedBlock]) -> (text: String?, record: UInt64) {
+        guard n + 1 < blocks.count else { return (nil, 0) }
         if case let .item(item) = blocks[n + 1], case let .assistant(text) = item.kind {
-            return text
+            return (text, item.seq)
         }
-        return ""
+        return ("", 0)
     }
 
     /// A person's message.
@@ -234,7 +235,8 @@ struct FeedLine: Identifiable {
             reached(n, out)
             switch blocks[n] {
             case let .tools(id, tools):
-                add(id, .tools(tools, after: said(after: n, in: blocks)), .aside)
+                let said = said(after: n, in: blocks)
+                add(id, .tools(tools, after: said.text, record: said.record), .aside)
             case let .item(item):
                 // a turn that ended well leaves no line of its own: the
                 // feed is the words. how long it took goes beside its
@@ -342,8 +344,8 @@ struct FeedLineRow: View {
                 }
             case let .text(part):
                 prose(Text(part))
-            case let .tools(tools, after):
-                ToolGroupRow(tools: tools, after: after)
+            case let .tools(tools, after, record):
+                ToolGroupRow(tools: tools, after: after, record: record)
             }
         }
         .padding(.top, line.gap)

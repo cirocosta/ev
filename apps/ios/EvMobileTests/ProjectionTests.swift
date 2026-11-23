@@ -16,8 +16,8 @@ private struct Told {
             // what the line shows, not only which line it is: a kept line
             // with stale content has the right id.
             let content = switch line.content {
-            case let .tools(tools, after):
-                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")"
+            case let .tools(tools, after, record):
+                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")@\(record)"
             case let .item(item): "item \(item.kind)"
             case let .prose(block): "prose \(block)"
             case let .text(text): "text \(String(text.characters))"
