@@ -335,6 +335,45 @@ impl TextureFactory for Uploads {
     }
 }
 
+#[test]
+fn refreshed_texture_retires_on_the_isolated_worker_even_after_removal() {
+    struct Factory(Sender<String>);
+    struct Texture(Sender<String>);
+    impl Drop for Texture {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .send(std::thread::current().name().unwrap_or("").into());
+        }
+    }
+    impl TextureFactory for Factory {
+        fn create(&self, _: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String> {
+            Ok(Box::new(Texture(self.0.clone())))
+        }
+    }
+    let store = ImageStore::new();
+    let (drop_tx, drop_rx) = mpsc::channel();
+    store.attach_textures(Arc::new(Factory(drop_tx)));
+    store.register_isolated(key(1), pixels).unwrap();
+    store.demand(key(1));
+    assert!(store.wait_idle(WAIT));
+    assert!(matches!(store.peek(key(1)), ImageState::Ready(_)));
+    let (hold, mut release, entered) = Pause::new();
+    store
+        .request_isolated(key(2), move |cx| {
+            hold.wait();
+            pixels(cx)
+        })
+        .unwrap();
+    entered.recv_timeout(WAIT).unwrap();
+    assert!(store.refresh_isolated(key(1)));
+    store.remove(key(1));
+    assert!(matches!(drop_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    release.open();
+    assert_eq!(drop_rx.recv_timeout(WAIT).unwrap(), "ev-image-isolated");
+    assert!(store.wait_idle(WAIT));
+}
+
 fn eviction_rerun(keep_decoded: bool, use_get: bool) {
     let store = ImageStore::new();
     let events = Events::attach(&store);
