@@ -962,3 +962,79 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// The recall matrix's compaction-crossing arm (#1198): a fact the model
+/// saw is corrected while it is still in the retained prefix, then explicit
+/// compaction runs. Observe the compaction input and the next completion
+/// separately; the opaque fixture checkpoint says nothing about retention.
+#[test]
+fn explicit_compaction_baselines_pending_memory_corrections() {
+    use ev_store::memory::Store;
+    const MARKER: &str = "synthetic ferret marker";
+    const UPDATED: &str = "synthetic accurate pangolin marker";
+    let mut rows = Vec::new();
+    // the existing switch test covers both edit and forget after compaction.
+    for (update, switch) in [(false, false), (true, false), (false, true)] {
+        let root = std::env::temp_dir().join(format!("ev-memory-crossing-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let (mut config, capture) = checkpoint_config(&root);
+        config.memory = Some(Arc::new(
+            Store::open(root.join("memory"), "fixture").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let session = inherited_volume(&manager, &new_id());
+        use_model(&session, "checkpoint-model-a");
+        let old = session
+            .memory_add("client", json!({"level":"session","text":MARKER}))
+            .unwrap();
+        let old_id = text(&old, "id");
+        let last = || lock(&capture.requests).last().unwrap().clone();
+        converse(&session, 3);
+        assert!(last()["input"].to_string().contains(MARKER));
+        correct_memory(&session, old_id, update.then_some(UPDATED));
+        let before = lock(&capture.requests).len();
+        session.submit("client", compact_request()).unwrap();
+        ended(&session, 4);
+        assert_eq!(count(&session, "compact"), 1);
+        assert_eq!(lock(&capture.requests).len(), before + 1);
+        let compact_input = last()["input"].to_string();
+        if switch {
+            use_model(&session, "checkpoint-model-b");
+        }
+        converse_from(&session, 5, 5);
+        let completion_input = last()["input"].to_string();
+        assert_eq!(lock(&capture.requests).len(), before + 2);
+        assert_eq!(completion_input.contains("opaque-fixture"), !switch);
+        let forgotten = format!("Forgotten since you saw them: {old_id}");
+        let presence = |input: &str| {
+            format!(
+                "old={} revised={} forget_notice={}",
+                u8::from(input.contains(MARKER)),
+                u8::from(input.contains(UPDATED)),
+                u8::from(input.contains(&forgotten)),
+            )
+        };
+        rows.push(format!(
+            "crossing {:<6} {:<6} compact: {}; completion: {}",
+            if update { "edit" } else { "forget" },
+            if switch { "switch" } else { "same" },
+            presence(&compact_input),
+            presence(&completion_input),
+        ));
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        fs::remove_dir_all(root).unwrap();
+    }
+    println!("{}", rows.join("\n"));
+    // #1251: explicit compaction receives stale text without its correction.
+    // the next request measures plaintext only, not what a provider retains.
+    assert_eq!(
+        rows,
+        [
+            "crossing forget same   compact: old=1 revised=0 forget_notice=0; completion: old=0 revised=0 forget_notice=0",
+            "crossing edit   same   compact: old=1 revised=0 forget_notice=0; completion: old=0 revised=1 forget_notice=0",
+            "crossing forget switch compact: old=1 revised=0 forget_notice=0; completion: old=1 revised=0 forget_notice=1",
+        ]
+    );
+}
