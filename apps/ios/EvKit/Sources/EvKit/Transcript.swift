@@ -115,6 +115,9 @@ public struct Transcript: Sendable {
     public private(set) var endedTurns = 0
     /// Inputs withdrawn before a turn took them.
     public private(set) var discardedInputs = 0
+    /// How many inputs are queued: taken by no turn and not withdrawn.
+    /// Counted as records arrive, not by walking the feed.
+    public private(set) var waiting = 0
 
     private var toolIndex: [String: Int] = [:]
     private var inputIndex: [String: Int] = [:]
@@ -130,7 +133,9 @@ public struct Transcript: Sendable {
     /// The turn that failed, when the session stopped at it: nothing
     /// came after it, and nothing runs. It can be tried again.
     public var failedLast: String? {
-        guard runningTurn == nil, case let .turnEnd(summary)? = items.last?.kind,
+        // an input still waiting, from this device or another, is the try
+        // already asked for: another prompt would only queue behind it.
+        guard runningTurn == nil, waiting == 0, case let .turnEnd(summary)? = items.last?.kind,
               summary.end.status == "error" else { return nil }
         return summary.end.id
     }
@@ -245,34 +250,6 @@ public struct Transcript: Sendable {
     /// The name of an open room's line in the thread, and of a closed one's.
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
-    private mutating func voice(_ e: Event, _ v: Voice) {
-        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch v.action {
-        case "start":
-            // a line's name is its room's: another room starts over. each
-            // boundary shows, as the journal has it: nothing says that a
-            // room which follows an ended one is the same room come back.
-            utterances = [:]
-            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
-        case "end":
-            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
-        case "utterance" where !text.isEmpty:
-            let line = SpokenItem(mine: v.role == "user", text: text)
-            // the same line again is a correction of it, where it stands.
-            if let i = utterances[v.utterance], case .spoken = items[i].kind {
-                touch(i)
-                items[i].kind = .spoken(line)
-                return
-            }
-            if !v.utterance.isEmpty {
-                utterances[v.utterance] = items.count
-            }
-            append(e, id: "voice-\(e.seq)", .spoken(line))
-        default:
-            break
-        }
-    }
-
     private mutating func queue(_ e: Event, _ input: Input) {
         if !input.accepted.isEmpty {
             // the plan was accepted: plan mode ends and the plan is the goal.
@@ -293,6 +270,7 @@ public struct Transcript: Sendable {
             inputIndex[input.id] = items.count - 1
             touch(items.count - 1)
             items[items.count - 1] = item
+            waiting += 1
             return
         }
         // queued until a user message delivers it or a discard drops it,
@@ -300,10 +278,14 @@ public struct Transcript: Sendable {
         inputIndex[input.id] = items.count
         touch(items.count)
         items.append(item)
+        waiting += 1
     }
 
     private mutating func discard(_ d: Discard) {
         if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
+            if case .queued = u.state {
+                waiting -= 1
+            }
             u.state = .discarded(d.reason)
             touch(i)
             items[i].kind = .user(u)
@@ -384,6 +366,9 @@ public struct Transcript: Sendable {
         switch m.role {
         case "user":
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
+                if case .queued = u.state {
+                    waiting -= 1
+                }
                 u.state = .delivered
                 u.messageSeq = e.seq
                 touch(i)
@@ -461,6 +446,37 @@ public struct Transcript: Sendable {
     private mutating func append(_ e: Event, id: String, _ kind: FeedItem.Kind) {
         touch(items.count)
         items.append(FeedItem(id: id, seq: e.seq, time: e.time, kind: kind))
+    }
+}
+
+/// What a live room adds to the feed.
+extension Transcript {
+    private mutating func voice(_ e: Event, _ v: Voice) {
+        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch v.action {
+        case "start":
+            // a line's name is its room's: another room starts over. each
+            // boundary shows, as the journal has it: nothing says that a
+            // room which follows an ended one is the same room come back.
+            utterances = [:]
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
+        case "end":
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
+        case "utterance" where !text.isEmpty:
+            let line = SpokenItem(mine: v.role == "user", text: text)
+            // the same line again is a correction of it, where it stands.
+            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+                touch(i)
+                items[i].kind = .spoken(line)
+                return
+            }
+            if !v.utterance.isEmpty {
+                utterances[v.utterance] = items.count
+            }
+            append(e, id: "voice-\(e.seq)", .spoken(line))
+        default:
+            break
+        }
     }
 }
 

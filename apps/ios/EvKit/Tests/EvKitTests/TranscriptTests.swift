@@ -540,3 +540,24 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     )
     #expect(t.failedLast == nil)
 }
+
+/// Work already waiting is the next try: a failure with an input queued
+/// behind it offers no other, whoever queued it (#1389).
+@Test func aFailureWithWorkWaitingBehindItIsNotTriedAgain() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    let failed = #"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.end","#
+        + #""turn_end":{"id":"t1","status":"error","error":"provider (server_is_overloaded)"}}"#
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    // another client queues work while the turn runs.
+    try t.apply(line(
+        #"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"input","input":{"id":"i1","text":"next","mode":"queue"}}"#
+    ))
+    try t.apply(line(failed))
+    #expect(t.waiting == 1 && t.failedLast == nil)
+    // withdrawn while the failure stands: now the failure can be tried.
+    try t.apply(line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"discard","discard":{"input":"i1"}}"#))
+    #expect(t.waiting == 0 && t.failedLast == "t1")
+}

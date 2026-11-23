@@ -449,6 +449,21 @@ private extension SessionModel {
 }
 
 extension SessionModel {
+    /// Whether the failed turn `turn` can be tried again: it is the
+    /// failure the session stopped at, the feed is caught up with the
+    /// server, and nothing is on its way or waiting, from here or from
+    /// another client.
+    func canTryAgain(_ turn: String) -> Bool {
+        caughtUp && state.failedLast == turn && outgoing.isEmpty
+    }
+
+    /// Asks for the failed turn again, if that still holds when tapped:
+    /// the feed may have moved on, or gone stale, since the button drew.
+    func tryAgain(_ turn: String) {
+        guard canTryAgain(turn), transcript.failedLast == turn else { return }
+        send("Try again.", mode: .queue)
+    }
+
     /// A new session holds nothing to replay: its feed can show at once.
     var isNew: Bool {
         first != nil

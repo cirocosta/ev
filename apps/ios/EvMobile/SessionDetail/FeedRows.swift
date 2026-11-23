@@ -32,8 +32,7 @@ struct FeedRow: View {
             TurnEndRow(
                 summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id),
                 // once: a message on its way is the try already made.
-                retry: model.state.failedLast == summary.end.id && model.outgoing.isEmpty
-                    ? { model.send("Try again.", mode: .queue) } : nil
+                retry: model.canTryAgain(summary.end.id) ? { model.tryAgain(summary.end.id) } : nil
             )
         case let .notice(text):
             // a live room opening or closing is marked with its sign.
