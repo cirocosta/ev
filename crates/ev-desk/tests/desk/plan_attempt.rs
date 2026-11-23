@@ -26,7 +26,7 @@ fn retry_offered() -> (Rig, Bus) {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     rig.plan_is_ready(&bus, "# Plan", "v1");
     bus.fail(RequestError::Uncertain("connection reset".into()));
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.until_shown("Retry implementation");
     (rig, bus)
 }
@@ -39,7 +39,7 @@ fn a_retry_does_not_outlive_the_plan_it_was_made_for() {
     rig.settle("the draft was read again", |_| bus.file_calls().len() >= 2);
     bus.answer_read(1, Ok(("# Plan v2", "v2")));
     rig.until_gone("Retry implementation");
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
 }
 
 #[test]
@@ -55,19 +55,19 @@ fn a_retry_ends_when_the_snapshot_shows_the_input_recorded() {
     ));
     rig.until_shown("Plan");
     assert!(rig.rect_of("Retry implementation").is_none());
-    assert!(rig.rect_of("Implement until verified").is_none());
+    assert!(rig.rect_of("Implement until complete").is_none());
 }
 
 #[test]
 fn an_accepted_handoff_keeps_saying_implementing_until_the_plan_moves_on() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     rig.plan_is_ready(&bus, "# Plan", "v1");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.settle("sent", |_| !bus.sent().is_empty());
     rig.answers_consumed();
     rig.until_shown("Implementing\u{2026}");
     assert!(
-        rig.rect_of("Implement until verified").is_none(),
+        rig.rect_of("Implement until complete").is_none(),
         "a second click would send a new input id for a plan the server took"
     );
     // the events of the accepted input arrive

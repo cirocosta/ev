@@ -48,7 +48,7 @@ fn plan_mode_with_no_file_says_it_is_not_created_yet() {
     rig.until_shown("Checking Plan draft\u{2026}");
     bus.answer_read(0, Err(FileReadError::Missing("no such file".into())));
     rig.until_shown("Plan draft not created yet");
-    assert!(rig.rect_of("Implement until verified").is_none());
+    assert!(rig.rect_of("Implement until complete").is_none());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn a_presented_plan_that_still_matches_is_ready_and_its_path_opens_the_file() {
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan\nDo it.", "v1")));
     rig.until_shown("Plan ready");
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     let path = path_of(&mut rig);
     rig.until_shown(&path);
     rig.click_label(&path);
@@ -81,7 +81,7 @@ fn a_file_that_moved_on_says_so_and_recheck_reads_it_again() {
     bus.answer_read(0, Ok(("# Plan\nChanged.", "v2")));
     rig.until_shown("Plan changed; review and present it again");
     assert!(rig.rect_of("Plan ready").is_none());
-    assert!(rig.rect_of("Implement until verified").is_none());
+    assert!(rig.rect_of("Implement until complete").is_none());
     rig.click_label("Recheck plan");
     read_arrived(&mut rig, &bus, 2);
     bus.answer_read(1, Ok(("# Plan\nDo it.", "v1")));
@@ -94,9 +94,9 @@ fn implementing_sends_the_exact_version_and_text_the_reader_saw() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan\nDo it.", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     bus.hold(true);
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     bus.await_entered(1);
     rig.until_shown("Implementing\u{2026}");
     bus.hold(false);
@@ -116,9 +116,9 @@ fn a_lost_answer_offers_the_same_request_again() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     bus.fail(RequestError::Uncertain("connection reset".into()));
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.until_shown("Retry implementation");
     rig.click_label("Retry implementation");
     rig.settle("sent twice", |_| bus.sent().len() >= 2);
@@ -130,9 +130,9 @@ fn a_refusal_clears_the_retry_and_says_why() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     bus.refuse("saved plan changed; reload, review and present it again");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.settle("the refusal", |desk| {
         desk.feed()
             .and_then(|f| f.composer.notice())
@@ -148,10 +148,10 @@ fn text_in_the_box_keeps_the_plan_from_being_implemented() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     rig.cmd('l', ev_host::code::L);
     rig.type_text("one more thing");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     let notice = rig
         .desk()
         .feed()
@@ -170,9 +170,9 @@ fn a_second_click_while_the_first_is_out_sends_nothing_more() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     bus.hold(true);
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     bus.await_entered(1);
     // the button now reads Implementing and is still under the pointer
     rig.until_shown("Implementing\u{2026}");
@@ -190,13 +190,13 @@ fn the_servers_unresolved_outcome_keeps_the_retry_and_is_not_told_as_a_refusal()
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     read_arrived(&mut rig, &bus, 1);
     bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     bus.fail(RequestError::Uncertain(
         "implementation outcome is unresolved; retry the exact input after storage settles; \
          it may have been accepted"
             .into(),
     ));
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.until_shown("Retry implementation");
     let notice = rig
         .desk()

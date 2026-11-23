@@ -242,6 +242,13 @@ impl Source for ClientSource {
         Box::pin(requests::models(Arc::clone(&self.inner), machine))
     }
 
+    fn phone_pairing(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<Option<ev_client::pairing::Target>, RequestError>> {
+        Box::pin(requests::phone_pairing(self.inner.clone(), machine))
+    }
+
     fn info(&self, machine: Arc<str>) -> BoxFuture<'static, Result<ev_client::Info, RequestError>> {
         Box::pin(requests::info(Arc::clone(&self.inner), machine))
     }

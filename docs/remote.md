@@ -75,6 +75,34 @@ proxy that adds TLS.**
    ev sessions --remote buildbox
    ```
 
+To connect your phone, run `ev pair` on the server or
+`ev pair --remote buildbox` on the machine with the saved profile. In the
+iOS app, choose **Add Machine > Scan a Pairing Code**, or scan with the
+phone's Camera. `ev pair` writes the destination and warning to stderr
+before printing the code to stdout. The code includes the server token
+when one is set, so keep it private. Plain HTTP is unencrypted off a
+tailnet.
+
+By default `ev pair` refuses to print a QR code if stdout is not a
+terminal, even if the code has no token. Use `--allow-redirected-qr` only
+when you intend to pipe or save the code. Protect the output like the
+server token.
+
+For local pairing, `ev pair` asks the running server for its pairing
+address and token. It prefers the active tailnet listener, which needs no
+token, and otherwise uses the `--listen` address and its active token. If
+the server listens on loopback only, stop it with `ev stop` and start it
+with `ev serve --listen IP:PORT`, using an IP your phone can reach.
+
+For a wildcard bind or a different hostname, pass `--address HOST:PORT`
+(use `[IPv6]:PORT` for IPv6). The override itself cannot be a loopback or
+wildcard address. It does not change the listener or check whether the
+phone can reach it. If the server has a `--listen` listener, the code uses
+that listener's active token and `ev pair` tells you where the phone will
+send it before showing the code. With only a tailnet listener, the code
+has no token. Use only an address you trust. `--address` cannot be combined
+with `--remote`; a saved profile always uses its own URL.
+
 A remote session cannot see your files. Without `--cwd`, it works in the
 directory where the remote server was started. Pass `--cwd` with an
 absolute path on that machine, or give the session inputs with `--input`
@@ -114,6 +142,28 @@ local state directory, with mode `0600`.
 A name that matches nothing fails with `no machine "NAME"; ev machines
 lists them`.
 
+## Find a server on your LAN
+
+By default, an ev server started with `--listen` on a non-loopback address
+advertises `_ev._tcp` using mDNS/DNS-SD. DNS-SD browsers, including the iOS
+app, can discover the server on the same local network without an address.
+Discovery advertises the bound port, API version, and first hostname label.
+It indicates that a token is required, but never publishes the token. Use a
+pairing code to transfer it privately.
+
+After an upgrade, existing `--listen 0.0.0.0:PORT` servers start advertising
+when they next start. To turn it off, pass `ev serve --mdns=false` or set
+`"mdns": false` in `~/.ev/settings.json` (or `$EV_HOME/settings.json`). The
+flag overrides the setting. This leaves the TCP listener and its
+authentication unchanged.
+Unix sockets, loopback-only listeners, and the separate Tailscale listener
+are not advertised.
+
+If the server needs `settings.json` and cannot read or parse it, it skips
+mDNS and warns if it would otherwise advertise a `--listen` socket. The
+TCP listener stays up. Tailscale still defaults to on in this case, unless
+`--tailscale=false` is set.
+
 ## Machines on your tailnet
 
 [Tailscale](https://tailscale.com) is a private network (a tailnet)
@@ -148,6 +198,27 @@ ev --remote studio "run the benchmarks"
 the machine's DNS name. A machine with an empty address column runs no
 reachable ev server of the same API version: check that Tailscale and ev
 run there, under the same Tailscale user.
+
+The iOS app cannot list tailnet devices. While its connect page is open,
+it listens on TCP port 7447 so ev servers can find it instead. By default,
+a server with a Tailscale listener attempts one short TCP connection per
+online iOS or Android device of the same Tailscale user every 5 seconds,
+with a 300 ms connect timeout. It skips phones without an address in the
+listener's IP family (IPv4 or IPv6). These connection attempts keep the
+Tailscale tunnel to each eligible online phone awake, even on phones
+without the ev app. The server refreshes the device list at most once a
+minute and uses that snapshot to decide which devices to contact. If a
+device accepts the connection, the server sends one line of JSON with
+its name, tailnet URL, and API version, then closes. No token or other
+secret is sent. The server skips devices that the snapshot lists under
+other users, and does not fall back to a non-tailnet interface.
+
+To keep the Tailscale listener but stop announcements, use
+`ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
+in `~/.ev/settings.json` and restart the server. For troubleshooting,
+start the server with `EV_TAILSCALE_DEBUG=1` to log a missing interface
+or interface binding failure once. Refused or timed-out connections
+stay silent.
 
 ### SSH workers
 
@@ -373,6 +444,33 @@ The columns are `NAME`, `PROVIDER`, `CONTEXT`, `OPEN` (open sessions),
 `LABELS`, and `STATUS`. A status of `ok` means a new pod could start there
 now; anything else is the reason it could not. A listing is reused for 5
 seconds unless you pass `--refresh`. `--json` prints every field in full.
+
+### MicroVM pool proof (not yet selectable)
+
+The MicroVM pool is an administrator-run Linux x86-64 proof, not an
+available `compute` provider. Do not add it to server settings or select
+it with `--pod` or `--on`.
+
+The proof host needs hardware virtualization, read/write access to
+`/dev/kvm`, a systemd user manager with visible cgroup v2, and bubblewrap.
+If `/dev/kvm` is missing, check that virtualization is enabled and KVM is
+available on the server. If access is denied, ask an administrator to grant
+the server account access (usually through the `kvm` group), then sign in
+again or restart the server with the updated groups. ev does not change
+host permissions.
+
+For the proof, provide an offline supervisor image and pin the Firecracker
+binary, guest kernel, and root filesystem by SHA-256. The pool uses a
+private writable disk per guest and a fixed slot limit. In the proof fixture,
+which passes devcontainer hints separately from explicit image overrides, the
+pool boots the pinned image and rejects explicit overrides. The public CLI
+and the Kubernetes, Docker, and SSH image selection rules do not change.
+
+To run the acceptance tests from a source checkout, point
+`EV_MICROVM_WORKER_CONFIG` at the proof host's pinned configuration and run
+`cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`.
+The journey reports supervisor readiness, workspace import, and time to the
+first successful tool result. These are observations, not performance targets.
 
 ## Worker bundles
 

@@ -247,6 +247,14 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
+    /// The network target for pairing a phone with a known machine.
+    fn phone_pairing(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<Option<ev_client::pairing::Target>, RequestError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// What `machine`'s server says of itself (`/v1/info`): its name,
     /// its API, and the defaults it starts a session with. A source that
     /// has no servers keeps this default, which refuses.

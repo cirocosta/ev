@@ -1,13 +1,12 @@
 //! Voice lifecycle and versioned delegations; the coding session owns its work.
 use crate::{
     Error,
-    audio::{
-        self,
-        device::{Config as AudioConfig, Device},
-    },
+    audio::{self, device::Config as AudioConfig},
     context::{Transcript, head, tail},
+    media,
     realtime::{self, Event, TokenSource},
 };
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -56,7 +55,8 @@ struct Queue {
 }
 pub struct Controller {
     call: Arc<realtime::Session>,
-    device: StdMutex<Device>,
+    media: StdMutex<Box<dyn media::Port>>,
+    suppressed: std::sync::atomic::AtomicBool,
     queue: StdMutex<Queue>,
     wake: Notify,
     cancel: CancellationToken,
@@ -90,11 +90,12 @@ impl Levels {
 }
 impl Controller {
     pub async fn start(config: Config) -> Result<Arc<Self>, Error> {
-        Self::start_cancellable(config, &CancellationToken::new()).await
+        Self::start_cancellable(config, &CancellationToken::new(), None).await
     }
     pub(crate) async fn start_cancellable(
         mut config: Config,
         startup: &CancellationToken,
+        open: Option<Arc<media::Open>>,
     ) -> Result<Arc<Self>, Error> {
         let historical = serde_json::to_string(tail(&config.context, 8192))?;
         config.realtime.instructions = format!(
@@ -110,13 +111,14 @@ impl Controller {
         let audio_config = config.audio.clone();
         let startup_cancel = startup.child_token();
         let startup_guard = CancelOnDrop(startup_cancel.clone());
-        let device = tokio::task::spawn_blocking(move || {
-            Device::open_cancellable(audio_config, &startup_cancel)
+        let opened = tokio::task::spawn_blocking(move || match open {
+            Some(open) => open(&startup_cancel),
+            None => media::device(audio_config, &startup_cancel),
         })
         .await
         .map_err(|_| "voice audio startup worker failed")?;
-        let mut device = match device {
-            Ok(device) => device,
+        let media::Opened { capture, mut port } = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 let _ = call.close().await;
                 return Err(error);
@@ -124,14 +126,14 @@ impl Controller {
         };
         drop(startup_guard);
         if startup.is_cancelled() {
-            let _ = device.close();
+            let _ = port.close();
             let _ = call.close().await;
             return Err("voice startup cancelled".into());
         }
-        let capture = device.take_capture()?;
         let session = Arc::new(Self {
             call,
-            device: StdMutex::new(device),
+            media: StdMutex::new(port),
+            suppressed: std::sync::atomic::AtomicBool::new(false),
             queue: StdMutex::new(Queue::default()),
             wake: Notify::new(),
             cancel: CancellationToken::new(),
@@ -147,10 +149,16 @@ impl Controller {
         Ok(session)
     }
     pub fn set_muted(&self, muted: bool) {
-        self.device
+        self.media
             .lock()
-            .expect("voice device mutex")
+            .expect("voice media mutex")
             .set_muted(muted);
+    }
+    pub fn interrupt(&self) {
+        let port = self.media.lock().expect("voice media mutex");
+        self.suppressed
+            .store(true, std::sync::atomic::Ordering::Release);
+        port.interrupt(self.call.advance_audio_epoch());
     }
     pub fn update(&self, mut update: Update) -> Result<(), Error> {
         update.text = head(&update.text, 8192).into();
@@ -206,10 +214,26 @@ impl Controller {
         }
         Ok(())
     }
+    async fn capture(
+        &self,
+        mut capture: media::Capture,
+        mic_tx: mpsc::Sender<f64>,
+    ) -> Result<(), Error> {
+        loop {
+            let frame = capture.next().await.ok_or("voice capture closed")?;
+            let current = self.media.lock().expect("voice media mutex").generation();
+            if frame.generation == current {
+                let _ = mic_tx.try_send(audio::level(&frame.pcm));
+                tokio::time::timeout(Duration::from_millis(250), self.call.send_audio(&frame.pcm))
+                    .await
+                    .map_err(|_| "realtime capture stalled")??;
+            }
+        }
+    }
     async fn run(
         self: Arc<Self>,
         config: Config,
-        mut capture: mpsc::Receiver<audio::device::Captured>,
+        capture: media::Capture,
         mut events: mpsc::Receiver<Event>,
         mut audio: mpsc::Receiver<Event>,
     ) {
@@ -223,15 +247,21 @@ impl Controller {
         let mut out = 0_f64;
         let mut meter = tokio::time::interval(Duration::from_millis(50));
         let mut levels = Levels::new();
+        let (mic_tx, mut mic_level) = mpsc::channel::<f64>(1);
+        let capturing = self.capture(capture, mic_tx);
         let conversation = async {
             loop {
                 tokio::select! {
                                     ()=self.cancel.cancelled()=>return Ok(()),
-                                    frame=capture.recv()=>{let frame=frame.ok_or("voice capture closed")?;let current=self.device.lock().expect("voice device mutex").generation();if frame.generation!=current{continue;}mic=mic.max(audio::level(&frame.pcm));tokio::select!{()=self.cancel.cancelled()=>return Ok(()),result=self.call.send_audio(&frame.pcm)=>result?};},
-                                    event=audio.recv()=>{let event=event.ok_or("voice audio transport closed")?;if event.audio_epoch!=self.call.audio_epoch(){continue;}out=out.max(audio::level(&event.audio));self.device.lock().expect("voice device mutex").play(event.audio)?;},
+                                    frame=mic_level.recv()=>{if let Some(level)=frame{mic=mic.max(level);}},
+                                    event=audio.recv()=>{let event=event.ok_or("voice audio transport closed")?;let port=self.media.lock().expect("voice media mutex");if self.suppressed.load(std::sync::atomic::Ordering::Acquire)||event.audio_epoch!=self.call.audio_epoch(){continue;}out=out.max(audio::level(&event.audio));port.play(event.audio,event.audio_epoch)?;},
                                     event=events.recv()=>{let event=event.ok_or("voice transport closed")?;
                                         if matches!(event.kind.as_str(),"error"|"transport.closed"){return Err(format!("voice transport: {}",event.text).into());}
-                                        if event.kind=="input_audio_buffer.speech_started"{self.device.lock().expect("voice device mutex").interrupt();}
+                                        if event.kind=="input_audio_buffer.speech_started"{self.media.lock().expect("voice media mutex").interrupt(event.audio_epoch);}
+                                         if matches!(event.kind.as_str(),"response.created"|"input_audio_buffer.speech_stopped"){
+                                             let port=self.media.lock().expect("voice media mutex");
+                                             if self.suppressed.swap(false,std::sync::atomic::Ordering::AcqRel){port.interrupt(self.call.advance_audio_epoch());}
+                                         }
                                         let sequence=transcript.add(&event);if let Some((id,text,final_))=transcript.snapshot(sequence){let mut display=event.clone();display.transcript_id=id;display.text=text;display.final_=final_;(config.transcript)(display)?;}
                                         if sequence!=0&&sequence==last_sequence&&event.role=="user"&&event.final_&&!last_request.is_empty()&&event.text!=last_human{
                                             last_human.clone_from(&event.text);let revision={let mut queue=self.queue.lock().expect("voice queue mutex");let state=queue.requests.entry(last_request.clone()).or_default();if state.completed{None}else{state.revision+=1;Some(state.revision)}};
@@ -242,7 +272,7 @@ impl Controller {
                                             last_request=event.delegation_id;(last_sequence,last_human)=transcript.human();(config.submit)(Request{id:last_request.clone(),text:transcript.prompt(&event.prompt),human_text:last_human.clone(),human_id:format!("t{last_sequence}"),revision:1,correction:false})?;
                                         }
                                     },
-                                    _=meter.tick()=>{if let Some(error)=self.device.lock().expect("voice device mutex").error(){return Err(error.into());}
+                                    _=meter.tick()=>{if let Some(error)=self.media.lock().expect("voice media mutex").error(){return Err(error.into());}
                 if let Some((mic,out))=levels.report(mic,out){(config.level)(mic,out);}mic=0.;out=0.;},
                                 }
             }
@@ -252,8 +282,7 @@ impl Controller {
                 tokio::select! {()=self.cancel.cancelled()=>return Ok(()),()=self.wake.notified()=>self.write_updates().await?}
             }
         };
-        let outcome: Result<(), Error> =
-            tokio::select! {result=conversation=>result,result=writing=>result};
+        let outcome: Result<(), Error> = tokio::select! {result=conversation=>result,result=writing=>result,result=capturing=>result};
         if let Err(error) = outcome {
             let mut queue = self.queue.lock().expect("voice queue mutex");
             if queue.error.is_none() {
@@ -261,10 +290,10 @@ impl Controller {
             }
         }
         self.cancel.cancel();
-        let device_error = self
-            .device
+        let media_error = self
+            .media
             .lock()
-            .expect("voice device mutex")
+            .expect("voice media mutex")
             .close()
             .err()
             .map(|error| error.to_string());
@@ -285,7 +314,7 @@ impl Controller {
             .await
             .err()
             .map(|error| error.to_string());
-        if let Some(error) = device_error.or(call_error) {
+        if let Some(error) = media_error.or(call_error) {
             let mut queue = self.queue.lock().expect("voice queue mutex");
             if queue.error.is_none() {
                 queue.error = Some(error);

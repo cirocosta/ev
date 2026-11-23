@@ -205,10 +205,13 @@ fn goal_command(goal: GoalCommand) -> Wire {
             id,
             objective,
             budget,
+            token_budget: None,
         }),
-        GoalCommand::Edit { objective, budget } => {
-            Wire::GoalEdit(command::GoalEdit { objective, budget })
-        }
+        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
+            objective,
+            budget,
+            token_budget: None,
+        }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
         GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
@@ -251,6 +254,22 @@ async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, Re
         .registry
         .client(machine)
         .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
+}
+
+pub(super) async fn phone_pairing(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<Option<ev_client::pairing::Target>, RequestError> {
+    let client = client_of(&inner, &machine).await?;
+    if matches!(client.endpoint(), ev_client::Endpoint::Socket(_))
+        && client.endpoint() == inner.local.endpoint()
+    {
+        return client
+            .local_pairing_async()
+            .await
+            .map_err(|_| RequestError::new("Could not get a phone address from this server."));
+    }
+    Ok(ev_client::pairing::Target::from_endpoint(client.endpoint()))
 }
 
 /// The models and efforts the server of `machine` offers.
@@ -1006,7 +1025,10 @@ async fn watch_memory_at(
             }
         })
         .await;
-    ended.map_err(|error| RequestError::new(&client_error_text(&error)))
+    ended.map_err(|error| match error {
+        Error::Decode(message) => RequestError::MemoryWatchDecode(message.into()),
+        other => RequestError::new(&client_error_text(&other)),
+    })
 }
 
 #[cfg(test)]

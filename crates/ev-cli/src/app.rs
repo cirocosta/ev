@@ -19,9 +19,9 @@ use crate::{
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
-    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
-    "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view", "vm",
-    "volumes",
+    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pair", "pod",
+    "remote", "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view",
+    "vm", "volumes",
 ];
 
 pub fn run(input: &[String]) -> Result<()> {
@@ -74,6 +74,7 @@ pub fn run(input: &[String]) -> Result<()> {
             Ok(())
         }
         "remote" => app.remote(rest),
+        "pair" => crate::pair::run(&app, rest),
         "view" => app.view(rest),
         crate::login_path::REFRESH => Ok(crate::login_path::refresh(&app.paths.state)?),
         "dictate" => crate::dictate::run(rest, &app.paths),
@@ -111,7 +112,11 @@ pub type Located = (Client, SessionInfo, String);
 
 impl App {
     fn serve(&self, input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &["listen"], &["tailscale"])?;
+        let args = Args::plain(
+            input,
+            &["listen"],
+            &["tailscale", "tailscale-announce", "mdns"],
+        )?;
         no_words(&args)?;
         let mut config = ev_server::Config::new(
             self.paths.state.clone(),
@@ -120,6 +125,10 @@ impl App {
         );
         BUILD.clone_into(&mut config.build);
         config.tailscale = args.has("tailscale").then(|| args.flag("tailscale"));
+        config.tailscale_announce = args
+            .has("tailscale-announce")
+            .then(|| args.flag("tailscale-announce"));
+        config.mdns = args.has("mdns").then(|| args.flag("mdns"));
         if !args.get("listen").is_empty() {
             config.listen = Some(
                 args.get("listen")

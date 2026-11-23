@@ -8,9 +8,9 @@ description: >
 
 # Triage issues
 
-Goal: every open issue has one priority, one kind, and its areas, so the
-owner can filter `label:P1` for the next work and `label:needs-decision`
-for the questions waiting on them.
+Goal: every open issue has one priority, one kind, its areas, and any
+applicable platforms, so the owner can filter `label:P1` for the next work
+and `label:needs-decision` for the questions waiting on them.
 
 ## Pillars
 
@@ -31,7 +31,12 @@ Weigh every call against these, in order:
   - `P3`: someday. Proposals, research, and work blocked on outside evidence.
 - Kind, exactly one: `bug`, `perf`, `feature`, `research`, `tracking`, `quality`.
 - Area, one or two: `area:desk`, `area:server`, `area:session`, `area:protocol`,
-  `area:cli`, `area:remote`, `area:memory`, `area:provider`, `area:tools`.
+  `area:cli`, `area:remote`, `area:memory`, `area:provider`, `area:tools`,
+  `area:ios` (the iOS app under `apps/ios`).
+- Platform, zero or more: `platform:ios` (the iOS app under `apps/ios`),
+  `platform:macos` (the macOS desktop viewer), `platform:linux` (Linux servers
+  and VMs). Add a label only when the issue is specific to that platform.
+  Use none when it applies everywhere.
 - Pillar, zero or more: `smooth`, `remote-first`.
 - Status, as needed: `needs-decision`, `needs-info`, `blocked`, `maybe-done`.
 - Keep `ux` (found while dogfooding) and `keyboard`.
@@ -47,8 +52,8 @@ Weigh every call against these, in order:
    with `git show` and `git grep` only. They never build or test, and they
    never write to GitHub.
 3. Each reviewer writes one JSON verdict per issue: priority, kind, areas,
-   pillars, status, rationale, next step, evidence (`file:line`, a PR, or a
-   comment link), related issues, and an optional comment.
+   platforms, pillars, status, rationale, next step, evidence (`file:line`, a
+   PR, or a comment link), related issues, and an optional comment.
 4. Calibrate across batches before changing anything:
    - P1 holds only what you would start next.
    - Overlapping issues get one question in one place.
@@ -57,8 +62,9 @@ Weigh every call against these, in order:
 5. Compute the desired labels for each issue and validate the label names
    first. Immediately before writing, re-read the issue's existing labels.
    Reconcile only the managed labels: priorities (`P0`–`P3`), kinds, areas
-   (`area:*`), pillars (`smooth`, `remote-first`), and statuses. Remove
-   obsolete managed labels and add missing ones; preserve every unmanaged
+   (`area:*`), platforms (`platform:ios`, `platform:macos`, `platform:linux`),
+   pillars (`smooth`, `remote-first`), and statuses. Remove obsolete managed
+   labels and add missing ones; preserve every unmanaged
    label, including `ux` and `keyboard`. Skip the write if nothing changes.
    For example, changing `P1`/`bug` to `P2`/`research` removes `P1` and `bug`,
    adds `P2` and `research`, and leaves other existing labels untouched.

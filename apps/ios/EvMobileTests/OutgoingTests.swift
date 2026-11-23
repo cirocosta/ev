@@ -1,0 +1,421 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// Stands in for the server's command route: records each submission and
+/// holds its receipt until the test releases or fails it.
+@MainActor
+final class Receipts {
+    private(set) var posted: [String] = []
+    private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
+
+    func submit(_ command: Command) async throws {
+        guard case let .submit(id, _, _, _, _) = command else { return }
+        posted.append(id)
+        try await withCheckedThrowingContinuation { waiting[id] = $0 }
+    }
+
+    func deliver(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume()
+    }
+
+    func lose(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume(throwing: URLError(.networkConnectionLost))
+    }
+
+    /// The server answers and refuses: nothing was recorded.
+    func reject(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume(throwing: EvError(status: 400, code: "invalid", message: "refused"))
+    }
+
+    func fail(_ id: String, with error: Error) {
+        waiting.removeValue(forKey: id)?.resume(throwing: error)
+    }
+
+    /// Lets the model's send tasks run until `count` submissions arrived.
+    func settle(posts count: Int) async {
+        while posted.count < count {
+            await Task.yield()
+        }
+    }
+}
+
+@MainActor
+func session(_ receipts: Receipts) -> SessionModel {
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    // a session in use has replayed its log: rows follow each record.
+    model.receive(liveFrame())
+    return model
+}
+
+/// The frame a server sends once the replay of the log is in.
+func liveFrame() -> EvClient.StreamElement {
+    let line = #"{"type":"live","live":{"text":"","controller":""}}"#
+    // swiftlint:disable:next force_try
+    return .event(try! JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
+func recordedInput(_ id: String, seq: UInt64) throws -> EvClient.StreamElement {
+    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"input","#
+        + #""input":{"id":"\#(id)","text":"same text","mode":"queue"}}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
+@MainActor
+func userRows(_ model: SessionModel) -> [String] {
+    model.blocks.compactMap {
+        if case let .item(item) = $0, case let .user(user) = item.kind {
+            user.input.id
+        } else {
+            nil
+        }
+    }
+}
+
+/// The journal owns acceptance: a recorded input settles its send even
+/// when the receipt is lost, in either order, and nothing is resent.
+@MainActor
+@Test(arguments: [true, false])
+func recordedInputSettlesALostReceipt(recordFirst: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 2)
+    let (a, b) = (receipts.posted[0], receipts.posted[1])
+    #expect(a != b, "two intentional sends keep two identities")
+
+    if recordFirst {
+        try model.receive(recordedInput(a, seq: 2))
+        receipts.lose(a)
+    } else {
+        receipts.lose(a)
+        await Task.yield()
+        try model.receive(recordedInput(a, seq: 2))
+    }
+    await Task.yield()
+    // a replay after a reconnect repeats the record.
+    try model.receive(recordedInput(a, seq: 2))
+
+    #expect(userRows(model) == [a])
+    #expect(model.outgoing.map(\.id) == [b])
+    #expect(model.outgoing.first?.failure == nil)
+    #expect(receipts.posted.filter { $0 == a }.count == 1)
+    receipts.deliver(b)
+}
+
+/// A retry sends the message it was asked to, even when taking back an
+/// earlier one shifts the list before the send starts.
+@MainActor
+@Test
+func retrySendsTheChosenMessage() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    for n in 1 ... 3 {
+        model.send("message \(n)", mode: .queue)
+        await receipts.settle(posts: n)
+    }
+    let (a, b, c) = (receipts.posted[0], receipts.posted[1], receipts.posted[2])
+    // refused by the server, so they may be taken back and edited.
+    for id in [a, b, c] {
+        receipts.reject(id)
+    }
+    while model.outgoing.contains(where: { $0.failure == nil }) {
+        await Task.yield()
+    }
+
+    model.retry(model.outgoing[1])
+    _ = model.takeBack(model.outgoing[0])
+    await receipts.settle(posts: 4)
+
+    #expect(receipts.posted[3] == b)
+    #expect(model.outgoing.map(\.id) == [b, c])
+    #expect(model.outgoing.first?.failure == nil)
+    receipts.deliver(b)
+}
+
+@MainActor
+@Test
+func aReplayBecomesRowsOnceWhenItIsIn() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { _ in })
+    // the log replays first: folding rows per record would cost the square
+    // of its length, so none appear until the server says it is in.
+    for seq in 1 ... 50 {
+        try model.receive(recordedInput(String(format: "%032x", seq), seq: UInt64(seq)))
+    }
+    #expect(model.blocks.isEmpty)
+    #expect(!model.replayed)
+    model.receive(liveFrame())
+    #expect(model.replayed)
+    #expect(userRows(model).count == 50)
+    // from then on each record shows as it arrives.
+    try model.receive(recordedInput(String(format: "%032x", 51), seq: 51))
+    #expect(userRows(model).count == 51)
+}
+
+/// A replay holds its rows until it is in, so a send it records stays on
+/// screen until then: gone earlier, it would vanish before its row came.
+/// A second disconnect before the replay is in must not lose or repeat it.
+@MainActor
+@Test
+func aSendRecordedByAReplayStaysUntilItsRowShows() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+    #expect(userRows(model).isEmpty)
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+
+    model.receive(liveFrame())
+    #expect(userRows(model) == [a])
+    #expect(model.outgoing.isEmpty)
+}
+
+/// A sent message shows until its journal record shows as a row, in
+/// whichever order the receipt and the record arrive: gone at the receipt,
+/// it would vanish for the moment before its row came.
+@MainActor
+@Test(arguments: [true, false])
+func aSendStaysUntilItsRowShows(receiptFirst: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    if receiptFirst {
+        receipts.deliver(a)
+        while model.outgoing.first?.acknowledged != true {
+            await Task.yield()
+        }
+        // taken by the server, nothing to retry, and still on screen.
+        #expect(model.outgoing.map(\.id) == [a])
+        #expect(model.outgoing.first?.failure == nil)
+        #expect(userRows(model).isEmpty)
+        try model.receive(recordedInput(a, seq: 2))
+    } else {
+        try model.receive(recordedInput(a, seq: 2))
+        receipts.deliver(a)
+        await Task.yield()
+    }
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+    #expect(receipts.posted == [a])
+}
+
+/// An acknowledged send that a reconnect's replay records leaves with the
+/// replay's rows, like any other.
+@MainActor
+@Test
+func anAcknowledgedSendLeavesWithAReplay() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+    receipts.deliver(a)
+    while model.outgoing.first?.acknowledged != true {
+        await Task.yield()
+    }
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+    model.receive(liveFrame())
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+}
+
+/// The log starts over, shorter, without a send the last replay had
+/// recorded: that send must not leave with no row to take its place.
+@MainActor
+@Test
+func aResetForgetsWhatTheLastReplayRecorded() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    model.receive(.reset)
+    model.receive(liveFrame())
+    #expect(model.outgoing.map(\.id) == [a])
+    #expect(userRows(model).isEmpty)
+}
+
+/// A refused message goes back to the draft whole: an image-only message
+/// is not an empty one, and its images return with its words.
+@MainActor
+@Test
+func aRefusedMessageIsTakenBackWithItsImages() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let photo = Attachment(ref: "blob-a", name: "a.jpg", mime: "image/jpeg")
+    model.send("", mode: .queue, attachments: [photo])
+    await receipts.settle(posts: 1)
+    receipts.reject(receipts.posted[0])
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing.first?.rejected == true)
+    let taken = model.takeBack(model.outgoing[0])
+    #expect(taken?.attachments == [photo])
+    #expect(model.outgoing.isEmpty)
+}
+
+/// A send whose receipt was lost may have arrived. It is not "not sent":
+/// it cannot be taken back to become a second message under a new id, only
+/// retried as itself, and the session's record settles it.
+@MainActor
+@Test
+func anUnconfirmedSendIsRetriedAsItselfOrSettledByTheRecord() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+    receipts.lose(a)
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing.first?.rejected == false)
+    #expect(model.takeBack(model.outgoing[0]) == nil)
+    #expect(model.outgoing.map(\.id) == [a])
+
+    // a retry sends the same id, not a new one.
+    model.retry(model.outgoing[0])
+    await receipts.settle(posts: 2)
+    #expect(receipts.posted == [a, a])
+
+    // the record of the first try arrives: one input, nothing left over.
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+    receipts.deliver(a)
+}
+
+/// A gateway's error is not the server's word: the input may be recorded,
+/// so it is never offered for edit, also not when a retry is refused.
+@MainActor
+@Test
+func aGatewayErrorLeavesDeliveryUnknown() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let id = model.send("run it", mode: .queue) ?? ""
+    await receipts.settle(posts: 1)
+    receipts.fail(id, with: EvError(status: 504, code: "", message: "Gateway Timeout"))
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing[0].rejected == false)
+    #expect(model.takeBack(model.outgoing[0]) == nil)
+
+    model.retry(model.outgoing[0])
+    await receipts.settle(posts: 2)
+    receipts.reject(id)
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(receipts.posted == [id, id])
+    #expect(model.outgoing[0].rejected == false, "the first attempt may be the one recorded")
+}
+
+/// A steer whose turn ended first is sent again under a new id; whoever
+/// waits on the first id finds the second.
+@MainActor
+@Test
+func aSteerSentAgainIsFoundByItsFirstId() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let first = try #require(model.send("to the left", mode: .steer))
+    await receipts.settle(posts: 1)
+    receipts.fail(first, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    await receipts.settle(posts: 2)
+    let second = receipts.posted[1]
+    #expect(second != first)
+    #expect(model.latest(first) == second)
+    #expect(!model.failed(first))
+    receipts.lose(second)
+    while !model.failed(first) {
+        await Task.yield()
+    }
+}
+
+/// The feed holds the message a send put there: a send names it, a retry
+/// names it again, and a steer sent again under a new id stays the same
+/// message, found through its first id, without counting as a new send.
+@MainActor
+@Test
+func theHeldMessageFollowsTheSend() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    #expect(model.sent == nil)
+    let first = try #require(model.send("one", mode: .queue))
+    #expect(model.sent == .init(id: first, revision: 1))
+    await receipts.settle(posts: 1)
+    receipts.lose(first)
+    while !model.failed(first) {
+        await Task.yield()
+    }
+    // failed: nothing is held for it. sent again: held once more.
+    model.retry(model.outgoing[0])
+    #expect(model.sent == .init(id: first, revision: 2))
+    #expect(!model.failed(first))
+
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let steer = try #require(model.send("to the left", mode: .steer))
+    let before = model.sent
+    await receipts.settle(posts: 3)
+    receipts.fail(steer, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    await receipts.settle(posts: 4)
+    #expect(model.sent == before, "sent again by the model, not by the person")
+    #expect(model.latest(steer) == receipts.posted[3])
+}
+
+/// A settings change that is accepted and cannot be read back keeps the
+/// session's entry: the title and the model picker stay (#1287).
+@Test @MainActor
+func aChangeThatCannotBeReadBackKeepsTheEntry() async throws {
+    // nothing listens here: the read after the change fails.
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let entry = try JSONDecoder().decode(
+        SessionInfo.self,
+        from: Data(#"{"id":"s","title":"Fix the flaky test","status":"idle","provider":"router","model":"m"}"#.utf8)
+    )
+    var sent: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: entry, submit: { sent.append($0) })
+    await model.change(provider: "codex", model: "gpt-6.2-sol")
+    #expect(sent.count == 1)
+    #expect(model.error == nil)
+    #expect(model.info != nil)
+    #expect(model.title == "Fix the flaky test")
+}
+
+/// Previews are held for the draft's images and for those of the message
+/// sent last, which a refusal gives back; not for images removed or sent
+/// before that (#1293).
+@Test
+func previewsLiveAsLongAsTheirImageCanShow() {
+    let all = ["a": 1, "b": 2, "c": 3, "d": 4]
+    // a and b were sent last, c is in the draft, d was removed.
+    #expect(Composer.kept(all, current: ["c"], restorable: ["a", "b"]) == ["a": 1, "b": 2, "c": 3])
+    // the next message leaves: only its images can come back.
+    #expect(Composer.kept(all, current: [], restorable: ["c"]) == ["c": 3])
+    #expect(Composer.kept(all, current: [], restorable: []).isEmpty)
+}

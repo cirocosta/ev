@@ -3,6 +3,9 @@ use flume::{Receiver, Sender as SyncSender, TrySendError};
 mod consolidate;
 mod proposals;
 mod recall;
+mod replay;
+pub use replay::Replay;
+use replay::{Journal, Line, Locator};
 mod text;
 pub use ev_protocol::{Fact, FactSource, Recall, Time, Version};
 pub use proposals::Proposal;
@@ -177,13 +180,17 @@ impl Drop for Store {
     }
 }
 
+type LiveWatchers = Mutex<HashMap<u64, SyncSender<Version>>>;
+
 #[derive(Default)]
 struct Inner {
     versions: Vec<Version>,
+    replay: im::Vector<Locator>,
+    replay_journals: HashMap<PathBuf, (Arc<Journal>, u64)>,
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
-    watchers: HashMap<u64, SyncSender<Version>>,
+    watchers: Arc<LiveWatchers>,
     next_watcher: u64,
     proposals: Vec<Proposal>,
     /// Bumped when a proposal is added or decided, and when a fact is
@@ -195,17 +202,38 @@ struct Inner {
     failed: bool,
 }
 pub struct Watcher {
-    pub replay: Vec<Version>,
     pub receiver: Receiver<Version>,
+    replay: Option<Replay>,
     id: u64,
-    owner: Weak<Mutex<Inner>>,
+    owner: Weak<LiveWatchers>,
 }
+impl Watcher {
+    pub fn has_replay(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    pub fn take_replay(&mut self) -> Option<Replay> {
+        self.replay.take()
+    }
+
+    pub fn next_replay_page(&mut self) -> Result<Vec<Version>> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(Vec::new());
+        };
+        let page = replay.next_page()?;
+        if !replay.has_more() {
+            self.replay = None;
+        }
+        Ok(page)
+    }
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade()
             && let Ok(mut owner) = owner.lock()
         {
-            owner.watchers.remove(&self.id);
+            owner.remove(&self.id);
         }
     }
 }
@@ -262,20 +290,36 @@ impl Store {
         {
             let mut inner = store.lock()?;
             for path in paths {
-                for line in read_lines(&path, consolidate::MAX_BATCH_LINE)? {
-                    let versions = store.replay_consolidation(&path, &line);
-                    for mut version in versions {
+                let Some(mut file) = open_journal(&path)? else {
+                    continue;
+                };
+                let journal = Arc::new(Journal::new(path.clone(), &file.metadata()?));
+                let lines = read_lines(&mut file, consolidate::MAX_BATCH_LINE)?;
+                inner.replay_journals.insert(
+                    path.clone(),
+                    (Arc::clone(&journal), file.stream_position()?),
+                );
+                for (offset, line) in lines {
+                    let versions = store.replay_consolidation(&path, &line[..line.len() - 1]);
+                    let indexed = Line::new(offset, &line);
+                    for (member, mut version) in versions.into_iter().enumerate() {
                         version.seq = 0;
                         if valid_id(&version.fact.id)
                             && !version.fact.level.is_empty()
                             && !inner.known.contains(&version_key(&version))
                         {
-                            inner.index(version);
+                            let location = Locator::new(&journal, indexed, member, &version);
+                            inner.index(version, location);
                         }
                     }
                 }
             }
-            for line in read_lines(&store.directory.join("proposals.jsonl"), MAX_LINE)? {
+            let proposals = open_journal(&store.directory.join("proposals.jsonl"))?;
+            for (_, line) in proposals
+                .map(|mut file| read_lines(&mut file, MAX_LINE))
+                .transpose()?
+                .unwrap_or_default()
+            {
                 if let Ok(proposal) = serde_json::from_slice::<Proposal>(&line)
                     && valid_id(&proposal.id)
                 {
@@ -296,14 +340,14 @@ impl Store {
             .map_err(|_| invalid("memory store owner failed; reopen the store"))
     }
     pub fn seq(&self) -> Result<u64> {
-        Ok(self.lock()?.versions.len() as u64)
+        Ok(self.lock()?.versions().len() as u64)
     }
     pub fn get(&self, id: &str) -> Result<Option<Fact>> {
         let inner = self.lock()?;
         Ok(inner
             .latest
             .get(id)
-            .map(|index| inner.versions[*index].fact.clone()))
+            .map(|index| inner.versions()[*index].fact.clone()))
     }
     pub fn facts(&self, level: &str, scope: &str, all: bool) -> Result<Vec<Fact>> {
         Ok(self.lock()?.facts(level, scope, all))
@@ -311,7 +355,7 @@ impl Store {
     pub fn history(&self, id: &str) -> Result<Vec<Version>> {
         let mut versions = self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| version.fact.id == id)
             .cloned()
@@ -325,23 +369,24 @@ impl Store {
     pub fn watch(&self, after: u64) -> Result<Watcher> {
         let mut inner = self.lock()?;
         let (sender, receiver) = flume::bounded(256);
-        let replay = inner
-            .versions
-            .iter()
-            .skip(usize::try_from(after).unwrap_or(usize::MAX))
-            .cloned()
-            .collect();
+        let cutoff = inner.versions().len();
+        let next = usize::try_from(after).unwrap_or(usize::MAX).min(cutoff);
+        let replay = (next < cutoff).then(|| Replay::new(&inner.replay, next));
         inner.next_watcher = inner
             .next_watcher
             .checked_add(1)
             .ok_or_else(|| invalid("memory watcher identities exhausted"))?;
         let id = inner.next_watcher;
-        inner.watchers.insert(id, sender);
+        inner
+            .watchers
+            .lock()
+            .expect("live watcher registry")
+            .insert(id, sender);
         Ok(Watcher {
-            replay,
             receiver,
+            replay,
             id,
-            owner: Arc::downgrade(&self.inner),
+            owner: Arc::downgrade(&inner.watchers),
         })
     }
     pub fn add(&self, mut draft: Draft, mut by: FactSource, force: bool) -> Result<Version> {
@@ -393,7 +438,7 @@ impl Store {
         by.machine.clone_from(&self.machine);
         let current = inner.current(id)?;
         let old = inner
-            .versions
+            .versions()
             .iter()
             .find(|version| version.fact.id == id && version.fact.updated == Some(updated))
             .ok_or_else(|| Error::NotFound("fact has no version at that time".into()))?
@@ -423,10 +468,11 @@ impl Store {
         check_text(&version.fact.text)?;
         normalize_tags(&version.fact.tags)?;
         let mut inner = self.lock()?;
-        if let Some(index) = inner.latest.get(&version.fact.id)
-            && !newer(&version, &inner.versions[*index])
-        {
-            return Ok(inner.versions[*index].clone());
+        if let Some(index) = inner.latest.get(&version.fact.id) {
+            let versions = inner.versions();
+            if !newer(&version, &versions[*index]) {
+                return Ok(versions[*index].clone());
+            }
         }
         self.write(&mut inner, version)
     }
@@ -484,16 +530,15 @@ impl Store {
         if bytes.len() > MAX_LINE {
             return Err(invalid("memory version exceeds 64 KiB"));
         }
-        if let Err(error) = fs::append(&self.path(&version.fact)?, &bytes) {
-            inner.failed = true;
-            return Err(error);
-        }
-        Ok(inner.index(version))
+        let path = self.path(&version.fact)?;
+        let (journal, line) = inner.append_replay(path, &bytes)?;
+        let location = Locator::new(&journal, line, 0, &version);
+        Ok(inner.index(version, location))
     }
     pub fn project_versions(&self, key: &str) -> Result<Vec<Version>> {
         Ok(self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| version.fact.level == "project" && version.fact.scope == key)
             .cloned()
@@ -561,7 +606,7 @@ impl Store {
     pub fn steward(&self, key: &str) -> Result<String> {
         Ok(self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| {
                 version.fact.level == "project"
@@ -575,10 +620,11 @@ impl Store {
     }
     pub fn tidied(&self, ids: &[String]) -> Result<BTreeMap<String, Tidy>> {
         let inner = self.lock()?;
+        let versions = inner.versions();
         let mut output = BTreeMap::new();
         for id in ids {
             if let Some(index) = inner.latest.get(id) {
-                let version = &inner.versions[*index];
+                let version = &versions[*index];
                 if !version.by.routine.is_empty() && !version.fact.forgotten {
                     output.insert(
                         id.clone(),
@@ -595,7 +641,7 @@ impl Store {
             }
         }
         for index in inner.latest.values() {
-            let version = &inner.versions[*index];
+            let version = &versions[*index];
             if version.fact.forgotten
                 && !version.by.routine.is_empty()
                 && let Some(target) = version.reason.strip_prefix("merged into ")
@@ -608,10 +654,11 @@ impl Store {
     }
     pub fn replaced(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
         let inner = self.lock()?;
+        let versions = inner.versions();
         let mut output = BTreeMap::new();
         for id in ids {
             if let Some(index) = inner.latest.get(id) {
-                let version = &inner.versions[*index];
+                let version = &versions[*index];
                 if version.fact.forgotten
                     && !version.by.routine.is_empty()
                     && let Some(target) = version.reason.strip_prefix("merged into ")
@@ -625,13 +672,31 @@ impl Store {
 }
 
 impl Inner {
+    fn versions(&self) -> &[Version] {
+        &self.versions
+    }
+
     fn tick(&mut self) -> Time {
         let now = Utc::now().fixed_offset();
         let time = self.clock.map_or(now, |clock| after(clock, now));
         self.clock = Some(time);
         time
     }
-    fn index(&mut self, mut version: Version) -> Version {
+    fn append_replay(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(Arc<Journal>, Line)> {
+        let (journal, line, end) =
+            match replay::append(&path, bytes, self.replay_journals.get(&path)) {
+                Ok(append) => append,
+                Err(error) => {
+                    self.failed = true;
+                    return Err(error);
+                }
+            };
+        self.replay_journals
+            .insert(path, (Arc::clone(&journal), end));
+        Ok((journal, line))
+    }
+
+    fn index(&mut self, mut version: Version, location: Locator) -> Version {
         version.seq = self.versions.len() as u64 + 1;
         self.proposed += 1;
         self.known.insert(version_key(&version));
@@ -647,7 +712,10 @@ impl Inner {
             self.clock = version.fact.updated;
         }
         self.versions.push(version.clone());
+        self.replay.push_back(location);
         self.watchers
+            .lock()
+            .expect("live watcher registry")
             .retain(|_, sender| match sender.try_send(version.clone()) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
@@ -655,10 +723,11 @@ impl Inner {
         version
     }
     fn facts(&self, level: &str, scope: &str, all: bool) -> Vec<Fact> {
+        let versions = self.versions();
         let mut facts = self
             .latest
             .values()
-            .map(|index| &self.versions[*index].fact)
+            .map(|index| &versions[*index].fact)
             .filter(|fact| {
                 fact.level == level
                     && (level == "machine" || fact.scope == scope)
@@ -675,10 +744,11 @@ impl Inner {
         facts
     }
     fn current(&self, id: &str) -> Result<Fact> {
+        let versions = self.versions();
         let version = self
             .latest
             .get(id)
-            .map(|index| &self.versions[*index])
+            .map(|index| &versions[*index])
             .ok_or_else(|| Error::NotFound("no such fact".into()))?;
         if version.fact.forgotten && version.change == "move" {
             return Err(invalid("the fact moved to a session; change it there"));
@@ -719,14 +789,15 @@ fn reject_similar(facts: &[Fact], text: &str, skip: &str) -> Result<()> {
     }
     Ok(())
 }
-fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
-    let mut file = match fs::open_file(path, fs::OpenMode::ReadWriteExisting) {
-        Ok(file) => file,
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(error),
-    };
+fn open_journal(path: &Path) -> Result<Option<File>> {
+    match fs::open_file(path, fs::OpenMode::ReadWriteExisting) {
+        Ok(file) => Ok(Some(file)),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_lines(file: &mut File, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut lines = Vec::new();
     let mut buffer = [0; 8192];
     let mut pending = Vec::new();
@@ -741,10 +812,11 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
         for byte in &buffer[..count] {
             offset += 1;
             if *byte == b'\n' {
-                boundary = offset;
                 if !oversized {
-                    lines.push(std::mem::take(&mut pending));
+                    pending.push(b'\n');
+                    lines.push((boundary, std::mem::take(&mut pending)));
                 }
+                boundary = offset;
                 pending.clear();
                 oversized = false;
             } else if !oversized {
@@ -767,26 +839,166 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod watcher_tests {
     use super::*;
+
+    use super::replay::{
+        PAGE_BYTES as REPLAY_PAGE_BYTES, PAGE_RECORDS as REPLAY_PAGE_RECORDS,
+        record_bytes as replay_record_bytes,
+    };
+    use std::os::unix::fs::FileExt as _;
+
+    fn seed(store: &Store, inner: &mut Inner, version: Version) -> Version {
+        let mut bytes = serde_json::to_vec(&version).unwrap();
+        bytes.push(b'\n');
+        let (journal, line) = inner
+            .append_replay(store.directory.join("machine.jsonl"), &bytes)
+            .unwrap();
+        let location = Locator::new(&journal, line, 0, &version);
+        inner.index(version, location)
+    }
+    #[test]
+    fn replay_pages_bound_count_and_bytes_and_stop_at_the_cutoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        {
+            let mut inner = store.lock().unwrap();
+            for _ in 0..REPLAY_PAGE_RECORDS {
+                seed(&store, &mut inner, Version::default());
+            }
+            // each of these fits alone, but not together. the last one
+            // exceeds the budget and must still advance the cursor.
+            for size in [
+                REPLAY_PAGE_BYTES / 2,
+                REPLAY_PAGE_BYTES / 2,
+                REPLAY_PAGE_BYTES,
+            ] {
+                seed(
+                    &store,
+                    &mut inner,
+                    Version {
+                        reason: "x".repeat(size),
+                        ..Version::default()
+                    },
+                );
+            }
+        }
+        let mut watcher = store.watch(0).unwrap();
+        let first = watcher.next_replay_page().unwrap();
+        assert_eq!(first.len(), REPLAY_PAGE_RECORDS);
+        assert_eq!(first.last().unwrap().seq, REPLAY_PAGE_RECORDS as u64);
+        assert!(first.iter().map(replay_record_bytes).sum::<usize>() <= REPLAY_PAGE_BYTES);
+
+        let live = seed(&store, &mut store.lock().unwrap(), Version::default());
+        for offset in 1..=3 {
+            let page = watcher.next_replay_page().unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, REPLAY_PAGE_RECORDS as u64 + offset);
+        }
+        assert_eq!(watcher.next_replay_page().unwrap(), []);
+        assert_eq!(watcher.receiver.try_recv().unwrap(), live);
+        assert!(!store.watch(u64::MAX).unwrap().has_replay());
+    }
+
+    #[test]
+    fn replay_reads_committed_records_while_writer_holds_its_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        for _ in 0..=REPLAY_PAGE_RECORDS {
+            seed(&store, &mut store.lock().unwrap(), Version::default());
+        }
+        let mut watcher = store.watch(0).unwrap();
+        assert_eq!(
+            watcher.next_replay_page().unwrap().len(),
+            REPLAY_PAGE_RECORDS
+        );
+
+        // hold the same lock that a journal write holds through fsync.
+        std::thread::scope(|scope| {
+            let writer = store.lock().unwrap();
+            let (done, page) = std::sync::mpsc::channel();
+            scope.spawn(move || done.send(watcher.next_replay_page()).unwrap());
+            let result = page.recv_timeout(std::time::Duration::from_millis(250));
+            drop(writer);
+            let page = result
+                .expect("committed replay must not wait for the writer")
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, REPLAY_PAGE_RECORDS as u64 + 1);
+        });
+    }
+
     #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_write() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
         for _ in 0..512 {
             let watcher = store.watch(0).unwrap();
-            assert_eq!(store.lock().unwrap().watchers.len(), 1);
-            drop(watcher);
-            assert_eq!(store.lock().unwrap().watchers.len(), 0);
+            // unregister even while the writer holds its transaction lock.
+            std::thread::scope(|scope| {
+                let writer = store.lock().unwrap();
+                assert_eq!(writer.watchers.lock().unwrap().len(), 1);
+                let (done, dropped) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    drop(watcher);
+                    done.send(()).unwrap();
+                });
+                let result = dropped.recv_timeout(std::time::Duration::from_secs(1));
+                drop(writer);
+                result.expect("unregister must not wait for the writer");
+            });
+            assert_eq!(store.lock().unwrap().watchers.lock().unwrap().len(), 0);
         }
     }
+    #[test]
+    fn a_failed_replay_page_does_not_advance_the_cursor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        let path = store.directory.join("machine.jsonl");
+        let offset = {
+            let mut inner = store.lock().unwrap();
+            seed(&store, &mut inner, Version::default());
+            let offset = std::fs::metadata(&path).unwrap().len();
+            seed(&store, &mut inner, Version::default());
+            offset
+        };
+        let file = fs::open_file(&path, fs::OpenMode::ReadWriteExisting).unwrap();
+        let mut watcher = store.watch(0).unwrap();
+        let mut original = [0];
+        file.read_exact_at(&mut original, offset).unwrap();
+        file.write_all_at(b"!", offset).unwrap();
+        assert!(watcher.next_replay_page().is_err());
+        file.write_all_at(&original, offset).unwrap();
+        let page = watcher.next_replay_page().unwrap();
+        assert_eq!(
+            page.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
+
     #[test]
     fn watcher_does_not_keep_store_writer_alive() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memory");
         let store = Store::open(&path, "test").unwrap();
-        let watcher = store.watch(0).unwrap();
+        let committed = store
+            .add(
+                Draft {
+                    level: "machine".into(),
+                    text: "Replay outlives the writer".into(),
+                    ..Draft::default()
+                },
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+        let mut watcher = store.watch(0).unwrap();
         drop(store);
-        assert!(watcher.receiver.recv().is_err());
+        assert_eq!(
+            watcher.receiver.try_recv(),
+            Err(flume::TryRecvError::Disconnected)
+        );
         let _next = Store::open(&path, "test").unwrap();
-        drop(watcher);
+        assert!(watcher.has_replay());
+        assert_eq!(watcher.next_replay_page().unwrap(), [committed]);
+        assert!(!watcher.has_replay());
     }
 }

@@ -1251,6 +1251,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),
         budget: 3,
+        token_budget: None,
     });
     let s = "a/b c";
 
@@ -1610,15 +1611,17 @@ fn the_async_memory_calls_put_on_the_wire_what_the_blocking_ones_do() {
 
 #[test]
 fn the_async_memory_watch_reads_versions_as_the_blocking_watch_does() {
-    // two lines in one chunk, a line cut across the wire by the server's
-    // reply being one body, a line that is not a version, and a ping.
+    // blank lines, explicit controls, and a gap in version numbers are valid.
     let lines = concat!(
         r#"{"id":"m1","text":"a","change":"add","seq":4}"#,
-        "\n",
-        "not json\n",
+        "\n \t\r\n",
         r#"{"seq":0}"#,
         "\n",
-        r#"{"id":"m2","text":"b","change":"add","seq":5}"#,
+        r#"{"type":"ready"}"#,
+        "\n",
+        r#"{"type":"ping","time":"2026-10-18T10:00:00Z"}"#,
+        "\n",
+        r#"{"id":"m2","text":"b","change":"add","seq":6}"#,
         "\n"
     );
     let (client, task) = server(vec![lines.into()]);
@@ -1641,7 +1644,13 @@ fn the_async_memory_watch_reads_versions_as_the_blocking_watch_does() {
     assert_eq!(asynchronous, blocking);
     assert_eq!(
         asynchronous,
-        [(4, "m1".into()), (0, String::new()), (5, "m2".into())]
+        [
+            (4, "m1".into()),
+            (0, String::new()),
+            (0, String::new()),
+            (0, String::new()),
+            (6, "m2".into())
+        ]
     );
     assert_eq!(ended.unwrap_err().to_string(), "the memory watch ended");
     assert_eq!(async_seen[0].0, seen[0].0);
@@ -1658,6 +1667,159 @@ fn the_async_memory_watch_reads_versions_as_the_blocking_watch_does() {
     .unwrap();
     task.join().unwrap();
     assert_eq!(count, 1);
+}
+
+fn assert_memory_watch_reconnect(asynchronous: bool, broken: &str, decode_error: bool) {
+    let (client, task) = server(vec![
+        format!("{{\"id\":\"m1\",\"seq\":1}}\n{broken}"),
+        concat!(
+            "{\"id\":\"m2\",\"seq\":2}\n",
+            "{\"id\":\"m3\",\"seq\":3}\n",
+            "{\"type\":\"ready\"}\n",
+        )
+        .into(),
+    ]);
+    let watch = |after, got: &mut Vec<u64>| {
+        let handle = |v: ev_protocol::Version| {
+            got.push(v.seq);
+            ControlFlow::Continue(())
+        };
+        if asynchronous {
+            block_on(client.transport().unwrap().watch_memory(after, handle))
+        } else {
+            client.watch_memory(after, handle)
+        }
+    };
+
+    let mut first = Vec::new();
+    let loss = watch(0, &mut first).unwrap_err();
+    // use the Hub's max-sequence checkpoint, not a hardcoded resume cursor.
+    let after = first.iter().copied().max().unwrap_or(0);
+    let mut replay = Vec::new();
+    let eof = watch(after, &mut replay).unwrap_err();
+    let requests = task.join().unwrap();
+    let heads: Vec<_> = requests.iter().map(|(head, _)| head.as_str()).collect();
+    assert_eq!(
+        (first.as_slice(), after),
+        ([1].as_slice(), 1),
+        "first watch lost with {loss}; requests: {heads:?}"
+    );
+    if decode_error {
+        assert!(matches!(loss, Error::Decode(_)), "{loss}");
+    } else {
+        assert_eq!(loss.to_string(), "the memory watch ended");
+    }
+    assert_eq!(
+        heads,
+        [
+            "GET /v1/memory/watch?after=0 HTTP/1.1\r\n",
+            "GET /v1/memory/watch?after=1 HTTP/1.1\r\n",
+        ]
+    );
+    assert_eq!(replay, [2, 3, 0]);
+    assert_eq!(eof.to_string(), "the memory watch ended");
+}
+
+fn assert_memory_watch_rejects(asynchronous: bool, line: &str) {
+    assert_memory_watch_reconnect(
+        asynchronous,
+        &format!("{line}\n{{\"id\":\"m3\",\"seq\":3}}\n{{\"type\":\"ready\"}}\n"),
+        true,
+    );
+}
+
+#[test]
+fn blocking_memory_watch_reconnects_behind_unreadable_record() {
+    assert_memory_watch_rejects(false, r#"{"id":"m2","seq":2,"text":42}"#);
+}
+
+#[test]
+fn async_memory_watch_reconnects_behind_unreadable_record() {
+    assert_memory_watch_rejects(true, r#"{"id":"m2","seq":2,"text":42}"#);
+}
+
+#[test]
+fn blocking_memory_watch_rejects_missing_sequence() {
+    assert_memory_watch_rejects(false, r#"{"id":"m2","text":"fact"}"#);
+}
+
+#[test]
+fn async_memory_watch_rejects_missing_sequence() {
+    assert_memory_watch_rejects(true, r#"{"id":"m2","text":"fact"}"#);
+}
+
+#[test]
+fn blocking_memory_watch_rejects_a_version_without_a_fact_id() {
+    assert_memory_watch_rejects(false, r#"{"seq":2}"#);
+    assert_memory_watch_rejects(false, r#"{"id":"","seq":2}"#);
+}
+
+#[test]
+fn async_memory_watch_rejects_a_version_without_a_fact_id() {
+    assert_memory_watch_rejects(true, r#"{"seq":2}"#);
+    assert_memory_watch_rejects(true, r#"{"id":"","seq":2}"#);
+}
+
+#[test]
+fn memory_watches_reject_invalid_json_sequences_and_controls() {
+    for asynchronous in [false, true] {
+        for line in [
+            "not json",
+            r#"{"id":"m2","seq":"2"}"#,
+            r#"{"id":"m2","seq":null}"#,
+            r#"{"type":"notification"}"#,
+            r#"{"id":"m2","seq":0}"#,
+            r#"{"type":"ready","seq":2,"text":42}"#,
+        ] {
+            assert_memory_watch_rejects(asynchronous, line);
+        }
+    }
+}
+
+#[test]
+fn memory_watches_reconnect_behind_an_unterminated_line_at_eof() {
+    for asynchronous in [false, true] {
+        // even valid JSON is not a complete frame without its newline.
+        assert_memory_watch_reconnect(asynchronous, r#"{"id":"m2","seq":2}"#, false);
+    }
+}
+
+#[test]
+fn blocking_memory_watch_rejects_a_line_over_the_cap() {
+    let line = " ".repeat(MAX_STREAM_LINE + 1);
+    let (client, task) = server(vec![line]);
+    let error = client
+        .watch_memory(0, |_| panic!("unexpected frame"))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Decode(m) if m == "memory line too large"),
+        "{error}"
+    );
+    // the server can finish writing the full body before the client drops it.
+    task.join().unwrap();
+}
+
+#[test]
+fn both_memory_watch_clients_report_the_replay_failure_frame() {
+    let lines = "{\"id\":\"good\",\"seq\":128}\n\"memory_replay_failed\"\n{\"type\":\"ready\"}\n";
+    for asynchronous in [false, true] {
+        let (client, task) = server(vec![lines.into()]);
+        let mut seen = Vec::new();
+        let handle = |version: ev_protocol::Version| {
+            seen.push(version.seq);
+            ControlFlow::Continue(())
+        };
+        let result = if asynchronous {
+            block_on(client.transport().unwrap().watch_memory(127, handle))
+        } else {
+            client.watch_memory(127, handle)
+        };
+        task.join().unwrap();
+        assert_eq!(seen, [128]);
+        assert!(
+            matches!(result, Err(Error::Decode(why)) if why == "memory replay failed on the server")
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,572 @@
+import EvKit
+import Foundation
+import Observation
+
+/// One open session: its folded event stream and the commands we send.
+@MainActor @Observable
+final class SessionModel {
+    let client: EvClient
+    let id: String
+    private(set) var info: SessionInfo?
+    /// The fold of the stream. Views read the derived values below, so a
+    /// streamed token does not re-render the whole history.
+    @ObservationIgnored private(set) var transcript = Transcript()
+    /// The feed's rows, rebuilt only when a durable record changes them.
+    private(set) var blocks: [FeedBlock] = []
+    /// The feed's rows, one element for each: made here once for each
+    /// change of the history, not by the view each time it is drawn.
+    private(set) var lines: [FeedLine] = []
+    @ObservationIgnored private var projection = FeedProjection()
+    /// What the session's server can run it on, once asked for.
+    private(set) var catalog: Catalog?
+    /// The message this page last sent, and a count that goes up with each
+    /// send and each retry of one: the feed holds that message in view.
+    private(set) var sent: Sent?
+
+    struct Sent: Equatable {
+        var id: String
+        var revision = 0
+    }
+
+    /// The text the current model call streamed so far.
+    private(set) var streamedText = ""
+    /// Bumps with each change to `streamedText`, a cheap scroll trigger.
+    private(set) var streamRevision = 0
+    private(set) var state = State()
+
+    /// What the session is doing now, published only when it changes.
+    struct State: Equatable {
+        var runningTurn: String?
+        var startedAt: Date?
+        var pendingApproval: Approval?
+        var pendingQuestion: Question?
+        var activity = ""
+        /// The call that runs now, in words: "Running gh pr view 1268".
+        /// The status line says this in place of a general "Working".
+        var runningTool: String?
+        var endedTurns = 0
+        /// Inputs withdrawn before a turn took them.
+        var discards = 0
+        var itemCount = 0
+        /// The goal the session works toward, when it has one.
+        var goal: Goal?
+        /// Plan mode is on.
+        var planning = false
+        /// The revision of the plan presented for review, while it stands.
+        var proposal: String?
+
+        var isRunning: Bool {
+            runningTurn != nil
+        }
+    }
+
+    private(set) var connection: Connection = .connecting
+    /// Bumps when an approval or question starts waiting, for haptics.
+    private(set) var attentionTick = 0
+    /// Set by the first `live` frame, which the server sends after the
+    /// replay of the log: the feed then holds the whole session.
+    private(set) var replayed = false
+    /// The stream has replayed what it missed since it last connected;
+    /// before that, a waiting approval may already be decided.
+    private(set) var caughtUp = false
+    /// Messages sent but not yet acknowledged, and those that failed.
+    private(set) var outgoing: [Outgoing] = []
+
+    struct Outgoing: Identifiable, Equatable {
+        let id: String
+        let text: String
+        let mode: Command.InputMode
+        let attachments: [Attachment]
+        let turn: String?
+        var failure: String?
+        /// The server answered and refused it: nothing was recorded, so it
+        /// can be edited and sent again as something new. A failure without
+        /// this, a lost connection or a timeout, leaves delivery unknown:
+        /// the server may hold it, so it can only be retried as itself.
+        var rejected = false
+        /// An attempt ended without the server's word. From then on a
+        /// refusal proves nothing either: the first attempt may be the
+        /// one recorded.
+        var uncertain = false
+        /// The server took it. It stays on screen, with nothing to retry,
+        /// until its journal record shows as a row: a receipt can arrive
+        /// before that record does.
+        var acknowledged = false
+    }
+
+    private var infoRefresh: Task<Void, Never>?
+    @ObservationIgnored private var preparation: Task<Void, Never>?
+    /// Sends a replay has recorded, which leave when its rows are published.
+    @ObservationIgnored private var recorded: Set<String> = []
+    /// Inputs sent again under a new id, by the id they had.
+    @ObservationIgnored private var replaced: [String: String] = [:]
+    private var infoDirty = false
+    var error: String?
+
+    enum Connection: Equatable {
+        case connecting
+        case live
+        case reconnecting
+        case failed(String)
+    }
+
+    /// Sends one command to this session; production uses the client,
+    /// tests hold receipts or fail them.
+    typealias Submit = @MainActor (Command) async throws -> Void
+    private let submit: Submit
+
+    /// A first message waits here until the view follows the session:
+    /// SwiftUI may build models it then discards, which must send nothing.
+    @ObservationIgnored private var first: Outgoing?
+    @ObservationIgnored private var firstSent = false
+
+    /// `first`, when given, shows at once as sent and goes out once the
+    /// session is followed, with the same retry identity as any message.
+    init(client: EvClient, id: String, info: SessionInfo?, first: String? = nil, submit: Submit? = nil) {
+        self.client = client
+        self.id = id
+        self.info = info
+        self.submit = submit ?? { try await client.commandClaiming(id, $0) }
+        if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
+            self.first = item
+            outgoing = [item]
+            sent = Sent(id: item.id)
+        }
+    }
+
+    /// A new session holds nothing to replay: its feed can show at once.
+    var isNew: Bool {
+        first != nil
+    }
+
+    /// Follows the stream until the task is cancelled.
+    func follow() async {
+        // once: the follow task restarts whenever the view reappears.
+        if let first, !firstSent {
+            firstSent = true
+            Task { await deliver(first) }
+        }
+        scheduleInfoRefresh(delay: .zero)
+        for await element in client.follow(id, after: transcript.cursor) {
+            receive(element)
+        }
+        // the session left the screen: nothing waits for its messages.
+        preparation?.cancel()
+    }
+
+    /// Folds one element of the event stream into the session.
+    func receive(_ element: EvClient.StreamElement) {
+        switch element {
+        case .connected:
+            // the stream is open, but live only once it has caught up.
+            break
+        case .disconnected:
+            connection = .reconnecting
+            caughtUp = false
+        case .reset:
+            transcript = Transcript()
+            // the log starts over, and may not hold what the last replay
+            // recorded: those sends stay until this one records them.
+            recorded = []
+            preparation?.cancel()
+            caughtUp = false
+            publish(rows: true)
+        case let .event(e):
+            apply(e)
+        case let .failed(e):
+            connection = .failed(e.localizedDescription)
+        }
+    }
+
+    private func apply(_ e: Event) {
+        let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        let change = transcript.apply(e)
+        if case .live = e.payload {
+            // the replay is in: its records become rows once, here. a row
+            // fold per replayed record made opening a long session cost
+            // the square of its length, on the main actor, mid-push.
+            publish(rows: !caughtUp, text: true)
+        } else if caughtUp {
+            // only what the event changed: a setting, a ping or a record
+            // already held projects no row and decodes no text.
+            // all lines anew, not from `transcript.touched`: with the lines
+            // kept, a sent message was seen to move once in 18 runs of
+            // `testASentMessageHoldsStill`, and never in 18 without. the
+            // kept projection is used only when asked for, to study that.
+            publish(
+                rows: change.contains(.rows), text: change.contains(.text),
+                touched: FeedProjection.isUsed ? transcript.touched : nil
+            )
+        }
+        switch e.payload {
+        case .live:
+            if !replayed {
+                prepareMessages()
+            }
+            replayed = true
+            caughtUp = true
+            connection = .live
+            // the rows of the replay were just published: the sends it
+            // recorded leave with them, in one update.
+            if !recorded.isEmpty {
+                outgoing.removeAll { recorded.contains($0.id) }
+                recorded = []
+            }
+        case let .input(input):
+            // the journal owns acceptance: a recorded input settles its
+            // send even when the receipt was lost, so it is never retried.
+            if caughtUp {
+                outgoing.removeAll { $0.id == input.id }
+            } else if outgoing.contains(where: { $0.id == input.id }) {
+                // a replay holds its rows until it is in. a send it records
+                // stays on screen until then, or its bubble would vanish
+                // before its row appeared. only sends of this view: a long
+                // history holds many inputs that are none of them.
+                recorded.insert(input.id)
+            }
+        case .turnEnd, .settings:
+            scheduleInfoRefresh()
+        default:
+            break
+        }
+        let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        if caughtUp, let now, now != waiting {
+            attentionTick += 1
+        }
+    }
+
+    /// `touched` is the first item the event changed, when the rows are
+    /// published for one event; without it they are all made anew.
+    private func publish(rows: Bool, text: Bool = true, touched: Int? = nil) {
+        if rows {
+            FrameMeter.note("rows")
+            blocks = transcript.blocks
+            // the lines before the turn that changed are kept.
+            projection.update(blocks, touched: touched)
+            lines = projection.lines
+            HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
+        }
+        if text {
+            // decoded once, and only when the fold said it changed.
+            let now = transcript.streamed.text
+            if now != streamedText {
+                streamedText = now
+                streamRevision += 1
+            }
+        }
+        var next = State(
+            runningTurn: transcript.runningTurn,
+            startedAt: transcript.turnStartedAt,
+            pendingApproval: transcript.pendingApproval,
+            pendingQuestion: transcript.pendingQuestion,
+            activity: transcript.activity,
+            endedTurns: transcript.endedTurns,
+            discards: transcript.discardedInputs,
+            itemCount: transcript.items.count
+        )
+        // the newest tool call, even when a queued message came after it.
+        next.runningTool = runningTool
+        next.goal = transcript.goal
+        next.planning = transcript.planning
+        next.proposal = transcript.plan.proposal
+        if next != state {
+            FrameMeter.note("state")
+            state = next
+        }
+    }
+
+    /// Refreshes the entry once for a burst of records, off the event
+    /// loop, so a replay never waits on a request per record.
+    ///
+    /// One fetch runs at a time; a change that arrives during it marks
+    /// the entry dirty, so another fetch follows and no change is missed.
+    private func scheduleInfoRefresh(delay: Duration = .milliseconds(400)) {
+        infoDirty = true
+        guard infoRefresh == nil else { return }
+        infoRefresh = Task {
+            try? await Task.sleep(for: delay)
+            while infoDirty, !Task.isCancelled {
+                infoDirty = false
+                if var s = try? await client.session(id) {
+                    s.projectName = info?.projectName ?? ""
+                    FrameMeter.note("info")
+                    info = s
+                }
+            }
+            infoRefresh = nil
+        }
+    }
+
+    func refreshInfo() async {
+        scheduleInfoRefresh(delay: .zero)
+        await infoRefresh?.value
+    }
+
+    var title: String {
+        info?.displayTitle ?? "Session"
+    }
+
+    // MARK: commands
+
+    /// Sends a message as an outgoing item with its own input id, apart
+    /// from the editable draft. A failure keeps it here to retry with the
+    /// same id, so a lost receipt can never run it twice.
+    @discardableResult
+    func send(
+        _ text: String, mode: Command.InputMode, attachments: [Attachment] = [], again: Bool = false
+    ) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        let item = Outgoing(
+            id: EvID.make(),
+            text: trimmed,
+            mode: mode,
+            attachments: attachments,
+            turn: mode == .steer ? transcript.runningTurn : nil
+        )
+        outgoing.append(item)
+        // a message the model sends again under a new id is the same
+        // message to whoever holds it in view: found through `latest`.
+        if !again {
+            sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
+        }
+        Task { await deliver(item) }
+        return item.id
+    }
+
+    func retry(_ item: Outgoing) {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
+        outgoing[i].failure = nil
+        outgoing[i].rejected = false
+        // sent again: it is the message to hold in view once more.
+        sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
+        // find it again by id when the task runs: taking back another
+        // message can shift the list first, and a message taken back
+        // meanwhile is not sent.
+        Task {
+            guard let pending = outgoing.first(where: { $0.id == item.id }) else { return }
+            await deliver(pending)
+        }
+    }
+
+    private func deliver(_ item: Outgoing) async {
+        do {
+            try await submit(.submit(
+                id: item.id,
+                text: item.text,
+                mode: item.mode,
+                attachments: item.attachments,
+                turn: item.turn
+            ))
+            // still here only if its record has not shown yet.
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].acknowledged = true
+            }
+        } catch let e as EvError where e.code == "conflict" && item.turn != nil {
+            // the turn it steered ended first, so the server recorded
+            // nothing; queue it for the next turn under a new id.
+            outgoing.removeAll { $0.id == item.id }
+            // whoever waits on the old id finds the new one.
+            replaced[item.id] = send(item.text, mode: .queue, attachments: item.attachments, again: true)
+        } catch {
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].failure = error.localizedDescription
+                // only the server's own refusal, with no doubtful attempt
+                // before it, says nothing was recorded. a gateway's error
+                // or a lost connection leaves delivery unknown.
+                let refused = (error as? EvError)?.isRefusal == true
+                outgoing[i].uncertain = outgoing[i].uncertain || !refused
+                outgoing[i].rejected = refused && !outgoing[i].uncertain
+            }
+        }
+    }
+
+    /// Answers a question. Nil when the server took it; otherwise why not,
+    /// for the sheet that asked to show: the failure is the sheet's alone
+    /// and is not left in the session's bar after it closes.
+    @discardableResult
+    func answer(_ question: Question, replies: [Reply]) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: replies))
+    }
+
+    func withdraw(_ question: Question) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+    }
+
+    /// A sheet opened earlier may outlive its question: another client
+    /// answered it or the stream dropped. Checked before anything is
+    /// sent, the control claim included.
+    private func respond(to question: Question, _ command: Command) async -> String? {
+        guard caughtUp else { return "Reconnecting; try again in a moment." }
+        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
+        do {
+            try await client.commandClaiming(id, command)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func discard(_ input: Input) async {
+        await run(.discard(input: input.id))
+    }
+
+    func upload(_ data: Data, mime: String, name: String) async -> Attachment? {
+        do {
+            return try await client.uploadBlob(id, data: data, mime: mime, name: name)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    func run(_ command: Command) async -> Bool {
+        do {
+            try await client.commandClaiming(id, command)
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}
+
+private extension SessionModel {
+    /// The call that runs now, in words, when the newest record is one.
+    var runningTool: String? {
+        guard transcript.runningTurn != nil, case let .tool(tool)? = transcript.items.last?.kind,
+              tool.isRunning, !tool.isBackground, !tool.awaitsDecision
+        else { return nil }
+        let shown = ToolPresentation(tool)
+        return shown.subject.isEmpty ? shown.verb : "\(shown.verb) \(shown.subject)"
+    }
+
+    /// Styles the replayed messages before their rows exist, in the
+    /// background, so the first scroll back through history builds rows
+    /// without parsing Markdown on the main actor.
+    func prepareMessages() {
+        // the newest messages, up to a bound of count and of text: a long
+        // session is not walked whole on the main actor for this.
+        var sources: [String] = []
+        var bytes = 0
+        for item in transcript.items.reversed() {
+            guard case let .assistant(text) = item.kind else { continue }
+            sources.append(text)
+            bytes += text.utf8.count
+            if sources.count >= 500 || bytes >= 1 << 20 {
+                break
+            }
+        }
+        preparation?.cancel()
+        preparation = Task.detached(priority: .utility) { [sources] in
+            await MarkdownText.prepare(sources)
+        }
+    }
+}
+
+extension SessionModel {
+    /// Drops a message the server refused, handing it back whole, text
+    /// and attachments, for editing. One whose delivery is unknown stays:
+    /// edited and sent anew it could arrive twice, once under each id.
+    func takeBack(_ item: Outgoing) -> Outgoing? {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
+        return outgoing.remove(at: i)
+    }
+
+    /// Starts a new session from this one's conversation through the
+    /// message recorded at `seq`, as session `id`, and returns it. Asking
+    /// again with the same id after a lost answer finds the same fork.
+    func fork(at seq: UInt64, as id: String) async -> SessionInfo? {
+        do {
+            return try await client.fork(self.id, id: id, at: seq)
+        } catch {
+            self.error = "Could not fork: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// What the session answered to the input `id`, or to the input that
+    /// took its place.
+    func reply(to id: String) -> InputReply {
+        transcript.reply(toInput: latest(id))
+    }
+
+    /// Asks the server what it can run sessions on, once.
+    func loadCatalog() async {
+        if catalog == nil {
+            catalog = try? await client.catalog()
+        }
+    }
+
+    /// Moves the session to another provider, model or effort: it takes
+    /// effect with the next turn. A provider that stopped serving is the
+    /// usual reason, so the session's own page has to be able to do it.
+    func change(provider: String? = nil, model: String? = nil, effort: String? = nil) async {
+        do {
+            try await submit(.changeSettings(provider: provider, model: model, effort: effort))
+            error = nil
+            // the change is in; reading it back is another matter. a read
+            // that fails keeps the entry the page already has.
+            await refreshInfo()
+        } catch {
+            self.error = "Could not change the model: \(error.localizedDescription)"
+        }
+    }
+
+    /// The send of `id`, or of what took its place, failed.
+    func failed(_ id: String) -> Bool {
+        let id = latest(id)
+        return outgoing.contains { $0.id == id && $0.failure != nil }
+    }
+
+    /// The input that stands for `id` now: a steer whose turn ended first
+    /// is sent again under a new id.
+    func latest(_ id: String) -> String {
+        var id = id
+        while let next = replaced[id] {
+            id = next
+        }
+        return id
+    }
+}
+
+/// What is asked of the session beyond a message.
+extension SessionModel {
+    func interrupt() async {
+        await run(.interrupt(turn: transcript.runningTurn))
+    }
+
+    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
+        await run(.decide(approval: approval.id, approved: approved, reason: reason))
+    }
+
+    /// Sets, pauses, resumes or clears the goal; the server's refusal,
+    /// such as a machine with no way to check a goal, shows as the error.
+    @discardableResult
+    func goal(_ command: Command) async -> Bool {
+        await run(command)
+    }
+
+    /// Turns Plan mode on or off.
+    func plan(_ on: Bool) async {
+        await run(.setPlanning(on))
+    }
+
+    /// Accepts the plan as read: the session leaves Plan mode and works on
+    /// it as its goal. Nil when the server took it; otherwise why not, for
+    /// the sheet that asked.
+    func accept(plan file: FileContent) async -> String? {
+        do {
+            try await client.commandClaiming(
+                id,
+                .implementPlan(id: EvID.make(), version: file.version, content: file.content)
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+}

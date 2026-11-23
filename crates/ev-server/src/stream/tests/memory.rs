@@ -245,6 +245,72 @@ async fn memory_watch_replays_from_its_cursor_then_ready_then_live() {
     }
 }
 
+#[tokio::test]
+async fn a_failed_memory_replay_sends_the_good_page_then_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let stored = versions(129, 1, "fixture");
+    journal(root.path(), &stored);
+    let app = test_app(&root);
+    let path = root.path().join("state/memory/machine.jsonl");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let offset = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .unwrap()
+        + 1;
+    bytes[offset] = b'!';
+    std::fs::write(path, bytes).unwrap();
+    for (after, gzip) in [(0, false), (0, true), (128, true)] {
+        let (compressed, body) = watch(&app, after, gzip).await;
+        assert_eq!(compressed, gzip && after == 0);
+        let (lines, ended) = Reader::new(body, compressed).until(usize::MAX).await;
+        assert!(ended);
+        let (error, good) = lines.split_last().expect("a terminal replay failure frame");
+        assert_eq!(error, "memory_replay_failed");
+        assert_eq!(
+            good.iter().map(version).collect::<Vec<_>>(),
+            stored[usize::try_from(after).unwrap()..128]
+        );
+    }
+}
+
+#[test]
+fn closing_a_memory_watch_unregisters_before_its_queued_page_runs() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        journal(root.path(), &versions(1, 1, "fixture"));
+        let app = test_app(&root);
+        let watcher = app.memory.watch(0).unwrap();
+        let live = watcher.receiver.clone();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = held.blocking_recv();
+        });
+        waiting.await.unwrap();
+        let body = super::super::values(&app, super::super::Source::Memory(watcher)).into_body();
+        // the producer queues its first page behind the blocked worker.
+        tokio::task::yield_now().await;
+        assert!(!live.is_disconnected());
+        drop(body);
+        let disconnected = tokio::time::timeout(Duration::from_secs(1), async {
+            while !live.is_disconnected() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        disconnected.expect("the queued replay must not own the live registration");
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_memory_watch_held_unread_delivers_its_queue_then_ends() {
     let text = "a synthetic fact whose words fill most of the text allowed. ".repeat(4);

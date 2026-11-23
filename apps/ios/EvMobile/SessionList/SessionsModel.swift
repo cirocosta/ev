@@ -1,0 +1,436 @@
+import EvKit
+import Foundation
+import Observation
+
+/// One server the list follows, with what it last said about itself.
+struct Machine: Identifiable {
+    let client: EvClient
+    var info: ServerInfo?
+    var error: String?
+    /// The last answer before the machine stopped answering.
+    var lastSeen: Date?
+    var running = 0
+    var waiting = 0
+
+    var id: URL {
+        client.endpoint.baseURL
+    }
+
+    /// The tailnet name, else the address.
+    /// The tailnet name, else a name the address carries in its fragment
+    /// (`http://127.0.0.1:17448#toronto-ev-7c9m`, as `fleet tunnel` writes
+    /// for machines behind a tunnel), else the host.
+    var name: String {
+        if let info, !info.name.isEmpty {
+            return info.name
+        }
+        if let label = client.endpoint.baseURL.fragment(), !label.isEmpty {
+            return label
+        }
+        return client.endpoint.baseURL.host() ?? client.endpoint.baseURL.absoluteString
+    }
+}
+
+/// A session and the server that runs it: ids belong to a server.
+struct SessionRef: Hashable {
+    let server: URL
+    let id: String
+}
+
+extension SessionInfo {
+    /// Who the session is across machines; nil until a list labels it
+    /// with its server.
+    var ref: SessionRef? {
+        server.map { SessionRef(server: $0, id: id) }
+    }
+}
+
+@MainActor @Observable
+final class SessionsModel {
+    private(set) var machines: [Machine]
+    private(set) var sessions: [SessionInfo] = []
+    private(set) var loaded = false
+    /// Which of the machines have answered, once the first has.
+    private(set) var reach = Reach.waiting
+    /// Something a person did here that did not go through: an archive, a
+    /// decision. Not `error`, which is the machines' reachability and is
+    /// rewritten by every refresh; this stays until it is dismissed or
+    /// the next action succeeds.
+    var failure: String?
+    /// How often the fleet's list was put in order again, for tests.
+    @ObservationIgnored private(set) var arranges = 0
+
+    enum Reach {
+        /// Some machine has neither answered nor failed yet.
+        case waiting
+        /// Every machine failed.
+        case none
+        /// At least one answered, and none is still awaited.
+        case some
+    }
+
+    var error: String?
+    private var projectNames: [URL: [String: String]] = [:]
+    private var polls = 0
+    /// Each machine's last accepted sessions: a server that does not
+    /// answer keeps its own, whatever the others say.
+    private var snapshots: [URL: [SessionInfo]] = [:]
+    /// Per machine, the generation of the newest request started and of
+    /// the newest response applied; an older response arrives too late.
+    private var started: [URL: Int] = [:]
+    private var accepted: [URL: Int] = [:]
+    @ObservationIgnored private var openSessions = 0
+    /// Bumps when a session covers the lists: an answer to a request made
+    /// before that is dropped, not published beneath the session.
+    @ObservationIgnored private var epoch = 0
+    /// When each machine last answered; kept apart from `machines` so a
+    /// poll does not redraw every view that lists them.
+    @ObservationIgnored private var seen: [URL: Date] = [:]
+
+    /// Fetches one server's list; production asks the server, tests hold
+    /// responses or fail them.
+    typealias Fetch = @MainActor @Sendable (EvClient, _ info: Bool, _ known: [String: String]?) async throws -> Fetched
+    private let fetch: Fetch
+
+    init(clients: [EvClient], fetch: Fetch? = nil) {
+        machines = clients.map { Machine(client: $0) }
+        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2) }
+    }
+
+    /// The client of exactly this server: an id means nothing on another.
+    /// Answers on their way from one session to another.
+    var forwards: Forwards {
+        if let forwarding {
+            return forwarding
+        }
+        let made = Forwards { [unowned self] ref, command in
+            guard let client = client(for: ref.server) else {
+                // nothing left this device.
+                throw EvError(status: 400, code: "no_machine", message: "its machine is not connected")
+            }
+            try await client.command(ref.id, command)
+        }
+        forwarding = made
+        return made
+    }
+
+    @ObservationIgnored private var forwarding: Forwards?
+
+    func client(for server: URL?) -> EvClient? {
+        machines.first { $0.id == server }?.client
+    }
+
+    func session(_ ref: SessionRef) -> SessionInfo? {
+        sessions.first { $0.ref == ref }
+    }
+
+    /// Polls every server at once and shows each answer as it arrives,
+    /// so a slow machine does not hold back the others.
+    func refresh() async {
+        let info = polls % 10 == 0
+        polls += 1
+        let jobs = machines.map { machine in
+            let generation = started[machine.id, default: 0] + 1
+            started[machine.id] = generation
+            return (machine.id, generation, machine.client, projectNames[machine.id])
+        }
+        let fetch = fetch
+        let epoch = epoch
+        await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
+            for (id, generation, client, known) in jobs {
+                group.addTask { await (id, generation, Result { try await fetch(client, info, known) }) }
+            }
+            for await (id, generation, result) in group {
+                // a session opened while this was in flight: resting the
+                // poll stops new requests, and this stops the one already
+                // sent from redrawing the lists under it.
+                guard epoch == self.epoch else { continue }
+                apply(result, from: id, generation: generation)
+            }
+        }
+    }
+
+    private func apply(_ result: Result<Fetched, Error>, from id: URL, generation: Int) {
+        // a poll, a pull, and a command can overlap; an answer to an older
+        // request than the one shown would bring back stale rows.
+        guard generation > accepted[id, default: 0], let i = machines.firstIndex(where: { $0.id == id }) else { return }
+        accepted[id] = generation
+        // whether this machine's sessions, as the list shows them, changed.
+        var changed = false
+        switch result {
+        case let .success(fetched):
+            let mine = adopt(fetched, at: i)
+            changed = mine != snapshots[id]
+            snapshots[id] = mine
+        case let .failure(error):
+            // a server that did not answer keeps its last sessions.
+            if !(error is CancellationError) {
+                machines[i].error = error.localizedDescription
+                machines[i].lastSeen = seen[id]
+            }
+        }
+        // the fleet's list is filtered and sorted again only for a machine
+        // whose sessions changed: most polls of most machines bring what
+        // was there, and a failed one brings nothing.
+        if changed {
+            arranges += 1
+            let all = machines.flatMap { snapshots[$0.id] ?? [] }
+            let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+            if next != sessions {
+                FrameMeter.note("list")
+                sessions = next
+            }
+        }
+        let failing = machines.filter { $0.error != nil }
+        error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
+        loaded = true
+        // from each machine's own answer, not from there being an error:
+        // one machine that answers is somewhere to start a session.
+        let waits = machines.contains { $0.error == nil && snapshots[$0.id] == nil }
+        let reached: Reach = failing.count == machines.count ? .none : waits ? .waiting : .some
+        if reached != reach {
+            reach = reached
+        }
+    }
+
+    /// Machine `i`'s name, with its port when another machine shares it.
+    func label(_ i: Int) -> String {
+        let name = machines[i].name
+        let shared = machines.indices.contains { $0 != i && machines[$0].name == name }
+        guard shared, let port = machines[i].id.port else { return name }
+        return "\(name):\(port)"
+    }
+
+    /// Records what server `i` said and labels its sessions with it.
+    private func adopt(_ fetched: Fetched, at i: Int) -> [SessionInfo] {
+        // each write to a machine redraws every view that lists machines,
+        // so a poll writes only what changed.
+        if let info = fetched.info {
+            machines[i].info = info
+        }
+        if let names = fetched.projects {
+            projectNames[machines[i].id] = names
+        }
+        if machines[i].error != nil {
+            machines[i].error = nil
+        }
+        seen[machines[i].id] = .now
+        let names = projectNames[machines[i].id] ?? [:]
+        let mine = fetched.sessions.map { s in
+            var s = s
+            s.server = machines[i].id
+            s.machine = label(i)
+            s.projectName = names[s.projectID] ?? ""
+            return s
+        }
+        let running = mine.count { $0.status == "running" }
+        let waiting = mine.count(where: \.needsAttention)
+        if machines[i].running != running {
+            machines[i].running = running
+        }
+        if machines[i].waiting != waiting {
+            machines[i].waiting = waiting
+        }
+        return mine
+    }
+
+    struct Fetched: Sendable {
+        var sessions: [SessionInfo]
+        var info: ServerInfo?
+        var projects: [String: String]?
+    }
+
+    private nonisolated static func fetch(
+        _ client: EvClient,
+        info: Bool,
+        projects known: [String: String]?
+    ) async throws -> Fetched {
+        async let sessions = client.sessions()
+        let info = info ? try? await client.info() : nil
+        var projects: [String: String]?
+        if known == nil, let list = try? await client.projects() {
+            projects = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        }
+        return try await Fetched(sessions: sessions, info: info, projects: projects)
+    }
+
+    /// While a finger is on the list, rows keep their places and only
+    /// their contents change, so nothing jumps out from under a tap.
+    var holdingOrder = false {
+        didSet {
+            if !holdingOrder, oldValue {
+                sessions = arrange(sessions)
+            }
+        }
+    }
+
+    /// Newest first; while the order is held, known rows keep their
+    /// places and new ones go on top.
+    /// Newest first, by a time that stands still while a session works: a
+    /// session at work, or waiting on the person, is placed by when it was
+    /// created, since its last activity changes every few seconds and rows
+    /// ordered by that swap places under a finger. A session at rest is
+    /// placed by when it last did something.
+    nonisolated static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
+        let active = { (s: SessionInfo) in s.needsAttention || s.status == "running" || s.status == "provisioning" }
+        let place = { (s: SessionInfo) in (active(s) ? s.createdDate : s.updatedDate) ?? .distantPast }
+        return list.sorted { a, b in
+            let (x, y) = (place(a), place(b))
+            // ties, as from sessions created in one second, keep one order.
+            return x != y ? x > y : a.id < b.id
+        }
+    }
+
+    private func arrange(_ list: [SessionInfo]) -> [SessionInfo] {
+        let newest = Self.ordered(list)
+        guard holdingOrder else { return newest }
+        let place = Dictionary(sessions.enumerated().map { ($1.ref, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = newest.filter { place[$0.ref] != nil }.sorted { place[$0.ref]! < place[$1.ref]! }
+        return newest.filter { place[$0.ref] == nil } + known
+    }
+
+    /// "1 needs you · 4 running", or "All quiet", over one machine or all.
+    func summary(for scope: Scope = .all) -> String {
+        let mine = { (list: [SessionInfo]) in
+            list.filter { s in
+                switch scope {
+                case .all: true
+                case let .project(name): s.projectName == name
+                case let .machine(url): s.server == url
+                }
+            }
+        }
+        let (needs, runs) = (mine(attention).count, mine(running).count)
+        switch (needs, runs) {
+        case (0, 0): return "All quiet"
+        case (0, _): return "\(runs) running"
+        case (_, 0): return "\(needs) need\(needs == 1 ? "s" : "") you"
+        default: return "\(needs) need\(needs == 1 ? "s" : "") you · \(runs) running"
+        }
+    }
+
+    /// Polls while the list shows; the list route is cheap and has no stream.
+    func poll() async {
+        while !Task.isCancelled {
+            // an open session follows its own stream and hides the lists.
+            // polling under it would publish its changing entry every few
+            // seconds and redraw the lists beneath, dropping frames of the
+            // answer on screen.
+            if openSessions == 0 || !loaded {
+                await refresh()
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// A session came on screen, over the lists.
+    func sessionOpened() {
+        openSessions += 1
+        epoch += 1
+    }
+
+    /// The session left: the lists are in view again, and catch up at once.
+    func sessionClosed() {
+        openSessions = max(0, openSessions - 1)
+        if openSessions == 0 {
+            Task { await refresh() }
+        }
+    }
+
+    var attention: [SessionInfo] {
+        sessions.filter(\.needsAttention)
+    }
+
+    var running: [SessionInfo] {
+        sessions.filter { $0.status == "running" || $0.status == "provisioning" }
+    }
+
+    var rest: [SessionInfo] {
+        sessions.filter { !$0.needsAttention && $0.status != "running" && $0.status != "provisioning" }
+    }
+
+    /// The projects a machine's server knows, by name.
+    func projects(on server: URL?) -> [Project] {
+        guard let server, let names = projectNames[server] else { return [] }
+        return names.map { Project(id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
+    }
+
+    /// Every project name across machines, for grouping sessions.
+    var projectNamesAcross: [String] {
+        Set(projectNames.values.flatMap(\.values)).sorted()
+    }
+
+    /// Recently used working directories, for a new session.
+    /// Recently used checkouts, for a new session. A general chat's
+    /// directory belongs to that chat, so it is left out.
+    var recentDirectories: [Directory] {
+        var seen = Set<String>()
+        return sessions
+            .filter {
+                !$0.general && !$0.cwd.isEmpty && seen.insert("\($0.server?.absoluteString ?? "") \($0.cwd)").inserted
+            }
+            .prefix(24).map { Directory(path: $0.cwd, name: $0.place, server: $0.server) }
+    }
+
+    /// Decides the approval the row shows; the server refuses a stale one.
+    func decide(_ s: SessionInfo, approved: Bool) async {
+        guard let approval = s.approval else { return }
+        await run(s, .decide(approval: approval.id, approved: approved))
+    }
+
+    /// Answers a one-query question with one of its options.
+    func answer(_ s: SessionInfo, option: Int) async {
+        guard let question = s.question else { return }
+        await run(s, .answer(question: question.id, answers: [Reply(options: [option])]))
+    }
+
+    private func run(_ s: SessionInfo, _ command: Command) async {
+        guard let client = client(for: s.server) else { return }
+        do {
+            try await client.commandClaiming(s.id, command)
+            failure = nil
+            await refresh()
+        } catch {
+            failure = "\(Self.name(of: command)): \(error.localizedDescription)"
+        }
+    }
+
+    /// What a command is called where it fails.
+    private static func name(of command: Command) -> String {
+        switch command {
+        case .interrupt: "Could not stop the turn"
+        case .decide: "Could not send the decision"
+        case .answer: "Could not send the answer"
+        default: "That did not go through"
+        }
+    }
+
+    func interrupt(_ s: SessionInfo) async {
+        await run(s, .interrupt(turn: s.turn))
+    }
+
+    func archive(_ s: SessionInfo) async {
+        guard let client = client(for: s.server) else { return }
+        sessions.removeAll { $0.ref == s.ref }
+        // and from its machine's snapshot, so another machine's answer
+        // does not bring it back before the archive lands.
+        if let server = s.server {
+            snapshots[server]?.removeAll { $0.id == s.id }
+        }
+        do {
+            try await client.archive(s.id)
+            failure = nil
+        } catch {
+            failure = "Could not archive the session: \(error.localizedDescription)"
+        }
+        // the refresh brings the session back when the archive failed.
+        await refresh()
+    }
+}
+
+/// A recent working directory on one machine.
+struct Directory: Hashable {
+    var path: String
+    var name: String
+    var server: URL?
+}

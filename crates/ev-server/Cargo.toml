@@ -11,12 +11,16 @@ chrono.workspace = true
 ev-protocol.workspace = true
 ev-provider = { path = "../ev-provider" }
 ev-session = { path = "../ev-session" }
+ev-raster = { path = "../ev-raster" }
+ev-validate = { path = "../ev-validate" }
+png = "0.18"
 ev-store = { path = "../ev-store" }
 ev-remote = { path = "../ev-remote" }
 ev-mcp = { path = "../ev-mcp" }
 ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
 fs2 = "0.4"
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 crc32fast = "1"
 http-body = "1"
@@ -24,15 +28,15 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 tower = { version = "0.5", features = ["util"] }
-nix = { version = "0.31", default-features = false, features = ["user", "term", "fs", "signal", "process", "poll"] }
+nix = { version = "0.31", default-features = false, features = ["user", "term", "fs", "signal", "process", "poll", "net"] }
 fux-vt = "=0.16.0"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.28"
-rustix = { version = "1", features = ["fs", "param", "process"] }
+rustix = { version = "1", features = ["fs", "param", "process", "system"] }
 serde.workspace = true
 serde_json.workspace = true
 subtle = "2"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "process", "io-util"] }
 tokio-stream = { version = "0.1", features = ["time"] }
@@ -49,7 +53,11 @@ perf = ["ev-session/perf", "dep:mimalloc"]
 sysctl = "0.7.1"
 
 [dev-dependencies]
+opus = "0.4"
+ev-voice = { path = "../ev-voice", features = ["test-support"] }
+ev-store = { path = "../ev-store", features = ["test-support"] }
 tempfile = "3"
+sha2 = "0.10"
 # a paused clock reaches stream heartbeats without waiting for them.
 tokio = { version = "1", features = ["test-util"] }
 

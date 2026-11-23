@@ -45,6 +45,13 @@ nix = { version = "0.31", features = ["signal", "process"] }
 [dependencies.ev-protocol]
 path = "../ev-protocol"
 
+[features]
+test-support = ["dep:axum"]
+
+[dependencies.axum]
+version = "0.8"
+optional = true
+
 [dev-dependencies]
 axum = "0.8"
 

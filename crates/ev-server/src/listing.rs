@@ -338,14 +338,15 @@ pub(crate) fn verdict(
         if let Some(last) = goal.last().filter(|last| last.turn == turn) {
             return serde_json::to_value(last).ok();
         }
-        if goal.status == "auditing" {
-            return Some(checking());
-        }
         if goal.status == "working" {
             return None;
         }
     }
-    if info["status"] != "idle" || info["parent"].is_object() || ended["status"] != "done" {
+    if info["status"] != "idle"
+        || info["parent"].is_object()
+        || ended["status"] != "done"
+        || ended["goal"].is_string()
+    {
         return None;
     }
     if let Some(last) = result
@@ -440,11 +441,9 @@ mod tests {
         let mut goal = info;
         goal["goal"] = json!({"status":"working"});
         assert!(verdict(&goal, Some(&result), true, now).is_none());
-        goal["goal"]["status"] = json!("auditing");
-        assert_eq!(
-            verdict(&goal, Some(&result), false, now).unwrap()["verdict"],
-            "checking"
-        );
+        goal["goal"]["status"] = json!("complete");
+        goal["ended"]["goal"] = json!("g");
+        assert!(verdict(&goal, Some(&result), true, now).is_none());
     }
 
     /// An app whose `n` sessions each ended a turn long ago, so each
@@ -569,13 +568,118 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
 
-    fn get(app: &App, path: &str) -> crate::routes::Pending {
-        use tower::ServiceExt as _;
-        let request = axum::http::Request::builder()
-            .uri(path)
-            .header("X-Ev-Client", "test")
-            .body(axum::body::Body::empty())
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warm_routes_bypass_an_unrelated_routine_write() {
+        use axum::{body::to_bytes, http::StatusCode};
+
+        let (_root, app) = finished(2);
+        let (hit, miss) = (finished_id(0), finished_id(1));
+        put(&app, "jev", &hit, "verified");
+        let catalogue = "/v1/sessions";
+        let hit_path = format!("{catalogue}/{hit}");
+        let miss_path = format!("{catalogue}/{miss}");
+        let fetch = |path: &str, tag: Option<&str>, sample: Option<&'static str>| {
+            let request = get_with_tag(&app, path, tag);
+            async move {
+                let started = Instant::now();
+                let response = request.await.unwrap();
+                let queue = response
+                    .extensions()
+                    .get::<crate::api::HandlerQueueTime>()
+                    .copied();
+                let status = response.status();
+                assert!(matches!(status, StatusCode::OK | StatusCode::NOT_MODIFIED));
+                let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
+                let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                if let Some(sample) = sample {
+                    eprintln!(
+                        "{sample}: wall={:?}, dispatch queue={:?}",
+                        started.elapsed(),
+                        queue.unwrap().0
+                    );
+                }
+                (status, tag, body)
+            }
+        };
+        let (_, tag, _) = fetch(catalogue, None, None).await;
+        let hit_row = fetch(&hit_path, None, None).await;
+        let miss_row = fetch(&miss_path, None, None).await;
+        let hit_info: Value = serde_json::from_slice(&hit_row.2).unwrap();
+        let miss_info: Value = serde_json::from_slice(&miss_row.2).unwrap();
+        assert_eq!(hit_info["jev"]["verdict"], "verified");
+        assert!(miss_info.get("jev").is_none());
+        let unchanged = (StatusCode::NOT_MODIFIED, tag.clone(), Bytes::new());
+        assert_eq!(
+            fetch(catalogue, Some(&tag), Some("unchanged 304")).await,
+            unchanged
+        );
+
+        let (renamed, at_sync) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn({
+            let app = app.clone();
+            move || {
+                ev_store::fs::before_next_replace_sync(move || {
+                    renamed.send(()).unwrap();
+                    let _ = resume.recv();
+                });
+                put(&app, "label", &hit, "unused");
+            }
+        });
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, at_sync)
+            .await
+            .unwrap()
             .unwrap();
+        let (conditional, cached_hit, cached_miss) = tokio::join!(
+            tokio::time::timeout(
+                deadline,
+                fetch(catalogue, Some(&tag), Some("held write 304"))
+            ),
+            tokio::time::timeout(deadline, fetch(&hit_path, None, None)),
+            tokio::time::timeout(deadline, fetch(&miss_path, None, None)),
+        );
+        // release even on timeout so failed requests cannot strand the test runtime.
+        drop(release);
+        writer.join().unwrap();
+        assert!(
+            conditional.is_ok() && cached_hit.is_ok() && cached_miss.is_ok(),
+            "responses before label directory sync: catalogue={}, cached hit={}, cached absence={}",
+            conditional.is_ok(),
+            cached_hit.is_ok(),
+            cached_miss.is_ok(),
+        );
+        assert_eq!(conditional.unwrap(), unchanged);
+        assert_eq!(cached_hit.unwrap(), hit_row);
+        assert_eq!(cached_miss.unwrap(), miss_row);
+
+        put(&app, "jev", &miss, "verified");
+        let (status, next, body) = fetch(catalogue, Some(&tag), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(next, tag);
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let updated = rows.iter().find(|row| row["id"] == miss).unwrap();
+        assert_eq!(updated["jev"]["verdict"], "verified");
+        assert_eq!(
+            fetch(catalogue, Some(&next), None).await,
+            (StatusCode::NOT_MODIFIED, next, Bytes::new()),
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    fn get(app: &App, path: &str) -> crate::routes::Pending {
+        get_with_tag(app, path, None)
+    }
+
+    fn get_with_tag(app: &App, path: &str, tag: Option<&str>) -> crate::routes::Pending {
+        use tower::ServiceExt as _;
+        let mut request = axum::http::Request::builder()
+            .uri(path)
+            .header("X-Ev-Client", "test");
+        if let Some(tag) = tag {
+            request = request.header("If-None-Match", tag);
+        }
+        let request = request.body(axum::body::Body::empty()).unwrap();
         let router = crate::router(app.clone());
         Box::pin(async move { Ok(router.oneshot(request).await.unwrap()) })
     }

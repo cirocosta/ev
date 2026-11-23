@@ -103,6 +103,7 @@ pub fn declare(
         footed: false,
         width,
         action: None,
+        secondary_action: None,
         notice: None,
     };
     let shown = page_shell::page(

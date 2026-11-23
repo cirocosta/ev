@@ -497,6 +497,7 @@ impl Panel {
         self.snap.rows.is_empty()
             && self.snap.suggestions.is_empty()
             && self.snap.error.is_none()
+            && self.snap.watch_error.is_none()
             && self.edit.is_none()
             && self.forgot.is_none()
             && self.told.is_none()
@@ -927,6 +928,11 @@ pub fn show(
             });
         }
         let snap = Arc::clone(&panel.snap);
+        if let Some(error) = &snap.watch_error {
+            padded(ui, Id::new("watch-warning"), |ui| {
+                ui.label(Id::new("t"), error, &look.label, true);
+            });
+        }
         for (at, suggestion) in snap.suggestions.iter().enumerate() {
             suggest(ui, styles, &look, panel, at as u64, suggestion, &mut out);
         }

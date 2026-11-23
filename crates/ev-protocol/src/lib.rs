@@ -31,6 +31,7 @@ pub mod terminal;
 pub use subagent_budget::*;
 pub mod provider_metrics;
 pub mod timing;
+pub mod voice_room;
 
 mod directory;
 mod event;
