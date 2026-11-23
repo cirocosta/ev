@@ -1,0 +1,93 @@
+import EvKit
+import SwiftUI
+
+/// The bar's title and subtitle as one control: the session's name, and
+/// under it where it runs and on what model, or how its connection fares.
+/// A tap opens the session's details, where a title the bar cuts short
+/// is read whole. a modifier, so a status frame re-runs this body alone
+/// and not the session view's.
+struct SessionHeader: ViewModifier {
+    let model: SessionModel
+    @State private var showing = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .principal) { title }
+            }
+            // a sheet, not a pushed page: the session's page stays where
+            // it is beneath it, so its stream, a turn at work, a live
+            // voice room, the draft and the feed's place are untouched.
+            .sheet(isPresented: $showing) { SessionSheet(model: model) }
+            .background(alignment: .top) {
+                // the session's state for UI tests and VoiceOver: what it
+                // does now and how many turns ended, which lazy feed rows
+                // cannot tell. the bar draws the subtitle, so this is clear.
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("Session state")
+                    .accessibilityIdentifier("session-state")
+                    .accessibilityValue("\(state) \(model.state.endedTurns)")
+            }
+    }
+
+    private var title: some View {
+        Button {
+            showing = true
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: Space.tight) {
+                    Text(model.title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    // quiet: there is more behind the title.
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.faint)
+                }
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.meta)
+                        .foregroundStyle(Theme.inkDim)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        // a bar does not grow with the text: past this the details page,
+        // which does, is where the title is read.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([model.title, subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Shows the session's details")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("session-header")
+    }
+
+    private var subtitle: String {
+        switch model.connection {
+        case .live: detail
+        case .connecting: "Connecting"
+        case .reconnecting: "Reconnecting"
+        case let .failed(message): message
+        }
+    }
+
+    private var state: String {
+        let t = model.state
+        if t.pendingApproval != nil {
+            return "approval"
+        }
+        if t.pendingQuestion != nil {
+            return "question"
+        }
+        return t.isRunning ? "running" : "idle"
+    }
+
+    private var detail: String {
+        guard let info = model.info else { return "" }
+        return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
