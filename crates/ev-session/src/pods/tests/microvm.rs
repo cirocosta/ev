@@ -433,7 +433,7 @@ fn microvm_missing_kvm_reports_how_to_get_access() {
                 && error.contains("restart the ev server"),
             "{error}"
         );
-        assert!(backend.pool.generations().unwrap().is_empty());
+        assert_eq!(backend.pool.generations().unwrap(), []);
     });
 }
 
@@ -499,11 +499,21 @@ fn journey(backend: &Arc<Microvm>) {
     assert_eq!(header["spec"]["memory_mib"], backend.config.memory_mib);
     assert_eq!(header["spec"]["disk_bytes"], backend.disk);
     let owned = backend.pool.generations().unwrap();
+    verify_first_result(&session, total);
     let capacity = create(&new_id(), "").err().expect("capacity was exceeded");
     assert!(capacity.to_string().contains("at capacity"), "{capacity}");
     assert_eq!(backend.pool.generations().unwrap(), owned);
-
     assert_full_before_hashing(backend);
+    assert!(
+        script.requests()[0]
+            .instructions
+            .contains(ev_protocol::MICROVM_WORKSPACE)
+    );
+    let woke = verify_wake(backend, &fixture, &session, &owned);
+    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+}
+
+fn verify_first_result(session: &Arc<Session>, total: std::time::Instant) {
     session.claim("client").unwrap();
     session
         .submit("client", crate::tests::input("prove the guest"))
@@ -541,14 +551,7 @@ fn journey(backend: &Arc<Microvm>) {
     eprintln!(
         "first successful guest tool result: {create_to_result:?} from create; {approval_to_result:?} from approval"
     );
-    crate::tests::done(&session);
-    assert!(
-        script.requests()[0]
-            .instructions
-            .contains(ev_protocol::MICROVM_WORKSPACE)
-    );
-    let woke = verify_wake(backend, &fixture, &session, &owned);
-    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+    crate::tests::done(session);
 }
 
 fn verify_wake(
