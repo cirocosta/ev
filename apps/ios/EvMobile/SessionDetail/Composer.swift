@@ -257,14 +257,25 @@ struct Composer: View {
         // the server takes eight images per message, across the draft.
         for (i, item) in items.prefix(max(0, 8 - attachments.count)).enumerated() {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            let photo = await Self.prepare(data)
+            let photo: Photo
+            do {
+                photo = try await Self.prepare(data)
+            } catch {
+                // one the server would refuse: nothing was uploaded for
+                // it and no preview made. the rest still go.
+                model.error = error.localizedDescription
+                continue
+            }
             if let a = await model.upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") {
                 previews[a.ref] = photo.preview
                 attachments.append(a)
             }
         }
     }
+}
 
+/// A picked photo, made ready to upload.
+extension Composer {
     /// A photo ready to upload: its bytes, their type, and a preview.
     struct Photo {
         var bytes: Data
@@ -272,11 +283,17 @@ struct Composer: View {
         var preview: UIImage?
     }
 
+    /// Why a picked image is not sent, in words for the person.
+    struct Unsendable: LocalizedError {
+        var errorDescription: String?
+    }
+
     /// Decoding and encoding a photo takes hundreds of milliseconds, so
     /// it runs off the main actor, where it would freeze the keyboard and
-    /// the stream.
-    @concurrent nonisolated static func prepare(_ data: Data) async -> Photo {
-        let (bytes, mime) = normalize(data)
+    /// the stream. An image the server would refuse throws here, before
+    /// a preview is made of it.
+    @concurrent nonisolated static func prepare(_ data: Data) async throws -> Photo {
+        let (bytes, mime) = try normalize(data)
         return Photo(bytes: bytes, mime: mime, preview: thumbnail(bytes))
     }
 
@@ -294,16 +311,16 @@ struct Composer: View {
         return UIImage(cgImage: cgImage)
     }
 
-    /// The server takes PNG, JPEG, or GIF; photos are often HEIC.
-    nonisolated static func normalize(_ data: Data) -> (Data, String) {
-        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
-            return (data, "image/png")
-        }
-        if data.starts(with: [0xFF, 0xD8]) {
-            return (data, "image/jpeg")
-        }
-        if data.starts(with: [0x47, 0x49, 0x46]) {
-            return (data, "image/gif")
+    /// The server takes PNG, JPEG, or GIF, up to a size; photos are often
+    /// HEIC. One it takes goes byte for byte. A still image it would not
+    /// take, for its format or its size, is decoded smaller and encoded
+    /// as a JPEG, and checked again. A GIF too large is refused: made
+    /// smaller it would stop moving.
+    nonisolated static func normalize(_ data: Data) throws -> (Data, String) {
+        switch Attachable.plan(for: data) {
+        case let .original(mime): return (data, mime)
+        case let .refuse(reason): throw Unsendable(errorDescription: reason)
+        case .shrink: break
         }
         // decode straight to at most 4096 pixels a side, well inside the
         // server's 8192 limit; drawing through UIKit would size in points
@@ -315,9 +332,11 @@ struct Composer: View {
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return (data, "application/octet-stream") }
-        let resized = UIImage(cgImage: cgImage)
-        return (resized.jpegData(compressionQuality: 0.85) ?? data, "image/jpeg")
+        else { throw Unsendable(errorDescription: "This image could not be read as a PNG, JPEG, or GIF.") }
+        guard let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85), Attachable.fits(jpeg) else {
+            throw Unsendable(errorDescription: "This image \(Attachable.tooLarge)")
+        }
+        return (jpeg, "image/jpeg")
     }
 }
 
