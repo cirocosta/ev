@@ -59,19 +59,19 @@ fn capacity_one_serializes_independent_admissions() {
 }
 
 #[test]
-fn interrupted_preparation_leaves_a_reapable_reservation() {
+fn repeated_preparation_errors_do_not_consume_capacity() {
     let root = tempfile::tempdir().unwrap();
     let supervisor = Fake::default();
-    assert!(
-        launch(root.path(), ONE, &supervisor, |_, _| Err(
-            "prepare interrupted".into()
-        ))
-        .is_err()
-    );
-    let reservation = generations(root.path()).unwrap().pop().unwrap();
+    for _ in 0..2 {
+        let error = launch(root.path(), ONE, &supervisor, |_, state| {
+            fs::write(state.join("partial"), b"copy")?;
+            Err("prepare interrupted".into())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "prepare interrupted");
+        assert_eq!(generations(root.path()).unwrap(), []);
+    }
     assert_eq!(supervisor.starts.load(SeqCst), 0);
-    reap(root.path(), &supervisor, &reservation).unwrap();
-    assert_eq!(generations(root.path()).unwrap(), []);
 }
 
 #[test]

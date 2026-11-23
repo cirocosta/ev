@@ -78,8 +78,8 @@ impl Pool {
     }
 
     /// Reserve durably before preparing the generation's private launch files.
-    /// Preparation and submission are serialized with reap of this generation. On any failure the
-    /// generation remains enumerated until explicitly reaped.
+    /// Preparation and submission are serialized with reap of this generation.
+    /// A preparation error releases the slot; an uncertain submission retains it.
     pub fn launch(
         &self,
         prepare: impl FnOnce(&Generation, &Path) -> Result<Launch>,
@@ -196,9 +196,24 @@ fn launch(
     sync_dir(root)?;
     drop(ledger);
     let permit = state.join("permit");
-    private_file(&permit, true)?.sync_all()?;
-    sync_dir(&state)?;
-    let launch = prepare(&generation, &state)?;
+    let prepared = (|| {
+        private_file(&permit, true)?.sync_all()?;
+        sync_dir(&state)?;
+        prepare(&generation, &state)
+    })();
+    let launch = match prepared {
+        Ok(launch) => launch,
+        Err(error) => {
+            // No request could have reached systemd. Keep the original reason
+            // even if an I/O error also prevents releasing the reservation.
+            if let Err(cleanup) = release(root, &state) {
+                return Err(
+                    format!("{error}; cannot release {}: {cleanup}", generation.name()).into(),
+                );
+            }
+            return Err(error);
+        }
+    };
     supervisor.start(&generation, &permit, launch)?;
     Ok(generation)
 }
@@ -226,6 +241,10 @@ fn reap(root: &Path, supervisor: &impl Supervisor, generation: &Generation) -> R
     }
     sync_dir(&state)?;
     supervisor.stop_and_confirm_empty(generation)?;
+    release(root, &state)
+}
+
+fn release(root: &Path, state: &Path) -> Result<()> {
     let _ledger = lock(root)?;
     fs::remove_dir_all(state)?;
     sync_dir(root)?;
