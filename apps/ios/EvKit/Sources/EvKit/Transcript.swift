@@ -134,6 +134,8 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    /// How many live rooms the thread shows the start of.
+    public private(set) var rooms = 0
 
     public init() {}
 
@@ -472,7 +474,14 @@ extension Transcript {
     /// then its row is the line, and a preview of it would say it twice.
     /// By the line's name where the server names lines; where it names
     /// none, by the last words the voice said in this room.
-    public func records(voice text: String, utterance id: String) -> Bool {
+    ///
+    /// `room` says which room of the journal said the line (see
+    /// `LiveRoom.Opening`), as every room names its lines from `t1`: the
+    /// line is looked for only once the thread has come to that room.
+    /// Before that, a line of the same name is another room's. 0 is the
+    /// room the thread stands in, whichever it is.
+    public func records(voice text: String, utterance id: String, room: Int = 0) -> Bool {
+        guard room <= rooms else { return false }
         guard utterances.isEmpty else {
             guard let i = utterances[id], items.indices.contains(i), case .spoken = items[i].kind else { return false }
             return true
@@ -496,6 +505,7 @@ extension Transcript {
             // boundary shows, as the journal has it: nothing says that a
             // room which follows an ended one is the same room come back.
             utterances = [:]
+            rooms += 1
             append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
             append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
