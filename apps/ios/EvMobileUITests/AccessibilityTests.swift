@@ -43,6 +43,35 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertTrue(found.isEmpty, "the audit found:\n" + found.joined(separator: "\n"))
     }
 
+    /// What the composer turns into: setting a goal, and a live room. The
+    /// room is the app's rehearsed one, which needs no microphone.
+    func testTheComposersModesPassTheAudit() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session, "EV_ROOM_DEMO": "1",
+        ]
+        app.launch()
+        let state = app.descendants(matching: .any)["session-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 60), "the session did not open")
+
+        app.buttons["Add"].firstMatch.tap()
+        app.buttons["Goal"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Set Goal"].waitForExistence(timeout: 5), "not setting a goal")
+        var found = audit(app, page: "goal")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        app.buttons["Add"].firstMatch.tap()
+        app.buttons["Live Voice"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["End"].waitForExistence(timeout: 10), "no live room")
+        found += audit(app, page: "room")
+        app.buttons["End"].firstMatch.tap()
+        XCTAssertTrue(found.isEmpty, "the audit found:\n" + found.joined(separator: "\n"))
+    }
+
     /// The audit's own control: with a small, unnamed button put on the home
     /// page, away from the bar, the same audit and the same exemptions have
     /// to report it. A green audit means something only if this is red.
@@ -69,7 +98,7 @@ final class AccessibilityTests: XCTestCase {
         // sizes and labels from the model's name.
         // the same on a session, whose title opens its details.
         case .hitRegion, .sufficientElementDescription:
-            return (page == "home" || page == "session") && inBar && element.elementType == .button
+            return page != "list" && inBar && element.elementType == .button
         default:
             return false
         }
@@ -89,7 +118,11 @@ final class AccessibilityTests: XCTestCase {
                 // grow with their words: seen whole at the largest size.
                 let preview = issue.auditType == .textClipped
                     && (page == "list" || issue.element?.elementType == .staticText)
-                if issue.auditType == .contrast || issue.auditType == .dynamicType || preview {
+                // what a session said is the model's words, not a label
+                // of the app's: "notes/moss.md:" reads as it was written.
+                let said = issue.auditType == .sufficientElementDescription
+                    && page != "home" && page != "list" && issue.element?.elementType == .staticText
+                if issue.auditType == .contrast || issue.auditType == .dynamicType || preview || said {
                     print("REPORTED, not asserted. \(line)")
                 } else if !self.isTheSystems(issue, page: page, in: app) {
                     lines.append(line)

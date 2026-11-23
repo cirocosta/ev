@@ -139,15 +139,23 @@ struct Composer: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Spacer(minLength: 0)
-            Button(goal ? "Cancel" : "Turn Off") {
+            Button {
                 if goal {
                     aim = nil
                 } else {
                     Task { await model.plan(false) }
                 }
+            } label: {
+                Text(goal ? "Cancel" : "Turn Off")
             }
             .font(.meta.weight(.semibold))
             .buttonStyle(.borderless)
+            // small words, a full finger's target: it reaches past the
+            // line without moving what is around it.
+            .padding(.vertical, 15)
+            .padding(.leading, Space.item)
+            .contentShape(.rect)
+            .padding(.vertical, -15)
         }
         .padding(.horizontal, Space.card)
     }
