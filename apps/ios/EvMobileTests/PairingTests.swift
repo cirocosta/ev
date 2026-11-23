@@ -160,6 +160,31 @@ func aLiveVoiceTapBeforeSetupOpensTheComposerSilent() async throws {
     #expect(model.takeLaunch() == nil)
 }
 
+/// A "Dictate a task" tap on a phone whose saved machines are still
+/// being read is not a tap before setup: the launch waits as it came, and
+/// the restored machines' board gets the request to listen.
+@MainActor
+@Test
+func aDictationTapWhileTheMachinesAreReadStillListens() async throws {
+    let a = "http://a.test:7448"
+    let defaults = try #require(UserDefaults(suiteName: "launch-\(UUID())"))
+    defaults.set([a], forKey: "servers")
+    let store = Credentials()
+    store.items = [a: "token-a"]
+    store.hold()
+
+    let model = AppModel(store: store, defaults: defaults, environment: [:])
+    #expect(model.restoring && model.clients.isEmpty)
+    model.arrive(.new(speaking: true))
+    #expect(model.launch == .new(speaking: true))
+
+    store.release()
+    await restored(model)
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [a])
+    #expect(model.takeLaunch() == .new(speaking: true))
+    #expect(model.takeLaunch() == nil)
+}
+
 /// A keychain slow to answer holds up the machines, not the app: the
 /// model is built and the main actor runs on while the read is held. It
 /// says it is restoring, so the first page is not the one that pairs a

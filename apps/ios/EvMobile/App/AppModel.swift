@@ -66,12 +66,21 @@ final class AppModel {
         return info
     }
 
-    /// Keeps where a link from the widget leads. With no machine yet, the
-    /// pages are not up and setup comes first: the destination is kept for
-    /// after it, without the request to listen, so that adding a machine
-    /// never starts the microphone for a tap made before it.
+    /// Keeps where a link from the widget leads.
     func arrive(_ launch: Launch) {
-        self.launch = clients.isEmpty ? launch.withoutCapture : launch
+        self.launch = launch
+        settleLaunch()
+    }
+
+    /// With no machine, the pages are not up and setup comes first: the
+    /// destination is kept for after it, without the request to listen,
+    /// so that adding a machine never starts the microphone for a tap
+    /// made before it. While the saved machines are read, whether there
+    /// are any is not known: the launch waits as it came, and is settled
+    /// once they are in.
+    private func settleLaunch() {
+        guard !restoring, clients.isEmpty else { return }
+        launch = launch?.withoutCapture
     }
 
     /// The launch to act on, handed over once.
@@ -134,6 +143,7 @@ final class AppModel {
             URL(string: raw).map { EvClient(endpoint: Endpoint(baseURL: $0, token: token)) }
         }
         restoring = false
+        settleLaunch()
     }
 }
 
