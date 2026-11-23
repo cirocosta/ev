@@ -2091,6 +2091,7 @@ fn check_volume(s: &Value) -> Result<()> {
                 "branch",
                 "resource",
                 "endpoint",
+                "pull_request",
             ]
             .iter()
             .any(|key| !text(input, key).is_empty())
@@ -2107,6 +2108,21 @@ fn check_volume(s: &Value) -> Result<()> {
             ("", endpoint) => endpoint,
             _ => return Err("an input names one repository".into()),
         };
+        let pull_request = text(input, "pull_request");
+        // a pull request: its head as a Git commit of the base repository,
+        // and its captured discussion as a volume.
+        let pull = !pull_request.is_empty()
+            && !repository.is_empty()
+            && text(input, "branch").starts_with("pull/")
+            && hex(text(input, "commit"), 40)
+            && hex(text(input, "volume"), 64)
+            && path.is_empty();
+        if !pull_request.is_empty() {
+            if !pull {
+                return Err("a pull request input names its head commit and its capture".into());
+            }
+            continue;
+        }
         let git = !repository.is_empty()
             && !text(input, "branch").is_empty()
             && hex(text(input, "commit"), 40)

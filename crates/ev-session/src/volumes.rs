@@ -262,13 +262,18 @@ impl Manager {
             if request.volume.is_empty() && !request.path.is_empty() {
                 return Err(SessionError::invalid("only volume inputs accept a path"));
             }
-            let sources = [&request.repository, &request.volume, &request.directory]
-                .iter()
-                .filter(|source| !source.is_empty())
-                .count();
+            let sources = [
+                &request.repository,
+                &request.volume,
+                &request.directory,
+                &request.pull_request,
+            ]
+            .iter()
+            .filter(|source| !source.is_empty())
+            .count();
             if sources != 1 {
                 return Err(SessionError::invalid(
-                    "an input names one Git repository, volume or directory",
+                    "an input names one Git repository, volume, directory or pull request",
                 ));
             }
         }
@@ -295,6 +300,10 @@ impl Manager {
                     directory: directory.to_string_lossy().into_owned(),
                     ..VolumeInput::default()
                 });
+                continue;
+            }
+            if !request.pull_request.is_empty() {
+                inputs.push(self.resolve_pull_request(request, &volumes, cancellation)?);
                 continue;
             }
             if request.repository.is_empty() {
@@ -429,6 +438,7 @@ impl Manager {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // each kind of input is copied in place, in order.
     fn fill(
         &self,
         session: &Session,
@@ -462,6 +472,35 @@ impl Manager {
                     staged
                         .copy_dir(directory, to, &ignored, &cancelled)
                         .map_err(dirty_as_conflict)?;
+                    continue;
+                }
+                if !input.pull_request.is_empty() {
+                    // the captured discussion, then the head's checkout in it.
+                    let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
+                    staged
+                        .copy_in(&reader, Path::new(""), to, &cancelled)
+                        .map_err(dirty_as_conflict)?;
+                    let definition = Definition {
+                        repository: input.repository.clone(),
+                        base_branch: input.branch.clone(),
+                    };
+                    let version = run_project(provisioner.version_volume(
+                        &volumes,
+                        &definition,
+                        &input.commit,
+                        cancellation,
+                    ))?;
+                    let reader = volumes.reader(&version.handle).map_err(dirty_as_conflict)?;
+                    let checkout = to.join("checkout");
+                    staged
+                        .copy_in(&reader, Path::new(""), &checkout, &cancelled)
+                        .map_err(dirty_as_conflict)?;
+                    run_project(switch_branch(
+                        &staged.data().join(&checkout),
+                        &format!("ev/task/{id}"),
+                        &input.commit,
+                        cancellation,
+                    ))?;
                     continue;
                 }
                 if input.repository.is_empty() {
@@ -661,5 +700,6 @@ impl Manager {
     }
 }
 
+mod pull;
 #[cfg(test)]
 mod tests;

@@ -49,6 +49,8 @@ pub(crate) struct World {
     pub signature: u32,
     pub log_status: u16,
     pub job_status: &'static str,
+    /// Whatever another module's routes keep.
+    pub extra: Value,
 }
 
 pub(crate) struct Fixture {

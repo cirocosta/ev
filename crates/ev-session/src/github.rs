@@ -743,4 +743,4 @@ fn split_repository(full: &str) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
