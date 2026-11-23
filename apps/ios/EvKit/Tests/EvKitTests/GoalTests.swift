@@ -145,6 +145,34 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(t.goal?.objective == "# Plan\nAdd the flag." && t.goal?.status == .working)
 }
 
+/// Any accepted plan leaves Plan mode; only a handoff that says `goal`
+/// makes one, as the server's fold has it. A plain handoff leaves the goal
+/// the session had, or none.
+@Test func onlyAGoalHandoffMakesTheAcceptedPlanTheGoal() throws {
+    func accept(_ flag: String) -> String {
+        #""type":"input","input":{"id":"i9","text":"Implement the saved plan.","mode":"steer","#
+            + ##""implementation":{"version":"v1","content":"# Plan\nAdd the flag."\##(flag)}}"##
+    }
+    let ready = [begun, planOn, presents("c1"), presented("c1", "v1")]
+    let paused = [goal(#""action":"set","objective":"ship it""#), goal(#""action":"pause","reason":"You paused it""#)]
+    for (what, flag) in [("false", #","goal":false"#), ("omitted", "")] {
+        var t = try folded(ready + [accept(flag)])
+        #expect(!t.plan.enabled && t.plan.proposal == nil, "\(what)")
+        #expect(t.goal == nil, "\(what): a plain handoff makes no goal")
+        t = try folded(paused + ready + [accept(flag)])
+        #expect(!t.plan.enabled, "\(what)")
+        #expect(t.goal?.objective == "ship it" && t.goal?.status == .paused, "\(what): the paused goal stays")
+        #expect(t.goal?.reason == "You paused it", "\(what)")
+    }
+    // a goal handoff replaces the paused goal with the plan.
+    var t = try folded(paused + ready + [accept(#","goal":true"#)])
+    #expect(!t.plan.enabled && t.goal?.objective == "# Plan\nAdd the flag." && t.goal?.status == .working)
+    // outside Plan mode it makes none: the server's fold sets a goal only
+    // while the mode is on.
+    t = try folded(paused + [begun, accept(#","goal":true"#)])
+    #expect(!t.plan.enabled && t.goal?.objective == "ship it" && t.goal?.status == .paused)
+}
+
 @Test func acceptingAPlanIsTheExactInputTheServerTakes() throws {
     let data = try JSONEncoder().encode(Command.implementPlan(id: "abc", version: "v1", content: "# Plan"))
     let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])

@@ -261,10 +261,14 @@ public struct Transcript: Sendable {
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
     private mutating func queue(_ e: Event, _ input: Input) {
-        if !input.accepted.isEmpty {
-            // the plan was accepted: plan mode ends and the plan is the goal.
+        if let accepted = input.accepted {
+            // the plan was accepted: plan mode ends. As in the server's
+            // fold, the plan is the goal only when the handoff says so and
+            // the mode was on; a plain handoff leaves the goal there was.
+            if plan.enabled, accepted.goal {
+                goal = Goal(plan: accepted.content)
+            }
             plan = PlanState()
-            goal = Goal(plan: input.accepted)
         } else if !input.compact {
             // a new message reopens the discussion: nothing stands presented.
             plan.proposal = nil
