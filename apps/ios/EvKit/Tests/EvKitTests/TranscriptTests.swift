@@ -518,6 +518,36 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     #expect(try t.apply(event(#"{"seq":5,"type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)) == .rows)
 }
 
+/// A record that changes no item says so, and the rows are not made
+/// again for it: a child's relayed messages, which advance the cursor
+/// and belong to the child's feed, and a decision, an answer, a discard
+/// or a result for nothing the feed holds.
+@Test func aRecordThatTouchesNoItemChangesNoRow() throws {
+    var t = try folded([starts("t1"), says("one"), says("two"), ends("t1")])
+    let before = t.items.count
+    let ignored = [
+        #""type":"message","message":{"role":"assistant","text":"child","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"user","text":"child","input":"x","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"tool","text":"ok","tool_call_id":"c9","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"tool","text":"ok","tool_call_id":"nowhere"}"#,
+        #""type":"decision","decision":{"approval":"nowhere","approved":true}"#,
+        #""type":"answer","answer":{"question":"nowhere","answers":[]}"#,
+        #""type":"discard","discard":{"input":"nowhere","reason":"gone"}"#,
+    ]
+    for (i, line) in ignored.enumerated() {
+        let seq = t.cursor + 1
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:0\#(i)Z",\#(line)}"#
+        let change = try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+        #expect(!change.contains(.rows), "\(line)")
+        #expect(t.touched == nil)
+        #expect(t.cursor == seq)
+    }
+    #expect(t.items.count == before)
+    // a record that does change one still says so.
+    let json = #"{"seq":\#(t.cursor + 1),"time":"2026-11-22T10:00:09Z",\#(says("three"))}"#
+    #expect(try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8))).contains(.rows))
+}
+
 /// A failure can be tried again only where the session stopped at it:
 /// not while its turn still ran, and not once something came after.
 @Test func onlyTheFailureASessionStoppedAtCanBeTriedAgain() throws {
