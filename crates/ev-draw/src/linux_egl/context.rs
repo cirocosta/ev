@@ -214,6 +214,13 @@ impl Gl {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub(super) fn set_cursor(&self, cursor: super::SdlCursor) {
+        if let Target::Sdl(owner) = &self.target {
+            owner.set_cursor(cursor);
+        }
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
         match &self.target {
             Target::Sdl(owner) => owner.publish_copy(text),

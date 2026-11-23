@@ -84,6 +84,27 @@ impl Backend {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn set_cursor(&self, cursor: ev_host::Cursor) {
+        use ev_draw::linux_egl::SdlCursor as Sdl;
+        use ev_host::Cursor;
+        let cursor = match cursor {
+            Cursor::Arrow => Sdl::Arrow,
+            Cursor::IBeam => Sdl::IBeam,
+            Cursor::Crosshair => Sdl::Crosshair,
+            // SDL2 has no open- or closed-hand system cursor.
+            Cursor::PointingHand | Cursor::OpenHand | Cursor::ClosedHand => Sdl::Hand,
+            Cursor::ResizeHorizontal => Sdl::ResizeHorizontal,
+            Cursor::ResizeVertical => Sdl::ResizeVertical,
+            Cursor::Hidden => Sdl::Hidden,
+        };
+        match self {
+            Self::Gl(direct) => direct.renderer.set_cursor(cursor),
+            Self::Worker(worker) => worker.set_cursor(cursor),
+            Self::Cpu(_) => {}
+        }
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn publish_copy(&self, text: &str) -> io::Result<()> {
         match self {
             Self::Gl(direct) => direct.renderer.publish_copy(text).map_err(io::Error::other),

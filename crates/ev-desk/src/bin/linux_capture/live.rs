@@ -455,6 +455,13 @@ pub fn run(
             slot_gated_checks += 1;
         }
         let built = if due && available {
+            // Direct presentation can block inline in the swap. Publish
+            // any cursor already resolved by input before entering it.
+            if matches!(script.handler().presenter(), Backend::Gl(_))
+                && let Some(w) = script.window(window)
+            {
+                script.handler().presenter().set_cursor(w.cursor());
+            }
             if let Some(m) = &mut timing {
                 let counts = ev_gauge::alloc::thread_counts();
                 let start = Instant::now();
@@ -496,6 +503,11 @@ pub fn run(
         } else {
             false
         };
+        // Sync even when no frame slot is available, and pick up any
+        // changes from layout after a frame callback returns.
+        if let Some(w) = script.window(window) {
+            script.handler().presenter().set_cursor(w.cursor());
+        }
         if built {
             let host = script.host();
             let writes = host.clipboard_writes();

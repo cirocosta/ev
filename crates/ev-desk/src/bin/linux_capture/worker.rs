@@ -88,6 +88,11 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn set_cursor(&self, cursor: ev_draw::linux_egl::SdlCursor) {
+        self.renderer.set_cursor(cursor);
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn publish_copy(&self, text: &str) -> io::Result<()> {
         self.renderer.publish_copy(text).map_err(io::Error::other)
     }
