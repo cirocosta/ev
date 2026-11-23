@@ -29,9 +29,13 @@ import Testing
     #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: false) == .starts)
     #expect(LiveRoom.request(capabilities: ["other"], unreachable: false) == .refused)
     #expect(LiveRoom.request(capabilities: [], unreachable: true) == .refused)
-    // what the machine said last stands while it does not answer: the
-    // start itself says so if it is still away.
-    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: true) == .starts)
+}
+
+/// A machine that held rooms when it last answered, and does not answer
+/// now, is not tried: a start against it could open a microphone long
+/// after the tap, when it comes back.
+@Test func aRememberedRoomDoesNotOutweighAMachineThatIsAway() {
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: true) == .refused)
 }
 
 // MARK: the room's media

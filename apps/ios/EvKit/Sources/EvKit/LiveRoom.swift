@@ -327,10 +327,14 @@ public extension LiveRoom {
     }
 
     /// `capabilities` as in `offer`. `unreachable` is a machine that
-    /// failed to answer, or none to ask: a request that waited on it
-    /// could open a microphone long after the tap, when it answers.
+    /// failed to answer, or none to ask: a request that waited on it, or
+    /// tried it on what it said before, could open a microphone long
+    /// after the tap, when it answers.
     static func request(capabilities: [String]?, unreachable: Bool) -> Request {
-        guard let capabilities else { return unreachable ? .refused : .waits }
+        if unreachable {
+            return .refused
+        }
+        guard let capabilities else { return .waits }
         return capabilities.contains(capability) ? .starts : .refused
     }
 }
