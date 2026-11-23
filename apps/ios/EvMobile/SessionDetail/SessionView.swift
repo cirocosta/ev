@@ -31,6 +31,9 @@ struct SessionView: View {
     @State private var visible: CGFloat = 0
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
+    /// The question to the server that precedes a room: taken back when
+    /// the page is left.
+    @State private var asking: Task<Void, Never>?
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -77,7 +80,7 @@ struct SessionView: View {
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model, live: live, startLive: startLive)
+                SessionMenu(model: model)
             }
         }
         .sheet(item: $answering) { q in
@@ -109,18 +112,28 @@ struct SessionView: View {
         .onAppear { forks.shown = true }
         .onDisappear {
             forks.shown = false
+            asking?.cancel()
             live.end()
         }
     }
 
     /// Starts a conversation by voice with this session.
     private func startLive() {
-        Task {
+        asking?.cancel()
+        asking = Task {
             // a server that holds rooms with codex gives the real thing:
             // then nothing is recognized or spoken on the phone.
             let info = try? await model.client.info()
+            // the page may have been left while the server was asked: a
+            // late answer must not open a microphone nobody is there for.
+            guard !Task.isCancelled else { return }
             HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
-            if info?.capabilities.contains(LiveRoom.capability) == true || Self.demoRoom {
+            guard let info else {
+                // no answer is not an older server: nothing else stands in.
+                model.error = "Live voice could not reach this machine."
+                return
+            }
+            if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
                 live.start(room: model.client, session: model.id) { model.error = $0 }
             } else {
                 startLocalVoice()
@@ -252,6 +265,13 @@ struct SessionView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
             HangWatch.note("visible \(old) -> \(height)")
             visible = height
+            // something came to stand above the composer, a goal's line or
+            // a plan's: the end of the feed stays in view, not under it.
+            // only when the page was at its end, and only for less room:
+            // more room uncovers by itself.
+            if height < old - 1, old > 0, atBottom {
+                position.scrollTo(edge: .bottom)
+            }
         }
         .onChange(of: model.sent) { _, sent in
             // a message sent, or sent again, from here: hold it near the
@@ -504,16 +524,9 @@ private struct ConnectionSubtitle: ViewModifier {
 
 struct SessionMenu: View {
     let model: SessionModel
-    let live: LiveVoice
-    let startLive: () -> Void
 
     var body: some View {
         Menu {
-            if live.isOn {
-                Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
-            } else {
-                Button("Live Voice", systemImage: "waveform", action: startLive)
-            }
             if model.state.isRunning {
                 Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }

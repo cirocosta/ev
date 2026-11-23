@@ -77,3 +77,22 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
     #expect(LiveVoice.turn([]).isEmpty)
 }
+
+@Test func aGoalIsNamedByItsFirstWords() {
+    #expect(GoalBar.title(of: "# Moon note plan\n\n## Objective\nCreate a file") == "Moon note plan")
+    #expect(GoalBar.title(of: "\n  ship the flag  ") == "ship the flag")
+    #expect(GoalBar.title(of: "**Fix** the test") == "Fix** the test")
+    let working = Goal(plan: "x")
+    #expect(GoalBar.standing(working) == "Working toward it · turn 1 of 8")
+    #expect(GoalBar.standing(working.afterTurn().afterTurn()) == "Working toward it · turn 3 of 8")
+}
+
+@Test func theListSaysWhichSessionsStillHaveAGoal() throws {
+    #expect(SessionRow.goal("working") == "Goal")
+    #expect(SessionRow.goal("paused") == "Goal paused")
+    #expect(SessionRow.goal("blocked") == "Goal blocked")
+    // reached, cleared, or never set: nothing to say.
+    #expect(SessionRow.goal("complete") == nil && SessionRow.goal("cleared") == nil && SessionRow.goal("") == nil)
+    let json = #"{"id":"s","status":"idle","goal":{"status":"paused","objective":"x","used":2}}"#
+    #expect(try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8)).goal == "paused")
+}

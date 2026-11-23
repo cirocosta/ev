@@ -91,6 +91,8 @@ final class RoomAudio: @unchecked Sendable {
     private let playout = Playout()
     private var player: AVAudioSourceNode?
     private var changes: NSObjectProtocol?
+    /// This room took the audio session; `setup` only.
+    private var up = false
     /// Where the engine is joined, started and stopped: one thing at a time.
     private let setup = DispatchQueue(label: "ev.room.audio")
     /// Microphone sound not yet a whole packet; the tap's thread only.
@@ -137,7 +139,27 @@ final class RoomAudio: @unchecked Sendable {
         CACurrentMediaTime() - voiced.withLock { $0 } < 0.4
     }
 
+    /// The rooms whose sound is up: the audio session is given back only
+    /// when the last one is down, so an old room's teardown never takes
+    /// the session from the room that followed it.
+    private static let live = OSAllocatedUnfairLock(initialState: 0)
+    /// Set at the moment of End, on any thread: nothing is started or
+    /// started again after it, whatever was already under way.
+    private let ended = OSAllocatedUnfairLock(initialState: false)
+    /// The engine stopped for a change of route and could not be started
+    /// again: the room is silent, and says so rather than stay joined.
+    var failed: (@Sendable (String) -> Void)?
+
+    /// Brings the microphone and speaker up. Everything that touches the
+    /// audio session or the engine, here and after, runs on `setup`: a
+    /// start, a restart for a change of route, and the teardown never
+    /// overlap, and none of it is on the main actor.
     func start() throws {
+        try setup.sync { try bringUp() }
+    }
+
+    private func bringUp() throws {
+        guard !ended.withLock({ $0 }) else { return }
         guard let wire = Self.wire, let speaker = Self.speaker else { throw Failure.format }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -145,6 +167,8 @@ final class RoomAudio: @unchecked Sendable {
         // at a time, and what arrives in one large piece arrives late.
         try? session.setPreferredIOBufferDuration(0.01)
         try session.setActive(true)
+        Self.live.withLock { $0 += 1 }
+        up = true
         do {
             let input = engine.inputNode
             if ProcessInfo.processInfo.environment["EV_ROOM_NOVP"] == nil {
@@ -176,14 +200,18 @@ final class RoomAudio: @unchecked Sendable {
                 forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
             ) { [weak self] _ in
                 self?.setup.async {
-                    guard let self, self.captured != nil else { return }
+                    guard let self, !self.ended.withLock({ $0 }) else { return }
                     self.tally.withLock { $0.restarts += 1 }
-                    try? self.run(wire: wire, speaker: speaker)
+                    do {
+                        try self.run(wire: wire, speaker: speaker)
+                    } catch {
+                        self.failed?("Live voice lost its microphone or speaker: \(error.localizedDescription)")
+                    }
                 }
             }
-            try setup.sync { try run(wire: wire, speaker: speaker) }
+            try run(wire: wire, speaker: speaker)
         } catch {
-            stop()
+            takeDown()
             throw error
         }
     }
@@ -191,7 +219,7 @@ final class RoomAudio: @unchecked Sendable {
     /// Joins the nodes for the formats the hardware has now, and starts.
     /// On `setup` only.
     private func run(wire: AVAudioFormat, speaker: AVAudioFormat) throws {
-        guard let player else { return }
+        guard let player, !ended.withLock({ $0 }) else { return }
         let input = engine.inputNode
         input.removeTap(onBus: 0)
         engine.connect(player, to: engine.mainMixerNode, format: speaker)
@@ -217,20 +245,35 @@ final class RoomAudio: @unchecked Sendable {
         try engine.start()
     }
 
+    /// Ends the sound: marked at once, so nothing more is captured, played
+    /// or started; the engine and the session come down on `setup`, after
+    /// whatever start was under way, and never on the caller's thread.
     func stop() {
+        ended.withLock { $0 = true }
+        captured = nil
+        playout.flush()
+        setup.async { [self] in takeDown() }
+    }
+
+    /// On `setup` only.
+    private func takeDown() {
         if let changes {
             NotificationCenter.default.removeObserver(changes)
         }
         changes = nil
-        captured = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        playout.flush()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard up else { return }
+        up = false
+        // the session goes back only when no other room holds it.
+        if Self.live.withLock({ $0 -= 1; return $0 }) == 0 {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// Queues one packet's sound for the speaker.
     func play(_ audio: Data) {
+        guard !ended.withLock({ $0 }) else { return }
         tally.withLock { $0.queued += 1 }
         playout.write(audio)
     }
@@ -242,7 +285,7 @@ final class RoomAudio: @unchecked Sendable {
 
     private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, as wire: AVAudioFormat) {
         tally.withLock { $0.taps += 1 }
-        guard !muted, let captured else {
+        guard !muted, !ended.withLock({ $0 }), let captured else {
             pending.removeAll(keepingCapacity: true)
             return
         }

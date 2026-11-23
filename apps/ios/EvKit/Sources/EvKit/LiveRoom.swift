@@ -117,6 +117,7 @@ public enum LiveRoom {
     public struct Gate: Sendable {
         public private(set) var epoch: UInt64 = 0
         private var last: UInt64 = 0
+        private var floor: UInt64 = 0
 
         public init() {}
 
@@ -127,8 +128,15 @@ public enum LiveRoom {
             case drop
         }
 
+        /// The person cut in: nothing of this stretch is played any
+        /// more, whatever still arrives of it. Only what the server sends
+        /// after it has heard of the cut, under a newer epoch, is.
+        public mutating func cut() {
+            floor = epoch + 1
+        }
+
         public mutating func admit(_ packet: Packet) -> Verdict {
-            guard packet.sequence > last, packet.epoch >= epoch else { return .drop }
+            guard packet.sequence > last, packet.epoch >= max(epoch, floor) else { return .drop }
             last = packet.sequence
             if packet.epoch > epoch {
                 epoch = packet.epoch
@@ -154,6 +162,13 @@ public struct RoomKey: Sendable, Equatable {
     public var generation: UInt64
     /// The attachment's secret: never logged, never kept.
     public var attempt: String
+
+    public init(session: String, room: String, generation: UInt64, attempt: String) {
+        self.session = session
+        self.room = room
+        self.generation = generation
+        self.attempt = attempt
+    }
 }
 
 public extension EvClient {

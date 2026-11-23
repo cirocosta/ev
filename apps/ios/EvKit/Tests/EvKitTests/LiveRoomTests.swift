@@ -42,3 +42,18 @@ import Testing
     #expect(s.transcripts.first?.mine == true && s.transcripts.first?.final == true)
     #expect(s.state.isJoined && !s.state.isOver)
 }
+
+@Test func afterACutNothingOfTheOldStretchIsPlayed() {
+    func packet(_ sequence: UInt64, _ epoch: UInt64) -> LiveRoom.Packet {
+        LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: Data(count: 960))
+    }
+    var gate = LiveRoom.Gate()
+    _ = gate.admit(packet(1, 1))
+    gate.cut()
+    // sound of the stretch that was cut keeps arriving until the server
+    // has heard: none of it plays.
+    let late = [gate.admit(packet(2, 1)), gate.admit(packet(3, 1))]
+    #expect(late == [.drop, .drop])
+    let fresh = gate.admit(packet(4, 2))
+    #expect(fresh == .flushThenPlay)
+}

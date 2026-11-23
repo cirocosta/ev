@@ -203,6 +203,13 @@ public final class EvClient: Sendable {
         return try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
     }
 
+    /// `GET /v1/sessions/{id}/file`: a text file of the session, by its
+    /// path in the session's directory.
+    public func file(_ session: String, path: String) async throws -> FileContent {
+        let query = [URLQueryItem(name: "path", value: path)]
+        return try await send(request("/v1/sessions/\(session)/file", query: query), as: FileContent.self)
+    }
+
     /// `GET /v1/models`: the default provider's models and efforts.
     public func catalog() async throws -> Catalog {
         try await send(request("/v1/models"), as: Catalog.self)
