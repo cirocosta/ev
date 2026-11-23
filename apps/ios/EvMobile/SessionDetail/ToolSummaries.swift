@@ -29,8 +29,9 @@ final class ToolSummaries {
     /// and then fails every request, as a simulator's does, is left alone.
     private var misses = 0
     static let patience = 3
-    private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// One request to the model at a time, the newest row first; a row
+    /// that left the screen while it waited leaves the queue at once.
+    private let turns = TurnQueue()
     private var saving: Task<Void, Never>?
     private var loading: Task<Void, Never>?
 
@@ -79,8 +80,9 @@ final class ToolSummaries {
             return hit
         }
         guard mayAsk(digest.key) else { return nil }
-        await turn()
-        defer { pass() }
+        // a cancelled asker gets no turn, and holds no place in the line.
+        guard await turns.turn() else { return nil }
+        defer { turns.pass() }
         if let hit = known[digest.key] {
             return hit
         }
@@ -105,22 +107,6 @@ final class ToolSummaries {
         known[digest.key] = phrase
         save()
         return phrase
-    }
-
-    private func turn() async {
-        if !busy {
-            busy = true
-            return
-        }
-        await withCheckedContinuation { waiting.append($0) }
-    }
-
-    private func pass() {
-        if let next = waiting.popLast() {
-            next.resume()
-        } else {
-            busy = false
-        }
     }
 
     /// Writes the phrases a little after the last one arrived.
