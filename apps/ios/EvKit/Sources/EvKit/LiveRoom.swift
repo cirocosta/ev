@@ -244,6 +244,24 @@ public extension LiveRoom {
         guard capabilities?.contains(capability) == true, draft.isEmpty else { return .absent }
         return busy ? .held : .ready
     }
+
+    /// What becomes of a request for a room made away from the page, by
+    /// a link.
+    enum Request: Equatable, Sendable {
+        /// The machine has not said what it can do: its answer decides.
+        case waits
+        case starts
+        /// No room can be had: said, and the request is over.
+        case refused
+    }
+
+    /// `capabilities` as in `offer`. `unreachable` is a machine that
+    /// failed to answer, or none to ask: a request that waited on it
+    /// could open a microphone long after the tap, when it answers.
+    static func request(capabilities: [String]?, unreachable: Bool) -> Request {
+        guard let capabilities else { return unreachable ? .refused : .waits }
+        return capabilities.contains(capability) ? .starts : .refused
+    }
 }
 
 /// A room held on a server: what names it in every request about it.

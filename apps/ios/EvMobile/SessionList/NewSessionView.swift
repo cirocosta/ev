@@ -5,8 +5,9 @@ import SwiftUI
 /// on what model, and with what permissions are quiet menus with good
 /// defaults; nothing is created until Start.
 struct NewSessionView: View {
-    /// Set by a link that asked to dictate: the page listens at once.
-    @Binding var speak: Bool
+    /// Set by a link that asked to dictate or for live voice: the page
+    /// listens at once, or starts a session to talk to.
+    @Binding var opening: Launch.Opening
     let model: SessionsModel
     /// Where the page was opened from: its machine or project become the
     /// defaults.
@@ -110,6 +111,9 @@ struct NewSessionView: View {
         .animation(.smooth, value: progress)
         .onAppear { visible = true }
         .onDisappear { visible = false }
+        .modifier(LiveEntry(
+            request: liveRequest, machine: target.map { name(of: $0.id) }, opening: $opening, error: $error
+        ) { await start(live: true) })
         // the model is the session's main setting, so it is the title, as
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
@@ -342,7 +346,7 @@ private extension NewSessionView {
                 }
                 .transition(.opacity)
             }
-            DictationButton(text: $text, begin: $speak) { error = $0 }
+            DictationButton(text: $text, begin: $opening.dictates) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
@@ -368,6 +372,17 @@ private extension NewSessionView {
     /// has said.
     var roomCapabilities: [String]? {
         SessionView.demoRoom ? [LiveRoom.capability] : target?.info?.capabilities
+    }
+
+    /// A link's request for a room, while this page is in view to answer
+    /// it (see `LiveEntry`). It waits for the machine's catalog as well:
+    /// the start checks the choice against it, and would refuse without.
+    var liveRequest: LiveRoom.Request? {
+        guard opening == .live, visible else { return nil }
+        let request = LiveRoom.request(
+            capabilities: roomCapabilities, unreachable: target == nil || target?.error != nil
+        )
+        return request == .starts && catalogOf != target?.id ? .waits : request
     }
 
     /// Creates the session and says which machine it is on.

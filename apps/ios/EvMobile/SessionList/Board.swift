@@ -32,8 +32,9 @@ struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()
     @Environment(AppModel.self) private var app
-    /// The new session page was asked for by voice: it starts listening.
-    @State private var speak = false
+    /// How a link asked the new session page to open: it starts listening,
+    /// or a session to talk to.
+    @State private var opening = Launch.Opening.typing
     /// The new session page is the one on screen.
     @State private var composing = false
     /// Ties a started session to the composer it grew out of.
@@ -56,7 +57,7 @@ struct Board: View {
                         )
                     case let .new(scope):
                         NewSessionView(
-                            speak: $speak,
+                            opening: $opening,
                             model: model, scope: scope, hero: hero,
                             // the page stays beneath, so back returns the
                             // session into the composer it came from.
@@ -93,8 +94,8 @@ struct Board: View {
         .task { await model.poll() }
         .onChange(of: app.launch, initial: true) {
             guard let launch = app.takeLaunch() else { return }
-            if case let .new(opening) = launch {
-                speak = opening == .dictation
+            if case let .new(asked) = launch {
+                opening = asked
                 // already there, perhaps with a draft: it stays as it is.
                 if composing {
                     return
