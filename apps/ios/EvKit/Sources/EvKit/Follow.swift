@@ -1,0 +1,164 @@
+import Foundation
+
+// MARK: event stream
+
+public extension EvClient {
+    /// The session's events after `seq` `after`, then new ones as they
+    /// arrive. What this device kept of the log comes first, from disk,
+    /// and the server is asked only for what follows it. Reconnects with jittered backoff when the stream ends, and
+    /// restarts from zero when the cursor is past the end of the log
+    /// (signalled by a `.reset` element). Cancel the task to stop.
+    func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
+        AsyncStream { continuation in
+            let task = Task {
+                var position = Position(cursor: after, held: after)
+                let key = EventLog.key(base: endpoint.baseURL, session: session)
+                if let log {
+                    // the stream goes on from where the kept log ends, so
+                    // the log stays whole. when that is before `after`,
+                    // the records between come again and are passed over
+                    // by whoever holds them.
+                    let kept = log.kept(key, after: after)
+                    for event in kept.events {
+                        continuation.yield(.event(event))
+                    }
+                    position.cursor = kept.cursor
+                    position.held = max(after, kept.cursor)
+                    position.generation = kept.generation
+                }
+                var backoff = Backoff()
+                var attempt = 0
+                while !Task.isCancelled {
+                    if attempt > 0 {
+                        continuation.yield(.disconnected)
+                        await pause(backoff.next())
+                    }
+                    attempt += 1
+                    do {
+                        try await stream(session, key: key, from: &position) {
+                            // an answer of 200 is not a stream that works: a
+                            // proxy can give one and close it, over and over.
+                            // only the end of the replay shows the server
+                            // was there and had the session.
+                            if case let .event(e) = $0, case .live = e.payload {
+                                backoff = Backoff()
+                            }
+                            continuation.yield($0)
+                        }
+                    } catch let e as EvError where e.code == "undecodable" && position.undecodable >= 3 {
+                        // the same line again after reconnecting: report it
+                        // instead of following a feed with a hole in it.
+                        continuation.yield(.failed(e))
+                        break
+                    } catch let e as EvError where e.code == "cursor" {
+                        (position.cursor, position.held) = (0, 0)
+                        // the log that starts now is this follower's to keep.
+                        position.generation = log?.forget(key) ?? 0
+                        continuation.yield(.reset)
+                    } catch let e as EvError where [401, 403, 404].contains(e.status) {
+                        continuation.yield(.failed(e))
+                        break
+                    } catch {
+                        if Task.isCancelled {
+                            break
+                        }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Where a follower stands: the last record it asks the server after,
+    /// the last one whoever follows already holds, how many times in a
+    /// row the next line could not be read, and which kept log its
+    /// records go on from.
+    internal struct Position {
+        var cursor: UInt64
+        /// Above `cursor` when the kept log is shorter than the view:
+        /// the server's answer from `cursor` does not say it still has
+        /// the records between, only its replay reaching them does.
+        var held: UInt64 = 0
+        var undecodable = 0
+        var generation: UInt64 = 0
+    }
+
+    /// Reads one connection of the event stream, yielding what arrives
+    /// and advancing `position`, until it ends or fails.
+    private func stream(
+        _ session: String,
+        key: String,
+        from position: inout Position,
+        yield: (StreamElement) -> Void
+    ) async throws {
+        var r = request(
+            "/v1/sessions/\(session)/events",
+            // compact: without the provider's replay items and the text
+            // of edits, which this app does not read and which are half of
+            // a long log. a server that does not know the view sends all.
+            query: [
+                URLQueryItem(name: "after", value: String(position.cursor)),
+                URLQueryItem(name: "view", value: "compact"),
+            ]
+        )
+        // compressed: a long session's replay is megabytes, and half of
+        // that as gzip. the server ends its compression where the replay
+        // ends, so the live lines after it are not held back.
+        r.timeoutInterval = 45
+        let (bytes, response) = try await streams.bytes(for: r)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            var data = Data()
+            for try await b in bytes {
+                data.append(b)
+            }
+            try Self.check(response, data)
+        }
+        yield(.connected)
+        // records wait here to be kept: written a batch at a time, and
+        // whenever the stream pauses at a line that is not a record.
+        var unkept: [(seq: UInt64, line: Data)] = []
+        var unkeptBytes = 0
+        let generation = position.generation
+        defer { log?.keep(key, unkept, in: generation) }
+        for try await line in bytes.lines where !line.isEmpty {
+            // an unreadable line may be a record: stop here rather than let
+            // the next record's seq skip it. unknown types decode as .other.
+            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
+                position.undecodable += 1
+                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
+            }
+            position.undecodable = 0
+            if case .live = event.payload, position.cursor < position.held {
+                // the replay ended before records the view holds: the
+                // journal started over since. the view starts over too,
+                // as from a cursor past the end, and so does the kept log.
+                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
+            }
+            if event.seq > 0 {
+                position.cursor = max(position.cursor, event.seq)
+                if log != nil {
+                    unkept.append((event.seq, Data(line.utf8)))
+                    unkeptBytes += line.utf8.count
+                }
+            }
+            if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
+                log.keep(key, unkept, in: generation)
+                unkept = []
+                unkeptBytes = 0
+            }
+            yield(.event(event))
+        }
+    }
+
+    enum StreamElement: Sendable {
+        case connected
+        case disconnected
+        /// The log is shorter than our cursor: drop what we hold, the
+        /// replay starts from the first record.
+        case reset
+        case event(Event)
+        /// A failure that a reconnect cannot fix, such as a bad token.
+        case failed(EvError)
+    }
+}
