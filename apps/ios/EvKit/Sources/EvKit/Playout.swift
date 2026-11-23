@@ -54,16 +54,34 @@ public final class Playout: Sendable {
     }
 
     /// Queues signed 16-bit little-endian samples.
+    ///
+    /// The lock is held for two copies at most, into the ring's own
+    /// storage, however long the packet: the speaker asks for it without
+    /// waiting, and every moment it is held is one in which a buffer may
+    /// be silence. The bytes go in as they came: the wire is little-endian
+    /// and so is every machine this runs on.
     public func write(_ audio: Data) {
-        let samples = audio.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
-        state.withLock { ring in
-            for sample in samples {
-                if ring.count == Self.most {
-                    ring.head = (ring.head + 1) % Self.most
-                    ring.count -= 1
+        audio.withUnsafeBytes { raw in
+            // whole samples, and no more than the ring holds: of a longer
+            // stretch only the end would be left anyway.
+            let whole = raw.count / 2
+            let n = min(whole, Self.most)
+            guard n > 0, let start = raw.baseAddress else { return }
+            nonisolated(unsafe) let from = start + (whole - n) * 2
+            state.withLock { ring in
+                // the oldest gives way to what does not fit.
+                let over = max(0, ring.count + n - Self.most)
+                ring.head = (ring.head + over) % Self.most
+                ring.count -= over
+                let at = (ring.head + ring.count) % Self.most
+                // up to the ring's end, then the rest from its start.
+                let first = min(n, Self.most - at)
+                ring.samples.withUnsafeMutableBytes { into in
+                    guard let to = into.baseAddress else { return }
+                    (to + at * 2).copyMemory(from: from, byteCount: first * 2)
+                    to.copyMemory(from: from + first * 2, byteCount: (n - first) * 2)
                 }
-                ring.samples[(ring.head + ring.count) % Self.most] = Int16(littleEndian: sample)
-                ring.count += 1
+                ring.count += n
             }
         }
     }

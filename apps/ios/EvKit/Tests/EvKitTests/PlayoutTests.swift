@@ -52,3 +52,31 @@ private func played(_ playout: Playout, _ count: Int) -> [Int16] {
     #expect(played(playout, 4) == [0, 0, 0, 0])
     #expect(playout.shortfall == Playout.Shortfall(misses: 1, starved: 6))
 }
+
+@Test func theRingKeepsTheOrderOfSoundAroundItsEnd() {
+    // against a plain queue: packets, bursts longer than the ring holds,
+    // half a sample left over, and reads that leave the ring's head
+    // anywhere, so writes wrap at every kind of place.
+    var random = SystemRandomNumberGenerator()
+    let playout = Playout()
+    var queue: [Int16] = []
+    var next: Int16 = 1
+    for round in 0 ..< 400 {
+        let count = [0, 1, 479, 480, 481, 7000, Playout.most - 1, Playout.most, Playout.most + 333][round % 9]
+        let samples = (0 ..< count).map { _ -> Int16 in
+            next = next == 20000 ? 1 : next + 1
+            return next
+        }
+        var data = sound(samples)
+        if round % 4 == 0 {
+            data.append(0x7F)
+        }
+        playout.write(data)
+        queue = Array((queue + samples).suffix(Playout.most))
+        #expect(playout.waiting == queue.count)
+        let take = Int.random(in: 0 ... 9000, using: &random)
+        let want = Array(queue.prefix(take)) + [Int16](repeating: 0, count: max(0, take - queue.count))
+        #expect(played(playout, take) == want, "round \(round)")
+        queue.removeFirst(min(take, queue.count))
+    }
+}
