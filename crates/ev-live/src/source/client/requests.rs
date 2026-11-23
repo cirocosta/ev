@@ -14,6 +14,7 @@
 //! interrupt that is lost in transit is reported, not repeated.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_client::{Error, Transport};
@@ -27,7 +28,7 @@ use crate::request::{
     Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
     Refreshed, RequestError, UploadError, client_error_text,
 };
-use crate::source::DocumentImageRequest;
+use crate::source::{DocumentImageRequest, FolderRead, FolderRoute};
 
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -658,10 +659,18 @@ pub(super) async fn host_directories(
 ) -> Result<crate::HostDirectoryReply, RequestError> {
     transport_of(&inner, &machine).await?;
     let changed = || RequestError::new("The machine connection changed. Retry the folder listing.");
-    let mut route = inner.registry.routed(&machine).ok_or_else(changed)?;
+    let mut registry = inner.registry.subscribe();
+    let route = inner.registry.routed(&machine).ok_or_else(changed)?;
+    let route_lost = async {
+        while inner.registry.holds_route(&machine, &route) {
+            if registry.changed().await.is_err() {
+                break;
+            }
+        }
+    };
     let answer = tokio::select! {
         biased;
-        () = route.directory_route.closed() => None,
+        () = route_lost => None,
         answer = route.transport.host_directories(&path) => Some(answer),
     };
     let listing = answer
@@ -670,7 +679,7 @@ pub(super) async fn host_directories(
         .and_then(|answer| answer.map_err(|error| RequestError::new(&client_error_text(&error))));
     Ok(crate::HostDirectoryReply {
         listing,
-        route: Some(route.directory_route),
+        route: Some(crate::DirectoryRoute(route.current)),
     })
 }
 
@@ -679,12 +688,65 @@ pub(super) async fn list_dir(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
-) -> Result<ev_protocol::DirectoryListing, RequestError> {
-    transport_of(&inner, &session.machine)
-        .await?
-        .files(&session.id, &path)
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))
+    refresh: Option<Arc<AtomicU64>>,
+) -> Result<FolderRead<ev_protocol::DirectoryListing>, RequestError> {
+    let registry = &inner.registry;
+    let mut changed = registry.subscribe();
+    let moved = || RequestError::new("The machine connection changed. Refresh the folder.");
+    let mut route = if let Some(route) = registry.routed(&session.machine) {
+        route
+    } else {
+        transport_of(&inner, &session.machine).await?;
+        registry.routed(&session.machine).ok_or_else(moved)?
+    };
+    // A coalesced caller must not wait on an obsolete endpoint. Carry
+    // the same read to one replacement under its existing admission.
+    for attempt in 0..2 {
+        let route_lost = async {
+            while registry.holds_route(&session.machine, &route) {
+                if changed.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        let read = async {
+            // The first GET can also wait for an admission slot. Sample
+            // at dispatch so it covers refreshes that joined while queued.
+            let dispatched_refresh = refresh
+                .as_ref()
+                .map(|refresh| refresh.load(Ordering::Relaxed));
+            let answer = route.transport.files(&session.id, &path).await;
+            (answer, dispatched_refresh)
+        };
+        let answer = tokio::select! {
+            biased;
+            () = route_lost => None,
+            answer = read => Some(answer),
+        };
+        if let Some((answer, dispatched_refresh)) = answer
+            && registry.holds_route(&session.machine, &route)
+        {
+            return Ok(FolderRead {
+                answer: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
+                current: Some(route.current),
+                dispatched_refresh,
+            });
+        }
+        if attempt == 0
+            && let Some(replacement) = registry.routed(&session.machine)
+        {
+            route = replacement;
+        } else {
+            break;
+        }
+    }
+    // Preserve the obsolete stamp so Desk retires the ticket without
+    // applying a connection change as an error from the current server.
+    Ok(FolderRead {
+        answer: Err(moved()),
+        current: Some(route.current),
+        dispatched_refresh: None,
+    })
 }
 
 /// The git status of the names of one directory.
@@ -692,9 +754,19 @@ pub(super) async fn file_status(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
+    listing_route: Option<FolderRoute>,
 ) -> Result<ev_protocol::DirectoryStatus, RequestError> {
-    transport_of(&inner, &session.machine)
-        .await?
+    let transport = if let Some(listing_route) = listing_route {
+        inner
+            .registry
+            .routed(&session.machine)
+            .filter(|route| Arc::ptr_eq(&route.current, &listing_route.0))
+            .ok_or_else(|| RequestError::new("The listing's machine connection changed."))?
+            .transport
+    } else {
+        transport_of(&inner, &session.machine).await?
+    };
+    transport
         .file_status(&session.id, &path)
         .await
         .map_err(|error| RequestError::new(&client_error_text(&error)))

@@ -1718,6 +1718,28 @@ impl Hub {
         self.files(future, done);
     }
 
+    /// Like [`Hub::list_dir`], but keeps the endpoint identity until the
+    /// directory is adopted on the UI thread. The caller advances `refresh`
+    /// when a refresh joins this read; each GET samples it before dispatch.
+    pub fn list_dir_routed(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        refresh: Arc<AtomicU64>,
+        done: impl FnOnce(crate::FolderRead) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .list_dir_routed(session.clone(), path.to_owned(), refresh);
+        run_file(&self.inner, FileClass::Background, future, move |answer| {
+            done(match answer {
+                Ok(folder) => folder.map(Arc::new),
+                Err(error) => crate::FolderRead::unstamped(Err(error)),
+            });
+        });
+    }
+
     /// Git status of the names of one directory that [`Hub::list_dir`]
     /// listed with `git_deferred`: clean names are absent. It follows the
     /// rules of [`Hub::list_dir`].
@@ -1732,6 +1754,31 @@ impl Hub {
             .source
             .file_status(session.clone(), path.to_owned());
         self.files(future, done);
+    }
+
+    /// Status for an accepted listing. A routed source must use the same
+    /// endpoint, and the reply must still be current when the caller adopts it.
+    pub fn file_status_for_listing(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        route: Option<crate::FolderRoute>,
+        done: impl FnOnce(crate::FolderRead<Arc<DirectoryStatus>>) + Send + 'static,
+    ) {
+        let source = &self.inner.source;
+        let future = match &route {
+            Some(route) => {
+                source.file_status_routed(session.clone(), path.to_owned(), route.clone())
+            }
+            None => source.file_status(session.clone(), path.to_owned()),
+        };
+        self.files(future, move |answer| {
+            done(crate::FolderRead {
+                answer,
+                current: route.map(|route| route.0),
+                dispatched_refresh: None,
+            });
+        });
     }
 
     /// The file requests of this hub as a handle that can be kept and
@@ -2020,6 +2067,17 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     future: BoxFuture<'static, Result<T, E>>,
     done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
 ) {
+    run_file(inner, class, future, move |answer| {
+        done(answer.map(Arc::new));
+    });
+}
+
+fn run_file<T: Send + 'static, E: From<RequestError> + Send + 'static>(
+    inner: &Arc<Inner>,
+    class: FileClass,
+    future: BoxFuture<'static, Result<T, E>>,
+    done: impl FnOnce(Result<T, E>) + Send + 'static,
+) {
     let background = matches!(class, FileClass::Background);
     let admission = (|| {
         let background_credit = background
@@ -2045,7 +2103,7 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
             None
         };
         let slot = inner.files.acquire().await;
-        let answer = future.await.map(Arc::new);
+        let answer = future.await;
         drop((slot, background_slot, admission));
         done(answer);
     });

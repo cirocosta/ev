@@ -120,6 +120,14 @@ public struct Transcript: Sendable {
 
     public init() {}
 
+    /// The turn that failed, when the session stopped at it: nothing
+    /// came after it, and nothing runs. It can be tried again.
+    public var failedLast: String? {
+        guard runningTurn == nil, case let .turnEnd(summary)? = items.last?.kind,
+              summary.end.status == "error" else { return nil }
+        return summary.end.id
+    }
+
     public var isRunning: Bool {
         runningTurn != nil
     }

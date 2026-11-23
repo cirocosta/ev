@@ -12,6 +12,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_live::DirectoryListing;
 use ev_protocol::FileEntry;
@@ -70,13 +71,28 @@ pub struct Tree {
     dirty: bool,
     started: bool,
     was_running: bool,
-    /// The last ticket given to a request, and the last given for each
-    /// folder: an answer for an older one is not the folder's.
-    tickets: u64,
-    asked: FxHashMap<String, u64>,
+    /// At most one outstanding listing and one newer refresh per path.
+    asked: FxHashMap<String, FolderRequest>,
     /// The ticket of the listing each folder shows.
     listed_from: FxHashMap<String, u64>,
     revision: u64,
+}
+
+struct FolderRequest {
+    ticket: u64,
+    state: FolderState,
+}
+
+enum FolderState {
+    Waiting(Arc<AtomicU64>),
+    Settled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Listed {
+    Stale,
+    Refresh,
+    Applied,
 }
 
 /// Pane-local cursor and find preview; directory data can be shared.
@@ -450,30 +466,75 @@ fn join(parent: &str, name: &str) -> String {
 }
 
 impl Tree {
-    /// Numbers a request to list `path`. Only the answer to the latest
-    /// request of a folder counts: two requests can be answered out of
-    /// order, and the older answer must not replace the newer.
-    pub fn ask(&mut self, path: &str) -> u64 {
-        self.tickets += 1;
-        self.asked.insert(path.to_owned(), self.tickets);
-        self.tickets
+    /// Joins a read already in flight. A refresh schedules one follow-up
+    /// unless the GET starts late enough to cover it.
+    pub(crate) fn ask(&mut self, path: &str, refresh: bool) -> Option<(u64, Arc<AtomicU64>)> {
+        // A completion left over from a discarded tree cannot match the
+        // first request of its replacement, even on the same host/path.
+        static TICKETS: AtomicU64 = AtomicU64::new(1);
+
+        if let Some(FolderRequest {
+            state: FolderState::Waiting(generation),
+            ..
+        }) = self.asked.get(path)
+        {
+            if refresh {
+                generation.fetch_add(1, Ordering::Relaxed);
+            }
+            return None;
+        }
+        let ticket = TICKETS.fetch_add(1, Ordering::Relaxed);
+        let generation = Arc::new(AtomicU64::new(0));
+        self.asked.insert(
+            path.to_owned(),
+            FolderRequest {
+                ticket,
+                state: FolderState::Waiting(Arc::clone(&generation)),
+            },
+        );
+        Some((ticket, generation))
     }
 
-    /// The answer to request `ticket` for the listing of `path`; `false`
-    /// when a newer request of the folder was made, which leaves the tree
-    /// as it is.
-    pub fn listed(
+    /// Only the current request can settle its slot. Keep the displayed
+    /// listing while a newer refresh still needs a read, even on failure.
+    pub(crate) fn listed(
         &mut self,
         path: &str,
         ticket: u64,
+        dispatched_refresh: Option<u64>,
         answer: Result<Arc<DirectoryListing>, String>,
-    ) -> bool {
-        if self.asked.get(path).is_some_and(|latest| ticket < *latest) {
-            return false;
+    ) -> Listed {
+        let Some(request) = self
+            .asked
+            .get_mut(path)
+            .filter(|request| request.ticket == ticket)
+        else {
+            return Listed::Stale;
+        };
+        let FolderState::Waiting(generation) =
+            std::mem::replace(&mut request.state, FolderState::Settled)
+        else {
+            return Listed::Stale;
+        };
+        let latest = generation.load(Ordering::Relaxed);
+        if latest != 0 && (answer.is_err() || dispatched_refresh != Some(latest)) {
+            return Listed::Refresh;
         }
         self.listed_from.insert(path.to_owned(), ticket);
         self.set_listing(path, answer);
-        true
+        Listed::Applied
+    }
+
+    /// An obsolete route must not update the visible folder. Retire its
+    /// ticket and let the caller use one new read for any waiting refresh.
+    pub(crate) fn discard_request(&mut self, path: &str, ticket: u64) -> bool {
+        self.asked.get_mut(path).is_some_and(|request| {
+            request.ticket == ticket
+                && !matches!(
+                    std::mem::replace(&mut request.state, FolderState::Settled),
+                    FolderState::Settled
+                )
+        })
     }
 
     /// The git status that followed the listing `ticket` of `path`: it is
@@ -1179,19 +1240,132 @@ mod tests {
     }
 
     #[test]
-    fn an_older_answer_does_not_replace_a_newer_one() {
+    fn refreshes_coalesce_and_a_failed_old_read_keeps_the_last_listing() {
         let mut tree = Tree::default();
-        let (first, second) = (tree.ask(""), tree.ask(""));
-        assert!(tree.listed("", second, Ok(listing(&[("new", false, "")], false))));
-        // the first request is answered late, with a failure and then
-        // with an older listing
-        assert!(!tree.listed("", first, Err("timed out".into())));
-        assert!(!tree.listed("", first, Ok(listing(&[("old", false, "")], false))));
+        let (old, _) = tree.ask("", false).unwrap();
+        assert_eq!(
+            tree.listed("", old, None, Ok(listing(&[("old", false, "")], false))),
+            Listed::Applied
+        );
+        let (in_flight, _) = tree.ask("", true).unwrap();
+        for _ in 0..10 {
+            assert!(tree.ask("", true).is_none());
+        }
+        assert!(tree.ask("", false).is_none());
+        let (other, _) = tree.ask("src", false).unwrap();
+        assert_eq!(
+            tree.listed("src", other, None, Ok(listing(&[], false))),
+            Listed::Applied
+        );
+        assert_eq!(
+            tree.listed("", in_flight, None, Err("timed out".into())),
+            Listed::Refresh
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["old"]);
+        let (latest, _) = tree.ask("", false).unwrap();
+        assert_eq!(
+            tree.listed(
+                "",
+                in_flight,
+                None,
+                Ok(listing(&[("stale", false, "")], false))
+            ),
+            Listed::Stale
+        );
+        assert_eq!(
+            tree.listed("", latest, None, Ok(listing(&[("new", false, "")], false))),
+            Listed::Applied
+        );
         tree.build();
         assert_eq!(names(&tree), ["new"]);
-        // another folder's tickets are its own
-        let other = tree.ask("src");
-        assert!(tree.listed("src", other, Ok(listing(&[], false))));
+    }
+
+    #[test]
+    fn a_joined_refresh_only_reruns_if_it_missed_dispatch() {
+        let mut tree = Tree::default();
+        let (ticket, generation) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", true).is_none());
+        let dispatched = generation.load(Ordering::Relaxed);
+        let answer = listing(&[("first", false, "")], false);
+        assert_eq!(
+            tree.listed("", ticket, Some(dispatched), Ok(answer)),
+            Listed::Applied
+        );
+
+        let (ticket, generation) = tree.ask("", true).unwrap();
+        let dispatched = generation.load(Ordering::Relaxed);
+        let queued_answer = listing(&[("superseded", false, "")], false);
+        assert!(tree.ask("", true).is_none());
+        assert_eq!(
+            tree.listed("", ticket, Some(dispatched), Ok(queued_answer)),
+            Listed::Refresh
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["first"]);
+    }
+
+    #[test]
+    fn plain_asks_do_not_schedule_a_follow_up() {
+        let mut tree = Tree::default();
+        let (ticket, _) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", false).is_none());
+        assert_eq!(
+            tree.listed("", ticket, None, Ok(listing(&[], false))),
+            Listed::Applied
+        );
+    }
+
+    #[test]
+    fn a_superseded_route_retires_its_ticket_once_without_painting() {
+        let mut tree = Tree::default();
+        let (shown, _) = tree.ask("", false).unwrap();
+        assert_eq!(
+            tree.listed("", shown, None, Ok(listing(&[("shown", false, "")], false))),
+            Listed::Applied
+        );
+        let (old, _) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", false).is_none()); // ordinary join
+        assert!(tree.ask("", true).is_none()); // latest refresh folds in
+        assert!(tree.discard_request("", old));
+        assert!(!tree.discard_request("", old));
+        tree.build();
+        assert_eq!(names(&tree), ["shown"]);
+        let (replacement, _) = tree.ask("", false).unwrap();
+        assert!(!tree.discard_request("", old));
+        assert_eq!(
+            tree.listed(
+                "",
+                replacement,
+                None,
+                Ok(listing(&[("replacement", false, "")], false))
+            ),
+            Listed::Applied
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["replacement"]);
+    }
+
+    #[test]
+    fn a_discarded_tree_cannot_complete_or_schedule_a_read_for_its_replacement() {
+        let stale = {
+            let mut tree = Tree::default();
+            let (old, _) = tree.ask("", false).unwrap();
+            assert!(tree.ask("", true).is_none());
+            old
+        };
+        let mut tree = Tree::default();
+        let (latest, _) = tree.ask("", false).unwrap();
+        assert!(tree.ask("", true).is_none());
+        assert_eq!(
+            tree.listed("", stale, None, Err("old tree".into())),
+            Listed::Stale
+        );
+        assert!(tree.ask("", false).is_none());
+        assert_eq!(
+            tree.listed("", latest, None, Ok(listing(&[], false))),
+            Listed::Refresh
+        );
     }
 
     #[test]
@@ -1200,16 +1374,30 @@ mod tests {
         let mut l = (*listing(&[("a", false, "")], false)).clone();
         l.git_deferred = true;
         let l = Arc::new(l);
-        let first = tree.ask("");
-        assert!(tree.listed("", first, Ok(Arc::clone(&l))));
-        let second = tree.ask("");
-        assert!(tree.listed("", second, Ok(l)));
+        let (first, _) = tree.ask("", false).unwrap();
+        assert_eq!(
+            tree.listed("", first, None, Ok(Arc::clone(&l))),
+            Listed::Applied
+        );
+        let (second, _) = tree.ask("", true).unwrap();
         let status = |letter: &str| ev_live::DirectoryStatus {
             path: String::new(),
             entries: [("a".to_owned(), letter.to_owned())].into_iter().collect(),
         };
-        // the older listing's status comes after the newer listing
+        // A new names request does not retire metadata for what's displayed.
+        assert!(tree.ask("", true).is_none());
         tree.statused("", first, &status("D"));
+        tree.build();
+        assert_eq!(tree.rows[0].git, "D");
+        assert_eq!(
+            tree.listed("", second, None, Err("old read".into())),
+            Listed::Refresh
+        );
+        assert_eq!(tree.rows[0].git, "D");
+        let (second, _) = tree.ask("", false).unwrap();
+        assert_eq!(tree.listed("", second, None, Ok(l)), Listed::Applied);
+        // After replacement, the old listing's status no longer applies.
+        tree.statused("", first, &status("U"));
         tree.build();
         assert_eq!(tree.rows[0].git, "");
         tree.statused("", second, &status("M"));

@@ -781,7 +781,7 @@ impl Desk {
                     self.palette_sync_files();
                 }
                 Mail::Status(key, path, answer) => {
-                    self.git_status(&key, &path, &answer);
+                    self.git_status(&key, &path, answer);
                     self.files_consumed.1 += 1;
                 }
                 Mail::Prompt(key, turn, answer) => {

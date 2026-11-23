@@ -587,6 +587,7 @@ pub struct Fixture {
     pub host: Arc<std::sync::atomic::AtomicBool>,
     /// The folder listings asked for, each waiting for `Bus::answer_dir`.
     pub dirs: Dirs,
+    pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
     /// The file reads and saves asked for, each waiting for
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
@@ -656,6 +657,7 @@ impl Fixture {
             facts: Arc::default(),
             host: Arc::default(),
             dirs: Arc::default(),
+            dir_polled: Arc::default(),
             files: Arc::default(),
             git: Arc::default(),
             uploaded: Arc::default(),
@@ -931,12 +933,17 @@ impl ev_live::Source for Fixture {
     /// A listing waits until the test answers it.
     fn list_dir(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         path: String,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::DirectoryListing, ev_live::RequestError>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.dirs.lock().expect("dirs").push((path, Some(tx)));
+        self.dirs
+            .lock()
+            .expect("dirs")
+            .push((path.clone(), Some(tx)));
+        let polled = Arc::clone(&self.dir_polled);
         Box::pin(async move {
+            polled.lock().expect("polled dirs").push((session, path));
             rx.await
                 .unwrap_or_else(|_| Err(ev_live::RequestError::new("nobody answered")))
         })
@@ -1058,6 +1065,7 @@ pub struct Bus {
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
+    pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
     pub files: Files,
     pub git: GitAsks,
     pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
@@ -1442,6 +1450,7 @@ impl Rig {
             facts: Arc::clone(&fixture.facts),
             host: Arc::clone(&fixture.host),
             dirs: Arc::clone(&fixture.dirs),
+            dir_polled: Arc::clone(&fixture.dir_polled),
             files: Arc::clone(&fixture.files),
             git: Arc::clone(&fixture.git),
             uploaded: Arc::clone(&fixture.uploaded),

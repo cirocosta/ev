@@ -41,6 +41,7 @@ public extension EvClient {
         from repositories: [Repository],
         project: String? = nil,
         permissions: String? = nil,
+        provider: String? = nil,
         model: String? = nil,
         effort: String? = nil
     ) -> AsyncThrowingStream<Preparation, Error> {
@@ -53,6 +54,7 @@ public extension EvClient {
         body["project_id"] = nonempty(project)
         var settings: [String: String] = [:]
         settings["permissions"] = nonempty(permissions)
+        settings["provider"] = nonempty(provider)
         settings["model"] = nonempty(model)
         settings["effort"] = nonempty(effort)
         body["settings"] = settings

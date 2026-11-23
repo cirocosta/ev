@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Server, Transport};
@@ -31,7 +32,7 @@ pub(super) struct Known {
     /// Since when discovery has not found it.
     pub(super) missing_since: Option<Instant>,
     registration: u64,
-    directory_route: watch::Sender<()>,
+    current: Arc<AtomicBool>,
     client: Client,
 }
 
@@ -53,8 +54,8 @@ pub(super) struct Routed {
     pub(super) generation: u64,
     /// A hint only: look at [`Registry::moved_since`] after each wake.
     pub(super) moved: watch::Receiver<u64>,
-    pub(super) directory_route: crate::DirectoryRoute,
     registration: u64,
+    pub(super) current: Arc<AtomicBool>,
 }
 
 impl Routed {
@@ -155,7 +156,7 @@ impl Registry {
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
             registration: known.registration,
-            directory_route: crate::DirectoryRoute(known.directory_route.subscribe()),
+            current: known.current.clone(),
         })
     }
 
@@ -278,7 +279,8 @@ impl Registry {
                 Some(known) => {
                     // a transport that cannot be made leaves the old one.
                     if let Ok(transport) = server.client.transport() {
-                        known.directory_route = watch::channel(()).0;
+                        known.current.store(false, Ordering::Release);
+                        known.current = Arc::new(AtomicBool::new(true));
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -301,7 +303,7 @@ impl Registry {
                                 local: server.local,
                                 missing_since: None,
                                 registration,
-                                directory_route: watch::channel(()).0,
+                                current: Arc::new(AtomicBool::new(true)),
                                 client: server.client,
                             },
                         );
@@ -344,10 +346,14 @@ impl Registry {
     /// Drops a machine that stayed missing.
     pub(super) fn forget(&self, machine: &str) {
         let mut state = self.state.lock();
-        let gone = state
-            .machines
-            .get(machine)
-            .is_some_and(|known| known.missing_since.is_some());
+        let gone = state.machines.get(machine).is_some_and(|known| {
+            if known.missing_since.is_some() {
+                known.current.store(false, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        });
         if gone {
             state.machines.remove(machine);
         }
@@ -396,8 +402,8 @@ pub(super) fn discovery_wait(config: &ClientConfig, found_once: bool) -> Duratio
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn cached_directories_expire_when_the_same_name_changes_route() {
+    #[test]
+    fn cached_directories_expire_when_the_same_name_changes_route() {
         let server = |address| Server {
             machine: "remote".to_owned(),
             client: Client::from_url(address, "regression").unwrap(),
@@ -408,22 +414,20 @@ mod tests {
         let known = Registry::new();
         let now = Instant::now();
         known.found(vec![server("http://127.0.0.1:1234")], now);
-        let mut first = known.routed("remote").unwrap().directory_route;
-        assert!(first.is_current());
+        let first = known.routed("remote").unwrap();
+        let first_stamp = crate::DirectoryRoute(first.current.clone());
+        assert!(first_stamp.is_current());
 
         known.found(vec![server("http://127.0.0.1:1235")], now);
-        let mut second = known.routed("remote").unwrap().directory_route;
-        assert!(!first.is_current());
-        tokio::time::timeout(Duration::from_secs(1), first.closed())
-            .await
-            .unwrap();
-        assert!(second.is_current());
+        let second = known.routed("remote").unwrap();
+        let second_stamp = crate::DirectoryRoute(second.current.clone());
+        assert!(!first_stamp.is_current());
+        assert!(!known.holds_route("remote", &first));
+        assert!(second_stamp.is_current());
 
         known.found(Vec::new(), now);
         known.forget("remote");
-        assert!(!second.is_current());
-        tokio::time::timeout(Duration::from_secs(1), second.closed())
-            .await
-            .unwrap();
+        assert!(!second_stamp.is_current());
+        assert!(!known.holds_route("remote", &second));
     }
 }
