@@ -24,6 +24,7 @@ struct Ledger {
     created: Mutex<Vec<(String, Create)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
     refusals: Mutex<VecDeque<String>>,
+    hold_start: AtomicBool,
     folders: Mutex<Vec<(String, String)>>,
     hold_folders: AtomicBool,
     /// How many folder listings were answered.
@@ -183,6 +184,9 @@ impl Source for Server {
                 .lock()
                 .expect("created")
                 .push((machine.to_string(), create));
+            while ledger.hold_start.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
             match ledger.refusals.lock().expect("refusals").pop_front() {
                 Some(why) => Err(RequestError::new(&why)),
                 None => Ok(SessionKey {
@@ -906,6 +910,147 @@ fn outcome(rig: &mut Rig, ledger: &Ledger) -> (Vec<String>, Option<String>, usiz
     (mentions, text, created(ledger).len())
 }
 
+/// Waits for the reply without drawing it, then delivers the next input frame.
+fn keys_with_reply(rig: &mut Rig, release: &AtomicBool, events: &[ev_host::Event]) {
+    assert!(!rig.desk().inbox().waiting());
+    release.store(false, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    while !rig.desk().inbox().waiting() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    rig.script.wake_pending();
+    key_frame(rig, events);
+}
+
+fn key_frame(rig: &mut Rig, events: &[ev_host::Event]) {
+    for event in events {
+        rig.send(event.clone());
+    }
+    assert!(rig.script.frame(rig.window));
+}
+
+fn staged_folders(ledger: &Ledger, names: &[&'static str]) {
+    ledger
+        .own_folders
+        .lock()
+        .unwrap()
+        .insert("~/".into(), names.to_vec());
+}
+
+#[test]
+fn escape_closes_only_the_picker_even_when_its_route_retired() {
+    for stale in [false, true] {
+        let (mut rig, ledger) = rig();
+        let (route, retire) = ev_live::DirectoryRoute::staged();
+        *ledger.route.lock().unwrap() = Some(route);
+        staged_folders(&ledger, &["workspace"]);
+        let draft = "  review   @dir:~/work";
+        rig.type_text(draft);
+        first_row(&mut rig, "workspace");
+        if stale {
+            retire();
+        }
+        key_frame(&mut rig, &[press(Key::Escape, code::ESCAPE)]);
+        assert_eq!(rig.desk().start_page(), Some("home"), "stale={stale}");
+        assert_eq!(outcome(&mut rig, &ledger), (vec![], Some(draft.into()), 0));
+        assert!(rig.desk().start_picker().is_none());
+    }
+}
+
+fn tab_with_refreshed_folders(names: &[&'static str], expected: &str) {
+    let (mut rig, ledger) = rig();
+    let (route, _keep) = ev_live::DirectoryRoute::staged();
+    *ledger.route.lock().unwrap() = Some(route);
+    staged_folders(&ledger, &["workspace", "workshop"]);
+    rig.type_text("review @dir:~/work");
+    first_row(&mut rig, "workspace");
+    assert!(
+        rig.center_of("s").is_some(),
+        "the painted shared prefix is works"
+    );
+    ledger.hold_folders.store(true, Ordering::SeqCst);
+    staged_folders(&ledger, names);
+    // The cache uses real time. Request a refresh without retiring the route
+    // or changing the query, and keep painting the old listing until it answers.
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    rig.nudge();
+    rig.settle("the same parent was asked again", |_| {
+        ledger.folders.lock().unwrap().len() == 2
+    });
+    assert!(rig.center_of("s").is_some());
+    keys_with_reply(
+        &mut rig,
+        &ledger.hold_folders,
+        &[press(Key::Tab, code::TAB)],
+    );
+    assert_eq!(
+        outcome(&mut rig, &ledger),
+        (vec![], Some(expected.into()), 0)
+    );
+    assert_eq!(ledger.folders_answered.load(Ordering::SeqCst), 2);
+    // A claimed Tab must not move focus even if the completion vanished.
+    rig.type_text("x");
+    assert_eq!(
+        rig.desk().start_message(),
+        Some(format!("{expected}x").as_str())
+    );
+}
+
+#[test]
+fn tab_does_not_insert_a_changed_shared_prefix() {
+    // Keep the highlighted folder. Its continued presence cannot validate Tab.
+    tab_with_refreshed_folders(&["workspace", "workbench"], "review @dir:~/work");
+}
+
+#[test]
+fn tab_does_not_insert_an_unseen_shared_prefix() {
+    tab_with_refreshed_folders(&["workbench", "workboard"], "review @dir:~/work");
+}
+
+#[test]
+fn tab_still_takes_an_unchanged_shared_prefix() {
+    tab_with_refreshed_folders(&["workshop", "workstation"], "review @dir:~/works");
+}
+
+#[test]
+fn first_enter_after_a_locked_start_fails_does_not_take_the_old_highlight() {
+    let (mut rig, ledger) = rig();
+    staged_folders(&ledger, &["documents", "workshop"]);
+    rig.type_text("review @dir:~/");
+    first_row(&mut rig, "documents");
+    key_frame(&mut rig, &[down()]);
+    assert_eq!(
+        rig.desk().start_picker(),
+        Some((vec!["documents".into(), "workshop".into(), "~/".into()], 1))
+    );
+    ledger.hold_start.store(true, Ordering::SeqCst);
+    ledger
+        .refusals
+        .lock()
+        .unwrap()
+        .push_back("no session".into());
+    // Back through the context controls to Start, without an outside click.
+    for _ in 0..4 {
+        rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
+    }
+    assert!(rig.desk().start_picker().is_some());
+    key_frame(&mut rig, &[enter()]);
+    rig.settle("Start is locked with its picker hidden", |desk| {
+        created(&ledger).len() == 1 && desk.start_picker().is_none()
+    });
+    assert!(rig.center_of("Starting…").is_some());
+    // Put the caret back in the still-editable draft while Start is locked.
+    let (x, y, w, h) = rig.rect_of("New session message").unwrap();
+    rig.click(x + w - 24.0, y + h / 2.0);
+    keys_with_reply(&mut rig, &ledger.hold_start, &[enter()]);
+    assert_eq!(
+        outcome(&mut rig, &ledger),
+        (vec!["~/".into()], Some("review ".into()), 1)
+    );
+    assert!(rig.desk().start_failure().is_some());
+}
+
 /// Plays `events` in frames of their own and in one frame, from `text` with
 /// its first row `row` and `warm` (a child of it) in the cache.
 fn split_and_batched(
@@ -956,16 +1101,9 @@ fn enter_takes_the_row_on_screen_not_one_a_queued_reply_put_there() {
     ledger.hold_folders.store(true, Ordering::SeqCst);
     rig.type_text("review @dir:~/work");
     assert_eq!(rows(&mut rig), ["~/work"]);
-    ledger.hold_folders.store(false, Ordering::SeqCst);
-    let started = std::time::Instant::now();
-    while !rig.desk().inbox().waiting() {
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(ledger.folders_answered.load(Ordering::SeqCst), 1);
     // the reply ranks `workspace` first in the frame that reads this Enter
-    rig.send(enter());
-    rig.pump();
+    keys_with_reply(&mut rig, &ledger.hold_folders, &[enter()]);
+    assert_eq!(ledger.folders_answered.load(Ordering::SeqCst), 1);
     assert_eq!(
         outcome(&mut rig, &ledger),
         (vec!["~/work".into()], Some("review ".into()), 0)

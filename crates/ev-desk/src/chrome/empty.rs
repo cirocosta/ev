@@ -605,6 +605,10 @@ impl<'a> DirectoryKeys<'a> {
         let Some(query) = directory_query(message) else {
             return false;
         };
+        if command == Navigate::Dismiss {
+            self.dismissed = Some(message.revision());
+            return true;
+        }
         let none = Rows::default();
         let ranked;
         let same = shown.is_of(query);
@@ -615,7 +619,7 @@ impl<'a> DirectoryKeys<'a> {
                 || shown.route != browser.route_revision()
                 || !browser.is_current(machine, query.parent))
         {
-            return !slash && command != Navigate::Dismiss;
+            return !slash;
         }
         let view = if same {
             shown.view(query)
@@ -631,10 +635,7 @@ impl<'a> DirectoryKeys<'a> {
                 .list()
                 .is_some_and(|list| !browser.offers(machine, query.parent, list, name)));
         let path = match command {
-            Navigate::Dismiss => {
-                self.dismissed = Some(message.revision());
-                return true;
-            }
+            Navigate::Dismiss => unreachable!("already handled"),
             Navigate::Move(by) => {
                 let rows = view.len().cast_signed();
                 self.at = (at.cast_signed() + by).rem_euclid(rows).cast_unsigned();
@@ -653,7 +654,16 @@ impl<'a> DirectoryKeys<'a> {
             }
             // a Tab that was the picker's never inserts a tab
             Navigate::Complete => match view.completion() {
-                Some(name) => format!("@dir:{}{name}", query.parent),
+                Some(name) => {
+                    // a refresh can change the ghost without removing the row
+                    if same && shown.version != browser.version() {
+                        let current = browser.rank(machine, query);
+                        if browser.view(machine, query, &current).completion() != Some(name) {
+                            return true;
+                        }
+                    }
+                    format!("@dir:{}{name}", query.parent)
+                }
                 None => return self.claimed,
             },
             Navigate::Open => match view.name(at) {
