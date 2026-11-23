@@ -827,7 +827,12 @@ impl Session {
                 );
                 reasoning_base = None;
             }
-            wrap_up |= self.token_limit_reached(usage);
+            if !wrap_up {
+                match self.limit_goal_tokens(usage) {
+                    Ok(limited) => wrap_up = limited,
+                    Err(error) => return (usage, Some(error.to_string())),
+                }
+            }
             if wrap_up {
                 request.tools.clear();
                 request.max_output_tokens = Some(512);
@@ -896,11 +901,25 @@ impl Session {
             failed_compaction = false;
             usage.add(response.usage);
             let message = response.message;
+            let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
+                false
+            } else {
+                match self.limit_goal_tokens(usage) {
+                    Ok(limited) => limited,
+                    Err(error) => return (usage, Some(error.to_string())),
+                }
+            };
             if message.text.trim().is_empty() && message.tool_calls.is_empty() {
-                if goal_continuation || wrap_up {
+                if wrap_up {
                     return (usage, None);
                 }
-                wrap_up = self.token_limit_reached(usage);
+                if newly_limited {
+                    wrap_up = true;
+                    continue;
+                }
+                if goal_continuation {
+                    return (usage, None);
+                }
                 empty += 1;
                 if empty > 2 {
                     return (usage, Some("the model returned empty responses".into()));
@@ -922,7 +941,7 @@ impl Session {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
             };
-            if wrap_up || self.token_limit_reached(usage) {
+            if wrap_up || newly_limited {
                 for call in &message.tool_calls {
                     if let Err(error) = self.record_tool(
                         call,
@@ -1881,7 +1900,11 @@ impl Session {
         if owner.state.human_shell_turn {
             end["human_shell"] = true.into();
         }
-        self.turn_goal_fields(owner, &mut end);
+        self.record_turn_end(owner, end)
+    }
+
+    fn record_turn_end(&self, owner: &mut Inner, mut end: Value) -> Result<()> {
+        Self::turn_goal_fields(owner, &mut end);
         self.append(
             owner,
             "turn.end",
@@ -1889,8 +1912,9 @@ impl Session {
             end.clone(),
             AppendClass::Finalization,
         )?;
+        let result = self.finish_goal_turn(owner, &end);
         owner.turn_goal = None;
-        self.finish_goal_turn(owner, &end)
+        result
     }
 }
 impl Session {

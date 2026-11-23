@@ -17,35 +17,7 @@ impl Session {
 
     pub fn goal(self: &Arc<Self>, client: &str, mut change: Value) -> Result<()> {
         let action = text(&change, "action").to_owned();
-        if !["set", "edit", "pause", "resume", "clear"].contains(&action.as_str()) {
-            return Err(SessionError::invalid(
-                "goal action must be set, edit, pause, resume, or clear",
-            ));
-        }
-        if action == "set" && !crate::valid_id(text(&change, "id")) {
-            return Err(SessionError::invalid(
-                "a goal set needs the 32 lowercase hex id the client chose, so a repeat starts no second goal",
-            ));
-        }
-        if matches!(action.as_str(), "set" | "edit") {
-            let objective = text(&change, "objective").trim().to_owned();
-            if objective.len() > 16 << 10 || (action == "set" && objective.is_empty()) {
-                return Err(SessionError::invalid(
-                    "a goal needs an objective of 1 to 16384 UTF-8 bytes",
-                ));
-            }
-            change["objective"] = json!(objective);
-        }
-        if change["budget"].as_u64().is_some_and(|n| n > 100) {
-            return Err(SessionError::invalid(
-                "a goal budget cannot exceed 100 turns",
-            ));
-        }
-        if !change["token_budget"].is_null() && !change["token_budget"].is_u64() {
-            return Err(SessionError::invalid(
-                "token_budget must be a nonnegative integer",
-            ));
-        }
+        validate_change(&mut change, &action)?;
         let input = prompt_input(&mut change, &action)?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -98,6 +70,9 @@ impl Session {
         if action == "pause" {
             change["reason"] = json!("You paused it");
         }
+        if matches!(action.as_str(), "set" | "edit" | "pause" | "clear") {
+            self.discard_goal_prompts(&mut owner)?;
+        }
         self.append(
             &mut owner,
             "goal",
@@ -112,6 +87,10 @@ impl Session {
                 continuation(owner.state.view.goal.as_ref().expect("goal applied")),
                 ev_protocol::INPUT_FROM_GOAL,
             )),
+            "edit" if owner.state.ended.is_some() => {
+                self.after_turn(&mut owner)?;
+                None
+            }
             _ => None,
         };
         if let Some((prompt, from)) = prompt {
@@ -129,11 +108,31 @@ impl Session {
         }
         self.append(owner, "input", "input", input, AppendClass::Normal)
     }
+    fn discard_goal_prompts(&self, owner: &mut Inner) -> Result<()> {
+        while let Some(input) = owner
+            .state
+            .queue()
+            .iter()
+            .find(|input| input.from == ev_protocol::INPUT_FROM_GOAL)
+        {
+            self.append(
+                owner,
+                "discard",
+                "discard",
+                json!({"input":input.id,"reason":"the goal changed before this continuation ran"}),
+                AppendClass::Normal,
+            )?;
+        }
+        Ok(())
+    }
+
     fn pause_goal(&self, owner: &mut Inner, reason: &str) -> Result<()> {
         let Some(goal) = owner.state.view.goal.as_ref() else {
             return Ok(());
         };
-        if goal.status != "working" {
+        if goal.status != "working"
+            && !(goal.status == "budget_limited" && Some(&goal.id) == owner.turn_goal.as_ref())
+        {
             return Ok(());
         }
         self.append(
@@ -141,7 +140,7 @@ impl Session {
             "goal",
             "goal",
             json!({"id":goal.id,"action":"pause","reason":reason}),
-            AppendClass::Normal,
+            AppendClass::Finalization,
         )
     }
     pub(crate) fn pause_goal_after_restart(&self, owner: &mut Inner) -> Result<()> {
@@ -221,7 +220,7 @@ impl Session {
         ))
     }
 
-    pub(crate) fn turn_goal_fields(&self, owner: &Inner, end: &mut Value) {
+    pub(crate) fn turn_goal_fields(owner: &Inner, end: &mut Value) {
         let Some(goal) = owner
             .state
             .view
@@ -241,7 +240,13 @@ impl Session {
     }
 
     pub(crate) fn finish_goal_turn(&self, owner: &mut Inner, end: &Value) -> Result<()> {
+        if end["human_shell"] == true {
+            return Ok(());
+        }
         match text(end, "status") {
+            "interrupted" if end["error"] == "the server restarted during this turn" => {
+                return self.pause_goal_after_restart(owner);
+            }
             "interrupted" => return self.pause_goal(owner, "The turn was stopped"),
             "error" => {
                 return self.pause_goal(owner, &format!("The turn failed: {}", text(end, "error")));
@@ -304,6 +309,10 @@ impl Session {
         if !self.supports_goals(owner) {
             return self.pause_goal(owner, UNSUPPORTED);
         }
+        if let Some(reason) = budget_reason(goal, Usage::default()) {
+            let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason});
+            return self.append(owner, "goal", "goal", change, AppendClass::Finalization);
+        }
         self.queue_goal(
             owner,
             continuation(goal),
@@ -328,29 +337,46 @@ impl Session {
                 })
     }
 
-    pub(crate) fn token_limit_reached(&self, usage: Usage) -> bool {
-        let owner = lock(&self.inner);
-        owner.state.view.goal.as_ref().is_some_and(|g| {
-            g.status == "working"
-                && Some(&g.id) == owner.turn_goal.as_ref()
-                && g.token_budget
-                    .is_some_and(|limit| g.tokens_used.saturating_add(tokens(usage)) >= limit)
-        })
+    pub(crate) fn limit_goal_tokens(&self, usage: Usage) -> Result<bool> {
+        let mut owner = lock(&self.inner);
+        let Some(goal) = owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .filter(|g| g.status == "working" && Some(&g.id) == owner.turn_goal.as_ref())
+        else {
+            return Ok(false);
+        };
+        let Some(reason) = token_reason(goal, usage) else {
+            return Ok(false);
+        };
+        let change = json!({"id":goal.id,"action":"limit","origin":"server","reason":reason});
+        self.append(
+            &mut owner,
+            "goal",
+            "goal",
+            change,
+            AppendClass::Finalization,
+        )?;
+        Ok(true)
     }
 }
 
-pub(crate) fn tokens(usage: Usage) -> u64 {
+fn tokens(usage: Usage) -> u64 {
     u64::try_from(usage.input_tokens.max(0)).unwrap_or_default()
         + u64::try_from(usage.output_tokens.max(0)).unwrap_or_default()
 }
 
 fn budget_reason(goal: &Goal, usage: Usage) -> Option<String> {
-    if let Some(limit) = goal.token_budget
-        && goal.tokens_used.saturating_add(tokens(usage)) >= limit
-    {
-        return Some(format!("Used its {limit}-token budget"));
-    }
-    (goal.used >= goal.budget).then(|| format!("Used its {} turns", goal.budget))
+    token_reason(goal, usage)
+        .or_else(|| (goal.used >= goal.budget).then(|| format!("Used its {} turns", goal.budget)))
+}
+
+fn token_reason(goal: &Goal, usage: Usage) -> Option<String> {
+    let limit = goal.token_budget?;
+    (goal.tokens_used.saturating_add(tokens(usage)) >= limit)
+        .then(|| format!("Used its {limit}-token budget"))
 }
 
 fn continuation(goal: &Goal) -> String {
@@ -383,6 +409,7 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
     let mut has_output = false;
     let mut continuation = false;
     let mut command_failed = false;
+    let mut successes = std::collections::HashSet::new();
     let mut failures = std::collections::HashSet::new();
     for event in owner
         .journal
@@ -394,10 +421,14 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
         match text(&event, "type") {
             "turn.start" => break,
             "codemode.result" => {
-                if event["codemode_result"]["failed"] != true {
+                let result = &event["codemode_result"];
+                command_failed |= failed_command(result);
+                if successful_tool(result) {
                     return None;
                 }
-                failures.insert(text(&event["codemode_result"], "call").to_owned());
+                if result["failed"] == true {
+                    failures.insert(text(result, "call").to_owned());
+                }
             }
             "codemode.call" if text(&event["codemode_call"]["call"], "name") == "shell" => {
                 command_failed |= failures.contains(text(&event["codemode_call"]["call"], "id"));
@@ -407,10 +438,10 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
                 match text(message, "role") {
                     "user" => continuation |= text(message, "from") == ev_protocol::INPUT_FROM_GOAL,
                     "tool" => {
-                        if message["failed"] != true {
-                            return None;
-                        }
-                        if message["skipped"] != true {
+                        command_failed |= failed_command(message);
+                        if successful_tool(message) {
+                            successes.insert(text(message, "tool_call_id").to_owned());
+                        } else if message["failed"] == true && message["skipped"] != true {
                             failures.insert(text(message, "tool_call_id").to_owned());
                         }
                     }
@@ -419,13 +450,15 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
                             || message["tool_calls"]
                                 .as_array()
                                 .is_some_and(|calls| !calls.is_empty());
-                        command_failed |= message["tool_calls"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|call| {
-                                text(call, "name") == "shell" && failures.contains(text(call, "id"))
-                            });
+                        for call in message["tool_calls"].as_array().into_iter().flatten() {
+                            let id = text(call, "id");
+                            let name = text(call, "name");
+                            // A script can handle a failed nested call and still return normally.
+                            if name != ev_protocol::CODEMODE_TOOL && successes.contains(id) {
+                                return None;
+                            }
+                            command_failed |= name == "shell" && failures.contains(id);
+                        }
                     }
                     _ => {}
                 }
@@ -438,6 +471,18 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
     } else {
         (continuation && !has_output).then_some("empty")
     }
+}
+
+fn failed_command(result: &Value) -> bool {
+    result["facts"]["shell"]["exit_code"]
+        .as_i64()
+        .is_some_and(|code| code != 0)
+}
+
+fn successful_tool(result: &Value) -> bool {
+    result["failed"] != true
+        && !failed_command(result)
+        && result["facts"]["shell"]["running"] != true
 }
 
 fn repeated_stall(owner: &Inner, goal: &Goal, end: &Value) -> Option<&'static str> {
@@ -473,6 +518,39 @@ fn goal_revision(owner: &Inner) -> u64 {
         .and_then(|e| e["seq"].as_u64())
         .unwrap_or(0)
         .max(owner.state.view.goal.as_ref().map_or(0, |goal| goal.since))
+}
+
+fn validate_change(change: &mut Value, action: &str) -> Result<()> {
+    if !["set", "edit", "pause", "resume", "clear"].contains(&action) {
+        return Err(SessionError::invalid(
+            "goal action must be set, edit, pause, resume, or clear",
+        ));
+    }
+    if action == "set" && !crate::valid_id(text(change, "id")) {
+        return Err(SessionError::invalid(
+            "a goal set needs the 32 lowercase hex id the client chose, so a repeat starts no second goal",
+        ));
+    }
+    if matches!(action, "set" | "edit") {
+        let objective = text(change, "objective").trim().to_owned();
+        if objective.len() > 16 << 10 || (action == "set" && objective.is_empty()) {
+            return Err(SessionError::invalid(
+                "a goal needs an objective of 1 to 16384 UTF-8 bytes",
+            ));
+        }
+        change["objective"] = json!(objective);
+    }
+    if change["budget"].as_u64().is_some_and(|n| n > 100) {
+        return Err(SessionError::invalid(
+            "a goal budget cannot exceed 100 turns",
+        ));
+    }
+    if !change["token_budget"].is_null() && !change["token_budget"].is_u64() {
+        return Err(SessionError::invalid(
+            "token_budget must be a nonnegative integer",
+        ));
+    }
+    Ok(())
 }
 
 /// The input a resume names for its prompt, so a repeat finds it queued.

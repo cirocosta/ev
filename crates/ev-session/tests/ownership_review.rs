@@ -4,7 +4,7 @@ use ev_protocol::{
 };
 use ev_provider::{Error, Progress, Provider, Request, Response};
 use ev_session::{Config, Manager, RuntimeFactory, Session};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     collections::VecDeque,
     path::PathBuf,

@@ -7,7 +7,7 @@ fn kinds(events: &[Value], kind: &str) -> usize {
     events.iter().filter(|e| text(e, "type") == kind).count()
 }
 
-/// A session whose model never calls update_goal.
+/// A session whose model never calls `update_goal`.
 fn goal_fixture() -> (PathBuf, Manager, Arc<Session>) {
     let script = Script::new(vec![]);
     let root = std::env::temp_dir().join(format!("ev-retry-test-{}", new_id()));

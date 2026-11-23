@@ -3,6 +3,7 @@ mod codemode;
 mod compact_requests;
 mod credentials;
 mod followers;
+mod goal_stalls;
 mod groups;
 mod human_shell;
 mod input_retries;
@@ -2830,10 +2831,7 @@ fn goal_call(name: &str, arguments: Value) -> Message {
 
 #[test]
 fn working_model_completes_only_the_goal_revision_it_observed() {
-    let script = Script {
-        disable: None,
-        ..Script::new(vec![])
-    };
+    let script = Script::new(vec![]);
     let script = Script {
         disable: Some(script.release.clone()),
         ..script
@@ -2947,6 +2945,10 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
         "shell",
         json!({"command":"touch over-budget"}),
     )]);
+    let script = Script {
+        disable: Some(script.release.clone()),
+        ..script
+    };
     let (root, manager, session) = fixture(&script);
     session
         .goal(
@@ -2954,12 +2956,15 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
             json!({"id":new_id(),"action":"set","objective":"Finish","token_budget":5}),
         )
         .unwrap();
-    wait(|| session.info()["goal"]["status"] == "budget_limited");
+    wait(|| script.requests().len() == 2);
+    assert_eq!(session.info()["goal"]["status"], "budget_limited");
+    assert_eq!(session.info()["status"], "running");
+    script.release.store(true, Ordering::Release);
+    wait(|| session.info()["goal"]["used"] == 1);
     assert_eq!(session.info()["goal"]["tokens_used"], 10);
-    assert_eq!(session.info()["goal"]["used"], 1);
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].tools.is_empty());
+    assert_eq!(requests[1].tools.len(), 0);
     assert!(
         requests[1]
             .instructions
