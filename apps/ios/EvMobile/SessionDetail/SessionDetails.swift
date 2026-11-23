@@ -18,7 +18,9 @@ struct SessionDetails: View {
                         Section(provider.name) {
                             ForEach(provider.models, id: \.self) { name in
                                 let current = provider.name == info.provider && name == info.model
-                                if provider.accepts(info.effort, for: name) {
+                                // the session's own model stays one row;
+                                // its effort is the menu beneath.
+                                if current || provider.keeps(info.effort, movingTo: name) {
                                     Button {
                                         Task { await model.change(provider: provider.name, model: name) }
                                     } label: {
@@ -31,8 +33,9 @@ struct SessionDetails: View {
                                     .disabled(current)
                                 } else {
                                     // the session's effort is not one this
-                                    // model runs at: the effort is chosen
-                                    // with the model, in one change.
+                                    // model runs at, or it has none: the
+                                    // effort is chosen with the model, in
+                                    // one change.
                                     Menu(name) {
                                         ForEach(provider.efforts(for: name), id: \.self) { effort in
                                             Button(effort.capitalized) {
@@ -70,7 +73,11 @@ struct SessionDetails: View {
                             }
                         }
                     } label: {
-                        Label("\(info.effort.capitalized) effort", systemImage: "gauge.with.dots.needle.50percent")
+                        // a session stored with none says so, not " effort".
+                        Label(
+                            info.effort.isEmpty ? "Choose effort" : "\(info.effort.capitalized) effort",
+                            systemImage: "gauge.with.dots.needle.50percent"
+                        )
                     }
                 }
             }

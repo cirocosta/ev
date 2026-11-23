@@ -30,6 +30,18 @@ public struct ModelSelection: Equatable, Sendable {
     }
 }
 
+public extension Catalog.Provider {
+    /// Whether a session stored with `effort` can move to `model` and
+    /// keep it. Unlike `accepts`, no effort is not one to keep: the server
+    /// journals a move as it is sent and fills nothing in, so a session
+    /// with none would reach a model that names its efforts without one,
+    /// and its next turn would fail. Such a move names an effort too.
+    func keeps(_ effort: String, movingTo model: String) -> Bool {
+        let offered = efforts(for: model)
+        return offered.isEmpty || offered.contains(effort)
+    }
+}
+
 public extension Catalog {
     /// Whether this server offers `choice`. A server that lists no
     /// providers has one, its usual: only the model's name can be checked,

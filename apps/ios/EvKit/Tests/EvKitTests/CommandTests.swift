@@ -214,6 +214,33 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
 }
 
+/// A session moves to a model with its own effort only when the model
+/// runs at it. A session stored with no effort has none to keep: the
+/// server journals the move as sent, so a model that names its efforts
+/// gets one chosen with it, in the same change (#1289).
+@Test func aSessionKeepsItsEffortOnlyWhereTheModelRunsAtIt() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":[],"efforts":[],"providers":[
+      {"name":"claude","models":["claude-sonnet-5-5"],"efforts":["low","medium","high"]},
+      {"name":"plain","models":["any"],"efforts":[]}
+    ]}
+    """#.utf8))
+    let claude = try #require(catalog.providers.first)
+    #expect(claude.keeps("medium", movingTo: "claude-sonnet-5-5"))
+    #expect(!claude.keeps("minimal", movingTo: "claude-sonnet-5-5"))
+    #expect(!claude.keeps("", movingTo: "claude-sonnet-5-5"))
+    // a model that names no efforts asks for none.
+    #expect(try #require(catalog.providers.last).keeps("", movingTo: "any"))
+    // kept: one change that names no effort. chosen: one that names all three.
+    #expect(try json(.changeSettings(provider: "claude", model: "claude-sonnet-5-5", effort: nil)) == [
+        "type": .string("settings.change"), "provider": .string("claude"), "model": .string("claude-sonnet-5-5"),
+    ])
+    #expect(try json(.changeSettings(provider: "claude", model: "claude-sonnet-5-5", effort: "high")) == [
+        "type": .string("settings.change"), "provider": .string("claude"), "model": .string("claude-sonnet-5-5"),
+        "effort": .string("high"),
+    ])
+}
+
 /// "Finished today" is a turn that ended well today, not a session that
 /// something touched today (#1276).
 @Test func finishedTodayIsATurnThatEndedWellToday() throws {
