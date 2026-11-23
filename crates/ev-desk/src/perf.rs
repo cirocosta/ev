@@ -231,6 +231,8 @@ trait Bench {
     /// A live resize step, sampled.
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32);
     fn stats(&self) -> FrameStats;
+    /// Whether the last frame placed a node with this label.
+    fn placed(&self, label: &str) -> bool;
     fn frames(&self) -> u64;
     fn wake(&mut self) -> bool;
 }
@@ -441,6 +443,14 @@ impl<P: Present> Bench for World<P> {
         let allocs = ev_gauge::alloc::thread_counts().0 - before;
         sums.add(self.script.handler().stats(), allocs);
         self.script.handler().presenter().idle();
+    }
+
+    fn placed(&self, label: &str) -> bool {
+        self.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label() == label)
     }
 
     fn stats(&self) -> FrameStats {
@@ -1252,18 +1262,23 @@ fn mention_dir_keystroke(run: &mut Run) {
         bench.settle(&mut |desk| desk.home_first_folder() == Some("project-0000"));
         let mut sums = Sums::default();
         let mut worst_ns = 0;
+        let mut repaints = 0;
         for n in 0..120 {
             let text = if n % 2 == 0 { "0" } else { "1" };
             bench.text(text);
             let (sample, stats) = bench.measured();
-            worst_ns = worst_ns.max(sample.nanos);
-            sums.add(&stats, sample.allocs);
-            run.record(sample);
             let expected = if text == "0" {
                 "project-0000"
             } else {
                 "project-1000"
             };
+            // the frame that was timed placed the new first row, and no
+            // later frame was needed for it
+            assert!(bench.placed(expected), "{expected} is in the timed frame");
+            repaints += u32::from(bench.frame());
+            worst_ns = worst_ns.max(sample.nanos);
+            sums.add(&stats, sample.allocs);
+            run.record(sample);
             assert_eq!(bench.desk().home_first_folder(), Some(expected));
             bench.send(Event::Key(
                 ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
@@ -1279,6 +1294,7 @@ fn mention_dir_keystroke(run: &mut Run) {
             ));
         }
         run.note("worst_key_frame_us", worst_ns as f64 / 1000.0);
+        run.note("follow_up_frames", f64::from(repaints));
         finish(bench, run, &sums);
     });
 }
