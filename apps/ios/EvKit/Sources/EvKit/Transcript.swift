@@ -90,6 +90,10 @@ public struct Transcript: Sendable {
     public private(set) var pendingQuestion: Question?
     public private(set) var streamed = Streamed()
     public private(set) var cwd = ""
+    /// The goal the session works toward, when it has one.
+    public private(set) var goal: Goal?
+    /// Plan mode is on: the model drafts a plan instead of changing code.
+    public private(set) var planning = false
     /// When the running turn started, for a live elapsed time.
     public private(set) var turnStartedAt: Date?
     private var editedPaths: Set<String> = []
@@ -160,7 +164,7 @@ public struct Transcript: Sendable {
         switch e.payload {
         // these touch no item: settings, what the session does, who
         // controls it, the start of a turn, and what this app does not know.
-        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other: break
+        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other, .goal, .planning: break
         default: change.insert(.rows)
         }
         fold(e)
@@ -186,6 +190,8 @@ public struct Transcript: Sendable {
         case let .status(s): activity = s.activity
         case let .control(c): controller = c.client
         case let .voice(v): voice(e, v)
+        case let .goal(change): goal = Goal(set: change) ?? goal?.applying(change)
+        case let .planning(p): planning = p.enabled
         case .settings, .text, .ping, .other: break
         }
     }
