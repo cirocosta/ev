@@ -275,7 +275,7 @@ extension ConnectView {
             // it let this device in with no token: kept as it answered.
             address = url.absoluteString
             do {
-                try model.keep(Endpoint(baseURL: url, token: ""))
+                try await model.keep(Endpoint(baseURL: url, token: ""))
                 added?()
             } catch {
                 self.error = error.localizedDescription
