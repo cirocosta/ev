@@ -86,6 +86,8 @@ final class SessionsModel {
     /// When each machine last answered; kept apart from `machines` so a
     /// poll does not redraw every view that lists them.
     @ObservationIgnored private var seen: [URL: Date] = [:]
+    /// The machines that have not answered the poll's last request yet.
+    @ObservationIgnored private var polling: Set<URL> = []
 
     /// Fetches one server's list; production asks the server, tests hold
     /// responses or fail them.
@@ -309,20 +311,6 @@ final class SessionsModel {
         }
     }
 
-    /// Polls while the list shows; the list route is cheap and has no stream.
-    func poll() async {
-        while !Task.isCancelled {
-            // an open session follows its own stream and hides the lists.
-            // polling under it would publish its changing entry every few
-            // seconds and redraw the lists beneath, dropping frames of the
-            // answer on screen.
-            if openSessions == 0 || !loaded {
-                await refresh()
-            }
-            try? await Task.sleep(for: .seconds(3))
-        }
-    }
-
     /// A session came on screen, over the lists.
     func sessionOpened() {
         openSessions += 1
@@ -435,6 +423,73 @@ final class SessionsModel {
         }
         // the refresh brings the session back when the archive failed.
         await refresh()
+    }
+}
+
+// MARK: polling
+
+extension SessionsModel {
+    /// One request of the poll to one machine.
+    private struct Poll: Sendable {
+        var id: URL
+        var generation: Int
+        var client: EvClient
+        var info: Bool
+        var known: [String: String]?
+        var epoch: Int
+    }
+
+    /// Polls while the list shows; the list route is cheap and has no
+    /// stream. Each machine is asked on its own: every three seconds,
+    /// each one that answered its last request is asked again. A machine
+    /// that takes half a minute to answer, or to fail, delays only its
+    /// own next request, and has one request out at a time.
+    ///
+    /// `pause` is the wait between two rounds; tests end it by hand.
+    func poll(pause: @MainActor @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(3)) }) async {
+        // the requests end with the poll: the group cancels and awaits them.
+        await withDiscardingTaskGroup { group in
+            while !Task.isCancelled {
+                // an open session follows its own stream and hides the
+                // lists. polling under it would publish its changing entry
+                // every few seconds and redraw the lists beneath, dropping
+                // frames of the answer on screen.
+                if openSessions == 0 || !loaded {
+                    for poll in duePolls() {
+                        group.addTask { await self.answer(poll) }
+                    }
+                }
+                await pause()
+            }
+        }
+    }
+
+    /// A request for each machine that is not still answering one.
+    private func duePolls() -> [Poll] {
+        let info = polls % 10 == 0
+        polls += 1
+        return machines.filter { !polling.contains($0.id) }.map { machine in
+            polling.insert(machine.id)
+            let generation = started[machine.id, default: 0] + 1
+            started[machine.id] = generation
+            return Poll(
+                id: machine.id, generation: generation, client: machine.client,
+                // a machine that was busy on the rounds that ask who it is.
+                info: info || machine.info == nil,
+                known: projectNames[machine.id], epoch: epoch
+            )
+        }
+    }
+
+    private func answer(_ poll: Poll) async {
+        let result = await Result { try await fetch(poll.client, poll.info, poll.known) }
+        polling.remove(poll.id)
+        // the lists left the screen and the request was cancelled, which
+        // says nothing of the machine. or a session opened while this was
+        // in flight: resting the poll stops new requests, and this stops
+        // the one already sent from redrawing the lists under it.
+        guard !Task.isCancelled, poll.epoch == epoch else { return }
+        apply(result, from: poll.id, generation: poll.generation)
     }
 }
 
