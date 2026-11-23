@@ -108,6 +108,9 @@ final class SessionModel {
         var acknowledged = false
     }
 
+    /// The last handoff of a reviewed plan. The session holds it, not the
+    /// sheet: one whose answer was lost is sent again as the same input.
+    private(set) var handoff: PlanHandoff?
     private var infoRefresh: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
@@ -211,6 +214,7 @@ final class SessionModel {
         case let .input(input):
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
+            handoff?.recorded(input.id)
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id }
             } else if outgoing.contains(where: { $0.id == input.id }) {
@@ -378,57 +382,6 @@ final class SessionModel {
             }
         }
     }
-
-    /// Answers a question. Nil when the server took it; otherwise why not,
-    /// for the sheet that asked to show: the failure is the sheet's alone
-    /// and is not left in the session's bar after it closes.
-    @discardableResult
-    func answer(_ question: Question, replies: [Reply]) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: replies))
-    }
-
-    func withdraw(_ question: Question) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
-    }
-
-    /// A sheet opened earlier may outlive its question: another client
-    /// answered it or the stream dropped. Checked before anything is
-    /// sent, the control claim included.
-    private func respond(to question: Question, _ command: Command) async -> String? {
-        guard caughtUp else { return "Reconnecting; try again in a moment." }
-        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
-        do {
-            try await client.commandClaiming(id, command)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    func discard(_ input: Input) async {
-        await run(.discard(input: input.id))
-    }
-
-    func upload(_ data: Data, mime: String, name: String) async -> Attachment? {
-        do {
-            return try await client.uploadBlob(id, data: data, mime: mime, name: name)
-        } catch {
-            self.error = error.localizedDescription
-            return nil
-        }
-    }
-
-    @discardableResult
-    func run(_ command: Command) async -> Bool {
-        do {
-            try await client.commandClaiming(id, command)
-            error = nil
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
-    }
 }
 
 private extension SessionModel {
@@ -481,9 +434,10 @@ extension SessionModel {
     /// Whether the failed turn `turn` can be tried again: it is the
     /// failure the session stopped at, the feed is caught up with the
     /// server, and nothing is on its way or waiting, from here or from
-    /// another client.
+    /// another client. A plan handed over whose answer is not in yet is
+    /// on its way too: it may already have started the work.
     func canTryAgain(_ turn: String) -> Bool {
-        caughtUp && state.failedLast == turn && outgoing.isEmpty
+        caughtUp && state.failedLast == turn && outgoing.isEmpty && handoff?.isPending != true
     }
 
     /// Asks for the failed turn again, if that still holds when tapped:
@@ -582,5 +536,25 @@ extension SessionModel {
             id = next
         }
         return id
+    }
+}
+
+/// The handoff of a reviewed plan: here, beside the state it keeps.
+extension SessionModel {
+    /// Accepts the plan as read: the session leaves Plan mode and works on
+    /// it as its goal. How it went is in `handoff`, for the sheet that
+    /// asked and for one opened later. While an earlier handoff is
+    /// unresolved, that one is sent again, as it was, in place of `file`.
+    func accept(plan file: FileContent) async {
+        // one request at a time.
+        guard handoff?.phase != .sending else { return }
+        let attempt = PlanHandoff.attempt(after: handoff, version: file.version, content: file.content)
+        handoff = attempt
+        do {
+            try await submit(attempt.command)
+            handoff?.answered(attempt.id)
+        } catch {
+            handoff?.answered(attempt.id, error: error)
+        }
     }
 }
