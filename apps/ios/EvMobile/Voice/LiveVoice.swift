@@ -279,6 +279,7 @@ final class LiveVoice {
             case let .heading(_, text), let .paragraph(text), let .quote(text): parts.append(plain(text))
             case let .list(items): parts.append(contentsOf: items.map { plain($0.text) })
             case .code: parts.append("There is code on screen.")
+            case .visual: parts.append("There is a diagram on screen.")
             case .rule: break
             // a table read aloud is its rows, each cell after its column.
             case let .table(header, rows, _):

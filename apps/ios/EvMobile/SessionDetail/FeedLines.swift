@@ -331,7 +331,14 @@ struct FeedLineRow: View {
             case let .item(item):
                 FeedRow(item: item, model: model)
             case let .prose(block):
-                prose(MarkdownText.row(block))
+                if case let .visual(language, source, offset) = block, let answer = line.answer {
+                    VisualPreviewRow(
+                        client: model.client, session: model.id, sequence: answer.seq,
+                        offset: offset, language: language, source: source
+                    )
+                } else {
+                    prose(MarkdownText.row(block))
+                }
             case let .text(part):
                 prose(Text(part))
             case let .tools(tools, after):
