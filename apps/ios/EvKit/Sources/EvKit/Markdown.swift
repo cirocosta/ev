@@ -17,10 +17,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     /// with fewer: the cells it lacks are blank.
     /// `first` is false for a later part of a table shown in parts, which
     /// has the header to name its cells by and does not show it again.
-    /// `widths` is the characters of each column's longest cell, the
-    /// header's among them, over the whole table: a part keeps the whole's,
-    /// so that every part is laid out as one table (see `TablePlan`).
-    case table(header: [String], rows: [[String]], first: Bool, widths: [Int])
+    /// `plan` is how the whole table is laid out, decided once where it is
+    /// parsed: a part keeps the whole's, so that every part is laid out as
+    /// one table.
+    case table(header: [String], rows: [[String]], first: Bool, plan: TablePlan)
 
     public struct ListItem: Equatable, Sendable {
         public var marker: String
@@ -129,12 +129,46 @@ public struct TablePlan: Equatable, Sendable {
     public let isGrid: Bool
     /// The share of a grid's width each column takes, the same in every
     /// part: by its longest cell, with room for a short one's widest
-    /// letters.
+    /// letters. Records have no columns to share out, and no weights.
     public let weights: [Int]
 
-    public init(widths: [Int]) {
+    /// The plan of a table with this header and these rows, each row no
+    /// wider than the header.
+    public init(header: [String], rows: [[String]]) {
+        self = Self.measured(header: header, rows: rows).plan
+    }
+
+    /// The plan of a table whose columns' longest cells are `widths`
+    /// characters long.
+    init(widths: [Int]) {
         isGrid = widths.count <= Self.gridColumns && widths.allSatisfy { $0 <= Self.gridCell }
-        weights = widths.map { max(4, min($0, Self.gridCell) + 2) }
+        weights = isGrid ? widths.map { max(4, $0 + 2) } : []
+    }
+
+    /// The plan, and how many cells were weighed for it. A header of more
+    /// columns than a grid has decides alone, and the first cell longer
+    /// than a grid's ends the weighing: a wide or long table is records,
+    /// and its cells' lengths would go unused.
+    static func measured(header: [String], rows: [[String]]) -> (plan: TablePlan, weighed: Int) {
+        let records = TablePlan(widths: Array(repeating: 0, count: gridColumns + 1))
+        guard header.count <= gridColumns else { return (records, 0) }
+        var widths = Array(repeating: 0, count: header.count)
+        var weighed = 0
+        // whether every cell of `row` fits a grid's.
+        func fits(_ row: [String]) -> Bool {
+            for (i, cell) in row.prefix(header.count).enumerated() {
+                weighed += 1
+                // counted no further than a grid's cell is long.
+                let width = cell.prefix(gridCell + 1).count
+                if width > gridCell {
+                    return false
+                }
+                widths[i] = max(widths[i], width)
+            }
+            return true
+        }
+        guard fits(header), rows.allSatisfy(fits) else { return (records, weighed) }
+        return (TablePlan(widths: widths), weighed)
     }
 
     /// The width of each column of a grid `width` wide, `spacing` between
@@ -309,15 +343,9 @@ struct MarkdownParser {
         // stays short, its missing cells blank to whoever draws it; padded,
         // a wide table of short rows held rows times columns of nothing.
         let body = rows.dropFirst(2).map { Array($0.prefix(header.count)) }
-        // counted here, once for a text: the feed's rows are made again
+        // planned here, once for a text: the feed's rows are made again
         // far more often than a table changes.
-        var widths = header.map(\.count)
-        for row in body {
-            for (i, cell) in row.enumerated() {
-                widths[i] = max(widths[i], cell.count)
-            }
-        }
-        return .table(header: header, rows: body, first: true, widths: widths)
+        return .table(header: header, rows: body, first: true, plan: TablePlan(header: header, rows: body))
     }
 
     /// The cells of one line of a table: between its pipes, a pipe that
