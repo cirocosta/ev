@@ -344,9 +344,26 @@ struct AnchorMark: ViewModifier {
     let held: Bool
     let at: (CGFloat) -> Void
 
+    /// A row's measured place in the feed's stack, or nil when it cannot
+    /// be one: it lies outside the stack. A row is inside the stack it is
+    /// a row of. (A stack that is not found gives no place either.)
+    ///
+    /// On a phone, right after the first message of a new session, a row
+    /// was measured thousands of points down a stack a few lines tall,
+    /// while the page was still arriving. The room kept under the message
+    /// is made from this number, so the room grew, the next measurement
+    /// was as wild, and the two chased each other for minutes with the
+    /// app frozen. A number that cannot be true is not acted on.
+    nonisolated static func place(_ y: CGFloat, inStackOf height: CGFloat) -> CGFloat? {
+        y >= -1 && y <= height ? y : nil
+    }
+
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGFloat?.self) { held ? $0.frame(in: .named(Self.space)).minY : nil } action: { y in
+            .onGeometryChange(for: CGFloat?.self) { row in
+                guard held, let stack = row.bounds(of: .named(Self.space)) else { return nil }
+                return Self.place(row.frame(in: .named(Self.space)).minY, inStackOf: stack.height)
+            } action: { y in
                 if let y {
                     at(y)
                 }
