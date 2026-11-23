@@ -238,6 +238,9 @@ public struct ServerInfo: Decodable, Sendable {
     public var name: String
     public var defaults: Defaults
     public var host: Host?
+    /// What the server speaks beyond the API version, such as
+    /// `voice-room-v1`.
+    public var capabilities: [String]
 
     public struct Defaults: Decodable, Sendable {
         public var provider: String
@@ -321,9 +324,10 @@ public struct ServerInfo: Decodable, Sendable {
         name = c.lenient(.name, "")
         defaults = c.lenient(.defaults, Defaults())
         host = c.lenient(.host, nil)
+        capabilities = c.lenient(.capabilities, [])
     }
 
-    enum CodingKeys: String, CodingKey { case api, build, name, defaults, host }
+    enum CodingKeys: String, CodingKey { case api, build, name, defaults, host, capabilities }
 }
 
 /// One entry of `GET /v1/projects`.
