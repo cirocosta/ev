@@ -291,10 +291,7 @@ fn overflow_is_terminal_and_duplicates_do_not_consume_slots() {
     let _ = store.get(key(2));
     assert_eq!(store.shared().queue.lock().isolated.len(), 32);
     let before = store.generation();
-    assert_eq!(
-        store.request_isolated(key(34), |_| panic!("overflow loader")),
-        Err(isolated::BUSY)
-    );
+    assert_eq!(store.request_isolated(key(34), pixels), Err(isolated::BUSY));
     assert!(
         matches!(store.peek(key(34)), ImageState::Failed(reason) if &*reason == isolated::BUSY)
     );
@@ -305,12 +302,16 @@ fn overflow_is_terminal_and_duplicates_do_not_consume_slots() {
         .request_isolated(key(34), |_| panic!("failed key retried"))
         .unwrap();
     assert_eq!(store.generation(), before + 1);
+    assert!(store.isolated_can_retry(key(34)));
+    assert!(!store.retry_isolated(key(34)), "still full");
     store.remove(key(2));
-    store.request_isolated(key(35), pixels).unwrap();
+    assert!(store.retry_isolated(key(34)));
+    assert!(!store.isolated_can_retry(key(34)));
     assert_eq!(store.shared().queue.lock().isolated.len(), 32);
     release.open();
     assert!(store.wait_idle(WAIT));
     assert!(!store.contains(key(2)));
+    assert!(matches!(store.peek(key(34)), ImageState::Ready(_)));
     assert_eq!(store.stats().ready, 33);
 }
 
