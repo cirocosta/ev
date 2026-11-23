@@ -31,12 +31,14 @@ public struct Event: Decodable, Sendable {
         case answer(Answer)
         case turnEnd(TurnEnd)
         case settings(SettingsChange)
-        case goal(GoalChange)
         case text(TextDelta)
         case live(Live)
         case status(Status)
         case control(Control)
         case voice(Voice)
+        case goal(GoalChange)
+        case planning(Planning)
+        case fileEdit(FileEdit)
         case ping
         case other
     }
@@ -81,12 +83,14 @@ public struct Event: Decodable, Sendable {
         case "answer": p(Answer.self).map(Payload.answer)
         case "turn.end": p(TurnEnd.self).map(Payload.turnEnd)
         case "settings": p(SettingsChange.self).map(Payload.settings)
-        case "goal": p(GoalChange.self).map(Payload.goal)
         case "text": p(TextDelta.self).map(Payload.text)
         case "live": p(Live.self).map(Payload.live)
         case "status": p(Status.self).map(Payload.status)
         case "control": p(Control.self).map(Payload.control)
         case "voice": p(Voice.self).map(Payload.voice)
+        case "goal": p(GoalChange.self).map(Payload.goal)
+        case "planning": p(Planning.self).map(Payload.planning)
+        case "file.edit": p(FileEdit.self).map(Payload.fileEdit)
         case "ping": .ping
         default: nil
         }
@@ -96,29 +100,6 @@ public struct Event: Decodable, Sendable {
     public var date: Date? {
         EvTime.parse(time)
     }
-}
-
-public struct GoalChange: Decodable, Sendable {
-    public var id: String
-    public var action: String
-    public var objective: String?
-    public var budget: UInt32?
-    public var tokenBudget: UInt64?
-    public var origin: String?
-    public var reason: String?
-    public var verdict: GoalVerdict?
-
-    enum CodingKeys: String, CodingKey {
-        case id, action, objective, budget, origin, reason, verdict
-        case tokenBudget = "token_budget"
-    }
-}
-
-/// The part of a legacy audit the client can display.
-public struct GoalVerdict: Decodable, Hashable, Sendable {
-    public var turn: String?
-    public var verdict: String?
-    public var reason: String?
 }
 
 public struct SessionStart: Decodable, Sendable {
@@ -170,6 +151,11 @@ public struct Input: Decodable, Sendable {
     public var attachments: [Attachment]
     /// Who wrote the text when a person did not, such as `parent` or `goal`.
     public var from: String
+    /// The plan this input accepts, when it is the one that starts a
+    /// presented plan's implementation: its text becomes the goal.
+    public var accepted: String
+    /// Written by the server to compact the conversation, not by anyone.
+    public var compact: Bool
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -178,6 +164,8 @@ public struct Input: Decodable, Sendable {
         mode = c.lenient(.mode, "")
         attachments = c.lenient(.attachments, [])
         from = c.lenient(.from, "")
+        compact = c.lenient(.compact, false)
+        accepted = (try? c.decodeIfPresent(Implementation.self, forKey: .implementation))?.content ?? ""
         // a request spoken in a live room: the server wraps its text for
         // the model, and keeps the words the person said beside it. The
         // thread shows those words.
@@ -191,7 +179,11 @@ public struct Input: Decodable, Sendable {
         var human: String?
     }
 
-    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from, voice }
+    private struct Implementation: Decodable {
+        var content: String?
+    }
+
+    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from, voice, compact, implementation }
 }
 
 /// What a live voice room left in the session: that it opened or closed,
@@ -274,6 +266,9 @@ public struct Message: Decodable, Sendable {
     public var delegation: String
     /// The file a tool result edited, from servers that record facts.
     public var editedPath: String
+    /// The saved revision of the plan a `present_plan` result presented
+    /// for review; empty on any other message.
+    public var proposal: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -288,7 +283,9 @@ public struct Message: Decodable, Sendable {
         attachments = c.lenient(.attachments, [])
         mail = c.lenient(.mail, "")
         delegation = c.lenient(.delegation, "")
-        editedPath = c.lenient(.facts, Facts()).edit?.path ?? ""
+        let facts = c.lenient(.facts, Facts())
+        editedPath = facts.edit?.path ?? ""
+        proposal = facts.proposal?.version ?? ""
     }
 
     /// The part of a tool result's facts the app reads.
@@ -297,7 +294,12 @@ public struct Message: Decodable, Sendable {
             var path: String?
         }
 
+        struct Proposal: Decodable {
+            var version: String?
+        }
+
         var edit: Edit?
+        var proposal: Proposal?
     }
 
     enum CodingKeys: String, CodingKey {
@@ -479,6 +481,9 @@ public struct TurnEnd: Decodable, Sendable {
     /// A repair the session waits for: `compaction` or `credentials`.
     public var reason: String
     public var usage: Usage
+    /// The goal this turn worked toward, from servers that say; empty for
+    /// a turn that was not goal work.
+    public var goal: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -486,10 +491,11 @@ public struct TurnEnd: Decodable, Sendable {
         status = c.lenient(.status, "")
         error = c.lenient(.error, "")
         reason = c.lenient(.reason, "")
+        goal = c.lenient(.goal, "")
         usage = c.lenient(.usage, Usage())
     }
 
-    enum CodingKeys: String, CodingKey { case id, status, error, reason, usage }
+    enum CodingKeys: String, CodingKey { case id, status, error, reason, usage, goal }
 }
 
 public struct SettingsChange: Decodable, Sendable {

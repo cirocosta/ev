@@ -14,11 +14,14 @@ public enum Command: Encodable, Sendable {
     case answer(question: String, answers: [Reply], reason: String? = nil)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
     case setPlanning(Bool)
-    case setGoal(id: String, objective: String, budget: UInt32? = nil, tokenBudget: UInt64? = nil)
-    case editGoal(objective: String? = nil, budget: UInt32? = nil, tokenBudget: UInt64? = nil)
+    /// Sets the objective the session works toward until it is done.
+    case setGoal(id: String, objective: String)
     case pauseGoal
     case resumeGoal
     case clearGoal
+    /// Accepts the plan as presented and starts its implementation as a
+    /// goal: the exact revision and text that were reviewed.
+    case implementPlan(id: String, version: String, content: String)
 
     public enum InputMode: String, Encodable, Sendable {
         /// Reaches the model at its next step during a running turn.
@@ -30,8 +33,7 @@ public enum Command: Encodable, Sendable {
     private enum Keys: String, CodingKey {
         case type, id, text, mode, attachments, input, expect, turn
         case approval, approved, reason, question, answers
-        case provider, model, effort, enabled, objective, budget
-        case tokenBudget = "token_budget"
+        case provider, model, effort, enabled, objective, implementation, version, content, goal
     }
 
     private struct SentAttachment: Encodable {
@@ -81,23 +83,35 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
-        case let .setGoal(id, objective, budget, tokenBudget):
+        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan:
+            try encodeWork(into: &c)
+        }
+    }
+}
+
+extension Command {
+    /// The ways of working beyond a message: a goal, and a plan accepted.
+    private func encodeWork(into c: inout KeyedEncodingContainer<Keys>) throws {
+        switch self {
+        case let .setGoal(id, objective):
             try c.encode("goal.set", forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(objective, forKey: .objective)
-            try c.encodeIfPresent(budget, forKey: .budget)
-            try c.encodeIfPresent(tokenBudget, forKey: .tokenBudget)
-        case let .editGoal(objective, budget, tokenBudget):
-            try c.encode("goal.edit", forKey: .type)
-            try c.encodeIfPresent(objective, forKey: .objective)
-            try c.encodeIfPresent(budget, forKey: .budget)
-            try c.encodeIfPresent(tokenBudget, forKey: .tokenBudget)
-        case .pauseGoal:
-            try c.encode("goal.pause", forKey: .type)
-        case .resumeGoal:
-            try c.encode("goal.resume", forKey: .type)
-        case .clearGoal:
-            try c.encode("goal.clear", forKey: .type)
+        // these three refuse any field.
+        case .pauseGoal: try c.encode("goal.pause", forKey: .type)
+        case .resumeGoal: try c.encode("goal.resume", forKey: .type)
+        case .clearGoal: try c.encode("goal.clear", forKey: .type)
+        case let .implementPlan(id, version, content):
+            // the server takes exactly this: a steer with fixed words.
+            try c.encode("input.submit", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode("steer", forKey: .mode)
+            try c.encode("Implement the saved plan.", forKey: .text)
+            var plan = c.nestedContainer(keyedBy: Keys.self, forKey: .implementation)
+            try plan.encode(version, forKey: .version)
+            try plan.encode(content, forKey: .content)
+            try plan.encode(true, forKey: .goal)
+        default: break
         }
     }
 }

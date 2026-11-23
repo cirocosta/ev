@@ -90,6 +90,17 @@ public struct Transcript: Sendable {
     public private(set) var pendingQuestion: Question?
     public private(set) var streamed = Streamed()
     public private(set) var cwd = ""
+    /// The goal the session works toward, when it has one.
+    public private(set) var goal: Goal?
+    /// Plan mode: whether it is on, and the plan presented for review.
+    public private(set) var plan = PlanState()
+    /// Plan mode is on: the model drafts a plan instead of changing code.
+    public var planning: Bool {
+        plan.enabled
+    }
+
+    /// The session's id, from its first record.
+    public private(set) var session = ""
     /// When the running turn started, for a live elapsed time.
     public private(set) var turnStartedAt: Date?
     private var editedPaths: Set<String> = []
@@ -160,7 +171,8 @@ public struct Transcript: Sendable {
         switch e.payload {
         // these touch no item: settings, what the session does, who
         // controls it, the start of a turn, and what this app does not know.
-        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other: break
+        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other, .goal, .planning,
+             .fileEdit: break
         default: change.insert(.rows)
         }
         fold(e)
@@ -169,7 +181,7 @@ public struct Transcript: Sendable {
 
     private mutating func fold(_ e: Event) {
         switch e.payload {
-        case let .session(s): cwd = s.cwd
+        case let .session(s): (cwd, session) = (s.cwd, s.id)
         case let .input(input): queue(e, input)
         case let .discard(d): discard(d)
         case let .turnStart(t):
@@ -186,6 +198,16 @@ public struct Transcript: Sendable {
         case let .status(s): activity = s.activity
         case let .control(c): controller = c.client
         case let .voice(v): voice(e, v)
+        case let .goal(change): goal = Goal(set: change) ?? goal?.applying(change)
+        case let .planning(p):
+            // a change of the mode takes back whatever was presented.
+            plan = PlanState()
+            plan.enabled = p.enabled
+        case let .fileEdit(edit):
+            // the draft was saved by hand: what was presented is not it.
+            if edit.path.hasSuffix(PlanState.draft(of: session)) {
+                plan.proposal = nil
+            }
         case .settings, .text, .ping, .other: break
         }
     }
@@ -222,6 +244,14 @@ public struct Transcript: Sendable {
     }
 
     private mutating func queue(_ e: Event, _ input: Input) {
+        if !input.accepted.isEmpty {
+            // the plan was accepted: plan mode ends and the plan is the goal.
+            plan = PlanState()
+            goal = Goal(plan: input.accepted)
+        } else if !input.compact {
+            // a new message reopens the discussion: nothing stands presented.
+            plan.proposal = nil
+        }
         let item = FeedItem(
             id: "input-\(input.id)", seq: e.seq, time: e.time, kind: .user(UserItem(input: input, state: .queued))
         )
@@ -287,6 +317,13 @@ public struct Transcript: Sendable {
     }
 
     private mutating func endTurn(_ e: Event, _ t: TurnEnd) {
+        if t.status != "done" {
+            plan.proposal = nil
+        }
+        // a server without a judge says which turns were goal work.
+        if !t.goal.isEmpty {
+            goal = goal?.afterTurn()
+        }
         runningTurn = nil
         endedTurns += 1
         pendingApproval = nil
@@ -328,6 +365,9 @@ public struct Transcript: Sendable {
             if !text.isEmpty {
                 append(e, id: "msg-\(e.seq)", .assistant(m.text))
             }
+            if plan.enabled {
+                plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
+            }
             // a question record shows an `ask` call better than its arguments.
             for call in m.toolCalls where call.name != "ask" {
                 toolIndex[call.id] = items.count
@@ -338,6 +378,13 @@ public struct Transcript: Sendable {
             // on the request, which may fail or be denied.
             if !m.editedPath.isEmpty, !m.failed, !m.interrupted, !m.skipped {
                 editedPaths.insert(m.editedPath)
+            }
+            // the plan was presented: the result of a `present_plan` call
+            // made in plan mode, with nothing waiting in the queue.
+            if plan.enabled, plan.calls.contains(m.toolCallID), !m.proposal.isEmpty,
+               !m.failed, !m.skipped, !m.interrupted
+            {
+                plan.proposal = m.proposal
             }
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text

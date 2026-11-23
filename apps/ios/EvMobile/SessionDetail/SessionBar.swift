@@ -13,6 +13,8 @@ struct SessionBar: View {
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
+    /// The presented plan being read.
+    @State private var reviewing: Reviewed?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -65,6 +67,15 @@ struct SessionBar: View {
                 )
                 .transition(.rise(reduced: reduceMotion))
             }
+            // a plan stands presented, and the session rests: it can be read.
+            if model.caughtUp, model.state.planning, let presented = model.state.proposal, !model.state.isRunning {
+                PlanBar { reviewing = Reviewed(revision: presented) }
+                    .transition(.rise(reduced: reduceMotion))
+            }
+            if model.caughtUp, let goal = model.state.goal {
+                GoalBar(goal: goal, model: model)
+                    .transition(.rise(reduced: reduceMotion))
+            }
             // the composer becomes the voice room and comes back: one
             // place at the bottom, for typing or for talking.
             if live.isOn {
@@ -79,6 +90,9 @@ struct SessionBar: View {
         .padding(.bottom, Space.close)
         .sensoryFeedback(.success, trigger: approvals)
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingQuestion?.id)
+        .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
+        .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
+        .sheet(item: $reviewing) { PlanSheet(model: model, presented: $0.revision) }
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
         .animation(Motion.arrive(reduceMotion), value: live.isOn)
     }
@@ -119,5 +133,14 @@ struct AttentionBanner: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.tint(Theme.waitingGlass).interactive(), in: .rect(cornerRadius: Radius.panel))
+    }
+}
+
+/// A presented plan, by the revision that was presented.
+struct Reviewed: Identifiable {
+    let revision: String
+
+    var id: String {
+        revision
     }
 }

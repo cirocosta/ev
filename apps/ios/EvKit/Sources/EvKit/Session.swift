@@ -31,7 +31,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var archived: Bool
     public var approval: Approval?
     public var question: Question?
-    public var goal: Goal?
     /// The inputs of a session that works in a volume of its own, by the
     /// directory each has there; empty for a session in a plain directory.
     public var inputs: [String]
@@ -50,26 +49,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// list over several servers fills in.
     public var server: URL?
     public var machine = ""
-
-    public struct Goal: Decodable, Hashable, Sendable {
-        public var id: String
-        public var objective: String
-        /// Kept as text for compatibility with legacy and future statuses.
-        public var status: String
-        public var used: UInt32
-        public var budget: UInt32
-        public var tokenBudget: UInt64?
-        public var tokensUsed: UInt64?
-        public var reason: String
-        public var since: UInt64
-        public var audits: [GoalVerdict]
-
-        enum CodingKeys: String, CodingKey {
-            case id, objective, status, used, budget, reason, since, audits
-            case tokenBudget = "token_budget"
-            case tokensUsed = "tokens_used"
-        }
-    }
 
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?
@@ -178,7 +157,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         archived = (try? c.decodeNil(forKey: .archive)) == false
         approval = c.lenient(.approval, nil)
         question = c.lenient(.question, nil)
-        goal = c.lenient(.goal, nil)
         projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
         struct Volume: Decodable {
@@ -195,7 +173,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general, volume, provisioning, ended, goal
+        case general, volume, provisioning, ended
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
