@@ -22,11 +22,14 @@ pub(super) fn placement(
     }
     if !spec.valid()
         || pool.context != pool.name
-        || pool.settings
-            != (PodSettings {
-                provider: Some(MICROVM_PROVIDER.into()),
-                ..PodSettings::default()
-            })
+        || !matches!(pool.settings.idle.as_deref(), None | Some("1s"))
+        || (PodSettings {
+            idle: None,
+            ..pool.settings.clone()
+        }) != (PodSettings {
+            provider: Some(MICROVM_PROVIDER.into()),
+            ..PodSettings::default()
+        })
     {
         return Err(SessionError::invalid(
             "microVM proof requires an unmodified named pool and compatible pins",
@@ -65,11 +68,59 @@ pub(super) struct Microvm {
     pub disk: u64,
     pub name: String,
     pub runtime: tokio::runtime::Runtime,
-    pub instances: Mutex<BTreeMap<String, Instance>>,
+    instances: Mutex<BTreeMap<String, Instance>>,
+    _owner: std::fs::File,
     pub cut_export: AtomicBool,
 }
 
 impl Microvm {
+    pub(super) fn open(
+        pool: Arc<VmPool>,
+        config: ev_vm::Config,
+        disk: u64,
+        name: String,
+    ) -> Outcome<Self> {
+        let owner = pool.claim_recovery().map_err(string)?;
+        let mut instances = BTreeMap::new();
+        for generation in pool.generations().map_err(string)? {
+            let binding = pool.session_binding(&generation).map_err(string)?;
+            if let Some((session, Some(admission))) = binding
+                && (pool.populated(&generation).map_err(string)?
+                    || pool.final_archive(&generation).map_err(string)?.is_some())
+            {
+                let committed = pool.final_committed(&generation).map_err(string)?;
+                let live = Live {
+                    generation,
+                    admission: Some(admission),
+                    committed,
+                };
+                if instances
+                    .insert(session, Arc::new(Mutex::new(Some(live))))
+                    .is_some()
+                {
+                    return Err("multiple recoverable microVM generations for one session".into());
+                }
+            } else {
+                pool.reap(&generation).map_err(string)?;
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(string)?;
+        Ok(Self {
+            pool,
+            config,
+            disk,
+            name,
+            runtime,
+            instances: Mutex::new(instances),
+            _owner: owner,
+            cut_export: AtomicBool::new(false),
+        })
+    }
+
     fn instance(&self, name: &str) -> Option<Instance> {
         lock(&self.instances).get(name).cloned()
     }
@@ -116,6 +167,7 @@ impl Microvm {
 
     fn boot(
         &self,
+        name: &str,
         disk: u64,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
@@ -125,7 +177,7 @@ impl Microvm {
         let cancelled = || cancelled() || Instant::now() >= deadline;
         let generation = self
             .pool
-            .launch_vm(&self.config, disk, &cancelled)
+            .launch_session_vm(name, &self.config, disk, &cancelled)
             .map_err(string)?;
         progress("Waiting for the microVM supervisor");
         let ready = self.runtime.block_on(async {
@@ -150,10 +202,8 @@ impl Microvm {
         Ok(generation)
     }
 
-    fn fetch(&self, admission: &Option<Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
-        let admission = admission
-            .as_ref()
-            .ok_or("microVM import not acknowledged")?;
+    fn fetch(&self, admission: Option<&Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
+        let admission = admission.ok_or("microVM import not acknowledged")?;
         // A zero budget drops the response after its header, before reading
         // the archive or accepting completion. The guest has already sealed.
         let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
@@ -177,7 +227,7 @@ impl Microvm {
             .ok_or("microVM generation missing")?;
         let state = lock(&entry);
         let live = state.as_ref().ok_or("microVM generation missing")?;
-        let bytes = self.fetch(&live.admission, final_copy)?;
+        let bytes = self.fetch(live.admission.as_ref(), final_copy)?;
         consume(&mut bytes.as_slice())
     }
 
@@ -273,7 +323,7 @@ impl Pods for Microvm {
                 unpacked: admission.is_some(),
             });
         }
-        let result = self.boot(spec.disk_bytes, progress, cancelled);
+        let result = self.boot(&pod.name, spec.disk_bytes, progress, cancelled);
         match result {
             Ok(generation) => {
                 let uid = generation.name().into();
@@ -319,6 +369,12 @@ impl Pods for Microvm {
         let started = Instant::now();
         match self.import(generation, archive, cancelled) {
             Ok(ready) => {
+                if let Err(error) = self.pool.remember_admission(&ready) {
+                    self.pool.reap(generation).map_err(string)?;
+                    *state = None;
+                    self.forget(&pod.name, &entry);
+                    return Err(string(error));
+                }
                 *admitted = Some(ready);
                 eprintln!("microVM import in {:?}", started.elapsed());
                 Ok(())
@@ -360,11 +416,26 @@ impl Pods for Microvm {
     }
 
     fn uid(&self, pod: &Pod) -> Outcome<Option<String>> {
-        Ok(self.instance(&pod.name).and_then(|entry| {
-            lock(&entry)
-                .as_ref()
-                .map(|live| live.generation.name().into())
-        }))
+        let Some(entry) = self.instance(&pod.name) else {
+            return Ok(None);
+        };
+        let mut state = lock(&entry);
+        let Some(live) = state.as_ref() else {
+            return Ok(None);
+        };
+        if self.pool.populated(&live.generation).map_err(string)?
+            || self
+                .pool
+                .final_archive(&live.generation)
+                .map_err(string)?
+                .is_some()
+        {
+            return Ok(Some(live.generation.name().into()));
+        }
+        self.pool.reap(&live.generation).map_err(string)?;
+        *state = None;
+        self.forget(&pod.name, &entry);
+        Ok(None)
     }
     fn gone(&self, pod: &Pod, _: Duration) -> Outcome<bool> {
         self.uid(pod).map(|uid| uid.is_none())
@@ -384,28 +455,70 @@ impl Pods for Microvm {
         self.copy(pod, false, consume)
     }
 
+    fn microvm_final_pending(&self, pod: &Pod, uid: &str) -> Result<bool> {
+        let Some(entry) = self.instance(&pod.name) else {
+            return Ok(false);
+        };
+        let state = lock(&entry);
+        let Some(live) = state.as_ref().filter(|live| live.generation.name() == uid) else {
+            return Ok(false);
+        };
+        self.pool
+            .final_pending(&live.generation)
+            .map_err(|e| SessionError::unavailable(string(e)))
+    }
+
     fn finish_microvm(
         &self,
         pod: &Pod,
         uid: &str,
         commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
     ) -> Result<()> {
-        let entry = self
-            .instance(&pod.name)
-            .ok_or_else(|| SessionError::unavailable("microVM generation missing"))?;
+        let Some(entry) = self.instance(&pod.name) else {
+            return Ok(());
+        };
         let mut state = lock(&entry);
         let live = state
             .as_mut()
             .filter(|live| live.generation.name() == uid)
             .ok_or_else(|| SessionError::unavailable("microVM generation changed"))?;
+        if !live.committed {
+            let unavailable =
+                |e: Box<dyn std::error::Error + Send + Sync>| SessionError::unavailable(string(e));
+            let bytes = if let Some(bytes) = self
+                .pool
+                .final_archive(&live.generation)
+                .map_err(unavailable)?
+            {
+                bytes
+            } else {
+                if !self.pool.populated(&live.generation).map_err(unavailable)? {
+                    self.pool.reap(&live.generation).map_err(unavailable)?;
+                    *state = None;
+                    self.forget(&pod.name, &entry);
+                    return Ok(());
+                }
+                self.pool
+                    .mark_final_pending(&live.generation)
+                    .map_err(unavailable)?;
+                let bytes = self
+                    .fetch(live.admission.as_ref(), true)
+                    .map_err(SessionError::unavailable)?;
+                self.pool
+                    .stage_final_archive(&live.generation, &bytes)
+                    .map_err(unavailable)?;
+                bytes
+            };
+            // If exchange succeeds but recording the marker fails, replay the
+            // same archive while this generation still owns the write fence.
+            commit(&mut bytes.as_slice())?;
+            self.pool
+                .mark_final_committed(&live.generation)
+                .map_err(unavailable)?;
+        }
         commit_then_reap(
             &mut live.committed,
-            || {
-                let bytes = self
-                    .fetch(&live.admission, true)
-                    .map_err(SessionError::unavailable)?;
-                commit(&mut bytes.as_slice())
-            },
+            || Ok(()),
             || {
                 self.pool
                     .reap(&live.generation)
@@ -454,7 +567,7 @@ fn cleanup_retry_does_not_fetch_or_commit_again() {
         commits.set(commits.get() + 1);
         Ok(())
     };
-    let mut slots = BTreeMap::from([("recorded", ()), ("other", ())]);
+    let mut slots = std::collections::BTreeSet::from(["recorded", "other"]);
     assert!(
         commit_then_reap(&mut committed, save, || Err(SessionError::unavailable(
             "injected reap error"
@@ -463,12 +576,12 @@ fn cleanup_retry_does_not_fetch_or_commit_again() {
     );
     assert_eq!(slots.len(), 2);
     commit_then_reap(&mut committed, save, || {
-        slots.remove("recorded").unwrap();
+        assert!(slots.remove("recorded"));
         Ok(())
     })
     .unwrap();
     assert_eq!((fetches.get(), commits.get()), (1, 1));
-    assert_eq!(slots, BTreeMap::from([("other", ())]));
+    assert_eq!(slots, std::collections::BTreeSet::from(["other"]));
 }
 
 struct Disconnect(std::os::unix::net::UnixStream);

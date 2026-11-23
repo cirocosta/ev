@@ -43,6 +43,11 @@ pub trait Pods: Send + Sync {
         Err(SessionError::unavailable("no microVM finalizer"))
     }
 
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn microvm_final_pending(&self, _pod: &Pod, _uid: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Create the pod if needed, wait for it, and place its worker; returns
     /// the pod's UID and whether its workspace was filled. Safe to repeat.
     fn start(
@@ -668,15 +673,7 @@ impl Manager {
         };
         #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
         if pod.provider == ev_protocol::MICROVM_PROVIDER {
-            return pods.finish_microvm(&pod, &recorded, &mut |archive| {
-                if let Some(prepared) = self
-                    .copy_back(&description, &pod, |consume| consume(archive))
-                    .map_err(SessionError::unavailable)?
-                {
-                    prepared.commit().map_err(dirty_as_conflict)?;
-                }
-                Ok(())
-            });
+            return self.finish_microvm_workspace(&description, &pod, &recorded);
         }
         match pods.uid(&pod).map_err(SessionError::unavailable)? {
             None => return Ok(()),
@@ -708,6 +705,17 @@ impl Manager {
         // the work is home; a pod left behind must not undo that.
         let _ = pods.delete(&pod);
         Ok(())
+    }
+
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn finish_microvm_workspace(&self, description: &Value, pod: &Pod, uid: &str) -> Result<()> {
+        self.config.pods.finish_microvm(pod, uid, &mut |archive| {
+            let prepared = self
+                .copy_back(description, pod, |consume| consume(archive))
+                .map_err(SessionError::unavailable)?
+                .ok_or_else(|| SessionError::unavailable("no staged microVM workspace"))?;
+            prepared.commit().map(|_| ()).map_err(dirty_as_conflict)
+        })
     }
 
     /// After a pod session's turn, delete its pod once it has been idle for
@@ -766,6 +774,16 @@ impl Manager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _copying = lock(&session.checkpoint);
         if busy(&lock(&session.inner)) {
+            return Ok(());
+        }
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            let uid = recorded_uid(&lock(&session.inner).journal)
+                .ok_or_else(|| SessionError::unavailable("microVM generation not recorded"))?;
+            self.finish_microvm_workspace(&description, &pod, &uid)?;
+            session.pod_pending.store(false, Ordering::Release);
+            session.pod_freed.store(true, Ordering::Release);
+            tools.disconnect();
             return Ok(());
         }
         // what a command did after the turn's copy goes home first.
@@ -1007,6 +1025,26 @@ impl Manager {
                 .ok_or_else(|| io::Error::other("the session has ended"))?;
             let recorded = recorded_uid(&lock(&session.inner).journal)
                 .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
+            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            if pod.provider == ev_protocol::MICROVM_PROVIDER
+                && pods
+                    .microvm_final_pending(&pod, &recorded)
+                    .map_err(io::Error::other)?
+            {
+                let manager = session.manager().map_err(io::Error::other)?;
+                let _copying = lock(&session.checkpoint);
+                let description = {
+                    let owner = lock(&session.inner);
+                    if owner.state.closed || owner.stopping {
+                        return Err(io::Error::other("the session is closing"));
+                    }
+                    owner.state.session.clone()
+                };
+                manager
+                    .finish_microvm_workspace(&description, &pod, &recorded)
+                    .map_err(io::Error::other)?;
+                session.pod_freed.store(true, Ordering::Release);
+            }
             if pods.uid(&pod).map_err(io::Error::other)? == Some(recorded) {
                 return pods.connect(&pod);
             }

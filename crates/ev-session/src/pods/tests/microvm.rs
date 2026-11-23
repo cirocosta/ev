@@ -5,28 +5,16 @@ use std::num::NonZeroUsize;
 #[test]
 #[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
 fn microvm_runs_a_synthetic_provider_turn() {
-    with_pool(NonZeroUsize::MIN, journey);
+    with_pool(NonZeroUsize::MIN, |backend| journey(&backend));
 }
 
-fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(&Arc<Microvm>)) {
+fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(Arc<Microvm>)) {
     let path = std::env::var_os("EV_MICROVM_WORKER_CONFIG").expect("set EV_MICROVM_WORKER_CONFIG");
     let config = serde_json::from_reader(fs::File::open(path).unwrap()).unwrap();
     let root = std::env::temp_dir().join(format!("ev-pool-{}", new_id()));
     let pool = Arc::new(ev_vm::pool::Pool::open(&root, capacity).unwrap());
-    let backend = Arc::new(Microvm {
-        pool: pool.clone(),
-        config,
-        disk: 2 << 30,
-        name: "proof".into(),
-        runtime: tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap(),
-        instances: Mutex::default(),
-        cut_export: AtomicBool::new(false),
-    });
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&backend)));
+    let backend = Arc::new(Microvm::open(pool.clone(), config, 2 << 30, "proof".into()).unwrap());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(backend)));
     for generation in pool.generations().unwrap() {
         pool.reap(&generation).unwrap();
     }
@@ -62,6 +50,7 @@ fn microvm_readiness_does_not_hold_another_guests_slot() {
         fs::remove_dir(&source).unwrap();
         export.unwrap();
         backend.unpack(&b, &mut bytes.as_slice()).unwrap();
+        let backend = &*backend;
         std::thread::scope(|scope| {
             let (entered, ready) = std::sync::mpsc::channel();
             let (resume, proceed) = std::sync::mpsc::channel();
@@ -89,6 +78,73 @@ fn microvm_readiness_does_not_hold_another_guests_slot() {
         });
         backend.delete(&a).unwrap();
         assert_eq!(backend.pool.generations().unwrap(), []);
+    });
+}
+
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
+    with_pool(NonZeroUsize::MIN, |backend| {
+        let entry = Pool {
+            name: "proof".into(),
+            context: "proof".into(),
+            settings: PodSettings {
+                provider: Some("microvm".into()),
+                ..PodSettings::default()
+            },
+            ..Pool::default()
+        };
+        let spec = backend.microvm_spec("proof").unwrap();
+        let (_, pod) = crate::pods::microvm::placement(&new_id(), "", &entry, &spec).unwrap();
+        let started = backend.start(&pod, &|_| {}, &|| false).unwrap();
+        let source = std::env::temp_dir().join(format!("ev-recovery-{}", new_id()));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("sentinel"), b"retained-on-reopen").unwrap();
+        let mut bytes = Vec::new();
+        let export =
+            ev_store::volume::export_dir(&source, &std::collections::BTreeSet::new(), &mut bytes);
+        fs::remove_dir_all(source).unwrap();
+        export.unwrap();
+        backend.unpack(&pod, &mut bytes.as_slice()).unwrap();
+        let pool = backend.pool.clone();
+        let config = backend.config.clone();
+        let open = || Microvm::open(pool.clone(), config.clone(), 2 << 30, "proof".into()).unwrap();
+        drop(backend);
+        let recovered = open();
+        assert_eq!(
+            recovered.uid(&pod).unwrap().as_deref(),
+            Some(started.uid.as_str())
+        );
+        recovered
+            .snapshot(&pod, &mut |reader| {
+                let mut archive = Vec::new();
+                reader
+                    .read_to_end(&mut archive)
+                    .map_err(|e| e.to_string())?;
+                assert!(
+                    archive
+                        .windows(b"retained-on-reopen".len())
+                        .any(|part| part == b"retained-on-reopen")
+                );
+                Ok(())
+            })
+            .unwrap();
+        let status = std::process::Command::new("/usr/bin/timeout")
+            .args([
+                "10s",
+                "/usr/bin/systemctl",
+                "--user",
+                "stop",
+                &format!("{}.service", started.uid),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(pool.generations().unwrap().len(), 1);
+        drop(recovered);
+        let after_death = open();
+        assert_eq!(after_death.uid(&pod).unwrap(), None);
+        assert_eq!(pool.generations().unwrap(), []);
     });
 }
 
@@ -189,7 +245,32 @@ fn journey(backend: &Arc<Microvm>) {
             .instructions
             .contains(ev_protocol::MICROVM_WORKSPACE)
     );
-    verify_retry(backend, &fixture, &session, &pod, &id, &owned);
+    let woke = verify_wake(backend, &fixture, &session, &owned);
+    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+}
+
+fn verify_wake(
+    backend: &Microvm,
+    fixture: &Fixture,
+    session: &Arc<Session>,
+    owned: &[ev_vm::pool::Generation],
+) -> Vec<ev_vm::pool::Generation> {
+    fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true,"idle":"1s"}}));
+    fixture.manager.hibernate_when_idle(session).unwrap();
+    assert_eq!(backend.pool.generations().unwrap(), []);
+    let read = session.toolset().execute(
+        &call("read_file", json!({"path":"sentinel"})),
+        &AtomicBool::new(false),
+    );
+    assert!(
+        !read.failed && read.text.contains("guest-only"),
+        "{}",
+        read.text
+    );
+    let woke = backend.pool.generations().unwrap();
+    assert_eq!(woke.len(), 1);
+    assert_ne!(woke, owned);
+    woke
 }
 
 fn assert_full_before_hashing(backend: &Microvm) {
