@@ -77,3 +77,12 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
     #expect(LiveVoice.turn([]).isEmpty)
 }
+
+@Test func aGoalIsNamedByItsFirstWords() {
+    #expect(GoalBar.title(of: "# Moon note plan\n\n## Objective\nCreate a file") == "Moon note plan")
+    #expect(GoalBar.title(of: "\n  ship the flag  ") == "ship the flag")
+    #expect(GoalBar.title(of: "**Fix** the test") == "Fix** the test")
+    let working = Goal(plan: "x")
+    #expect(GoalBar.standing(working) == "Working toward it · turn 1 of 8")
+    #expect(GoalBar.standing(working.afterTurn().afterTurn()) == "Working toward it · turn 3 of 8")
+}

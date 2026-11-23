@@ -265,6 +265,13 @@ struct SessionView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
             HangWatch.note("visible \(old) -> \(height)")
             visible = height
+            // something came to stand above the composer, a goal's line or
+            // a plan's: the end of the feed stays in view, not under it.
+            // only when the page was at its end, and only for less room:
+            // more room uncovers by itself.
+            if height < old - 1, old > 0, atBottom {
+                position.scrollTo(edge: .bottom)
+            }
         }
         .onChange(of: model.sent) { _, sent in
             // a message sent, or sent again, from here: hold it near the

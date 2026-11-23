@@ -8,7 +8,17 @@ struct FeedRow: View {
     var body: some View {
         switch item.kind {
         case let .user(u):
-            UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
+            if u.input.from == "goal" {
+                // the server's own words to the model, to keep it at the
+                // goal: not a message anyone wrote, and not one to read.
+                Label("Continued toward the goal", systemImage: "flag")
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("goal-continues")
+            } else {
+                UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
+            }
         case let .assistant(text):
             // whole: the feed itself shows an answer block by block, as
             // lines of its own (see `FeedLine`).

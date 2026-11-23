@@ -481,6 +481,9 @@ public struct TurnEnd: Decodable, Sendable {
     /// A repair the session waits for: `compaction` or `credentials`.
     public var reason: String
     public var usage: Usage
+    /// The goal this turn worked toward, from servers that say; empty for
+    /// a turn that was not goal work.
+    public var goal: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -488,10 +491,11 @@ public struct TurnEnd: Decodable, Sendable {
         status = c.lenient(.status, "")
         error = c.lenient(.error, "")
         reason = c.lenient(.reason, "")
+        goal = c.lenient(.goal, "")
         usage = c.lenient(.usage, Usage())
     }
 
-    enum CodingKeys: String, CodingKey { case id, status, error, reason, usage }
+    enum CodingKeys: String, CodingKey { case id, status, error, reason, usage, goal }
 }
 
 public struct SettingsChange: Decodable, Sendable {
