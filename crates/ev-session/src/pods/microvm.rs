@@ -150,9 +150,8 @@ impl Microvm {
         Ok(generation)
     }
 
-    fn fetch(&self, live: &Live, final_copy: bool) -> Outcome<Vec<u8>> {
-        let admission = live
-            .admission
+    fn fetch(&self, admission: &Option<Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
+        let admission = admission
             .as_ref()
             .ok_or("microVM import not acknowledged")?;
         // A zero budget drops the response after its header, before reading
@@ -178,7 +177,7 @@ impl Microvm {
             .ok_or("microVM generation missing")?;
         let state = lock(&entry);
         let live = state.as_ref().ok_or("microVM generation missing")?;
-        let bytes = self.fetch(live, final_copy)?;
+        let bytes = self.fetch(&live.admission, final_copy)?;
         consume(&mut bytes.as_slice())
     }
 
@@ -399,14 +398,20 @@ impl Pods for Microvm {
             .as_mut()
             .filter(|live| live.generation.name() == uid)
             .ok_or_else(|| SessionError::unavailable("microVM generation changed"))?;
-        if !live.committed {
-            let bytes = self.fetch(live, true).map_err(SessionError::unavailable)?;
-            commit(&mut bytes.as_slice())?;
-            live.committed = true;
-        }
-        self.pool
-            .reap(&live.generation)
-            .map_err(|e| SessionError::unavailable(string(e)))?;
+        commit_then_reap(
+            &mut live.committed,
+            || {
+                let bytes = self
+                    .fetch(&live.admission, true)
+                    .map_err(SessionError::unavailable)?;
+                commit(&mut bytes.as_slice())
+            },
+            || {
+                self.pool
+                    .reap(&live.generation)
+                    .map_err(|e| SessionError::unavailable(string(e)))
+            },
+        )?;
         *state = None;
         self.forget(&pod.name, &entry);
         Ok(())
@@ -424,6 +429,46 @@ impl Pods for Microvm {
         }
         Ok(())
     }
+}
+
+fn commit_then_reap(
+    committed: &mut bool,
+    save: impl FnOnce() -> Result<()>,
+    reap: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if !*committed {
+        save()?;
+        *committed = true;
+    }
+    reap()
+}
+
+#[test]
+fn cleanup_retry_does_not_fetch_or_commit_again() {
+    use std::cell::Cell;
+    let mut committed = false;
+    let fetches = Cell::new(0);
+    let commits = Cell::new(0);
+    let save = || {
+        fetches.set(fetches.get() + 1);
+        commits.set(commits.get() + 1);
+        Ok(())
+    };
+    let mut slots = BTreeMap::from([("recorded", ()), ("other", ())]);
+    assert!(
+        commit_then_reap(&mut committed, save, || Err(SessionError::unavailable(
+            "injected reap error"
+        )))
+        .is_err()
+    );
+    assert_eq!(slots.len(), 2);
+    commit_then_reap(&mut committed, save, || {
+        slots.remove("recorded").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((fetches.get(), commits.get()), (1, 1));
+    assert_eq!(slots, BTreeMap::from([("other", ())]));
 }
 
 struct Disconnect(std::os::unix::net::UnixStream);
