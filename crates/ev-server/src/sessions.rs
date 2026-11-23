@@ -105,11 +105,9 @@ pub(crate) fn show(call: Call) -> Pending {
     Box::pin(async move {
         loop {
             let (app, id) = (call.app.clone(), call.param(0).to_owned());
-            match crate::api::blocking(call.app.handlers.clone(), move || {
-                crate::listing::row(&app, &id)
-            })
-            .await?
-            {
+            // waiting here holds no thread.
+            let permit = app.handlers.clone().acquire_owned().await;
+            match crate::api::blocking(permit, move || crate::listing::row(&app, &id)).await? {
                 Ok((body, tag)) => return tagged_response(body, &tag, &call.headers),
                 Err(cwd) => call.app.repositories.settled(&cwd).await,
             }
