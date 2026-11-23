@@ -184,7 +184,7 @@ impl Session {
         Ok(())
     }
     /// Whether `provider` names a connection that runs the Claude CLI.
-    fn uses_claude(&self, provider: &str) -> bool {
+    pub(crate) fn uses_claude(&self, provider: &str) -> bool {
         self.config
             .provider
             .store()
@@ -207,6 +207,14 @@ impl Session {
                     return;
                 }
             };
+        owner.observed_goal = None;
+        owner.turn_goal = owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .filter(|g| g.status == "working" && !owner.compact_turn)
+            .map(|g| g.id.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         owner.cancel = Some(cancel.clone());
         let session = self.clone();
@@ -231,13 +239,8 @@ impl Session {
                 if in_pod {
                     session.checkpoint_after_turn();
                 }
-                if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
-                    let mut owner = lock(&session.inner);
-                    owner.auditing = false;
-                    session.summary_changed();
-                    let _ = session.pause_goal_after_panic(&mut owner);
-                }
                 let mut owner = lock(&session.inner);
+                let _ = session.after_turn(&mut owner);
                 owner.cancel = None;
                 session.changed.notify_all();
                 // start_turn returns early only while cancel is set, so
@@ -571,7 +574,7 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, usize) {
-        let (session, conversation, record_end, notice) = {
+        let (session, conversation, record_end, notice, has_goal, working_goal) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
@@ -581,6 +584,15 @@ impl Session {
                     .state
                     .compacted_turn_notice(provider, model)
                     .map(str::to_owned),
+                owner
+                    .state
+                    .view
+                    .goal
+                    .as_ref()
+                    .is_some_and(|goal| goal.status != "cleared"),
+                owner.state.view.goal.as_ref().is_some_and(|goal| {
+                    goal.status == "working" && Some(&goal.id) == owner.turn_goal.as_ref()
+                }),
             )
         };
         // the records decode outside the session's lock.
@@ -592,8 +604,16 @@ impl Session {
         let lab = self.config.prompt_lab.as_deref();
         let (mut instructions, specs) = match offer {
             Offer::Tools(tools) => {
-                let specs = self.tool_specs(&session, tools);
-                (crate::prompts::compose(&session, &specs, lab), specs)
+                let mut specs = self.tool_specs(&session, tools);
+                if has_goal {
+                    specs.extend(crate::goals::goal_specs());
+                }
+                let mut instructions = crate::prompts::compose(&session, &specs, lab);
+                if working_goal {
+                    instructions.push_str("\n\n");
+                    instructions.push_str(crate::goals::GOAL_POLICY);
+                }
+                (instructions, specs)
             }
             Offer::Nothing => (crate::prompts::compose(&session, &[], lab), Vec::new()),
             Offer::Hosted => (crate::prompts::compose_claude(&session, lab), Vec::new()),
@@ -764,6 +784,8 @@ impl Session {
         let mut empty = 0;
         let mut commentary = 0;
         let mut failed_compaction = false;
+        let goal_continuation = self.is_goal_continuation();
+        let mut wrap_up = false;
         // each call sends the whole conversation; decode a record once.
         let mut decoded = DecodedMessages::default();
         let effective_model = provider.model();
@@ -788,7 +810,8 @@ impl Session {
                 Some(&mut decoded),
             );
             request.reasoning_base = reasoning_base;
-            if threshold > 0
+            if !wrap_up
+                && threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
                 && compaction_frees(provider.as_ref(), &request, threshold)
@@ -811,6 +834,17 @@ impl Session {
                     Some(&mut decoded),
                 );
                 reasoning_base = None;
+            }
+            if !wrap_up {
+                match self.limit_goal_tokens(usage) {
+                    Ok(limited) => wrap_up = limited,
+                    Err(error) => return (usage, Some(error.to_string())),
+                }
+            }
+            if wrap_up {
+                request.tools.clear();
+                request.max_output_tokens = Some(512);
+                request.instructions.push_str("\n\nThe goal token budget has been reached. Stop work now. Give a short summary of verified progress, what remains, and any unresolved effects. Do not call tools or claim unverified completion.");
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
@@ -847,7 +881,8 @@ impl Session {
                 Ok(response) => response,
                 Err(error)
                     if matches!(error.cause(), ev_provider::Error::ContextLimit(_))
-                        && !failed_compaction =>
+                        && !failed_compaction
+                        && !wrap_up =>
                 {
                     match self.compact(provider.as_ref(), &request, record_end, &mut usage, cancel)
                     {
@@ -874,7 +909,25 @@ impl Session {
             failed_compaction = false;
             usage.add(response.usage);
             let message = response.message;
-            if message.text.is_empty() && message.tool_calls.is_empty() {
+            let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
+                false
+            } else {
+                match self.limit_goal_tokens(usage) {
+                    Ok(limited) => limited,
+                    Err(error) => return (usage, Some(error.to_string())),
+                }
+            };
+            if message.text.trim().is_empty() && message.tool_calls.is_empty() {
+                if wrap_up {
+                    return (usage, None);
+                }
+                if newly_limited {
+                    wrap_up = true;
+                    continue;
+                }
+                if goal_continuation {
+                    return (usage, None);
+                }
                 empty += 1;
                 if empty > 2 {
                     return (usage, Some("the model returned empty responses".into()));
@@ -896,6 +949,23 @@ impl Session {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
             };
+            if wrap_up || newly_limited {
+                for call in &message.tool_calls {
+                    if let Err(error) = self.record_tool(
+                        call,
+                        ev_tools::ToolResult::failure(
+                            "the goal token budget was reached; the tool did not run",
+                        ),
+                    ) {
+                        return (usage, Some(error.to_string()));
+                    }
+                }
+                if wrap_up || (message.tool_calls.is_empty() && message.phase != "commentary") {
+                    return (usage, None);
+                }
+                wrap_up = true;
+                continue;
+            }
             if !message.tool_calls.is_empty() {
                 commentary = 0;
                 let tools_regime = timing::enter(Regime::Tools);
@@ -1326,6 +1396,8 @@ impl Session {
         let mut publication = None;
         let result = if call.name == "ask" {
             self.ask(call, cancel)?
+        } else if matches!(call.name.as_str(), "get_goal" | "update_goal") {
+            self.goal_tool(call, cancel)
         } else if call.name == "report_bug" {
             match ev_tools::bug::effect(&call.arguments) {
                 Err(error) => ev_tools::ToolResult::failure(error),
@@ -1836,13 +1908,21 @@ impl Session {
         if owner.state.human_shell_turn {
             end["human_shell"] = true.into();
         }
+        self.record_turn_end(owner, end)
+    }
+
+    fn record_turn_end(&self, owner: &mut Inner, mut end: Value) -> Result<()> {
+        Self::turn_goal_fields(owner, &mut end);
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            end,
+            end.clone(),
             AppendClass::Finalization,
-        )
+        )?;
+        let result = self.finish_goal_turn(owner, &end);
+        owner.turn_goal = None;
+        result
     }
 }
 impl Session {
@@ -2048,7 +2128,6 @@ impl Drop for WorkerCompletion {
             .is_some_and(|current| Arc::ptr_eq(current, &self.cancel))
         {
             owner.cancel = None;
-            owner.auditing = false;
             self.session.summary_changed();
             self.session.changed.notify_all();
         }

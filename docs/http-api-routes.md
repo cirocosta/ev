@@ -90,7 +90,7 @@ it. A request whose caller leaves before then is not counted.
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
 | `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
-| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
+| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
 | `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
 | `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
@@ -205,6 +205,32 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/skill/files` | client | As `files`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
+
+## Session visual previews
+
+`GET /v1/sessions/{id}/visual-preview` (client access) returns `image/png`
+for a closed Mermaid or SVG fence in a recorded `message`. Supply `seq`
+(the message sequence) and exactly one of:
+
+- `block`: the one-based ordinal among closed visual fences, as counted by
+  [validation](diagrams.md#validation). Ordinary and unclosed fences do not
+  count; closed fences with invalid visual content do.
+- `offset`: the zero-based UTF-8 byte offset of the opening fence marker in
+  the recorded message text. A client that does not display every fence
+  can use this selector without trying to reconstruct the server's ordinal.
+
+A repair's replacement has its own sequence; address its shared ordinal
+as `seq=<replacement_seq>&block=1`. The original keeps its original fence.
+`size=feed` (default) fits a 512-pixel square and `size=detail` fits a
+1,024-pixel square, preserving aspect ratio and respecting SVG pixel limits.
+`theme=dark` (default) or `theme=light` sets the Mermaid palette; SVG keeps
+its source colors. Successful responses are `no-store`; the server caches
+by source and rendition after checking access. Unknown messages or fences
+return `404` and undrawable visuals return `422`. A full preview queue
+returns `503` with code `visual_preview_busy`; the client may offer a retry.
+A dormant session also returns `503` with code
+`visual_preview_dormant`: clients should show source. This route never
+loads or recovers a dormant journal just to draw a preview.
 
 ## Git review
 

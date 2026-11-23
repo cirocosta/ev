@@ -204,10 +204,13 @@ fn goal_command(goal: GoalCommand) -> Wire {
             id,
             objective,
             budget,
+            token_budget: None,
         }),
-        GoalCommand::Edit { objective, budget } => {
-            Wire::GoalEdit(command::GoalEdit { objective, budget })
-        }
+        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
+            objective,
+            budget,
+            token_budget: None,
+        }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
         GoalCommand::Clear => Wire::GoalClear(command::Empty {}),

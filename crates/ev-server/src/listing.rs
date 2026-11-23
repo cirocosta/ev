@@ -338,14 +338,15 @@ pub(crate) fn verdict(
         if let Some(last) = goal.last().filter(|last| last.turn == turn) {
             return serde_json::to_value(last).ok();
         }
-        if goal.status == "auditing" {
-            return Some(checking());
-        }
         if goal.status == "working" {
             return None;
         }
     }
-    if info["status"] != "idle" || info["parent"].is_object() || ended["status"] != "done" {
+    if info["status"] != "idle"
+        || info["parent"].is_object()
+        || ended["status"] != "done"
+        || ended["goal"].is_string()
+    {
         return None;
     }
     if let Some(last) = result
@@ -440,11 +441,9 @@ mod tests {
         let mut goal = info;
         goal["goal"] = json!({"status":"working"});
         assert!(verdict(&goal, Some(&result), true, now).is_none());
-        goal["goal"]["status"] = json!("auditing");
-        assert_eq!(
-            verdict(&goal, Some(&result), false, now).unwrap()["verdict"],
-            "checking"
-        );
+        goal["goal"]["status"] = json!("complete");
+        goal["ended"]["goal"] = json!("g");
+        assert!(verdict(&goal, Some(&result), true, now).is_none());
     }
 
     /// An app whose `n` sessions each ended a turn long ago, so each

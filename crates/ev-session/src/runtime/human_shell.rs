@@ -107,7 +107,6 @@ impl Session {
     fn check_human_shell_ready(owner: &Inner) -> Result<()> {
         if owner.state.turn.is_some()
             || owner.cancel.is_some()
-            || owner.auditing
             || owner.saving
             || owner.forwarding
             || !owner.state.queue().is_empty()

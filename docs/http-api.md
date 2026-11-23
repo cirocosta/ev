@@ -113,7 +113,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"goals"` when goal commands can run. |
+| `capabilities` | A list of strings. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |

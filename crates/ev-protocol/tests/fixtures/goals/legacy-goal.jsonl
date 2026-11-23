@@ -1,0 +1,6 @@
+{"seq":1,"time":"2026-10-18T12:00:00Z","type":"session","session":{"id":"abc","cwd":"/work"}}
+{"seq":2,"time":"2026-10-18T12:00:01Z","type":"goal","goal":{"id":"abc123","action":"set","objective":"Ship","budget":2}}
+{"seq":3,"time":"2026-10-18T12:00:02Z","type":"goal","goal":{"id":"abc123","action":"audit","verdict":{"turn":"one","verdict":"not_done","reason":"Tests did not run"}}}
+{"seq":4,"time":"2026-10-18T12:00:03Z","type":"goal","goal":{"id":"abc123","action":"audit","verdict":{"turn":"two","verdict":"not_done","reason":"Tests did not run"}}}
+{"seq":5,"time":"2026-10-18T12:00:04Z","type":"goal","goal":{"id":"abc123","action":"resume"}}
+{"seq":6,"time":"2026-10-18T12:00:05Z","type":"goal","goal":{"id":"abc123","action":"audit","verdict":{"turn":"three","verdict":"verified","reason":"Tests passed"}}}

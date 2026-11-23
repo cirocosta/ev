@@ -1508,6 +1508,11 @@ pub struct Reply {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TurnEnd {
+    /// Goal whose work this turn was opened for, if still current.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub goal_stall: String,
     /// The ended work was a direct shell command, not a model request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human_shell: bool,

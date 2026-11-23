@@ -20,6 +20,8 @@ struct Fake {
     /// Each pod started, as the cluster was asked for it.
     started: Mutex<Vec<Pod>>,
     snapshots: AtomicUsize,
+    snapshot_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    packed_uids: Mutex<Vec<String>>,
     /// Make the next snapshot fail.
     fail_snapshot: AtomicBool,
     /// Make the next lookup of a pod's UID fail.
@@ -112,6 +114,9 @@ impl Pods for Fake {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        if let Some(uid) = self.uid(pod)? {
+            self.packed_uids.lock().unwrap().push(uid);
+        }
         let mut archive = Vec::new();
         ev_store::volume::export_dir(
             &self.workspace(pod),
@@ -141,7 +146,14 @@ impl Pods for Fake {
             &mut archive,
         )
         .map_err(|e| e.to_string())?;
-        consume(&mut archive.as_slice())
+        consume(&mut archive.as_slice())?;
+        if let Some((staged, resume)) = self.snapshot_gate.lock().unwrap().take() {
+            staged.send(()).map_err(|e| e.to_string())?;
+            resume
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
     fn gone(&self, pod: &Pod, _: Duration) -> std::result::Result<bool, String> {
         Ok(!self.uids.lock().unwrap().contains_key(&pod.name))
@@ -993,6 +1005,62 @@ fn what_a_command_writes_after_its_turn_is_copied_before_idle_deletion() {
     let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
     assert!(!read.text.contains("note:"), "{}", read.text);
     assert!(read.text.contains("late"), "{}", read.text);
+}
+
+#[test]
+fn idle_snapshot_skipped_by_archive_leaves_pod_for_final_export() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    fs::write(&settings, r#"{"compute":{"kind-test":{"idle":"1s"}}}"#).unwrap();
+    fs::set_permissions(settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let id = new_id();
+    let session = fixture.create(&id, "kind-test").unwrap();
+    let pod = Fixture::pod(&session);
+    let uid = fixture.pods.uid(&pod).unwrap().unwrap();
+    let file = cwd(&session).join("sentinel");
+    fs::write(&file, "before").unwrap();
+    let result = session.toolset().execute(
+        &call("write_file", json!({"path":"sentinel","content":"after"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    let (staged, wait_staged) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *fixture.pods.snapshot_gate.lock().unwrap() = Some((staged, wait_resume));
+    fixture.pods.fail_pack.store(true, Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        let idle = scope.spawn(|| fixture.manager.hibernate_when_idle(&session));
+        wait_staged.recv_timeout(Duration::from_secs(5)).unwrap();
+        let archive = scope.spawn(|| fixture.manager.archive(&id, "client", false, false));
+        crate::tests::wait(|| lock(&session.inner).state.closed);
+        resume.send(()).unwrap();
+        idle.join().unwrap().unwrap();
+        let error = archive.join().unwrap().unwrap_err();
+        assert!(
+            error.to_string().contains("the exec stream broke"),
+            "{error}"
+        );
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "before");
+    assert_eq!(fixture.pods.uid(&pod).unwrap().as_ref(), Some(&uid));
+    assert_eq!(
+        *fixture.pods.packed_uids.lock().unwrap(),
+        std::slice::from_ref(&uid)
+    );
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), "after");
+    assert_eq!(fixture.pods.uid(&pod).unwrap(), None);
+    assert_eq!(
+        *fixture.pods.packed_uids.lock().unwrap(),
+        [uid.clone(), uid]
+    );
 }
 
 #[test]

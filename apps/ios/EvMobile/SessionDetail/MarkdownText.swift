@@ -66,7 +66,7 @@ struct MarkdownText: View {
                 .overlay(alignment: .leading) {
                     Capsule().fill(Theme.faint).frame(width: 3)
                 }
-        case let .code(language, code):
+        case let .code(language, code), let .visual(language, code, _):
             CodeBlock(language: language, code: code)
         case .rule:
             Divider()
@@ -112,7 +112,7 @@ extension MarkdownText {
                     for cell in header + rows.flatMap(\.self) {
                         _ = inlineMarkdown(cell)
                     }
-                case .code, .rule:
+                case .code, .visual, .rule:
                     break
                 }
             }
@@ -164,6 +164,7 @@ private enum Inline {
 struct CodeBlock: View {
     let language: String
     let code: String
+    var compact = false
     @State private var showingAll = false
 
     /// Lines of code shown in the feed; a longer block shows these and
@@ -195,9 +196,10 @@ struct CodeBlock: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
-            let head = Self.head(of: code)
+            let head = compact ? nil : Self.head(of: code)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(head.map { String($0.text) } ?? code)
+                Text(verbatim: compact ? String(code.prefix(1024)) : head.map { String($0.text) } ?? code)
+                    .lineLimit(compact ? 4 : nil)
                     .font(.system(.footnote, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(12)

@@ -56,7 +56,7 @@ pub struct Info {
     /// The role assignments after environment overrides.
     pub effective: Defaults,
     pub providers: Vec<Row>,
-    /// Whether the decisions role is on and its credentials resolve.
+    /// Whether the default work adapter carries ev goal tools.
     pub goals: bool,
 }
 /// Settings parsed from a providers.json, with the stamp of the file they
@@ -202,11 +202,9 @@ impl Store {
         let config = self.effective()?;
         let defaults = work_settings(&config)?;
         let providers: Vec<_> = config.connections.iter().map(|c| self.row(c)).collect();
-        let goals = resolve_in(&config, "decisions").is_ok_and(|(connection, _)| {
-            providers
-                .iter()
-                .any(|row| row.id == connection.id && row.auth_configured)
-        });
+        let goals = providers
+            .iter()
+            .any(|row| row.id == defaults.provider && row.capabilities.contains(&"goals-v2"));
         Ok(Info {
             defaults,
             effective: config.defaults,
@@ -513,9 +511,16 @@ fn read_auth(path: &std::path::Path) -> Result<AuthRecord, Error> {
 }
 pub fn capabilities(adapter: &str) -> Vec<&'static str> {
     match adapter {
-        "codex" => vec!["session", "text", "realtime", "transcription"],
+        "codex" => vec![
+            "session",
+            "text",
+            "realtime",
+            "transcription",
+            "goals",
+            "goals-v2",
+        ],
         "claude" => vec!["session"],
-        "router" | "openrouter" | "chat" => vec!["session", "text"],
+        "router" | "openrouter" | "chat" => vec!["session", "text", "goals", "goals-v2"],
         "typesafe" => vec!["completion-audit"],
         _ => vec![],
     }

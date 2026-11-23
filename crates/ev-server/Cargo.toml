@@ -11,6 +11,9 @@ chrono.workspace = true
 ev-protocol.workspace = true
 ev-provider = { path = "../ev-provider" }
 ev-session = { path = "../ev-session" }
+ev-raster = { path = "../ev-raster" }
+ev-validate = { path = "../ev-validate" }
+png = "0.18"
 ev-store = { path = "../ev-store" }
 ev-remote = { path = "../ev-remote" }
 ev-mcp = { path = "../ev-mcp" }
@@ -54,6 +57,7 @@ opus = "0.4"
 ev-voice = { path = "../ev-voice", features = ["test-support"] }
 ev-store = { path = "../ev-store", features = ["test-support"] }
 tempfile = "3"
+sha2 = "0.10"
 # a paused clock reaches stream heartbeats without waiting for them.
 tokio = { version = "1", features = ["test-util"] }
 

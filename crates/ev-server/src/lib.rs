@@ -30,6 +30,7 @@ mod stream;
 mod targets;
 mod terminal;
 mod transport;
+mod visual_preview;
 mod voice;
 mod volumes;
 
@@ -132,6 +133,7 @@ struct Shared {
     host: Arc<host::Cache>,
     repositories: Arc<repositories::Cache>,
     listing: Arc<listing::Cache>,
+    previews: Arc<visual_preview::Previews>,
     ssh: Arc<ev_remote::ssh::Onboarding>,
     daemon: Arc<ev_remote::tailnet::Daemon>,
     workers: Arc<OnceLock<ev_remote::ssh::WorkerPool>>,
@@ -514,6 +516,7 @@ fn make_app(
         host,
         repositories: Arc::new(repositories::Cache::default()),
         listing: Arc::default(),
+        previews: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
         daemon,

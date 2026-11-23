@@ -103,7 +103,7 @@ impl Rig {
     pub fn plan_is_ready(&mut self, bus: &Bus, text: &str, version: &str) {
         self.settle("the draft was asked for", |_| !bus.file_calls().is_empty());
         bus.answer_read(0, Ok((text, version)));
-        self.until_shown("Implement until verified");
+        self.until_shown("Implement until complete");
     }
 }
 

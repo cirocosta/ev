@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod microvm;
+
 /// Set on the tool worker its supervisor runs, which must serve instead of
 /// supervising again.
 const SUPERVISED: &str = "EV_WORKER_SUPERVISED";
@@ -14,6 +17,8 @@ const USAGE: &str = "worker serve --socket PATH DIR | connect PATH | unpack DIR 
 pub fn run(input: &[String]) -> Result<()> {
     let words: Vec<&str> = input.iter().map(String::as_str).collect();
     match words.as_slice() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        ["microvm-supervisor"] => microvm::run(),
         ["serve", "--socket", socket, directory] => {
             if std::env::var_os(SUPERVISED).is_none() {
                 let mut worker = std::process::Command::new(std::env::current_exe()?);
