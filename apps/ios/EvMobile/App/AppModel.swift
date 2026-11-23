@@ -111,8 +111,8 @@ final class AppModel {
         let rest = clients.filter { $0.endpoint.baseURL != url }
         defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest
-        // and what this device kept of its sessions.
-        EventLog.standard?.forget(base: url)
+        // and what this device kept of its sessions, off the main actor.
+        await EventLog.standard?.forget(base: url)
     }
 
     // MARK: persistence
