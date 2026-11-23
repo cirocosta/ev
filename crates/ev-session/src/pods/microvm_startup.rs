@@ -1,6 +1,6 @@
 //! Private startup ownership for administrator-configured MicroVM pools.
-//! This registry is deliberately not a Pods dispatcher.
-use super::microvm::Microvm;
+//! Current admission is separate from durable recovery ownership.
+use super::{Pods, microvm::Microvm};
 use ev_protocol::MICROVM_PROVIDER;
 use ev_vm::pool::{Definition, Pool, definition};
 use serde::Deserialize;
@@ -19,10 +19,12 @@ struct Entry {
     provider: String,
     #[serde(default)]
     explicit: Option<bool>,
+    #[serde(default)]
+    idle: Option<String>,
     microvm: Definition,
 }
 
-fn name_valid(name: &str) -> bool {
+pub(super) fn name_valid(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 32
         && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
@@ -44,6 +46,9 @@ fn configured(compute: Option<&Value>) -> BTreeMap<String, Result<Definition, St
                     .map_err(|error| error.to_string())?;
                 if entry.provider != MICROVM_PROVIDER || entry.explicit == Some(false) {
                     return Err("MicroVM pools must be explicit".into());
+                }
+                if entry.idle.as_deref().is_some_and(|idle| super::duration(idle).is_none()) {
+                    return Err("MicroVM idle must be a duration such as 30s".into());
                 }
                 entry.microvm.validate().map_err(|error| error.to_string())?;
                 if entry.microvm.worker_version != ev_vm::pool::wire::VERSION {
@@ -113,14 +118,13 @@ fn recoverable(
     }
 }
 
-/// Holds the recovery leases until server shutdown, without exposing dispatch
-/// or making an entry visible to CLI/Desk.
+/// Holds all recovery leases, including pools no longer open to admission.
 #[derive(Default)]
-pub struct UnselectableMicrovmPools {
-    _pools: BTreeMap<String, Arc<Microvm>>,
+pub(super) struct MicrovmPools {
+    pools: BTreeMap<String, (Definition, Arc<Microvm>)>,
 }
 
-impl UnselectableMicrovmPools {
+impl MicrovmPools {
     pub fn open(state: &Path, compute: Option<&Value>) -> Self {
         let mut current = configured(compute);
         let root = state.join("mv");
@@ -172,18 +176,34 @@ impl UnselectableMicrovmPools {
                     .map_err(|error| error.to_string())?;
                 Microvm::open_with_worker_version(
                     Arc::new(pool),
-                    definition.vm,
+                    definition.vm.clone(),
                     definition.disk_bytes,
                     name.clone(),
                     definition.worker_version,
                 )
             })();
             match result {
-                Ok(backend) => { pools.insert(name, Arc::new(backend)); }
+                Ok(backend) => { pools.insert(name, (definition, Arc::new(backend))); }
                 Err(error) => eprintln!("ev: microVM pool {name:?}: {error}"),
             }
         }
-        Self { _pools: pools }
+        Self { pools }
+    }
+}
+
+impl MicrovmPools {
+    pub(super) fn admitted(&self, name: &str, current: &Value) -> Option<ev_protocol::MicrovmSpec> {
+        let incoming = serde_json::from_value::<Definition>(current.clone()).ok()?;
+        let (recorded, backend) = self.pools.get(name)?;
+        if &incoming == recorded {
+            backend.microvm_spec(name)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn backend(&self, name: &str) -> Option<&Microvm> {
+        self.pools.get(name).map(|(_, backend)| backend.as_ref())
     }
 }
 
@@ -247,8 +267,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ev-microvm-startup-{}", crate::new_id()));
         fs::create_dir(&root).unwrap();
         let compute = json!({"docker":{"provider":"docker"}});
-        let pools = UnselectableMicrovmPools::open(&root, Some(&compute));
-        assert!(pools._pools.is_empty());
+        let pools = MicrovmPools::open(&root, Some(&compute));
+        assert!(pools.pools.is_empty());
         assert!(!root.join("mv").exists());
         fs::remove_dir(root).unwrap();
     }

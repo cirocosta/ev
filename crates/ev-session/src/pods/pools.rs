@@ -21,6 +21,8 @@ pub(crate) struct Pool {
     pub labels: BTreeMap<String, String>,
     /// Whether only a request that names the pool may use it.
     pub explicit: bool,
+    /// Strict MicroVM definition, separate from generic provider settings.
+    pub microvm: Option<Value>,
 }
 
 impl Pool {
@@ -62,6 +64,10 @@ impl Pool {
     /// settings pass the checks placing a pod makes; the error names the
     /// setting to fix.
     pub(crate) fn valid_provider(&self) -> std::result::Result<&'static str, String> {
+        if self.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
+            self.check().map_err(|error| error.message)?;
+            return Ok(ev_protocol::MICROVM_PROVIDER);
+        }
         let provider = super::provider(&self.settings, &|field: &str| self.at(field))
             .map_err(|error| error.message)?;
         self.check().map_err(|error| error.message)?;
@@ -83,7 +89,7 @@ impl Pool {
     /// error says why not.
     fn matches(&self, on: &BTreeMap<String, String>) -> std::result::Result<(), String> {
         let provider = self.valid_provider()?;
-        if self.explicit {
+        if self.explicit || provider == ev_protocol::MICROVM_PROVIDER {
             return Err(format!("explicit: name it with --on {}", self.name));
         }
         let labels = self.labels_with(provider);
@@ -117,6 +123,7 @@ struct Entry {
     idle: Option<String>,
     labels: BTreeMap<String, String>,
     explicit: bool,
+    microvm: Option<Value>,
 }
 
 /// The pool a new pod session names, from the same read of settings that
@@ -247,8 +254,19 @@ pub(crate) fn find(settings: &Value, name: &str) -> Result<Option<Pool>> {
     let Some(entry) = entries(settings)?.and_then(|entries| entries.get(name)) else {
         return Ok(None);
     };
+    let microvm = entry["provider"] == ev_protocol::MICROVM_PROVIDER;
+    if microvm && entry["explicit"] == false {
+        return Err(SessionError::invalid(format!(
+            "settings {COMPUTE}.{name}: MicroVM pools must be explicit"
+        )));
+    }
     let entry: Entry = serde_json::from_value(entry.clone())
         .map_err(|e| SessionError::invalid(format!("settings {COMPUTE}.{name}: {e}")))?;
+    if !microvm && entry.microvm.is_some() {
+        return Err(SessionError::invalid(format!(
+            "settings {COMPUTE}.{name}.microvm requires provider: microvm"
+        )));
+    }
     Ok(Some(Pool {
         name: name.into(),
         context: entry.context.unwrap_or_else(|| name.into()),
@@ -265,7 +283,8 @@ pub(crate) fn find(settings: &Value, name: &str) -> Result<Option<Pool>> {
             idle: entry.idle,
         },
         labels: entry.labels,
-        explicit: entry.explicit,
+        explicit: entry.explicit || microvm,
+        microvm: entry.microvm,
     }))
 }
 
@@ -660,4 +679,27 @@ mod tests {
             "settings compute must be an object of entries by name"
         );
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn microvm_pool_never_matches_labels() {
+    let settings = serde_json::json!({
+        "compute": {
+            "first": {"provider":"microvm","microvm":{}},
+            "ordinary": {"provider":"docker","labels":{"task":"shared"}}
+        }
+    });
+    let named = place(&settings, "first", true).unwrap();
+    assert!(named.explicit);
+    assert_eq!(named.valid_provider().unwrap(), ev_protocol::MICROVM_PROVIDER);
+    let labels = BTreeMap::from([("provider".into(), "microvm".into())]);
+    assert!(select(&settings, &labels).is_err());
+    let labels = BTreeMap::from([("os".into(), "linux".into())]);
+    assert_eq!(select(&settings, &labels).unwrap().name, "ordinary");
+    let invalid = serde_json::json!({"compute":{"first":{
+        "provider":"microvm","explicit":false,"microvm":{}
+    }}});
+    assert!(place(&invalid, "first", true).is_err());
 }

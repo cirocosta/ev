@@ -1,8 +1,6 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
 use super::*;
-use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
-#[cfg(test)]
-use ev_protocol::SessionPod;
+use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -11,7 +9,6 @@ use tokio_util::sync::CancellationToken;
 type Outcome<T> = std::result::Result<T, String>;
 const ARCHIVE_LIMIT: u64 = 8 << 20;
 
-#[cfg(test)]
 pub(super) fn placement(
     id: &str,
     image: &str,
@@ -21,7 +18,8 @@ pub(super) fn placement(
     validate_microvm_image(image)?;
     if !spec.valid()
         || pool.context != pool.name
-        || !matches!(pool.settings.idle.as_deref(), None | Some("1s"))
+        || pool.settings.idle.as_deref().is_some_and(|idle| duration(idle).is_none())
+        || (pool.microvm.is_some() && !pool.labels.is_empty())
         || (PodSettings {
             idle: None,
             ..pool.settings.clone()
@@ -31,7 +29,7 @@ pub(super) fn placement(
         })
     {
         return Err(SessionError::invalid(
-            "microVM proof requires an unmodified named pool and compatible pins",
+            "microVM requires an explicit named pool, no generic settings, and compatible pins",
         ));
     }
     let serde_json::Value::Object(fields) = json!(spec) else {

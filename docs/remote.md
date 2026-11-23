@@ -445,32 +445,86 @@ The columns are `NAME`, `PROVIDER`, `CONTEXT`, `OPEN` (open sessions),
 now; anything else is the reason it could not. A listing is reused for 5
 seconds unless you pass `--refresh`. `--json` prints every field in full.
 
-### MicroVM pool proof (not yet selectable)
+### Named MicroVM pool pilot
 
-The MicroVM pool is an administrator-run Linux x86-64 proof, not an
-available `compute` provider. Do not add it to server settings or select
-it with `--pod` or `--on`.
+The named MicroVM pool moves tools and their workspace to a guest. The
+selected Linux EV server retains the session, approvals, model calls, and
+volume. It is not the same as `--remote vm:DIR`; the Mac needs only the EV
+client and an ordinary authenticated remote connection to the Linux server.
 
-The proof host needs hardware virtualization, read/write access to
-`/dev/kvm`, a systemd user manager with visible cgroup v2, and bubblewrap.
-If `/dev/kvm` is missing, check that virtualization is enabled and KVM is
-available on the server. If access is denied, ask an administrator to grant
-the server account access (usually through the `kvm` group), then sign in
-again or restart the server with the updated groups. ev does not change
-host permissions.
+**Administrator setup.** Use Linux x86-64, hardware virtualization, writable
+`/dev/kvm` for the EV service account, a systemd user manager with cgroup v2,
+and bubblewrap. If KVM access is denied, correct the service account's KVM
+group membership and restart that account's EV server; EV does not edit
+permissions. Use separately prepared, trusted offline pinned assets. The
+ext4 image's init must mount `/proc` and start
+`ev worker microvm-supervisor` from the matching build. An `ev vm up` image
+starts a guest server instead and is incompatible as-is.
 
-For the proof, provide an offline supervisor image and pin the Firecracker
-binary, guest kernel, and root filesystem by SHA-256. The pool uses a
-private writable disk per guest and a fixed slot limit. In the proof fixture,
-which passes devcontainer hints separately from explicit image overrides, the
-pool boots the pinned image and rejects explicit overrides. The public CLI
-and the Kubernetes, Docker, and SSH image selection rules do not change.
+On the Linux host, build the same pilot commit as the Mac client with
+`cargo build --locked --release -p ev-cli`. Use a dedicated short
+`EV_STATE` and separate `EV_HOME`; do not use your normal daemon state or
+provider credentials for the first run. Place this example in
+`${EV_HOME}/settings.json` alongside the approved provider fixture's
+settings. Replace each path and hash with the actual asset data from
+`sha256sum` (the placeholders are deliberately invalid). Agent/network
+shell access to the host is not needed:
 
-To run the acceptance tests from a source checkout, point
-`EV_MICROVM_WORKER_CONFIG` at the proof host's pinned configuration and run
+```json
+{
+  "compute": {
+    "pilot": {
+      "provider": "microvm",
+      "explicit": true,
+      "idle": "10s",
+      "microvm": {
+        "version": 1,
+        "worker_version": 2,
+        "slots": 1,
+        "disk_bytes": 1073741824,
+        "vm": {
+          "cpus": 1,
+          "memory_mib": 256,
+          "boot_args": "console=ttyS0 root=/dev/vda rw",
+          "firecracker": {"path": "/opt/pilot/firecracker", "sha256": "<sha256>"},
+          "kernel": {"path": "/opt/pilot/vmlinux", "sha256": "<sha256>"},
+          "rootfs": {"path": "/opt/pilot/supervisor.ext4", "sha256": "<sha256>"}
+        }
+      }
+    }
+  }
+}
+```
+
+Start the isolated `ev serve` with the intended authenticated remote
+listener. Run `ev compute --remote NAME --refresh` from the Mac and resolve
+any KVM/asset errors first. The readiness check does not reserve a slot.
+From a small scratch checkout that includes a devcontainer image hint:
+
+1. `ev --remote NAME --pod pilot` (or `--on pilot`) creates the session.
+   Through the synthetic provider, approve a tool that writes
+   `pilot-proof.txt` in the guest workspace and returns its contents.
+2. Keep the first session active long enough to try a second session with
+   the same one-slot pool. It must report capacity without a host fallback.
+   Separately, explicit `--image not-supported` must be rejected; the
+   checkout's devcontainer hint does not replace the administrator's image.
+3. Leave the first session idle beyond its configured timeout, confirm EV
+   reaped that generation, then `ev resume ID --remote NAME`. A second
+   approved tool must read back the same bytes from a fresh generation.
+4. `ev close ID --remote NAME`. On the Linux server inspect the session's
+   committed volume and verify the bytes in `pilot-proof.txt`. Record
+   boot-to-ready, import, first successful tool, and export separately.
+
+A pool cannot be selected by labels or used as a default. No arbitrary OCI
+images, guest network, or direct `ev pod ID` login. Do not delete or rename
+the private state while it owns guests. To change pinned assets or slot
+geometry use a new named pool; removing old settings stops fresh admission,
+not final export and cleanup of an already owned generation.
+
+For the existing Linux-only acceptance fixture, point
+`EV_MICROVM_WORKER_CONFIG` at the pinned VM configuration and run
 `cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`.
-The journey reports supervisor readiness, workspace import, and time to the
-first successful tool result. These are observations, not performance targets.
+This does not replace the authenticated macOS-to-Linux journey above.
 
 ## Worker bundles
 
