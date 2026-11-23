@@ -120,19 +120,33 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
 
 ## When the app stops responding
 
-Debug builds watch their own main thread. When it has not run for three
-seconds, its call stack and the app's last notes (what the session page
-was evaluated with, what a measurement set) are appended to a file in the
-app's container:
+The app does not watch its own main thread: Instruments does, from
+outside it, on a phone, with a Release build.
+
+- A hang you can reproduce while attached: profile with the **Hangs** and
+  **Time Profiler** instruments. A busy main thread shows its stack in the
+  hang's interval; for one that is blocked, waiting on a lock or on I/O,
+  add **Thread State Trace**, which shows what it waited for.
+- A hang met away from the Mac: the system's own diagnostics
+  ([MetricKit](https://developer.apple.com/documentation/MetricKit), and
+  the hang reports in Xcode's Organizer) carry the stack, later.
+
+A stack inside SwiftUI's layout says where the thread is, not why. For
+the why, launch with `EV_HANG=1`: the app then notes which values its
+session page was evaluated with and what a measurement set. Each note is
+a signpost, which Instruments lays on the timeline beside the hang (the
+Points of Interest track), and the last notes are written to a file in
+the app's container when the app records something rare, such as a sent
+message that moves:
 
 ```sh
 make hang-report                 # the booted simulator
 make hang-report DEVICE=<udid>   # a phone
 ```
 
-A stack inside SwiftUI's layout says where the thread is, not why; the
-notes show which values kept changing. A view that feeds a measurement
-back into layout should note it with `HangWatch.note`.
+The notes are off without `EV_HANG`, and cost a string and a short lock
+each with it, so compare frame times with them off. A view that feeds a
+measurement back into layout should note it with `HangWatch.note`.
 
 ## Not yet
 
