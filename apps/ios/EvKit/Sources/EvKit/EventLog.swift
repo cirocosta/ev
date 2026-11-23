@@ -197,7 +197,10 @@ public final class EventLog: Sendable {
     /// logs known in memory go too, as their followers may not have made
     /// their file yet: each is retired under its own lock, so a first
     /// write either comes before and is deleted, or after and is refused.
-    public func forget(base: URL) {
+    ///
+    /// Never on the caller's actor: a log being read holds its lock until
+    /// the read is done, which for a long one not read before is seconds.
+    @concurrent public func forget(base: URL) async {
         let prefix = Self.digest(base.absoluteString) + "."
         let known = entries.withLock { Array($0.keys) }
         for key in Set(keys() + known) where key.hasPrefix(prefix) {
