@@ -20,4 +20,15 @@ public enum Launch: Equatable, Sendable {
             return nil
         }
     }
+
+    /// The same destination with no request to listen. A tap that leads
+    /// to setup first is answered much later, when the first machine is
+    /// added: the page it asked for still opens then, but the microphone
+    /// waits for a tap made in front of it.
+    public var withoutCapture: Launch {
+        switch self {
+        case .new: .new(speaking: false)
+        case .sessions: .sessions
+        }
+    }
 }

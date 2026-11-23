@@ -282,6 +282,14 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(Announcement.offer(line: Data(repeating: 0x20, count: 2000), from: "100.64.0.7") == nil)
 }
 
+/// A launch that waits for setup keeps where it leads and drops the
+/// request to listen.
+@Test func aLaunchHeldForSetupDoesNotListen() {
+    #expect(Launch.new(speaking: true).withoutCapture == .new(speaking: false))
+    #expect(Launch.new(speaking: false).withoutCapture == .new(speaking: false))
+    #expect(Launch.sessions.withoutCapture == .sessions)
+}
+
 /// The widget's links, and what is no such link.
 @Test func aLinkIntoTheAppSaysWhere() throws {
     func launch(_ s: String) throws -> Launch? {
