@@ -93,6 +93,8 @@ final class LiveVoice {
     @ObservationIgnored private var room: CodexRoom?
     /// Which room of the session's journal that room is.
     @ObservationIgnored private var opening = LiveRoom.Opening()
+    /// Where the room's voice lines stand among its finished ones.
+    @ObservationIgnored private var finals = LiveRoom.Finals()
     @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
@@ -120,6 +122,7 @@ final class LiveVoice {
     func start(room client: EvClient, session id: String, after rooms: Int, report: @escaping (String) -> Void) {
         guard phase == .off else { return }
         opening.begin(after: rooms)
+        finals = LiveRoom.Finals()
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
@@ -192,9 +195,11 @@ final class LiveVoice {
         if snapshot.state.isJoined {
             opening.join()
         }
+        finals.note(snapshot.transcripts)
         var turn = Self.turn(snapshot.transcripts)
         if !turn.line.isEmpty {
             turn.room = opening.ordinal
+            turn.order = finals.place(of: turn.line)
         }
         if turn != said {
             said = turn
@@ -222,6 +227,9 @@ final class LiveVoice {
         /// Which room of the session's journal said that line, as every
         /// room names its lines from `t1`; 0 when it is not known.
         var room = 0
+        /// Where the voice's line stands among the room's finished ones
+        /// (see `LiveRoom.Finals`); 0 when it is not known.
+        var order = 0
 
         var isEmpty: Bool {
             mine.isEmpty && voice.isEmpty

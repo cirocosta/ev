@@ -134,6 +134,8 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    /// How many lines the open room's voice said in the thread.
+    private var voiced = 0
     /// How many live rooms the thread shows the start of.
     public private(set) var rooms = 0
 
@@ -472,29 +474,28 @@ public struct Transcript: Sendable {
 extension Transcript {
     /// Whether the thread has the line the open room's voice is saying:
     /// then its row is the line, and a preview of it would say it twice.
-    /// By the line's name where the server names lines; where it names
-    /// none, by the last words the voice said in this room.
+    /// By the line's name where the server names lines. Where it names
+    /// none, by `order`, the line's place among the voice's finished
+    /// lines of the room (see `LiveRoom.Finals`): the journal records
+    /// each as it finishes, so the n-th is there once n are. Never by its
+    /// words: two lines can say the same.
     ///
     /// `room` says which room of the journal said the line (see
     /// `LiveRoom.Opening`), as every room names its lines from `t1`: the
     /// line is looked for only once the thread has come to that room.
-    /// Before that, a line of the same name is another room's. 0 is the
-    /// room the thread stands in, whichever it is.
-    public func records(voice text: String, utterance id: String, room: Int = 0) -> Bool {
+    /// Before that, a line of the same name is another room's; after it,
+    /// the room's lines are all there. 0 is the room the thread stands
+    /// in, whichever it is.
+    public func records(utterance id: String, order: Int, room: Int = 0) -> Bool {
         guard room <= rooms else { return false }
+        if room > 0, room < rooms {
+            return true
+        }
         guard utterances.isEmpty else {
             guard let i = utterances[id], items.indices.contains(i), case .spoken = items[i].kind else { return false }
             return true
         }
-        for item in items.reversed() {
-            switch item.kind {
-            case let .spoken(line) where !line.mine: return line.text == text
-            // the room's own start: what was said before it is another room's.
-            case .notice(Self.room.opened): return false
-            default: continue
-            }
-        }
-        return false
+        return order > 0 && order <= voiced
     }
 
     private mutating func voice(_ e: Event, _ v: Voice) {
@@ -505,6 +506,7 @@ extension Transcript {
             // boundary shows, as the journal has it: nothing says that a
             // room which follows an ended one is the same room come back.
             utterances = [:]
+            voiced = 0
             rooms += 1
             append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
@@ -519,6 +521,9 @@ extension Transcript {
             }
             if !v.utterance.isEmpty {
                 utterances[v.utterance] = items.count
+            }
+            if !line.mine {
+                voiced += 1
             }
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:

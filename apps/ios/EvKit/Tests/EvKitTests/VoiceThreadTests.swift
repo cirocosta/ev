@@ -121,15 +121,15 @@ private func spoken(_ t: Transcript) -> [String] {
 @Test func theThreadKnowsWhichLineOfTheVoiceItHas() throws {
     // the room previews t2 as it is said; the thread has only the person's.
     var t = try folded([voice("start"), line("t1", "user", "how are the tests")])
-    #expect(!t.records(voice: "All gre", utterance: "t2"))
+    #expect(!t.records(utterance: "t2", order: 1))
     // recorded: the feed's row is the line now, whatever the preview said.
     t = try folded([voice("start"), line("t1", "user", "how are the tests"), line("t2", "assistant", "All green.")])
-    #expect(t.records(voice: "All gre", utterance: "t2"))
+    #expect(t.records(utterance: "t2", order: 1))
     // the same words under another name are another line, not yet here.
-    #expect(!t.records(voice: "All green.", utterance: "t4"))
+    #expect(!t.records(utterance: "t4", order: 1))
     // another room's names start over.
     t = try folded([voice("start"), line("t2", "assistant", "All green."), voice("end"), voice("start")])
-    #expect(!t.records(voice: "All green.", utterance: "t2"))
+    #expect(!t.records(utterance: "t2", order: 1))
 }
 
 /// Two rooms, the journal held back across the end of the first and the
@@ -157,22 +157,22 @@ private func spoken(_ t: Transcript) -> [String] {
     opening.join()
 
     // B says its t2: the thread has no line of that name yet.
-    #expect(!held.records(voice: "Second ans", utterance: "t2", room: b))
+    #expect(!held.records(utterance: "t2", order: 1, room: b))
     // A's t2 arrives. it is A's line: B's is still only being said.
     held = try folded(Array(journal[..<3]))
-    #expect(!held.records(voice: "Second ans", utterance: "t2", room: b))
+    #expect(!held.records(utterance: "t2", order: 1, room: b))
     // as it is in A's own room, for a snapshot of A that comes late.
-    #expect(held.records(voice: "First answer.", utterance: "t2", room: 1))
+    #expect(held.records(utterance: "t2", order: 1, room: 1))
     // A's end, B's start and B's question: B's answer is not recorded yet.
     for count in 4 ... 6 {
         held = try folded(Array(journal[..<count]))
-        #expect(!held.records(voice: "Second answer.", utterance: "t2", room: b), "\(count) records")
+        #expect(!held.records(utterance: "t2", order: 1, room: b), "\(count) records")
     }
     // B's own t2: its row is the line now, and a late poll of the room
     // that still lists it shows nothing beside the row.
     held = try folded(journal)
     #expect(held.rooms == 2)
-    #expect(held.records(voice: "Second answer.", utterance: "t2", room: b))
+    #expect(held.records(utterance: "t2", order: 1, room: b))
     #expect(spoken(held).filter { $0.hasSuffix("Second answer.") }.count == 1)
 }
 
@@ -195,16 +195,54 @@ private func spoken(_ t: Transcript) -> [String] {
     #expect(opening.ordinal == 6)
 }
 
-@Test func aServerThatNamesNoLinesIsMatchedByTheLastWords() throws {
+/// A room's transcript window, as its server lists it: `id role final`.
+private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
+    let rows = lines.map { line -> [String: Any] in
+        let part = line.split(separator: " ")
+        return ["id": String(part[0]), "role": String(part[1]), "text": "Okay.", "final": part.count > 2]
+    }
+    return try JSONDecoder().decode([LiveRoom.Line].self, from: JSONSerialization.data(withJSONObject: rows))
+}
+
+/// A server that names no lines in the journal, and a voice that says
+/// "Okay." twice: the second is its own line, not yet in the thread while
+/// its record is held, and there once it arrives.
+@Test func twoRepliesInTheSameWordsAreTwoLines() throws {
+    let journal = [
+        voice("start"), voice("utterance", "user", "first?"), voice("utterance", "assistant", "Okay."),
+        voice("utterance", "user", "second?"),
+        // held back.
+        voice("utterance", "assistant", "Okay."),
+    ]
+    // the room's window names its lines its own way.
+    var finals = LiveRoom.Finals()
+    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant"]))
+    #expect(finals.place(of: "i2") == 1)
+    // still being said: it would be the next.
+    #expect(finals.place(of: "i4") == 2)
+    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant final"]))
+    #expect(finals.place(of: "i4") == 2)
+
+    let held = try folded(Array(journal[..<4]))
+    #expect(held.records(utterance: "i2", order: finals.place(of: "i2"), room: 1))
+    #expect(!held.records(utterance: "i4", order: finals.place(of: "i4"), room: 1))
+    let whole = try folded(journal)
+    #expect(whole.records(utterance: "i4", order: finals.place(of: "i4"), room: 1))
+}
+
+@Test func aServerThatNamesNoLinesIsMatchedByOrder() throws {
     let t = try folded([
         voice("start"), voice("utterance", "assistant", "Earlier."), voice("end"),
         voice("start"), voice("utterance", "user", "status?"), voice("utterance", "assistant", "All green."),
     ])
-    #expect(t.records(voice: "All green.", utterance: "t2"))
-    // still being said, or said in a room before this one.
-    #expect(!t.records(voice: "All gre", utterance: "t2"))
-    #expect(!t.records(voice: "Earlier.", utterance: "t2"))
-    // a room the thread has not come to yet has no words here.
-    #expect(t.records(voice: "All green.", utterance: "t2", room: 2))
-    #expect(!t.records(voice: "All green.", utterance: "t2", room: 3))
+    // the room's first line of the voice is there, its second not yet:
+    // what the room before said counts for that room only.
+    #expect(t.records(utterance: "", order: 1))
+    #expect(!t.records(utterance: "", order: 2))
+    #expect(!t.records(utterance: "", order: 0))
+    // a room the thread has not come to yet has nothing here; one it
+    // has passed has all its lines.
+    #expect(t.records(utterance: "", order: 1, room: 2))
+    #expect(!t.records(utterance: "", order: 1, room: 3))
+    #expect(t.records(utterance: "", order: 5, room: 1))
 }
