@@ -49,7 +49,7 @@ struct RootView: View {
                 offered = !model.clients.isEmpty
             } else if let launch = Launch(link: link) {
                 // from the widget: the pages go there once they are up.
-                model.launch = launch
+                model.arrive(launch)
             }
         }
         // with machines already there, the offer opens the sheet that

@@ -66,3 +66,25 @@ func addingAMachineLeavesTheOthersCredentialsAlone() throws {
     #expect(model.endpoints.map(\.baseURL.absoluteString) == [a, b.absoluteString])
     #expect(!store.changes.contains { $0.hasSuffix(a) })
 }
+
+/// The widget's "Dictate a task" on a phone with no machine leads to
+/// setup. The destination waits for the first machine; the request to
+/// listen does not, however long setup takes, and nothing asks twice.
+@MainActor
+@Test
+func aDictationTapBeforeSetupOpensTheComposerSilent() throws {
+    let defaults = try #require(UserDefaults(suiteName: "launch-\(UUID())"))
+    let model = AppModel(store: Credentials(), defaults: defaults, environment: [:])
+    model.arrive(.new(speaking: true))
+    #expect(model.launch == .new(speaking: false))
+
+    // the first machine is added; the board comes up and takes the launch.
+    try model.keep(Endpoint(baseURL: #require(URL(string: "http://a.test:7448")), token: ""))
+    #expect(model.takeLaunch() == .new(speaking: false))
+    #expect(model.takeLaunch() == nil)
+
+    // with a machine there, a fresh tap asks to listen, once.
+    model.arrive(.new(speaking: true))
+    #expect(model.takeLaunch() == .new(speaking: true))
+    #expect(model.takeLaunch() == nil)
+}

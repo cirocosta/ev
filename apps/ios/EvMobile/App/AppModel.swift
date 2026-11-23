@@ -9,7 +9,7 @@ import Security
 final class AppModel {
     private(set) var clients: [EvClient] = []
     /// Where a link into the app leads, until the pages have gone there.
-    var launch: Launch?
+    private(set) var launch: Launch?
     /// A machine offered by a pairing link or code, until the connect
     /// page has taken it. Nothing is added without the person's tap.
     var pairing: Pairing?
@@ -54,6 +54,20 @@ final class AppModel {
         try Task.checkCancellation()
         try keep(candidate.endpoint)
         return info
+    }
+
+    /// Keeps where a link from the widget leads. With no machine yet, the
+    /// pages are not up and setup comes first: the destination is kept for
+    /// after it, without the request to listen, so that adding a machine
+    /// never starts the microphone for a tap made before it.
+    func arrive(_ launch: Launch) {
+        self.launch = clients.isEmpty ? launch.withoutCapture : launch
+    }
+
+    /// The launch to act on, handed over once.
+    func takeLaunch() -> Launch? {
+        defer { launch = nil }
+        return launch
     }
 
     /// Stores one pairing, then shows it. Only this endpoint's credential

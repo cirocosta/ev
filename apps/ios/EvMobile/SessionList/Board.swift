@@ -89,9 +89,8 @@ struct Board: View {
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
         .task { await model.poll() }
-        .onChange(of: app.launch, initial: true) { _, launch in
-            guard let launch else { return }
-            app.launch = nil
+        .onChange(of: app.launch, initial: true) {
+            guard let launch = app.takeLaunch() else { return }
             if case let .new(speaking) = launch {
                 speak = speaking
                 // already there, perhaps with a draft: it stays as it is.
