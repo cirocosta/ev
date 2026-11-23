@@ -185,7 +185,8 @@ impl Room {
             if state.transcripts[at]["final"] == true && frame["final"] != true {
                 return;
             }
-            state.transcripts.remove(at);
+            state.transcripts[at] = frame;
+            return;
         }
         if state.transcripts.len() == 64 {
             if let Some(at) = state

@@ -82,8 +82,10 @@ ownership key at playout, even for packets already dispatched to a local queue.
 
 Poll status separately from the media socket. The transcript window contains
 objects with `type:"transcript"`, `id`, `role` (`user` or `assistant`), `text`
-and `final` (boolean). Replace a provisional row by ID; a final supersedes its
-partial. This bounded window is for live display, not durable replay. Finals
+and `final` (boolean). Entries appear in insertion order within the window;
+updates, including finals and corrections, replace retained entries in place
+by ID. A final supersedes its partial. This bounded window is for live display,
+not durable replay. Finals
 survive skipped polls within the window; recover committed text from the
 session event feed. Do not send commands or approvals based on transcript text.
 

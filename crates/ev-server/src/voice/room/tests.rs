@@ -389,6 +389,37 @@ async fn silent_provider_packets_do_not_own_the_floor() {
 }
 
 #[tokio::test]
+async fn transcript_updates_keep_first_seen_order() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, _socket) = joined(&provider).await;
+    for event in [
+        json!({"type":"conversation.input_transcript.delta","item_id":"u","delta":"question"}),
+        json!({"type":"conversation.output_transcript.delta","item_id":"a","delta":"answer"}),
+        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"u","transcript":"question?"}),
+    ] {
+        provider.events.send(event).await.unwrap();
+    }
+    let state = endpoint
+        .until(&room, |s| {
+            s["transcripts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["final"] == true)
+        })
+        .await;
+    assert_eq!(
+        state["transcripts"],
+        json!([
+            {"type":"transcript","id":"t1","role":"user","text":"question?","final":true},
+            {"type":"transcript","id":"t2","role":"assistant","text":"answer","final":false}
+        ])
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;
     let (mut config, revision) = endpoint.app.providers.config().unwrap();
