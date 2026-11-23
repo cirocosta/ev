@@ -42,6 +42,9 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
+    /// How the session's goal stands, as the server names it (`working`,
+    /// `paused`, `blocked`, `complete`, ...); empty with no goal.
+    public var goal: String
     /// The name of `projectID`, which the session list fills in from
     /// `GET /v1/projects`.
     public var projectName = ""
@@ -159,6 +162,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         question = c.lenient(.question, nil)
         projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
+        goal = c.lenient(.goal, Standing()).status ?? ""
         struct Volume: Decodable {
             struct Input: Decodable { var name: String }
             var inputs: [Input]
@@ -170,10 +174,15 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         isProvisioned = c.lenient(.provisioning, Provisioning?.none)?.ready ?? false
     }
 
+    /// The part of a goal the list shows.
+    private struct Standing: Decodable {
+        var status: String?
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general, volume, provisioning, ended
+        case general, volume, provisioning, ended, goal
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }

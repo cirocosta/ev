@@ -297,14 +297,36 @@ struct SessionRow: View {
                         .foregroundStyle(session.setback == nil ? Theme.inkDim : Theme.failed)
                         .lineLimit(2)
                 }
-                Text(place)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: Space.tight) {
+                    // a goal still to be reached: the session is not done
+                    // with what it was set to do, whatever its last turn.
+                    if let standing = Self.goal(session.goal) {
+                        Label(standing, systemImage: "flag")
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(Theme.inkDim)
+                        Text("·")
+                    }
+                    Text(place)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.faint)
             }
         }
         .padding(.vertical, Space.tight)
+    }
+
+    /// A goal that still stands, in a word; nil for none, and for one that
+    /// is done or was cleared.
+    nonisolated static func goal(_ status: String) -> String? {
+        switch status {
+        case "working", "auditing": "Goal"
+        case "paused": "Goal paused"
+        case "blocked": "Goal blocked"
+        case "budget_limited": "Goal out of budget"
+        default: nil
+        }
     }
 
     private var isAtWork: Bool {

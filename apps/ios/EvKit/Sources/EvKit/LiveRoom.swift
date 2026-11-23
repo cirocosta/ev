@@ -162,6 +162,13 @@ public struct RoomKey: Sendable, Equatable {
     public var generation: UInt64
     /// The attachment's secret: never logged, never kept.
     public var attempt: String
+
+    public init(session: String, room: String, generation: UInt64, attempt: String) {
+        self.session = session
+        self.room = room
+        self.generation = generation
+        self.attempt = attempt
+    }
 }
 
 public extension EvClient {
