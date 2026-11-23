@@ -42,12 +42,24 @@ public final class FinderWork<Endpoint: Hashable>: @unchecked Sendable {
         lock.withLock { cancels.removeValue(forKey: id) != nil && !done }
     }
 
-    /// Asks an address what it is, as the page's work: closing the page
-    /// cancels the check.
-    @discardableResult
+    /// Asks an address what it is, as the page's work. A place is taken
+    /// before the check starts and given back when it ends, and closing
+    /// the page cancels it. False, with nothing started, when the page
+    /// has closed or too much is held: a check that could not be
+    /// canceled is not run.
     public func check(_ operation: @escaping @Sendable () async -> Void) -> Bool {
-        let check = Task { await operation() }
-        return hold { check.cancel() } != nil
+        lock.withLock {
+            guard !done, cancels.count < Self.limit else { return false }
+            let id = UUID()
+            // made under the lock, so its place is kept before it can
+            // end: it gives back this place and no other.
+            let check = Task {
+                await operation()
+                self.release(id)
+            }
+            cancels[id] = { check.cancel() }
+            return true
+        }
     }
 
     public func fresh(_ endpoints: Set<Endpoint>) -> Set<Endpoint> {

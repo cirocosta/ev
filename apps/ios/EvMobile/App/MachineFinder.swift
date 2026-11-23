@@ -192,9 +192,14 @@ final class MachineFinder {
             }
             return
         }
-        work.check { [weak self] in
+        let admitted = work.check { [weak self] in
             let offer = await Self.ask(name, at: url, place: place)
             await self?.checked(ticket, offer, generation)
+        }
+        if !admitted {
+            // no room for it: the address is not left marked as being
+            // asked, and is asked when it is found again.
+            ledger.finish(ticket, with: nil)
         }
     }
 
