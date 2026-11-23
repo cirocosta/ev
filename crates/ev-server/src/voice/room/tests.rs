@@ -449,6 +449,48 @@ async fn delete_acknowledges_only_after_the_session_lease_is_free() {
 }
 
 #[tokio::test]
+async fn media_fault_sends_close_and_keeps_the_reason_in_status() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, mut socket) = joined(&provider).await;
+    socket
+        .send(Message::Binary(vec![0; 3].into()))
+        .await
+        .unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Ping(_))) => {
+                    let _ = socket.flush().await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let Some(Ok(Message::Close(Some(frame)))) = frame else {
+        panic!("expected a WebSocket Close, got {frame:?}");
+    };
+    assert_eq!(frame.code, CloseCode::Protocol);
+    assert_eq!(frame.reason.as_str(), "invalid voice capture packet");
+    let status = endpoint.until(&room, |s| s["state"] == "error").await;
+    assert_eq!(status["error"], frame.reason.as_str());
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
+async fn media_eof_without_close_is_an_error() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, socket) = joined(&provider).await;
+    drop(socket);
+    let status = endpoint.until(&room, |s| s["state"] == "error").await;
+    assert_eq!(status["error"], "voice media disconnected without Close");
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;
     let (mut config, revision) = endpoint.app.providers.config().unwrap();

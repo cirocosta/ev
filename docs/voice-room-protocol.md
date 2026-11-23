@@ -73,7 +73,12 @@ outside this authority; do not use it concurrently with a native room.
 
 Attach the socket within 10 seconds of admission. A connected socket must
 remain responsive to WebSocket ping/pong; media loss or prolonged backpressure
-ends the room. A normal WebSocket Close also ends the room. A client must
+ends the room. A normal WebSocket Close also ends the room. EV attempts a
+bounded Close frame on teardown when the transport still allows it. A lost
+connection or stalled writer can still prevent delivery: read room status for
+an abnormal end's diagnostic. The server logs the session, room, generation,
+reason category and whether it flushed the Close frame, without logging media
+or attempt credentials. A client must
 reply to server pings (every two seconds); the server expires an unresponsive
 media attachment after approximately six seconds. End, background/lock, route failure, permission loss, and changing
 server or session must stop capture and discard local playback before switching

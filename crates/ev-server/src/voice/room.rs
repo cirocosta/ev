@@ -25,7 +25,7 @@ use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
         self, Message,
-        protocol::{Role, WebSocketConfig},
+        protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode},
     },
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -65,7 +65,7 @@ impl Rooms {
         let admissions = self.admissions.lock().unwrap();
         self.tasks.close();
         for room in &*admissions {
-            room.stop.cancel();
+            room.request_stop("server shutdown", None);
         }
     }
     pub async fn close(&self) {
@@ -124,6 +124,7 @@ struct Room {
 struct State {
     owner: Option<Arc<VoiceOwner>>,
     error: Option<String>,
+    stop_reason: Option<&'static str>,
     reserved: bool,
     online: bool,
     transcripts: VecDeque<Value>,
@@ -139,12 +140,28 @@ impl Room {
             Err(ServerError::conflict("stale voice room generation"))
         }
     }
-    fn fail(&self, error: impl Into<String>) {
+    fn request_stop(&self, reason: &'static str, error: Option<String>) {
         let mut state = self.state.lock().unwrap();
         if !self.stop.is_cancelled() && self.running() {
-            state.error = Some(error.into());
+            state.stop_reason = Some(reason);
+            state.error = error;
             self.stop.cancel();
         }
+    }
+    fn close_details(&self) -> (&'static str, CloseCode) {
+        let state = self.state.lock().unwrap();
+        let reason = state.stop_reason.unwrap_or("room ended");
+        let code = if state.error.is_none() {
+            CloseCode::Normal
+        } else if matches!(
+            reason,
+            "invalid voice capture packet" | "invalid voice WebSocket message"
+        ) {
+            CloseCode::Protocol
+        } else {
+            CloseCode::Error
+        };
+        (reason, code)
     }
     fn snapshot(&self) -> Value {
         let state = self.state.lock().unwrap();
@@ -206,9 +223,16 @@ impl Room {
     async fn run(self: Arc<Self>, service: Arc<Service>) {
         let outcome = self.join(&service).await;
         if let Err(error) = outcome {
-            self.fail(error.to_string());
+            let error = error.to_string();
+            let reason = match error.as_str() {
+                "voice playback backed up" => "voice playback backed up",
+                "voice media attachment timed out" => "voice media attachment timed out",
+                "voice room startup timed out" => "voice room startup timed out",
+                _ => "voice room worker failed",
+            };
+            self.request_stop(reason, Some(error));
         }
-        self.stop.cancel();
+        self.request_stop("room ended", None);
         let owner = self.state.lock().unwrap().owner.take();
         if let Some(owner) = owner {
             owner.close().await;
@@ -513,7 +537,7 @@ pub(crate) fn status(call: Call) -> Pending {
 pub(crate) fn end(call: Call) -> Pending {
     Box::pin(async move {
         let room = find_generation(&call)?;
-        room.stop.cancel();
+        room.request_stop("room ended by client", None);
         room.released.cancelled().await;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
@@ -589,19 +613,29 @@ pub(crate) fn media(mut call: Call) -> Pending {
 }
 
 async fn attached(room: Arc<Room>, upgrade: hyper::upgrade::OnUpgrade) {
-    let outcome = tokio::select! {
+    let upgraded = tokio::select! {
         biased;
-        () = room.stop.cancelled() => return,
-        result = exchange(&room, upgrade) => result,
+        result = upgrade => Some(result),
+        () = room.stop.cancelled() => None,
     };
-    match outcome {
-        Ok(()) => room.stop.cancel(),
-        Err(error) => room.fail(error),
-    }
+    let sent = match upgraded {
+        Some(Ok(io)) => exchange(&room, io).await,
+        Some(Err(_)) => {
+            let reason = "voice media upgrade failed";
+            room.request_stop(reason, Some(reason.into()));
+            false
+        }
+        None => false,
+    };
+    let (reason, _) = room.close_details();
+    eprintln!(
+        "ev: voice media dropped: session={} room={} generation={} reason={reason} close_frame_sent={sent}",
+        room.session, room.id, room.generation
+    );
 }
 
-async fn exchange(room: &Room, upgrade: hyper::upgrade::OnUpgrade) -> Result<(), &'static str> {
-    let io = hyper_util::rt::TokioIo::new(upgrade.await.map_err(|_| "voice media upgrade failed")?);
+async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
+    let io = hyper_util::rt::TokioIo::new(upgraded);
     let config = WebSocketConfig::default()
         .max_message_size(Some(PACKET_BYTES))
         .max_frame_size(Some(PACKET_BYTES))
@@ -610,13 +644,12 @@ async fn exchange(room: &Room, upgrade: hyper::upgrade::OnUpgrade) -> Result<(),
     let (mut writer, mut reader) = WebSocketStream::from_raw_socket(io, Role::Server, Some(config))
         .await
         .split();
-    let mut playback = room
-        .media
-        .playback_rx
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or("voice media already attached")?;
+    let playback = room.media.playback_rx.lock().unwrap().take();
+    let Some(mut playback) = playback else {
+        let reason = "voice playback receiver missing";
+        room.request_stop(reason, Some(reason.into()));
+        return false;
+    };
     room.state.lock().unwrap().online = true;
     room.attached.notify_one();
     let (pulse, mut pongs) = tokio::sync::watch::channel(Instant::now());
@@ -624,7 +657,7 @@ async fn exchange(room: &Room, upgrade: hyper::upgrade::OnUpgrade) -> Result<(),
     let reading = async {
         let mut sequence = 0;
         while let Some(message) = reader.next().await {
-            match message.map_err(|_| "voice media read failed")? {
+            match message.map_err(media_read_error)? {
                 Message::Binary(bytes) => {
                     let packet = Packet::decode(&bytes)
                         .filter(|p| p.epoch == 0 && p.sequence > sequence)
@@ -646,7 +679,7 @@ async fn exchange(room: &Room, upgrade: hyper::upgrade::OnUpgrade) -> Result<(),
                 _ => return Err("invalid voice WebSocket message"),
             }
         }
-        Err("voice media disconnected")
+        Err("voice media disconnected without Close")
     };
     let writing = async {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
@@ -687,5 +720,65 @@ async fn exchange(room: &Room, upgrade: hyper::upgrade::OnUpgrade) -> Result<(),
                 .map_err(|_| "voice media write failed")?;
         }
     };
-    tokio::select! { result = reading => result, result = writing => result }
+    let outcome = tokio::select! {
+        biased;
+        () = room.stop.cancelled() => None,
+        result = reading => Some(result),
+        result = writing => Some(result),
+    };
+    close_media(room, &mut writer, outcome).await
+}
+
+fn media_read_error(error: tungstenite::Error) -> &'static str {
+    match error {
+        tungstenite::Error::ConnectionClosed
+        | tungstenite::Error::Protocol(
+            tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        ) => "voice media disconnected without Close",
+        tungstenite::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            "voice media disconnected without Close"
+        }
+        tungstenite::Error::Capacity(_) => "voice media message exceeded limits",
+        tungstenite::Error::Protocol(_) => "voice media WebSocket protocol error",
+        _ => "voice media read failed",
+    }
+}
+
+async fn close_media(
+    room: &Room,
+    writer: &mut (impl futures_util::Sink<Message> + Unpin),
+    outcome: Option<Result<(), &'static str>>,
+) -> bool {
+    match outcome {
+        Some(Ok(())) => {
+            room.request_stop("peer sent Close", None);
+            // tungstenite queues the Close reply when it reads the peer's Close.
+            matches!(
+                tokio::time::timeout(WRITE, writer.flush()).await,
+                Ok(Ok(()))
+            )
+        }
+        failure => {
+            if let Some(Err(reason)) = failure {
+                room.request_stop(reason, Some(reason.into()));
+            }
+            let (reason, code) = room.close_details();
+            let frame = Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            }));
+            matches!(
+                tokio::time::timeout(WRITE, writer.send(frame)).await,
+                Ok(Ok(()))
+            )
+        }
+    }
 }
