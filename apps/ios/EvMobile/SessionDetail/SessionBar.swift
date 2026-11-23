@@ -79,7 +79,7 @@ struct SessionBar: View {
             // the composer becomes the voice room and comes back: one
             // place at the bottom, for typing or for talking.
             if live.isOn {
-                VoiceRoom(live: live, working: model.state.isRunning ? model.state.activity : nil)
+                VoiceRoom(live: live)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
             } else {
                 Composer(model: model, startLive: startLive, draft: $draft, attachments: $attachments)
