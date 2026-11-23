@@ -136,13 +136,21 @@ final class SessionModel {
     /// SwiftUI may build models it then discards, which must send nothing.
     @ObservationIgnored private var first: Outgoing?
     @ObservationIgnored private var firstSent = false
+    /// Made a moment ago with no first message, as one begun by voice is.
+    @ObservationIgnored private let fresh: Bool
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
-    init(client: EvClient, id: String, info: SessionInfo?, first: String? = nil, submit: Submit? = nil) {
+    /// `fresh` says the session was only now made, when it has no first
+    /// message to say so.
+    init(
+        client: EvClient, id: String, info: SessionInfo?, first: String? = nil, fresh: Bool = false,
+        submit: Submit? = nil
+    ) {
         self.client = client
         self.id = id
         self.info = info
+        self.fresh = fresh
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
@@ -459,7 +467,7 @@ extension SessionModel {
 
     /// A new session holds nothing to replay: its feed can show at once.
     var isNew: Bool {
-        first != nil
+        first != nil || fresh
     }
 
     /// Styles the replayed messages before their rows exist, in the

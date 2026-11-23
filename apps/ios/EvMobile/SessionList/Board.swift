@@ -21,6 +21,8 @@ enum Route: Hashable {
 struct Started: Hashable {
     let ref: SessionRef
     let message: String
+    /// Started to talk to, with no message: its room starts as it opens.
+    var live = false
 }
 
 /// The app's navigation, as the mac app thinks of it: starting a session
@@ -69,7 +71,7 @@ struct Board: View {
                     if let client = model.client(for: started.ref.server) {
                         SessionView(
                             client: client, id: started.ref.id,
-                            initial: model.session(started.ref), first: started.message
+                            initial: model.session(started.ref), first: started.message, live: started.live
                         )
                         .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                         .onAppear { model.sessionOpened() }

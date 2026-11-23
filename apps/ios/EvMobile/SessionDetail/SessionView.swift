@@ -34,12 +34,18 @@ struct SessionView: View {
     /// The question to the server that precedes a room: taken back when
     /// the page is left.
     @State private var asking: Task<Void, Never>?
+    /// The session was started to talk to: its room starts as the page
+    /// arrives, once.
+    @State private var entersLive: Bool
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
-        let model = SessionModel(client: client, id: id, info: initial, first: first)
+    /// `live` is a session made a moment ago by asking for live voice: it
+    /// has no first message, and its room starts with the page.
+    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, live: Bool = false) {
+        let model = SessionModel(client: client, id: id, info: initial, first: first, fresh: live)
         _model = State(initialValue: model)
+        _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
         _anchor = State(initialValue: model.sent?.id)
     }
@@ -104,7 +110,15 @@ struct SessionView: View {
         .task { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
-        .onAppear { forks.shown = true }
+        .onAppear {
+            forks.shown = true
+            // only the first arrival: a page come back to, after its room
+            // ended with leaving it, waits for a tap like any other.
+            if entersLive {
+                entersLive = false
+                startLive()
+            }
+        }
         .onDisappear {
             forks.shown = false
             asking?.cancel()
@@ -136,7 +150,9 @@ struct SessionView: View {
         }
     }
 
-    private static var demoRoom: Bool {
+    /// A recorded room stands in for a server's, for looking at one where
+    /// nobody can speak; the page that starts a session offers it too.
+    static var demoRoom: Bool {
         #if DEBUG
             RoomDemo.isOn
         #else

@@ -157,6 +157,21 @@ func aReplayBecomesRowsOnceWhenItIsIn() throws {
     #expect(userRows(model).count == 51)
 }
 
+/// A session begun by voice has no first message, and nothing to replay
+/// either: its feed shows at once, with nothing sent and nothing held.
+/// One opened from the list waits for its replay.
+@MainActor
+@Test
+func aSessionBegunByVoiceShowsItsFeedAtOnce() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let spoken = SessionModel(client: client, id: "s", info: nil, first: "", fresh: true, submit: { _ in })
+    #expect(spoken.isNew)
+    #expect(spoken.outgoing.isEmpty)
+    #expect(spoken.sent == nil)
+    #expect(!SessionModel(client: client, id: "s", info: nil, first: "", submit: { _ in }).isNew)
+    #expect(SessionModel(client: client, id: "s", info: nil, first: "hello", submit: { _ in }).isNew)
+}
+
 /// A view that comes back follows its session anew, with its rows still
 /// shown. What it missed comes as a replay: the rows stay as they were
 /// until it is in, then are made once, not once for each record; a

@@ -2,6 +2,24 @@
 import Foundation
 import Testing
 
+// MARK: the way in from the new session page
+
+/// The page offers a room only on a machine that holds rooms, only from
+/// an empty field, and not to a tap while something else is under way.
+@Test func aRoomIsOfferedWhereOneCanStart() {
+    let rooms = ["other", LiveRoom.capability]
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: false) == .ready)
+    // dictation listens, or a session is being made: shown, not tappable.
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: true) == .held)
+    // words are typed: the card is about them, whatever else goes on.
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "fix it", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: rooms, draft: " ", busy: true) == .absent)
+    // an older server, and one that has not answered yet.
+    #expect(LiveRoom.offer(capabilities: ["other"], draft: "", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: [], draft: "", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: nil, draft: "", busy: false) == .absent)
+}
+
 // MARK: the room's media
 
 @Test func aPacketIsWhatTheProtocolSays() throws {
