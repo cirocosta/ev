@@ -183,7 +183,9 @@ struct NewSessionView: View {
     /// on one, so every choice is in view. Nothing is chosen for the
     /// person: each starts at its neutral answer.
     private var chips: some View {
-        Flow(spacing: 6, lineSpacing: 0) {
+        // each pill's touch region stands 6pt past its capsule: the lines
+        // are drawn 8pt apart, close to what separates two pills in a line.
+        Flow(spacing: 6, lineSpacing: -4) {
             Menu {
                 Picker("Machine", selection: $machine) {
                     Text("Least busy").tag(URL?.none)
