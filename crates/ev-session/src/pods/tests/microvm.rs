@@ -511,7 +511,10 @@ fn journey(backend: &Arc<Microvm>) {
         .err()
         .expect("retry accepted an override");
     assert!(retry.to_string().contains("remove --image"), "{retry}");
-    assert!(create(&new_id(), "").is_err(), "an unlisted pool admitted a new session");
+    assert!(
+        create(&new_id(), "").is_err(),
+        "an unlisted pool admitted a new session"
+    );
     fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
     let pod = Fixture::pod(&session);
     let header = lock(&session.inner).state.session["pod"].clone();

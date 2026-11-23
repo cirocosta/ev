@@ -198,7 +198,10 @@ pub(crate) fn info(call: &Call) -> Reply {
                 ev_protocol::POD_IMAGE_HINT,
             ]
         } else {
-            &[ev_protocol::voice_room::CAPABILITY, ev_protocol::POD_IMAGE_HINT]
+            &[
+                ev_protocol::voice_room::CAPABILITY,
+                ev_protocol::POD_IMAGE_HINT,
+            ]
         },
         sessions_directory: app.config.state_dir.join("sessions"),
         owner_domain: &app.owner_domain,
