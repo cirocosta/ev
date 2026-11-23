@@ -15,7 +15,17 @@ public struct FeedItem: Identifiable, Sendable {
         case question(QuestionItem)
         case turnEnd(TurnSummary)
         case notice(String)
+        /// A line said in a live voice room.
+        case spoken(SpokenItem)
     }
+}
+
+/// A line of a live voice room: part of the thread, said rather than
+/// written.
+public struct SpokenItem: Sendable {
+    /// Said by the person; otherwise by the voice.
+    public var mine: Bool
+    public var text: String
 }
 
 public struct UserItem: Sendable {
@@ -173,15 +183,51 @@ public struct Transcript: Sendable {
         case let .live(l): (activity, controller) = (l.status.activity, l.controller)
         case let .status(s): activity = s.activity
         case let .control(c): controller = c.client
+        case let .voice(v): voice(e, v)
         case .settings, .text, .ping, .other: break
         }
     }
 
+    /// The name of an open room's line in the thread, and of a closed one's.
+    public static let room = (opened: "Live voice", closed: "Live voice ended")
+
+    private mutating func voice(_ e: Event, _ v: Voice) {
+        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch v.action {
+        case "start":
+            // a room that dropped and came straight back is one room.
+            if case .notice(Self.room.closed)? = items.last?.kind {
+                items.removeLast()
+                touch(items.count)
+            } else {
+                append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
+            }
+        case "end":
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
+        case "utterance" where !text.isEmpty:
+            append(e, id: "voice-\(e.seq)", .spoken(SpokenItem(mine: v.role == "user", text: text)))
+        default:
+            break
+        }
+    }
+
     private mutating func queue(_ e: Event, _ input: Input) {
+        let item = FeedItem(
+            id: "input-\(input.id)", seq: e.seq, time: e.time, kind: .user(UserItem(input: input, state: .queued))
+        )
+        // a request spoken in a room follows the line as it was said:
+        // the same words twice are one message.
+        if input.from == "voice", case let .spoken(said)? = items.last?.kind, said.mine, said.text == input.text {
+            inputIndex[input.id] = items.count - 1
+            touch(items.count - 1)
+            items[items.count - 1] = item
+            return
+        }
         // queued until a user message delivers it or a discard drops it,
         // even when no turn runs: two inputs can arrive before one does.
         inputIndex[input.id] = items.count
-        append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: .queued)))
+        touch(items.count)
+        items.append(item)
     }
 
     private mutating func discard(_ d: Discard) {
