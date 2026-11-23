@@ -125,6 +125,13 @@ fn journey(backend: &Arc<Microvm>) {
     );
     assert_eq!(backend.pool.generations().unwrap(), []);
 
+    let preflight = std::time::Instant::now();
+    backend
+        .pool
+        .check_vm(&backend.config, backend.disk)
+        .unwrap();
+    eprintln!("microVM prerequisite probe in {:?}", preflight.elapsed());
+    let total = std::time::Instant::now();
     let id = new_id();
     let session = create(&id, "").unwrap();
     let pod = Fixture::pod(&session);
@@ -143,6 +150,7 @@ fn journey(backend: &Arc<Microvm>) {
     assert!(capacity.to_string().contains("at capacity"), "{capacity}");
     assert_eq!(backend.pool.generations().unwrap(), owned);
 
+    assert_full_before_hashing(backend);
     session.claim("client").unwrap();
     session
         .submit("client", crate::tests::input("prove the guest"))
@@ -171,13 +179,31 @@ fn journey(backend: &Arc<Microvm>) {
         result_text.contains("input-only-in-guest") && result_text.contains("guest-only"),
         "{result}"
     );
-    eprintln!("approved guest tool result in {:?}", first.elapsed());
+    let elapsed = total.elapsed();
+    eprintln!(
+        "approved guest tool result in {:?}; create to result in {elapsed:?}",
+        first.elapsed()
+    );
     assert!(
         script.requests()[0]
             .instructions
             .contains(ev_protocol::MICROVM_WORKSPACE)
     );
     verify_retry(backend, &fixture, &session, &pod, &id, &owned);
+}
+
+fn assert_full_before_hashing(backend: &Microvm) {
+    let path = std::env::temp_dir().join(format!("ev-wrong-pin-{}", new_id()));
+    fs::write(&path, b"not the pinned rootfs").unwrap();
+    let mut config = backend.config.clone();
+    config.rootfs.path = path.clone();
+    backend.pool.check_vm(&config, backend.disk).unwrap();
+    let error = backend
+        .pool
+        .launch_vm(&config, backend.disk, &|| false)
+        .unwrap_err();
+    fs::remove_file(path).unwrap();
+    assert!(error.to_string().contains("at capacity"), "{error}");
 }
 
 fn verify_retry(
