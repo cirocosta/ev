@@ -69,6 +69,10 @@ final class LiveVoice {
     private(set) var repeats = false
     /// In a room held with codex: the exchange under way, as it is said.
     private(set) var said = Turn()
+    /// In a room: the voice's finished lines the thread has no record of
+    /// yet, oldest first. The feed shows them until their records arrive,
+    /// whatever the room says next and however long the journal takes.
+    private(set) var held: [LiveRoom.Finals.Said] = []
     /// The room is held with codex on the session's server, not on the phone.
     private(set) var isRoom = false
 
@@ -93,8 +97,11 @@ final class LiveVoice {
     @ObservationIgnored private var room: CodexRoom?
     /// Which room of the session's journal that room is.
     @ObservationIgnored private var opening = LiveRoom.Opening()
-    /// Where the room's voice lines stand among its finished ones.
+    /// Where the room's voice lines stand among its finished ones, and
+    /// which of those are held.
     @ObservationIgnored private var finals = LiveRoom.Finals()
+    /// The session's thread as it stands, for the room's held lines.
+    @ObservationIgnored private var thread: () -> Transcript = { Transcript() }
     @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
@@ -117,12 +124,19 @@ final class LiveVoice {
 
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
-    /// answered there, and the session's feed records it. `rooms` is how
-    /// many rooms that feed shows the start of: this one comes after them.
-    func start(room client: EvClient, session id: String, after rooms: Int, report: @escaping (String) -> Void) {
+    /// answered there, and the session's feed records it. `thread` is
+    /// that feed's thread as it stands: this room comes after the rooms
+    /// it shows the start of, and the voice's lines stay at the feed's end
+    /// until it has their records.
+    func start(
+        room client: EvClient, session id: String, thread: @escaping () -> Transcript,
+        report: @escaping (String) -> Void
+    ) {
         guard phase == .off else { return }
-        opening.begin(after: rooms)
+        opening.begin(after: thread().rooms)
+        self.thread = thread
         finals = LiveRoom.Finals()
+        held = []
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
@@ -151,6 +165,8 @@ final class LiveVoice {
             isRoom = false
             phase = .off
             said = Turn()
+            held = []
+            self.thread = { Transcript() }
             if let reason {
                 report(reason)
             }
@@ -195,7 +211,14 @@ final class LiveVoice {
         if snapshot.state.isJoined {
             opening.join()
         }
-        finals.note(snapshot.transcripts)
+        // only a line that finished or was recorded changes what is held.
+        var holding = finals.note(snapshot.transcripts, room: opening.ordinal)
+        if !finals.pending.isEmpty, finals.retire(in: thread()) {
+            holding = true
+        }
+        if holding {
+            held = finals.pending
+        }
         var turn = Self.turn(snapshot.transcripts)
         if !turn.line.isEmpty {
             turn.room = opening.ordinal
@@ -205,7 +228,8 @@ final class LiveVoice {
             said = turn
             saidAt = .now
         } else if turn.settled, !speaking, Date.now.timeIntervalSince(saidAt) > Self.linger {
-            // said, heard and recorded: the thread has it now.
+            // said and heard: the person's words leave the room. the
+            // voice's line, when its record is late, is held.
             said = Turn()
         }
     }
@@ -213,28 +237,6 @@ final class LiveVoice {
     /// How long a finished exchange stays in the room before the thread
     /// alone holds it.
     static let linger: TimeInterval = 5
-
-    /// What the room shows of a conversation: the person's last words and,
-    /// once it answers, the voice's. Both grow a word at a time.
-    struct Turn: Equatable {
-        var mine = ""
-        var voice = ""
-        /// Nothing in it is still being said.
-        var settled = true
-        /// The name the room gives the voice's line: the thread's record
-        /// of it carries the same one.
-        var line = ""
-        /// Which room of the session's journal said that line, as every
-        /// room names its lines from `t1`; 0 when it is not known.
-        var room = 0
-        /// Where the voice's line stands among the room's finished ones
-        /// (see `LiveRoom.Finals`); 0 when it is not known.
-        var order = 0
-
-        var isEmpty: Bool {
-            mine.isEmpty && voice.isEmpty
-        }
-    }
 
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
     /// the session says is still spoken.

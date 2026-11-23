@@ -96,6 +96,39 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(try LiveVoice.arriving(said, in: thread(Array(journal[..<3]))) == nil)
 }
 
+/// The voice finishes `t2`, its record is held, and the person starts
+/// `t3`: the room's turn has moved on, and `t2` is still at the feed's
+/// end, once, until its record is the row; then it is not shown twice.
+@Test func aFinishedAnswerStaysUntilItsRecord() throws {
+    let start = #""action":"start""#
+    let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
+    let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
+    var finals = LiveRoom.Finals()
+    let polls = try [
+        window(["t1 user final:status?", "t2 assistant:All gre"]),
+        window(["t1 user final:status?", "t2 assistant final:All green."]),
+        window(["t1 user final:status?", "t2 assistant final:All green.", "t3 user:and the"]),
+    ]
+    let held = try thread([start, asked])
+    for (i, poll) in polls.enumerated() {
+        finals.note(poll, room: 1)
+        finals.retire(in: held)
+        var said = LiveVoice.turn(poll)
+        said.room = 1
+        let shown = LiveVoice.arriving(said, held: finals.pending, in: held).map(\.text)
+        #expect(shown == [i == 0 ? "All gre" : "All green."], "poll \(i + 1)")
+    }
+    // the turn alone had let it go as soon as the person spoke again.
+    #expect(LiveVoice.turn(polls[2]).voice.isEmpty)
+    // its record arrives: the row is the line, and nothing else shows.
+    let recorded = try thread([start, asked, answered])
+    var said = LiveVoice.turn(polls[2])
+    said.room = 1
+    #expect(LiveVoice.arriving(said, held: finals.pending, in: recorded).isEmpty)
+    finals.retire(in: recorded)
+    #expect(finals.pending.isEmpty)
+}
+
 @Test func whereTheComposerWasOnlyThePersonsWordsShow() {
     let exchange = [
         LiveVoice.Line(id: 1, mine: true, text: "status?"),
