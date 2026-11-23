@@ -358,6 +358,85 @@ fn microvm_archive_reports_loss_after_durable_close() {
     });
 }
 
+#[test]
+fn microvm_proof_leaves_existing_provider_images_alone() {
+    let fixture = Fixture::new();
+    fixture.settings(&json!({
+        "cluster":{"provider":"kubernetes","image":"pool:1"},
+        "docker":{"provider":"docker","image":"pool:1"},
+        "ssh":{"provider":"ssh","context":"own-dir","image":"pool:1"}
+    }));
+    for context in ["cluster", "docker", "ssh"] {
+        for (image, hint, expected) in [
+            ("", "", "pool:1"),
+            ("", "checkout:1", "checkout:1"),
+            ("explicit:1", "checkout:1", "explicit:1"),
+        ] {
+            let session = fixture.manager.create_volumes(
+                json!({"id":new_id(),"inputs":[{"name":"checkout","directory":fixture.checkout}],
+                    "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                    "pod":{"context":context,"image":image},"devcontainer_image_hint":hint}),
+                Vec::new(), true, &CancellationToken::new(), &|_| {},
+            ).unwrap();
+            assert_eq!(Fixture::pod(&session).image, expected, "{context}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires bubblewrap, systemd, and EV_MICROVM_WORKER_CONFIG"]
+fn microvm_missing_kvm_reports_how_to_get_access() {
+    const CHILD: &str = "EV_MICROVM_NO_KVM_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Hide only the child's device node, never change the host's access.
+        let status = std::process::Command::new("/usr/bin/bwrap")
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--bind",
+                "/tmp",
+                "/tmp",
+            ])
+            .args(["--setenv", CHILD, "1", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "pods::tests::microvm::microvm_missing_kvm_reports_how_to_get_access",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "missing-KVM child failed: {status}");
+        return;
+    }
+    assert!(!Path::new("/dev/kvm").exists());
+    with_pool(NonZeroUsize::MIN, |backend| {
+        let mut fixture = Fixture::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        config.pods = backend.clone();
+        fixture.manager = Manager::open(config).unwrap();
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
+        let error = fixture
+            .create(&new_id(), "proof")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("cannot open /dev/kvm")
+                && error.contains("kvm group")
+                && error.contains("restart the ev server"),
+            "{error}"
+        );
+        assert_eq!(backend.pool.generations().unwrap(), []);
+    });
+}
+
 fn journey(backend: &Arc<Microvm>) {
     let (mut fixture, script) = Fixture::scripted(ev_protocol::model::ToolCall {
         id: "guest-proof".into(),
@@ -365,6 +444,14 @@ fn journey(backend: &Arc<Microvm>) {
         arguments: json!({"command":"set -e; test \"$(id -u)\" = 1000; test \"$PWD\" = /data/ev-microvm/workspace; cat checkout/input; printf guest-only > sentinel; cat sentinel"}),
     });
     fs::write(fixture.checkout.join("input"), "input-only-in-guest\n").unwrap();
+    let devcontainer = fixture.checkout.join(".devcontainer.json");
+    fs::write(
+        &devcontainer,
+        r#"{"image":"registry.invalid/not-the-pinned-image:1"}"#,
+    )
+    .unwrap();
+    let devcontainer: Value =
+        serde_json::from_reader(fs::File::open(devcontainer).unwrap()).unwrap();
     let mut config = (*fixture.manager.config).clone();
     fixture.manager.shutdown().unwrap();
     config.pods = backend.clone();
@@ -375,7 +462,7 @@ fn journey(backend: &Arc<Microvm>) {
         fixture.manager.create_volumes(
             json!({"id":id,"inputs":[{"name":"checkout","directory":fixture.checkout}],
             "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
-            "pod":{"context":"proof","image":image}}),
+            "pod":{"context":"proof","image":image}, "devcontainer_image_hint":devcontainer["image"]}),
             Vec::new(),
             true,
             &CancellationToken::new(),
@@ -386,7 +473,7 @@ fn journey(backend: &Arc<Microvm>) {
         .err()
         .expect("image override was accepted");
     assert!(
-        rejected.to_string().contains("image overrides"),
+        rejected.to_string().contains("remove --image"),
         "{rejected}"
     );
     assert_eq!(backend.pool.generations().unwrap(), []);
@@ -412,17 +499,28 @@ fn journey(backend: &Arc<Microvm>) {
     assert_eq!(header["spec"]["memory_mib"], backend.config.memory_mib);
     assert_eq!(header["spec"]["disk_bytes"], backend.disk);
     let owned = backend.pool.generations().unwrap();
+    verify_first_result(&session, total);
     let capacity = create(&new_id(), "").err().expect("capacity was exceeded");
     assert!(capacity.to_string().contains("at capacity"), "{capacity}");
     assert_eq!(backend.pool.generations().unwrap(), owned);
-
     assert_full_before_hashing(backend);
+    assert!(
+        script.requests()[0]
+            .instructions
+            .contains(ev_protocol::MICROVM_WORKSPACE)
+    );
+    let woke = verify_wake(backend, &fixture, &session, &owned);
+    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+}
+
+fn verify_first_result(session: &Arc<Session>, total: std::time::Instant) {
     session.claim("client").unwrap();
     session
         .submit("client", crate::tests::input("prove the guest"))
         .unwrap();
     crate::tests::wait(|| text(&session.info(), "status") == "approval");
     let approval = session.info()["approval"].clone();
+    let events = session.subscribe(0).unwrap();
     let first = std::time::Instant::now();
     session
         .decide(
@@ -434,29 +532,26 @@ fn journey(backend: &Arc<Microvm>) {
             },
         )
         .unwrap();
-    crate::tests::done(&session);
-    let events = session.events();
-    let result = events
-        .iter()
-        .find(|event| text(&event["message"], "tool_call_id") == "guest-proof")
-        .unwrap();
-    let result_text = result.to_string();
+    let deadline = first + Duration::from_secs(15);
+    let result = loop {
+        let event = events.receiver.recv_deadline(deadline).unwrap();
+        if text(&event["message"], "tool_call_id") == "guest-proof" {
+            break event;
+        }
+    };
+    let approval_to_result = first.elapsed();
+    let create_to_result = total.elapsed();
+    let message = &result["message"];
+    let result_text = text(message, "text");
+    assert_eq!(message["facts"]["shell"]["exit_code"], 0, "{message}");
     assert!(
         result_text.contains("input-only-in-guest") && result_text.contains("guest-only"),
-        "{result}"
+        "{result_text}"
     );
-    let elapsed = total.elapsed();
     eprintln!(
-        "approved guest tool result in {:?}; create to result in {elapsed:?}",
-        first.elapsed()
+        "first successful guest tool result: {create_to_result:?} from create; {approval_to_result:?} from approval"
     );
-    assert!(
-        script.requests()[0]
-            .instructions
-            .contains(ev_protocol::MICROVM_WORKSPACE)
-    );
-    let woke = verify_wake(backend, &fixture, &session, &owned);
-    verify_retry(backend, &fixture, &session, &pod, &id, &woke);
+    crate::tests::done(session);
 }
 
 fn verify_wake(

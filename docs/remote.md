@@ -445,6 +445,33 @@ The columns are `NAME`, `PROVIDER`, `CONTEXT`, `OPEN` (open sessions),
 now; anything else is the reason it could not. A listing is reused for 5
 seconds unless you pass `--refresh`. `--json` prints every field in full.
 
+### MicroVM pool proof (not yet selectable)
+
+The MicroVM pool is an administrator-run Linux x86-64 proof, not an
+available `compute` provider. Do not add it to server settings or select
+it with `--pod` or `--on`.
+
+The proof host needs hardware virtualization, read/write access to
+`/dev/kvm`, a systemd user manager with visible cgroup v2, and bubblewrap.
+If `/dev/kvm` is missing, check that virtualization is enabled and KVM is
+available on the server. If access is denied, ask an administrator to grant
+the server account access (usually through the `kvm` group), then sign in
+again or restart the server with the updated groups. ev does not change
+host permissions.
+
+For the proof, provide an offline supervisor image and pin the Firecracker
+binary, guest kernel, and root filesystem by SHA-256. The pool uses a
+private writable disk per guest and a fixed slot limit. In the proof fixture,
+which passes devcontainer hints separately from explicit image overrides, the
+pool boots the pinned image and rejects explicit overrides. The public CLI
+and the Kubernetes, Docker, and SSH image selection rules do not change.
+
+To run the acceptance tests from a source checkout, point
+`EV_MICROVM_WORKER_CONFIG` at the proof host's pinned configuration and run
+`cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`.
+The journey reports supervisor readiness, workspace import, and time to the
+first successful tool result. These are observations, not performance targets.
+
 ## Worker bundles
 
 Pods need the static worker. A plain `make install` does not include it,
