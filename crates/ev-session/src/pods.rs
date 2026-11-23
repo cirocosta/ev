@@ -33,6 +33,16 @@ pub trait Pods: Send + Sync {
         None
     }
 
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    fn finish_microvm(
+        &self,
+        _pod: &Pod,
+        _uid: &str,
+        _commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        Err(SessionError::unavailable("no microVM finalizer"))
+    }
+
     /// Create the pod if needed, wait for it, and place its worker; returns
     /// the pod's UID and whether its workspace was filled. Safe to repeat.
     fn start(
@@ -656,6 +666,18 @@ impl Manager {
             // a partial copy of the inputs is not the session's work.
             return pods.delete(&pod).map_err(SessionError::unavailable);
         };
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return pods.finish_microvm(&pod, &recorded, &mut |archive| {
+                if let Some(prepared) = self
+                    .copy_back(&description, &pod, |consume| consume(archive))
+                    .map_err(SessionError::unavailable)?
+                {
+                    prepared.commit().map_err(dirty_as_conflict)?;
+                }
+                Ok(())
+            });
+        }
         match pods.uid(&pod).map_err(SessionError::unavailable)? {
             None => return Ok(()),
             Some(uid) if uid != recorded => {

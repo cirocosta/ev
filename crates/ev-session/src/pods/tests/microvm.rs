@@ -5,10 +5,14 @@ use std::num::NonZeroUsize;
 #[test]
 #[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
 fn microvm_runs_a_synthetic_provider_turn() {
+    with_pool(NonZeroUsize::MIN, journey);
+}
+
+fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(&Arc<Microvm>)) {
     let path = std::env::var_os("EV_MICROVM_WORKER_CONFIG").expect("set EV_MICROVM_WORKER_CONFIG");
     let config = serde_json::from_reader(fs::File::open(path).unwrap()).unwrap();
     let root = std::env::temp_dir().join(format!("ev-pool-{}", new_id()));
-    let pool = Arc::new(ev_vm::pool::Pool::open(&root, NonZeroUsize::MIN).unwrap());
+    let pool = Arc::new(ev_vm::pool::Pool::open(&root, capacity).unwrap());
     let backend = Arc::new(Microvm {
         pool: pool.clone(),
         config,
@@ -20,8 +24,9 @@ fn microvm_runs_a_synthetic_provider_turn() {
             .build()
             .unwrap(),
         instances: Mutex::default(),
+        cut_export: AtomicBool::new(false),
     });
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| journey(&backend)));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&backend)));
     for generation in pool.generations().unwrap() {
         pool.reap(&generation).unwrap();
     }
@@ -29,6 +34,62 @@ fn microvm_runs_a_synthetic_provider_turn() {
     if let Err(error) = outcome {
         std::panic::resume_unwind(error);
     }
+}
+
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_readiness_does_not_hold_another_guests_slot() {
+    with_pool(NonZeroUsize::new(2).unwrap(), |backend| {
+        let name = "proof";
+        let pool = Pool {
+            name: name.into(),
+            context: name.into(),
+            settings: PodSettings {
+                provider: Some("microvm".into()),
+                ..PodSettings::default()
+            },
+            ..Pool::default()
+        };
+        let spec = backend.microvm_spec(name).unwrap();
+        let (_, a) = crate::pods::microvm::placement(&new_id(), "", &pool, &spec).unwrap();
+        let (_, b) = crate::pods::microvm::placement(&new_id(), "", &pool, &spec).unwrap();
+        backend.start(&b, &|_| {}, &|| false).unwrap();
+        let source = std::env::temp_dir().join(format!("ev-input-{}", new_id()));
+        fs::create_dir(&source).unwrap();
+        let mut bytes = Vec::new();
+        let export =
+            ev_store::volume::export_dir(&source, &std::collections::BTreeSet::new(), &mut bytes);
+        fs::remove_dir(&source).unwrap();
+        export.unwrap();
+        backend.unpack(&b, &mut bytes.as_slice()).unwrap();
+        std::thread::scope(|scope| {
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (resume, proceed) = std::sync::mpsc::channel();
+            let start = scope.spawn(|| {
+                backend.start(
+                    &a,
+                    &move |_| {
+                        entered.send(()).unwrap();
+                        proceed.recv_timeout(Duration::from_secs(10)).unwrap();
+                    },
+                    &|| false,
+                )
+            });
+            ready.recv_timeout(Duration::from_secs(90)).unwrap();
+            let (done, finished) = std::sync::mpsc::channel();
+            let b = &b;
+            let discard = scope.spawn(move || done.send(backend.delete(b)).unwrap());
+            let independent = finished.recv_timeout(Duration::from_secs(5));
+            resume.send(()).unwrap();
+            independent
+                .expect("discard waited for unrelated readiness")
+                .unwrap();
+            discard.join().unwrap();
+            start.join().unwrap().unwrap();
+        });
+        backend.delete(&a).unwrap();
+        assert_eq!(backend.pool.generations().unwrap(), []);
+    });
 }
 
 fn journey(backend: &Arc<Microvm>) {
@@ -116,11 +177,39 @@ fn journey(backend: &Arc<Microvm>) {
             .instructions
             .contains(ev_protocol::MICROVM_WORKSPACE)
     );
-    assert!(
-        !cwd(&session).join("sentinel").exists(),
-        "tool wrote on the host"
+    verify_retry(backend, &fixture, &session, &pod, &id, &owned);
+}
+
+fn verify_retry(
+    backend: &Microvm,
+    fixture: &Fixture,
+    session: &Arc<Session>,
+    pod: &Pod,
+    id: &str,
+    owned: &[ev_vm::pool::Generation],
+) {
+    crate::tests::wait(|| cwd(session).join("sentinel").is_file());
+    let sentinel = cwd(session).join("sentinel");
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "guest-only");
+    let wrote = session.toolset().execute(
+        &call("write_file", json!({"path":"sentinel","content":"final"})),
+        &AtomicBool::new(false),
     );
-    fixture.manager.archive(&id, "client", false, true).unwrap();
-    assert_eq!(backend.uid(&pod).unwrap(), None);
+    assert!(!wrote.failed, "{}", wrote.text);
+    backend.cut_export.store(true, Ordering::Relaxed);
+    let error = fixture
+        .manager
+        .archive(id, "client", false, false)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("invalid microVM export size"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "guest-only");
+    assert_eq!(backend.pool.generations().unwrap(), owned);
+    assert!(backend.connect(pod).is_err(), "sealed guest admitted tools");
+    fixture.manager.archive(id, "client", false, false).unwrap();
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "final");
+    assert_eq!(backend.uid(pod).unwrap(), None);
     assert_eq!(backend.pool.generations().unwrap(), []);
 }
