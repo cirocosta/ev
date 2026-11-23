@@ -276,25 +276,35 @@ struct MarkdownParser {
 
     /// The cells of one line of a table: between its pipes, a pipe that
     /// is escaped (`\|`) or inside `code` being part of a cell.
+    ///
+    /// The table takes the pipe's escape and no other. Every other
+    /// backslash is the inline text's, and reaches it as written: a path
+    /// or a pattern in code keeps its backslashes, and `\*` stays an
+    /// escaped asterisk for whoever styles the cell.
     static func cells(_ line: String) -> [String] {
+        let chars = Array(line)
         var out: [String] = []
         var cell = ""
-        var inCode = false
-        var escaped = false
-        for c in line {
-            if escaped {
-                cell.append(c)
-                escaped = false
-            } else if c == "\\" {
-                escaped = true
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\", i + 1 < chars.count {
+                // an escape is a pair, so that of two backslashes before a
+                // pipe neither is the pipe's.
+                if chars[i + 1] != "|" {
+                    cell.append(c)
+                }
+                cell.append(chars[i + 1])
+                i += 2
             } else if c == "`" {
-                inCode.toggle()
-                cell.append(c)
-            } else if c == "|", !inCode {
+                i = code(chars, at: i, into: &cell)
+            } else if c == "|" {
                 out.append(cell.trimmingCharacters(in: .whitespaces))
                 cell = ""
+                i += 1
             } else {
                 cell.append(c)
+                i += 1
             }
         }
         out.append(cell.trimmingCharacters(in: .whitespaces))
@@ -306,6 +316,40 @@ struct MarkdownParser {
             out.removeLast()
         }
         return out
+    }
+
+    /// Adds to `cell` what the run of backticks at `start` opens, and
+    /// returns where the line goes on. An equal run closes it, as inline
+    /// Markdown has it, and what is between is code: its pipes are the
+    /// cell's, and a backslash in it is a character, except the one that
+    /// escapes a pipe. A run that nothing closes is its own characters.
+    private static func code(_ chars: [Character], at start: Int, into cell: inout String) -> Int {
+        var open = start
+        while open < chars.count, chars[open] == "`" {
+            open += 1
+        }
+        let width = open - start
+        var close: Int?
+        var run = 0
+        for j in open ... chars.count {
+            if j < chars.count, chars[j] == "`" {
+                run += 1
+                continue
+            }
+            if run == width {
+                close = j
+                break
+            }
+            run = 0
+        }
+        guard let close else {
+            cell.append(contentsOf: chars[start ..< open])
+            return open
+        }
+        for j in start ..< close where !(chars[j] == "\\" && chars[j + 1] == "|") {
+            cell.append(chars[j])
+        }
+        return close
     }
 
     private static func heading(_ line: String) -> MarkdownBlock? {

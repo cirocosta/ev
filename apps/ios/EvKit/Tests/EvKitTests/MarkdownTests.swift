@@ -125,3 +125,55 @@ import Testing
     #expect(MarkdownBlock.parse("| a | b |") == [.paragraph("| a | b |")])
     #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [.table(header: ["a", "b"], rows: [], first: true)])
 }
+
+/// A table takes the escape of a pipe and no other: a backslash of a path,
+/// of a pattern or of escaped emphasis reaches the inline text as written.
+@Test func tableCellsKeepBackslashesThatAreNotThePipes() {
+    let cells = MarkdownParser.cells
+    #expect(cells(#"| `C:\src\ev` | Windows path |"#) == [#"`C:\src\ev`"#, "Windows path"])
+    #expect(cells(#"| `\d+\.\d+` | Regex |"#) == [#"`\d+\.\d+`"#, "Regex"])
+    #expect(cells(#"| \*literal\* | Plain asterisks |"#) == [#"\*literal\*"#, "Plain asterisks"])
+    #expect(cells(#"| `x\|y` | Escaped table pipe |"#) == ["`x|y`", "Escaped table pipe"])
+    #expect(cells(#"| Rename \| keep | b |"#) == ["Rename | keep", "b"])
+    // an even run is escaped backslashes, and the pipe after it separates;
+    // an odd one ends in the pipe's escape.
+    #expect(cells(#"| a \\| b |"#) == [#"a \\"#, "b"])
+    #expect(cells(#"| a \\\| b |"#) == [#"a \\| b"#])
+    // a backslash ends a span of code as any other character does.
+    #expect(cells(#"| `C:\` | b |"#) == [#"`C:\`"#, "b"])
+    // an escaped backtick opens no code.
+    #expect(cells(#"| a \` b | c ` d |"#) == [#"a \` b"#, "c ` d"])
+}
+
+/// Code in a cell is what a run of backticks opens and an equal run
+/// closes; a pipe inside it is the cell's, one after it separates.
+@Test func tableCellsMatchRunsOfBackticks() {
+    let cells = MarkdownParser.cells
+    #expect(cells("| ``a | b`` | Explanation |") == ["``a | b``", "Explanation"])
+    #expect(cells("| ``a ` | b`` | c |") == ["``a ` | b``", "c"])
+    #expect(cells("| `a | b` | `c | d` |") == ["`a | b`", "`c | d`"])
+    // a backtick that nothing closes is a character.
+    #expect(cells("| it`s | b |") == ["it`s", "b"])
+    #expect(cells("| ``a | b` |") == ["``a", "b`"])
+}
+
+/// The issue's table, whole: as it streams and once it is settled.
+@Test func tableOfPathsAndPatternsParsesAsWritten() {
+    let source = #"""
+    | Value | Meaning |
+    | --- | --- |
+    | `C:\src\ev` | Windows path |
+    | `\d+\.\d+` | Regex |
+    | \*literal\* | Plain asterisks |
+    | `x\|y` | Escaped table pipe |
+    """#
+    let table = MarkdownBlock.table(header: ["Value", "Meaning"], rows: [
+        [#"`C:\src\ev`"#, "Windows path"],
+        [#"`\d+\.\d+`"#, "Regex"],
+        [#"\*literal\*"#, "Plain asterisks"],
+        ["`x|y`", "Escaped table pipe"],
+    ], first: true)
+    #expect(MarkdownBlock.parse(source) == [table])
+    var stream = GrowingMarkdown()
+    #expect(stream.blocks(of: source).blocks == [table])
+}
