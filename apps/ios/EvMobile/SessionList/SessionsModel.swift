@@ -196,8 +196,7 @@ final class SessionsModel {
         // was there, and a failed one brings nothing.
         if changed {
             arranges += 1
-            let all = machines.flatMap { snapshots[$0.id] ?? [] }
-            let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+            let next = arrange(machines.map { snapshots[$0.id] ?? [] })
             if next != sessions {
                 FrameMeter.note("list")
                 sessions = next
@@ -229,34 +228,14 @@ final class SessionsModel {
     var holdingOrder = false {
         didSet {
             if !holdingOrder, oldValue {
-                sessions = arrange(sessions)
+                sessions = arrange([sessions])
             }
         }
     }
 
-    /// Newest first; while the order is held, known rows keep their
-    /// places and new ones go on top.
-    /// Newest first, by a time that stands still while a session works: a
-    /// session at work, or waiting on the person, is placed by when it was
-    /// created, since its last activity changes every few seconds and rows
-    /// ordered by that swap places under a finger. A session at rest is
-    /// placed by when it last did something.
-    nonisolated static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
-        let active = { (s: SessionInfo) in s.needsAttention || s.status == "running" || s.status == "provisioning" }
-        let place = { (s: SessionInfo) in (active(s) ? s.createdDate : s.updatedDate) ?? .distantPast }
-        return list.sorted { a, b in
-            let (x, y) = (place(a), place(b))
-            // ties, as from sessions created in one second, keep one order.
-            return x != y ? x > y : a.id < b.id
-        }
-    }
-
-    private func arrange(_ list: [SessionInfo]) -> [SessionInfo] {
-        let newest = Self.ordered(list)
-        guard holdingOrder else { return newest }
-        let place = Dictionary(sessions.enumerated().map { ($1.ref, $0) }, uniquingKeysWith: { a, _ in a })
-        let known = newest.filter { place[$0.ref] != nil }.sorted { place[$0.ref]! < place[$1.ref]! }
-        return newest.filter { place[$0.ref] == nil } + known
+    /// The sessions of `lists` the lists show, in order (see `ordered`).
+    private func arrange(_ lists: [[SessionInfo]]) -> [SessionInfo] {
+        Self.ordered(lists, holding: holdingOrder ? sessions : [])
     }
 
     /// "1 needs you · 4 running", or "All quiet", over one machine or all.
