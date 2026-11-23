@@ -77,7 +77,7 @@ struct SessionView: View {
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model, live: live, startLive: startLive)
+                SessionMenu(model: model)
             }
         }
         .sheet(item: $answering) { q in
@@ -504,16 +504,9 @@ private struct ConnectionSubtitle: ViewModifier {
 
 struct SessionMenu: View {
     let model: SessionModel
-    let live: LiveVoice
-    let startLive: () -> Void
 
     var body: some View {
         Menu {
-            if live.isOn {
-                Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
-            } else {
-                Button("Live Voice", systemImage: "waveform", action: startLive)
-            }
             if model.state.isRunning {
                 Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }

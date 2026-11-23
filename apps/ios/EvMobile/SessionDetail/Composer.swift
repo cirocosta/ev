@@ -11,6 +11,7 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var photos: [PhotosPickerItem] = []
+    @State private var picking = false
     /// The draft's images; the session view owns them, so a refused
     /// message can hand its own back with its text.
     @Binding var attachments: [Attachment]
@@ -82,38 +83,29 @@ struct Composer: View {
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
             compact: compact
         ) {
-            PhotosPicker(
-                selection: $photos,
-                maxSelectionCount: max(1, 8 - attachments.count),
-                matching: .images
-            ) {
+            // one way in to everything a message or the page can take:
+            // pictures now, a conversation by voice, and what comes later.
+            // the card stays a field and a microphone.
+            Menu {
+                Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
+                    .disabled(uploading || attachments.count >= 8)
+                // a conversation by voice starts from an empty field, and
+                // not while the other microphone listens.
+                Button("Live Voice", systemImage: "waveform", action: startLive)
+                    .disabled(Dictation.shared.owner != nil || !draft.isEmpty)
+            } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .medium))
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
-            // the accent is send's; attaching is neutral.
+            // the accent is send's; this is neutral.
             .tint(Theme.inkDim)
-            .disabled(uploading || attachments.count >= 8)
-            .accessibilityLabel("Attach images")
-            // a conversation by voice is another way to use the page,
-            // not a way to write this message: it sits with what the
-            // message can take, away from the microphone that writes.
-            // not while that microphone listens: one way to speak at a
-            // time. and not beside a draft: it starts from an empty
-            // field, so it steps aside for the words being written.
-            if Dictation.shared.owner == nil, draft.isEmpty {
-                Button(action: startLive) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Theme.inkDim)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Live Voice")
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
+            .accessibilityLabel("Add")
+            .photosPicker(
+                isPresented: $picking, selection: $photos,
+                maxSelectionCount: max(1, 8 - attachments.count), matching: .images
+            )
         } speaking: {
             DictationButton(text: $draft) { model.error = $0 }
         } action: {
