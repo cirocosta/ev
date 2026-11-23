@@ -49,6 +49,30 @@ import Testing
     #expect(Excerpt.head(of: log, lines: 2, bytes: 100) == "line 1\r\nline 2")
 }
 
+/// Every line end Swift knows ends a line here too, a CRLF as one: a
+/// text of lone carriage returns or of line separators is as many lines
+/// as it shows, and is cut by them.
+@Test(arguments: ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{85}", "\u{0B}", "\u{0C}"])
+func everyLineEndEndsALine(end: String) throws {
+    #expect(end.allSatisfy(\.isNewline) && end.count == 1)
+    let lines = (0 ..< 100).map { String($0 % 10) }
+    let text = lines.joined(separator: end)
+    let head = try #require(Excerpt.head(of: text, lines: 3, bytes: 4096))
+    #expect(head == lines[..<3].joined(separator: end))
+    let tail = try #require(Excerpt.tail(of: text, lines: 3, bytes: 4096))
+    #expect(tail == lines[97...].joined(separator: end))
+    // a line end that the text ends with ends the last line.
+    #expect(Excerpt.tail(of: text + end, lines: 1, bytes: 4096) == "")
+    #expect(Excerpt.head(of: end + text, lines: 1, bytes: 4096) == "")
+    // as many lines as asked for: shown whole.
+    #expect(Excerpt.head(of: lines[..<3].joined(separator: end), lines: 3, bytes: 4096) == nil)
+    #expect(Excerpt.tail(of: lines[..<3].joined(separator: end), lines: 3, bytes: 4096) == nil)
+    // a long line between them is still cut by size.
+    let long = String(repeating: "x", count: 10000)
+    #expect(Excerpt.head(of: long + end + "a", lines: 8, bytes: 16) == String(repeating: "x", count: 16) + "…")
+    #expect(Excerpt.tail(of: "a" + end + long, lines: 8, bytes: 16) == "…" + String(repeating: "x", count: 16))
+}
+
 /// A cut by size falls between characters: never inside one, however
 /// many bytes or scalars it is made of.
 @Test func aCutBySizeKeepsCharactersWhole() throws {
