@@ -23,6 +23,8 @@ struct NewSessionView: View {
     /// A project by name: ids belong to a server, resolved at Start.
     @State private var project: String?
     @State private var modelName = ""
+    /// The provider of the model, when it is not the server's usual one.
+    @State private var provider = ""
     @State private var effort = ""
     @State private var permissions = "full-access"
     @State private var catalog: Catalog?
@@ -151,10 +153,18 @@ struct NewSessionView: View {
     @ViewBuilder
     private var settings: some View {
         Picker("Model", selection: $modelName) {
-            ForEach(catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
+            ForEach(usual?.models ?? catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
+        }
+        .onChange(of: modelName) { _, name in settle(name) }
+        // the other providers the server knows, each a menu of its models.
+        ForEach(others) { other in
+            Picker(other.name, selection: $modelName) {
+                ForEach(other.models, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.menu)
         }
         Picker("Effort", selection: $effort) {
-            ForEach(catalog?.efforts ?? [effort], id: \.self) { Text($0.capitalized).tag($0) }
+            ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
         }
         .pickerStyle(.menu)
         Picker("Permissions", selection: $permissions) {
@@ -301,11 +311,39 @@ struct NewSessionView: View {
             .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
     }
 
+    /// The provider the server uses when none is named, and the rest.
+    private var usual: Catalog.Provider? {
+        catalog?.providers.first { $0.name == target?.info?.defaults.provider }
+    }
+
+    private var others: [Catalog.Provider] {
+        (catalog?.providers ?? []).filter { $0.name != usual?.name && !$0.models.isEmpty }
+    }
+
+    /// The efforts the chosen model can run at.
+    private var efforts: [String] {
+        let chosen = catalog?.providers.first { $0.name == (provider.isEmpty ? usual?.name : provider) }
+        return chosen?.efforts(for: modelName) ?? catalog?.efforts ?? [effort]
+    }
+
+    /// After a model is chosen: whose it is, and an effort it can run at.
+    /// The usual provider's models come first, so a name two providers
+    /// share means the usual one's.
+    private func settle(_ name: String) {
+        let owner = usual?.models.contains(name) == true ? usual : others.first { $0.models.contains(name) }
+        provider = owner?.name == usual?.name ? "" : owner?.name ?? ""
+        if let owner, !owner.accepts(effort, for: name) {
+            let offered = owner.efforts(for: name)
+            effort = offered.contains("medium") ? "medium" : offered.first ?? ""
+        }
+    }
+
     private func loadCatalog() async {
         guard let target else { return }
         catalog = try? await target.client.catalog()
         let defaults = target.info?.defaults
-        if modelName.isEmpty || !(catalog?.models.contains(modelName) ?? true) {
+        let known = catalog?.providers.contains { $0.models.contains(modelName) } ?? catalog?.models.contains(modelName)
+        if modelName.isEmpty || known == false {
             modelName = defaults?.model ?? catalog?.models.first ?? ""
         }
         if effort.isEmpty {
@@ -378,7 +416,8 @@ private extension NewSessionView {
             return try await create(from: repositories, on: target, project: project)
         }
         let session = try await target.client.createSession(
-            place: place, project: project, permissions: permissions, model: modelName, effort: effort
+            place: place, project: project, permissions: permissions,
+            provider: provider, model: modelName, effort: effort
         )
         return (session, target.id)
     }
@@ -401,7 +440,7 @@ private extension NewSessionView {
         // the server tells each slow step; the last frame is the session.
         let steps = client.createSession(
             id: attempt.id, from: repositories, project: project,
-            permissions: permissions, model: modelName, effort: effort
+            permissions: permissions, provider: provider, model: modelName, effort: effort
         )
         for try await step in steps {
             switch step {
