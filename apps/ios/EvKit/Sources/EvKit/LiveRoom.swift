@@ -15,7 +15,7 @@ public enum LiveRoom {
     public static let packetBytes = header + samples * 2
 
     /// A room as the server last described it.
-    public struct Snapshot: Decodable, Sendable {
+    public struct Snapshot: Decodable, Sendable, Equatable {
         public var room: String
         public var generation: UInt64
         public var state: State
@@ -24,6 +24,9 @@ public enum LiveRoom {
         public var captureEpoch: UInt64?
         public var error: String?
         public var transcripts: [Line]
+        /// The size of the answer this was read from, for the record of
+        /// what polling costs; 0 when nobody measured.
+        public internal(set) var bytes = 0
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -160,6 +163,36 @@ public enum LiveRoom {
     }
 }
 
+public extension LiveRoom {
+    /// What asking for the room's status cost so far, and how often the
+    /// answer was the one before it: the measure of what a quiet room
+    /// spends to learn nothing.
+    struct Traffic: Sendable {
+        public private(set) var polls = 0
+        /// Answers equal to the one before in everything they say.
+        public private(set) var unchanged = 0
+        /// The size of the answers' bodies.
+        public private(set) var bytes = 0
+        private var last: Snapshot?
+
+        public init() {}
+
+        public mutating func note(_ snapshot: Snapshot) {
+            polls += 1
+            bytes += snapshot.bytes
+            if snapshot == last {
+                unchanged += 1
+            } else {
+                last = snapshot
+            }
+        }
+
+        public var summary: String {
+            "polls=\(polls) unchanged=\(unchanged) bytes=\(bytes)"
+        }
+    }
+}
+
 /// A room held on a server: what names it in every request about it.
 public struct RoomKey: Sendable, Equatable {
     public var session: String
@@ -208,7 +241,9 @@ public extension EvClient {
 
     func room(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
         let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt))
-        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        snapshot.bytes = data.count
+        return snapshot
     }
 
     /// `mute`, `unmute` or `interrupt`.

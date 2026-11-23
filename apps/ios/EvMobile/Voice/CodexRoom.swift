@@ -230,15 +230,19 @@ final class CodexRoom {
     private func watch(_ key: RoomKey) async {
         var misses = 0
         var last: LiveRoom.State?
-        var polls = 0
+        var traffic = LiveRoom.Traffic()
         while !Task.isCancelled, !over {
             do {
                 let snapshot = try await link.status(key)
                 misses = 0
-                polls += 1
-                if polls % 14 == 1 {
-                    // every two seconds: which half of the sound moves.
-                    HangWatch.note("room sound \(audio.summary) | \(media.counted) lines=\(snapshot.transcripts.count)")
+                traffic.note(snapshot)
+                if traffic.polls % 14 == 1 {
+                    // every two seconds: which half of the sound moves, and
+                    // how many of the answers so far said nothing new.
+                    HangWatch.note(
+                        "room sound \(audio.summary) | \(media.counted) lines=\(snapshot.transcripts.count)"
+                            + " | \(traffic.summary)"
+                    )
                 }
                 if snapshot.state != last {
                     last = snapshot.state
