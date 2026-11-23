@@ -167,11 +167,7 @@ final class SessionModel {
             guard mine == follower else { return }
             receive(element)
         }
-        // the session left the screen: nothing waits for its messages.
-        // not when a new follower took over, whose messages these are.
-        if mine == follower {
-            preparation?.cancel()
-        }
+        endFollowing(mine)
     }
 
     private func apply(_ e: Event) {
@@ -407,12 +403,24 @@ extension SessionModel {
         return follower
     }
 
+    /// The follower `mine` ended: the session left the screen, and
+    /// nothing waits for its messages. Nobody follows now, so the feed is
+    /// no longer known to be caught up, and what needs that, such as
+    /// trying a failed turn again, waits for the next follower's replay.
+    /// Not when a newer follower took over: all this is that one's.
+    func endFollowing(_ mine: Int) {
+        guard mine == follower else { return }
+        preparation?.cancel()
+        caughtUp = false
+    }
+
     /// Folds one element of the event stream into the session.
     func receive(_ element: EvClient.StreamElement) {
         switch element {
         case .connected:
-            // the stream is open, but live only once it has caught up.
-            break
+            // the stream is open, but live only once it has caught up:
+            // a connection made anew replays what the last one missed.
+            caughtUp = false
         case .disconnected:
             connection = .reconnecting
             caughtUp = false
@@ -427,7 +435,9 @@ extension SessionModel {
         case let .event(e):
             apply(e)
         case let .failed(e):
+            // nothing follows the session any more.
             connection = .failed(e.localizedDescription)
+            caughtUp = false
         }
     }
 
