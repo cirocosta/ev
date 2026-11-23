@@ -1456,12 +1456,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
     // every server serves every route: only goals vary.
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
+    let capabilities = info["capabilities"].as_array().unwrap();
+    assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
-        info["capabilities"]
-            .as_array()
-            .unwrap()
+        capabilities
             .iter()
-            .all(|c| c == "goals"),
+            .all(|c| c == "goals" || c == "voice-room-v1"),
         "{info}"
     );
     local.sessions.shutdown().unwrap();
