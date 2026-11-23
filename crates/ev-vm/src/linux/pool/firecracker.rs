@@ -24,24 +24,59 @@ impl Pool {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Generation> {
         check_cancelled(cancelled)?;
-        check_kvm()?;
-        validate_geometry(config)?;
-        if !Path::new(BWRAP).is_file() {
-            return Err("microVM pool requires bubblewrap at /usr/bin/bwrap".into());
-        }
-        if config
-            .boot_args
-            .split_ascii_whitespace()
-            .any(|arg| arg.starts_with(super::wire::BOOT_KEY))
-        {
-            return Err("microVM boot arguments must not supply a generation".into());
-        }
+        launch_prerequisites(config)?;
         self.launch(|generation, root| prepare(config, disk_bytes, generation, root, cancelled))
+    }
+
+    /// Probe launch prerequisites without reserving a slot. Launch still
+    /// verifies the exact copies it will give the VMM.
+    pub fn check_vm(&self, config: &Config, disk_bytes: u64) -> Result<()> {
+        launch_prerequisites(config)?;
+        if self
+            .root
+            .join("ev-microvm-00000000000000000000000000000000")
+            .join(SOCKET)
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            >= 108
+        {
+            return Err("microVM socket path too long; use a shorter pool ledger path".into());
+        }
+        check_assets(config, disk_bytes)
     }
 
     pub fn vsock_path(&self, generation: &Generation) -> PathBuf {
         self.root.join(generation.name()).join(SOCKET)
     }
+}
+
+fn launch_prerequisites(config: &Config) -> Result<()> {
+    check_kvm()?;
+    validate_geometry(config)?;
+    if !Path::new(BWRAP).is_file() {
+        return Err("microVM pool requires bubblewrap at /usr/bin/bwrap".into());
+    }
+    if config
+        .boot_args
+        .split_ascii_whitespace()
+        .any(|arg| arg.starts_with(super::wire::BOOT_KEY))
+    {
+        return Err("microVM boot arguments must not supply a generation".into());
+    }
+    Ok(())
+}
+
+fn check_assets(config: &Config, disk_bytes: u64) -> Result<()> {
+    for (asset, limit) in [
+        (&config.firecracker, MAX_VMM),
+        (&config.kernel, MAX_KERNEL),
+        (&config.rootfs, disk_bytes),
+    ] {
+        let mut input = open_asset(asset, limit)?.take(limit.saturating_add(1));
+        verify_digest(asset, &mut input, &|| false)?;
+    }
+    Ok(())
 }
 
 fn prepare(
@@ -140,27 +175,7 @@ fn copy_pinned(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
     check_cancelled(cancelled)?;
-    if !asset.path.is_absolute() || limit == 0 {
-        return Err("microVM needs absolute asset paths and positive byte limits".into());
-    }
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-        .open(&asset.path)
-        .map_err(|err| {
-            format!(
-                "cannot open pinned microVM asset {}: {err}",
-                asset.path.display()
-            )
-        })?;
-    let metadata = input.metadata()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return Err(format!(
-            "microVM asset must be a regular file within {limit} bytes: {}",
-            asset.path.display()
-        )
-        .into());
-    }
+    let input = open_asset(asset, limit)?;
     let mut output = OpenOptions::new()
         .read(true)
         .write(true)
@@ -182,8 +197,43 @@ fn copy_pinned(
         .into());
     }
     output.rewind()?;
+    verify_digest(asset, &mut output, cancelled)?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn open_asset(asset: &Asset, limit: u64) -> Result<fs::File> {
+    if !asset.path.is_absolute() || limit == 0 {
+        return Err("microVM needs absolute asset paths and positive byte limits".into());
+    }
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(&asset.path)
+        .map_err(|err| {
+            format!(
+                "cannot open pinned microVM asset {}: {err}",
+                asset.path.display()
+            )
+        })?;
+    let metadata = input.metadata()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(format!(
+            "microVM asset must be a regular file within {limit} bytes: {}",
+            asset.path.display()
+        )
+        .into());
+    }
+    Ok(input)
+}
+
+fn verify_digest(
+    asset: &Asset,
+    input: &mut impl std::io::Read,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
     let mut digest = Sha256::new();
-    copy_chunks(&mut output, &mut digest, cancelled)?;
+    copy_chunks(input, &mut digest, cancelled)?;
     if format!("{:x}", digest.finalize()) != asset.sha256 {
         return Err(format!(
             "pinned microVM asset SHA-256 mismatch: {}",
@@ -191,6 +241,48 @@ fn copy_pinned(
         )
         .into());
     }
-    output.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_rejects_missing_changed_and_oversized_pins() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("asset");
+        let asset = Asset {
+            path: path.clone(),
+            sha256: format!("{:x}", Sha256::digest(b"pin")),
+        };
+        let config = Config {
+            firecracker: asset.clone(),
+            kernel: asset.clone(),
+            rootfs: asset,
+            cpus: 1,
+            memory_mib: 512,
+            boot_args: String::new(),
+        };
+        let missing = check_assets(&config, 3).unwrap_err().to_string();
+        assert!(
+            missing.contains("cannot open pinned microVM asset"),
+            "{missing}"
+        );
+        fs::write(&path, b"pin").unwrap();
+        check_assets(&config, 3).unwrap();
+        assert!(
+            check_assets(&config, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("within 2 bytes")
+        );
+        fs::write(&path, b"bad").unwrap();
+        assert!(
+            check_assets(&config, 3)
+                .unwrap_err()
+                .to_string()
+                .contains("SHA-256 mismatch")
+        );
+    }
 }
