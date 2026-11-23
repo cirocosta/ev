@@ -38,3 +38,17 @@ func lateVisualResultBelongsOnlyToItsServer(size: VisualPreviewLocator.Size) asy
     let shownOnB = lateA.matching(requestB)?.image ?? resultB.matching(requestB)?.image
     #expect(shownOnB === blue)
 }
+
+/// What the server refuses stays source; what was lost on the way, or
+/// found the renderer full, may be asked again.
+@Test
+func onlyAPreviewThatMayStillComeOffersRetry() {
+    typealias Again = VisualPreviewResult.Again
+    #expect(Again.after(URLError(.timedOut)) == .unreached)
+    #expect(Again.after(URLError(.notConnectedToInternet)) == .unreached)
+    #expect(Again.after(EvError(status: 502, code: "", message: "")) == .unreached)
+    #expect(Again.after(EvError(status: 503, code: "visual_preview_busy", message: "")) == .busy)
+    #expect(Again.after(EvError(status: 404, code: "not_found", message: "")) == nil)
+    #expect(Again.after(EvError(status: 422, code: "invalid_visual", message: "")) == nil)
+    #expect(Again.after(EvError(status: 503, code: "visual_preview_dormant", message: "")) == nil)
+}

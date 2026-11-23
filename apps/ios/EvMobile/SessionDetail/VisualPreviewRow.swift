@@ -38,9 +38,9 @@ struct VisualPreviewRow: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(language) preview")
-                } else if current?.busy == true {
+                } else if let again = current?.again {
                     VStack(spacing: Space.close) {
-                        Text("Preview is busy")
+                        Text(again == .busy ? "Preview is busy" : "Preview could not be loaded")
                         Button("Retry Preview") {
                             result = nil
                             attempt += 1
@@ -71,9 +71,7 @@ struct VisualPreviewRow: View {
                 result = VisualPreviewResult(identity: feed, image: image)
             } catch {
                 guard !Task.isCancelled else { return }
-                let refusal = error as? EvError
-                let busy = refusal?.status == 503 && refusal?.code == "visual_preview_busy"
-                result = VisualPreviewResult(identity: feed, image: nil, busy: busy)
+                result = VisualPreviewResult(identity: feed, image: nil, again: .after(error))
             }
         }
         .sheet(isPresented: $showingSource) {
@@ -118,7 +116,28 @@ struct VisualPreviewIdentity: Hashable, Sendable {
 struct VisualPreviewResult: Sendable {
     let identity: VisualPreviewIdentity
     let image: CGImage?
-    var busy = false
+    var again: Again?
+
+    /// Why a preview that did not come may still come when asked again.
+    /// A server that answers that the block cannot be drawn, or that its
+    /// session is not loaded, has given its word: the source stands, and
+    /// nothing is asked again.
+    enum Again: Sendable {
+        case busy, unreached
+
+        static func after(_ error: Error) -> Self? {
+            guard let refusal = error as? EvError else { return .unreached }
+            if refusal.status == 503, refusal.code == "visual_preview_busy" {
+                return .busy
+            }
+            // a session that is not loaded is not woken for a picture.
+            if refusal.code == "visual_preview_dormant" {
+                return nil
+            }
+            // a gateway or a server that failed, not one that refused.
+            return refusal.status >= 500 ? .unreached : nil
+        }
+    }
 
     func matching(_ requested: VisualPreviewIdentity) -> Self? {
         identity == requested ? self : nil

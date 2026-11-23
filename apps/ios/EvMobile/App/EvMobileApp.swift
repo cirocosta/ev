@@ -12,7 +12,7 @@ struct EvMobileApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-                if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] == "1" {
+                if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] != nil {
                     PreviewRetryFixture()
                 } else {
                     RootView()

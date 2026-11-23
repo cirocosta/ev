@@ -26,11 +26,17 @@
         }
 
         private actor Stub {
-            private var busy = true
+            private var failing = true
+            /// `offline` fails the first request as a lost connection
+            /// does; anything else, as a full renderer queue.
+            private let offline = ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] == "offline"
 
             func image() throws -> CGImage {
-                if busy {
-                    busy = false
+                if failing {
+                    failing = false
+                    if offline {
+                        throw URLError(.notConnectedToInternet)
+                    }
                     throw EvError(status: 503, code: "visual_preview_busy", message: "fixture queue is full")
                 }
                 let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC"
