@@ -55,8 +55,8 @@ pub struct Definition {
 impl Definition {
     /// Validate configuration shape without probing or opening KVM or assets.
     pub fn validate(&self) -> Result<()> {
-        if self.version != 1 || self.worker_version != wire::VERSION {
-            return Err("microVM pool definition or worker protocol version is incompatible".into());
+        if self.version != 1 || self.worker_version == 0 {
+            return Err("microVM pool definition or worker protocol version is invalid".into());
         }
         crate::linux::validate_geometry(&self.vm)?;
         for asset in [&self.vm.firecracker, &self.vm.kernel, &self.vm.rootfs] {
@@ -533,6 +533,12 @@ fn configured_pool_ledger_keeps_its_first_pins() {
     assert_eq!(definition(&root).unwrap(), None);
     bind_definition(&root, &recorded).unwrap();
     let bytes = fs::read(root.join("definition.json")).unwrap();
+    let mut older_worker = recorded.clone();
+    older_worker.worker_version = wire::VERSION - 1;
+    let old_root = open_ledger(&state.path().join("old-worker")).unwrap();
+    older_worker.validate().unwrap();
+    bind_definition(&old_root, &older_worker).unwrap();
+    assert_eq!(definition(&old_root).unwrap(), Some(older_worker));
     let mut edited = recorded.clone();
     edited.vm.rootfs.sha256 = "b".repeat(64);
     assert!(bind_definition(&root, &edited).is_err());

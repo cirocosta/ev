@@ -270,6 +270,11 @@ impl Pool {
         )
     }
 
+    /// Check the bounded staged archive without reading it.
+    pub fn has_final_archive(&self, generation: &Generation) -> super::Result<bool> {
+        staged_archive_present(&self.root.join(generation.name()).join("final-archive"))
+    }
+
     pub fn final_archive(&self, generation: &Generation) -> super::Result<Option<Vec<u8>>> {
         optional_file(
             &self.root.join(generation.name()).join("final-archive"),
@@ -302,6 +307,43 @@ impl Pool {
             Ok(_) => Err("microVM cgroup population is unknown".into()),
         }
     }
+}
+
+fn staged_archive_present(path: &Path) -> super::Result<bool> {
+    match super::check_private(path, false) {
+        Ok(()) => {
+            let size = fs::symlink_metadata(path)?.len();
+            if size == 0 || size > EXPORT_LIMIT as u64 {
+                return Err("invalid staged final export size".into());
+            }
+            Ok(true)
+        }
+        Err(error)
+            if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn staged_archive_probe_checks_metadata() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("archive");
+    assert!(!staged_archive_present(&path).unwrap());
+    let file = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).unwrap();
+    assert!(staged_archive_present(&path).is_err());
+    file.set_len(1).unwrap();
+    assert!(staged_archive_present(&path).unwrap());
+    file.set_len(EXPORT_LIMIT as u64 + 1).unwrap();
+    assert!(staged_archive_present(&path).is_err());
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(staged_archive_present(&link).is_err());
 }
 
 fn optional_file(path: &Path, limit: usize) -> super::Result<Option<Vec<u8>>> {

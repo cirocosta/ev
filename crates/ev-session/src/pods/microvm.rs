@@ -1,6 +1,8 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
 use super::*;
-use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
+use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
+#[cfg(test)]
+use ev_protocol::SessionPod;
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -9,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 type Outcome<T> = std::result::Result<T, String>;
 const ARCHIVE_LIMIT: u64 = 8 << 20;
 
+#[cfg(test)]
 pub(super) fn placement(
     id: &str,
     image: &str,
@@ -64,6 +67,7 @@ pub(super) struct Microvm {
     pub disk: u64,
     pub name: String,
     runtime: Option<tokio::runtime::Runtime>,
+    worker_version: u16,
     instances: Mutex<BTreeMap<String, Instance>>,
     _owner: std::fs::File,
     #[cfg(test)]
@@ -71,11 +75,22 @@ pub(super) struct Microvm {
 }
 
 impl Microvm {
+    #[cfg(test)]
     pub(super) fn open(
         pool: Arc<VmPool>,
         config: ev_vm::Config,
         disk: u64,
         name: String,
+    ) -> Outcome<Self> {
+        Self::open_with_worker_version(pool, config, disk, name, ev_vm::pool::wire::VERSION)
+    }
+
+    pub(super) fn open_with_worker_version(
+        pool: Arc<VmPool>,
+        config: ev_vm::Config,
+        disk: u64,
+        name: String,
+        worker_version: u16,
     ) -> Outcome<Self> {
         let owner = pool.claim_recovery().map_err(string)?;
         let mut instances = BTreeMap::new();
@@ -83,7 +98,7 @@ impl Microvm {
             let binding = pool.session_binding(&generation).map_err(string)?;
             if let Some((session, Some(admission))) = binding
                 && (pool.populated(&generation).map_err(string)?
-                    || pool.final_archive(&generation).map_err(string)?.is_some())
+                    || pool.has_final_archive(&generation).map_err(string)?)
             {
                 let committed = pool.final_committed(generation.name()).map_err(string)?;
                 let live = Live {
@@ -112,6 +127,7 @@ impl Microvm {
             disk,
             name,
             runtime: Some(runtime),
+            worker_version,
             instances: Mutex::new(instances),
             _owner: owner,
             #[cfg(test)]
@@ -137,10 +153,17 @@ impl Microvm {
         }
     }
 
+    fn compatible_worker(&self) -> Outcome<()> {
+        if self.worker_version != ev_vm::pool::wire::VERSION {
+            return Err("recorded microVM worker protocol is incompatible; recover the staged export or use the previous EV build".into());
+        }
+        Ok(())
+    }
+
     fn pins(&self) -> MicrovmSpec {
         MicrovmSpec {
             version: 1,
-            worker_version: ev_vm::pool::wire::VERSION,
+            worker_version: self.worker_version,
             firecracker_sha256: self.config.firecracker.sha256.clone(),
             kernel_sha256: self.config.kernel.sha256.clone(),
             rootfs_sha256: self.config.rootfs.sha256.clone(),
@@ -210,6 +233,7 @@ impl Microvm {
     }
 
     fn fetch(&self, admission: Option<&Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
+        self.compatible_worker()?;
         let admission = admission.ok_or("microVM import not acknowledged")?;
         // A zero budget drops the response after its header, before reading
         // the archive or accepting completion. The guest has already sealed.
@@ -227,6 +251,7 @@ impl Microvm {
         final_copy: bool,
         consume: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>,
     ) -> Outcome<()> {
+        self.compatible_worker()?;
         let entry = self
             .instance(&pod.name)
             .ok_or("microVM generation missing")?;
@@ -298,6 +323,7 @@ impl Pods for Microvm {
     }
 
     fn check(&self, pod: &Pod) -> Outcome<()> {
+        self.compatible_worker()?;
         let spec = self.checked(pod)?;
         self.pool
             .check_vm(&self.config, spec.disk_bytes)
@@ -310,6 +336,7 @@ impl Pods for Microvm {
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
     ) -> Outcome<Started> {
+        self.compatible_worker()?;
         let spec = self.checked(pod)?;
         let entry = Arc::new(Mutex::new(None));
         let mut state = lock(&entry);
@@ -405,6 +432,7 @@ impl Pods for Microvm {
     }
 
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
+        self.compatible_worker().map_err(io::Error::other)?;
         self.checked(pod).map_err(io::Error::other)?;
         let entry = self
             .instance(&pod.name)
@@ -440,9 +468,8 @@ impl Pods for Microvm {
         if self.pool.populated(&live.generation).map_err(string)?
             || self
                 .pool
-                .final_archive(&live.generation)
+                .has_final_archive(&live.generation)
                 .map_err(string)?
-                .is_some()
         {
             return Ok(Some(live.generation.name().into()));
         }

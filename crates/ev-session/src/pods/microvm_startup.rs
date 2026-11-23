@@ -46,6 +46,9 @@ fn configured(compute: Option<&Value>) -> BTreeMap<String, Result<Definition, St
                     return Err("MicroVM pools must be explicit".into());
                 }
                 entry.microvm.validate().map_err(|error| error.to_string())?;
+                if entry.microvm.worker_version != ev_vm::pool::wire::VERSION {
+                    return Err("new admission requires the current MicroVM worker version".into());
+                }
                 Ok(entry.microvm)
             })();
             (name.clone(), spec)
@@ -167,11 +170,12 @@ impl UnselectableMicrovmPools {
                 File::open(&root)
                     .and_then(|directory| directory.sync_all())
                     .map_err(|error| error.to_string())?;
-                Microvm::open(
+                Microvm::open_with_worker_version(
                     Arc::new(pool),
                     definition.vm,
                     definition.disk_bytes,
                     name.clone(),
+                    definition.worker_version,
                 )
             })();
             match result {
