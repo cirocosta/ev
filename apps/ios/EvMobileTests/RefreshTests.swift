@@ -3,43 +3,6 @@ import EvKit
 import Foundation
 import Testing
 
-/// Stands in for each server's list route: records every request and
-/// holds its response until the test answers or fails it.
-@MainActor
-final class Lists {
-    private(set) var requests: [URL] = []
-    private var waiting: [Int: CheckedContinuation<SessionsModel.Fetched, Error>] = [:]
-
-    func fetch(_ client: EvClient, info _: Bool, known _: [String: String]?) async throws -> SessionsModel.Fetched {
-        let n = requests.count
-        requests.append(client.endpoint.baseURL)
-        return try await withCheckedThrowingContinuation { waiting[n] = $0 }
-    }
-
-    /// Answers request `n` with one session titled `title`.
-    func answer(_ n: Int, title: String) throws {
-        let line = #"{"id":"42","title":"\#(title)","status":"idle","updated":"2026-11-21T20:00:00Z"}"#
-        let s = try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
-        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [s], projects: [:]))
-    }
-
-    /// Answers request `n` with no session at all.
-    func answerEmpty(_ n: Int) {
-        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [], projects: [:]))
-    }
-
-    func fail(_ n: Int) {
-        waiting.removeValue(forKey: n)?.resume(throwing: URLError(.cannotConnectToHost))
-    }
-
-    /// Lets the model's refresh tasks run until `count` requests arrived.
-    func settle(requests count: Int) async {
-        while requests.count < count {
-            await Task.yield()
-        }
-    }
-}
-
 /// Each machine shows its own newest answer: A updates while B is
 /// offline, and an older answer from A arriving late does not undo it.
 @MainActor
@@ -538,12 +501,14 @@ func aFailedActionOutlivesTheNextRefresh() async throws {
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
     let first = Task { await model.refresh() }
     await lists.settle(requests: 1)
-    try lists.answer(0, title: "kept")
+    try lists.answer(0, title: "kept", tag: "v1")
     await first.value
     let session = try #require(model.sessions.first)
 
     let archive = Task { await model.archive(session) }
     await lists.settle(requests: 2)
+    // asked in full: "unchanged since v1" would not bring the row back.
+    #expect(lists.tags == [nil, nil])
     try lists.answer(1, title: "kept")
     await archive.value
     #expect(model.failure?.hasPrefix("Could not archive the session") == true)
