@@ -610,6 +610,17 @@ fn dismissed_remote_fetch_does_not_hold_the_next_preview() {
     assert_eq!(shown_picture_key(&rig), fresh);
     assert!(held.release.send(()).is_ok(), "A was still held");
     assert!(!rig.images.contains(old));
+
+    let path = format!("/v1/sessions/{ID}/blobs/{SHOT2}");
+    let count = remote.seen_where("GET", &path).len();
+    rig.key(Key::Escape, Modifiers::NONE, 0);
+    click_hit(&mut rig, first, Hit::Preview(1));
+    settle_ready(&mut rig, SHOT2, Variant::Overview);
+    assert_eq!(
+        remote.seen_where("GET", &path).len(),
+        count,
+        "reopen reused encoded bytes"
+    );
 }
 
 #[test]
