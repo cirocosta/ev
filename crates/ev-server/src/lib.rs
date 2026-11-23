@@ -1,6 +1,7 @@
 //! The HTTP boundary and daemon lifecycle. Session work belongs to ev-session.
 
 mod activity;
+mod announce;
 mod api;
 mod auth;
 mod error;
@@ -55,6 +56,7 @@ pub struct Config {
     pub listen: Option<SocketAddr>,
     pub token: Option<String>,
     pub tailscale: Option<bool>,
+    pub tailscale_announce: Option<bool>,
     pub mdns: Option<bool>,
     pub build: String,
 }
@@ -68,6 +70,7 @@ impl Config {
             listen: None,
             token: None,
             tailscale: None,
+            tailscale_announce: None,
             mdns: None,
             build: env!("CARGO_PKG_VERSION").into(),
         }
@@ -225,7 +228,7 @@ where
         ));
     }
     let (shutdown, _) = watch::channel(false);
-    let (tailnet_enabled, mdns_enabled) = network_settings(&config);
+    let (tailnet_enabled, announce_enabled, mdns_enabled) = network_settings(&config);
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
@@ -267,10 +270,23 @@ where
             }
             listener.listener.set_nonblocking(true)?;
             let socket = tokio::net::TcpListener::from_std(listener.listener)?;
-            let _ = remote_app.tailnet_address.set(socket.local_addr()?);
-            let _ = remote_app.name.set(listener.name);
-            remote_app.admission = Some(Arc::new(listener.admission));
-            transport::serve(socket, network_router(remote_app), remote_stop, Some).await
+            let local = socket.local_addr()?;
+            let _ = remote_app.tailnet_address.set(local);
+            let _ = remote_app.name.set(listener.name.clone());
+            let admission = Arc::new(listener.admission);
+            remote_app.admission = Some(admission.clone());
+            let announce_stop = announce_enabled.then(|| remote_stop.clone());
+            let serve = transport::serve(socket, network_router(remote_app), remote_stop, Some);
+            announce::while_serving(
+                serve,
+                announce_stop,
+                admission,
+                &listener.name,
+                local,
+                announce::PORT,
+                listener.online_phones,
+            )
+            .await
         });
     }
     let mut stop_rx = shutdown.subscribe();
@@ -523,30 +539,51 @@ fn make_app(
     })
 }
 
-fn network_settings(config: &Config) -> (bool, bool) {
+fn network_settings(config: &Config) -> (bool, bool, bool) {
     let eligible = mdns::eligible(config.listen);
     if let Some(tailscale) = config.tailscale
+        && (!tailscale || config.tailscale_announce.is_some())
         && (!eligible || config.mdns.is_some())
     {
-        return (tailscale, eligible && config.mdns == Some(true));
+        return (
+            tailscale,
+            tailscale && config.tailscale_announce == Some(true),
+            eligible && config.mdns == Some(true),
+        );
     }
 
     let path = config.config_dir.join("settings.json");
     let settings = match read_network_settings(&path) {
         Ok(settings) => settings,
         Err(error) => {
-            if eligible && config.mdns != Some(false) {
-                eprintln!(
-                    "ev: {}: {error}; mDNS advertisement disabled",
-                    path.display()
-                );
-            }
-            return (config.tailscale.unwrap_or(true), false);
+            // main could start mDNS without the file when both listener flags
+            // were explicit. An unset announcement option must not change that.
+            let mdns = eligible && config.tailscale.is_some() && config.mdns == Some(true);
+            let note = if eligible && !mdns && config.mdns != Some(false) {
+                "; mDNS advertisement disabled"
+            } else {
+                ""
+            };
+            eprintln!(
+                "ev: {}: {error}; using defaults for unset Tailscale and announcement settings{note}",
+                path.display()
+            );
+            let tailscale = config.tailscale.unwrap_or(true);
+            return (
+                tailscale,
+                tailscale && config.tailscale_announce.unwrap_or(true),
+                mdns,
+            );
         }
     };
     let enabled = |key| settings.get(key).and_then(Value::as_bool).unwrap_or(true);
+    let tailscale = config.tailscale.unwrap_or_else(|| enabled("tailscale"));
     (
-        config.tailscale.unwrap_or_else(|| enabled("tailscale")),
+        tailscale,
+        tailscale
+            && config
+                .tailscale_announce
+                .unwrap_or_else(|| enabled("tailscale_announce")),
         eligible && config.mdns.unwrap_or_else(|| enabled("mdns")),
     )
 }
@@ -745,24 +782,24 @@ mod tests {
             root.path().into(),
         );
         config.listen = Some("0.0.0.0:0".parse().unwrap());
-        assert_eq!(network_settings(&config), (true, true));
+        assert_eq!(network_settings(&config), (true, true, true));
         let settings = root.path().join("settings.json");
         std::fs::write(&settings, r#"{"tailscale":false,"mdns":false}"#).unwrap();
-        assert_eq!(network_settings(&config), (false, false));
+        assert_eq!(network_settings(&config), (false, false, false));
         config.mdns = Some(true);
-        assert_eq!(network_settings(&config), (false, true));
+        assert_eq!(network_settings(&config), (false, false, true));
         std::fs::write(&settings, r#"{"tailscale":true,"mdns":true}"#).unwrap();
         config.mdns = Some(false);
-        assert_eq!(network_settings(&config), (true, false));
+        assert_eq!(network_settings(&config), (true, true, false));
         std::fs::write(&settings, "{").unwrap();
         config.mdns = None;
-        assert_eq!(network_settings(&config), (true, false));
+        assert_eq!(network_settings(&config), (true, true, false));
         config.tailscale = Some(false);
-        assert_eq!(network_settings(&config), (false, false));
+        assert_eq!(network_settings(&config), (false, false, false));
     }
 
     #[test]
-    fn unreadable_settings_keep_tailscale_on_by_default_and_disable_mdns() {
+    fn unreadable_settings_keep_tailnet_announcements_on_by_default_and_disable_mdns() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::new(
             root.path().join("state"),
@@ -771,9 +808,15 @@ mod tests {
         );
         // a directory at the settings path fails even for a privileged user.
         std::fs::create_dir(root.path().join("settings.json")).unwrap();
-        assert_eq!(network_settings(&config), (true, false));
+        assert_eq!(network_settings(&config), (true, true, false));
         config.listen = Some("0.0.0.0:0".parse().unwrap());
-        assert_eq!(network_settings(&config), (true, false));
+        assert_eq!(network_settings(&config), (true, true, false));
+        config.tailscale = Some(true);
+        config.mdns = Some(true);
+        assert_eq!(network_settings(&config), (true, true, true));
+        config.mdns = None;
+        config.tailscale_announce = Some(false);
+        assert_eq!(network_settings(&config), (true, false, false));
     }
 
     #[tokio::test]
