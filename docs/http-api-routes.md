@@ -42,6 +42,7 @@ requests wait.
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
+| `GET /v1/pairing` | local | Phone pairing target as `address` and optional `token`, or `null` without a network listener. Prefers the active tailnet address without a token; otherwise reports the TCP bind and includes its token only for a concrete non-loopback address. With `?override=true`, prefers the TCP bind and includes its active token so a caller can use a separately validated destination. The response is not cacheable. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
 | `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](#timing-metrics) lists them. |
@@ -89,7 +90,7 @@ it. A request whose caller leaves before then is not counted.
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
 | `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
-| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
+| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
 | `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
 | `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
@@ -125,7 +126,7 @@ never echoes a credential.
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. [HTTP API](http-api.md) lists the entry's fields. |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
-| `GET /v1/sessions/{id}/events` | client | The event stream. `?after=N` is the cursor. NDJSON. |
+| `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
 | `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`. A repeat succeeds. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
@@ -204,6 +205,32 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/skill/files` | client | As `files`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
+
+## Session visual previews
+
+`GET /v1/sessions/{id}/visual-preview` (client access) returns `image/png`
+for a closed Mermaid or SVG fence in a recorded `message`. Supply `seq`
+(the message sequence) and exactly one of:
+
+- `block`: the one-based ordinal among closed visual fences, as counted by
+  [validation](diagrams.md#validation). Ordinary and unclosed fences do not
+  count; closed fences with invalid visual content do.
+- `offset`: the zero-based UTF-8 byte offset of the opening fence marker in
+  the recorded message text. A client that does not display every fence
+  can use this selector without trying to reconstruct the server's ordinal.
+
+A repair's replacement has its own sequence; address its shared ordinal
+as `seq=<replacement_seq>&block=1`. The original keeps its original fence.
+`size=feed` (default) fits a 512-pixel square and `size=detail` fits a
+1,024-pixel square, preserving aspect ratio and respecting SVG pixel limits.
+`theme=dark` (default) or `theme=light` sets the Mermaid palette; SVG keeps
+its source colors. Successful responses are `no-store`; the server caches
+by source and rendition after checking access. Unknown messages or fences
+return `404` and undrawable visuals return `422`. A full preview queue
+returns `503` with code `visual_preview_busy`; the client may offer a retry.
+A dormant session also returns `503` with code
+`visual_preview_dormant`: clients should show source. This route never
+loads or recovers a dormant journal just to draw a preview.
 
 ## Git review
 

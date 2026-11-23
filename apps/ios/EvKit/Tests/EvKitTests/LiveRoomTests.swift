@@ -1,0 +1,59 @@
+@testable import EvKit
+import Foundation
+import Testing
+
+// MARK: the room's media
+
+@Test func aPacketIsWhatTheProtocolSays() throws {
+    let audio = Data((0 ..< 960).map { UInt8($0 % 251) })
+    let data = try #require(LiveRoom.Packet(sequence: 0x0102_0304_0506_0708, epoch: 3, audio: audio).data)
+    #expect(data.count == 976)
+    // little-endian sequence, then epoch, then the samples untouched.
+    #expect([UInt8](data.prefix(16)) == [8, 7, 6, 5, 4, 3, 2, 1, 3, 0, 0, 0, 0, 0, 0, 0])
+    #expect(LiveRoom.Packet(data) == LiveRoom.Packet(sequence: 0x0102_0304_0506_0708, epoch: 3, audio: audio))
+    #expect(LiveRoom.Packet(data.dropLast()) == nil)
+    #expect(LiveRoom.Packet(sequence: 1, audio: Data(count: 12)).data == nil)
+}
+
+@Test func onlyTheCurrentStretchOfPlaybackIsPlayed() {
+    func packet(_ sequence: UInt64, _ epoch: UInt64) -> LiveRoom.Packet {
+        LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: Data(count: 960))
+    }
+    var gate = LiveRoom.Gate()
+    var verdicts: [LiveRoom.Gate.Verdict] = []
+    // a repeat and one that arrives late are not played; a gap is fine.
+    for (sequence, epoch) in [(1, 1), (2, 1), (2, 1), (1, 1), (5, 1)] as [(UInt64, UInt64)] {
+        verdicts.append(gate.admit(packet(sequence, epoch)))
+    }
+    #expect(verdicts == [.flushThenPlay, .play, .drop, .drop, .play])
+    // the person cut in: the server says so before its next packet.
+    let newer = gate.adopt(2)
+    let again = gate.adopt(2)
+    #expect(newer && !again)
+    verdicts = [(6, 1), (7, 2), (8, 3)].map { gate.admit(packet($0.0, $0.1)) }
+    #expect(verdicts == [.drop, .play, .flushThenPlay])
+}
+
+@Test func aRoomSnapshotDecodes() throws {
+    let json = #"{"room":"r1","attempt":"a","generation":4,"state":"speaking","muted":false,"epoch":2,"error":null,"#
+        + #""transcripts":[{"type":"transcript","id":"t1","role":"user","text":"hi","final":true}]}"#
+    let s = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+    #expect(s.room == "r1" && s.generation == 4 && s.state == .speaking && s.epoch == 2 && s.error == nil)
+    #expect(s.transcripts.first?.mine == true && s.transcripts.first?.final == true)
+    #expect(s.state.isJoined && !s.state.isOver)
+}
+
+@Test func afterACutNothingOfTheOldStretchIsPlayed() {
+    func packet(_ sequence: UInt64, _ epoch: UInt64) -> LiveRoom.Packet {
+        LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: Data(count: 960))
+    }
+    var gate = LiveRoom.Gate()
+    _ = gate.admit(packet(1, 1))
+    gate.cut()
+    // sound of the stretch that was cut keeps arriving until the server
+    // has heard: none of it plays.
+    let late = [gate.admit(packet(2, 1)), gate.admit(packet(3, 1))]
+    #expect(late == [.drop, .drop])
+    let fresh = gate.admit(packet(4, 2))
+    #expect(fresh == .flushThenPlay)
+}

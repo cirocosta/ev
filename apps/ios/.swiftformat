@@ -1,0 +1,9 @@
+# apps/ios is swift 6; the repository root config targets the helpers.
+--min-version 0.64.4
+--swift-version 6.0
+--language-mode 6
+--max-width 120
+--wrap-arguments before-first
+--wrap-parameters before-first
+--wrap-collections before-first
+--exclude build,EvKit/.build,*.xcodeproj

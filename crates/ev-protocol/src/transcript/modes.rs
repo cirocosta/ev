@@ -1,6 +1,9 @@
 //! Presentation boundaries from authoritative state changes, not composer drafts.
 
-use crate::{Event, GOAL_CLEARED, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, State};
+use crate::{
+    Event, GOAL_BLOCKED, GOAL_BUDGET_LIMITED, GOAL_CLEARED, GOAL_COMPLETED, GOAL_PAUSED,
+    GOAL_VERIFIED, GOAL_WORKING, State,
+};
 
 use super::ModeTransition;
 
@@ -68,6 +71,9 @@ impl Before {
                 match goal.status.as_str() {
                     GOAL_PAUSED => Some(ModeTransition::GoalPaused),
                     GOAL_WORKING => Some(ModeTransition::GoalResumed),
+                    GOAL_COMPLETED => Some(ModeTransition::GoalCompleted),
+                    GOAL_BLOCKED => Some(ModeTransition::GoalBlocked),
+                    GOAL_BUDGET_LIMITED => Some(ModeTransition::GoalBudgetLimited),
                     GOAL_VERIFIED => Some(ModeTransition::GoalVerified),
                     GOAL_CLEARED => Some(ModeTransition::GoalCleared),
                     _ => None,

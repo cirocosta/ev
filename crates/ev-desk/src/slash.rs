@@ -165,19 +165,21 @@ impl Suggestion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stand {
     Working,
-    Auditing,
-    Verified,
+    Complete,
+    Blocked,
+    BudgetLimited,
     Paused,
     Cleared,
 }
 
 impl Stand {
     /// The stand of `goal` while a turn does or does not run.
-    pub fn of(goal: &Goal, running: bool) -> Self {
+    pub fn of(goal: &Goal, _running: bool) -> Self {
         match goal.status.as_str() {
-            GOAL_WORKING | GOAL_AUDITING if !running => Stand::Auditing,
             GOAL_WORKING | GOAL_AUDITING => Stand::Working,
-            GOAL_VERIFIED => Stand::Verified,
+            GOAL_VERIFIED | ev_protocol::GOAL_COMPLETED => Stand::Complete,
+            ev_protocol::GOAL_BLOCKED => Stand::Blocked,
+            ev_protocol::GOAL_BUDGET_LIMITED => Stand::BudgetLimited,
             GOAL_PAUSED => Stand::Paused,
             _ => Stand::Cleared,
         }
@@ -360,11 +362,11 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
 /// Enter never sends the command as a message.
 fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
     let actions: &[(&str, &str)] = match stand {
-        Some(Stand::Working | Stand::Auditing) => &[
+        Some(Stand::Working) => &[
             ("pause", "Pause it after this turn"),
             ("clear", "Clear the goal"),
         ],
-        Some(Stand::Paused) => &[
+        Some(Stand::Paused | Stand::Blocked | Stand::BudgetLimited | Stand::Complete) => &[
             ("resume", "Resume work toward it"),
             ("clear", "Clear the goal"),
         ],

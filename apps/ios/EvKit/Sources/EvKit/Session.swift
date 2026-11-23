@@ -1,0 +1,359 @@
+import Foundation
+
+/// The session entry of `GET /v1/sessions`, mirroring `SessionInfo` in
+/// crates/ev-client/src/bodies.rs; only the fields the app shows.
+public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var cwd: String
+    public var title: String
+    /// `idle`, `running`, `approval`, `question`, `provisioning`, or `closed`.
+    public var status: String
+    public var created: String
+    public var updated: String
+    /// `updated`, parsed once: lists sort and label by it on every render.
+    public var updatedDate: Date?
+    /// `created`, parsed once, for the same reason.
+    public var createdDate: Date?
+    public var controller: String
+    public var repo: String
+    public var provider: String
+    public var model: String
+    public var effort: String
+    public var permissions: String
+    public var turn: String
+    public var activity: String
+    public var lastSeq: UInt64
+    public var queued: Int
+    public var meta: Meta?
+    public var label: Label?
+    public var ended: Ended?
+    public var parent: Parent?
+    public var archived: Bool
+    public var approval: Approval?
+    public var question: Question?
+    /// The inputs of a session that works in a volume of its own, by the
+    /// directory each has there; empty for a session in a plain directory.
+    public var inputs: [String]
+    /// The session works in a volume of its own.
+    public var hasVolume: Bool
+    /// The volume is filled and the session can run; false while the
+    /// server still prepares it.
+    public var isProvisioned: Bool
+    public var projectID: String
+    /// A chat in a server-allocated directory rather than a checkout.
+    public var general: Bool
+    /// How the session's goal stands, as the server names it (`working`,
+    /// `paused`, `blocked`, `complete`, ...); empty with no goal.
+    public var goal: String
+    /// The name of `projectID`, which the session list fills in from
+    /// `GET /v1/projects`.
+    public var projectName = ""
+    /// The server that runs the session and its machine's name, which a
+    /// list over several servers fills in.
+    public var server: URL?
+    public var machine = ""
+
+    public struct Meta: Decodable, Hashable, Sendable {
+        public var title: String?
+        public var description: String?
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = Self.text(c, .title)
+            description = Self.text(c, .description)
+        }
+
+        /// a person's title is an object with `text`; older servers sent a
+        /// bare string.
+        private static func text(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {
+            if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+                return s
+            }
+            struct Edit: Decodable { var text: String? }
+            return (try? c.decodeIfPresent(Edit.self, forKey: key))?.text
+        }
+
+        enum CodingKeys: String, CodingKey { case title, description }
+    }
+
+    /// What the server's observer says of the session, in words.
+    public struct Label: Decodable, Hashable, Sendable {
+        public var title: String
+        /// `working`, `waiting`, `done`, or `blocked`.
+        public var state: String
+        /// Where the session stands, in a sentence or two; the server
+        /// leaves it out when it has nothing to brief.
+        public var briefing: String
+        /// What the session did, in a paragraph.
+        public var summary: String
+        /// What it needs next, when it needs something.
+        public var next: String
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = c.lenient(.title, "")
+            state = c.lenient(.state, "")
+            briefing = c.lenient(.briefing, "")
+            summary = c.lenient(.summary, "")
+            next = c.lenient(.next, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case title, state, briefing, summary, next }
+    }
+
+    /// Whether the session's last turn ended well on the day of `now`:
+    /// not that something about it changed that day, such as a setting.
+    public func finished(on now: Date, in calendar: Calendar = .current) -> Bool {
+        guard let ended, ended.status == "done", let date = ended.date else { return false }
+        return calendar.isDate(date, inSameDayAs: now)
+    }
+
+    /// How the last finished turn ended.
+    public struct Ended: Decodable, Hashable, Sendable {
+        /// `done`, `error`, or `interrupted`.
+        public var status: String
+        public var error: String
+        /// When it ended, parsed once.
+        public var date: Date?
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            status = c.lenient(.status, "")
+            error = c.lenient(.error, "")
+            date = EvTime.parse(c.lenient(.time, ""))
+        }
+
+        enum CodingKeys: String, CodingKey { case status, error, time }
+    }
+
+    public struct Parent: Decodable, Hashable, Sendable {
+        public var id: String
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.lenient(.id, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case id }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        cwd = c.lenient(.cwd, "")
+        title = c.lenient(.title, "")
+        status = c.lenient(.status, "")
+        created = c.lenient(.created, "")
+        updated = c.lenient(.updated, "")
+        updatedDate = EvTime.parse(updated)
+        createdDate = EvTime.parse(created)
+        controller = c.lenient(.controller, "")
+        repo = c.lenient(.repo, "")
+        provider = c.lenient(.provider, "")
+        model = c.lenient(.model, "")
+        effort = c.lenient(.effort, "")
+        permissions = c.lenient(.permissions, "")
+        turn = c.lenient(.turn, "")
+        activity = c.lenient(.activity, "")
+        lastSeq = c.lenient(.lastSeq, 0)
+        queued = c.lenient(.queued, 0)
+        meta = c.lenient(.meta, nil)
+        label = c.lenient(.label, nil)
+        ended = c.lenient(.ended, nil)
+        parent = c.lenient(.parent, nil)
+        archived = (try? c.decodeNil(forKey: .archive)) == false
+        approval = c.lenient(.approval, nil)
+        question = c.lenient(.question, nil)
+        projectID = c.lenient(.projectID, "")
+        general = c.lenient(.general, false)
+        goal = c.lenient(.goal, Standing()).status ?? ""
+        struct Volume: Decodable {
+            struct Input: Decodable { var name: String }
+            var inputs: [Input]
+        }
+        let volume = c.lenient(.volume, Volume?.none)
+        inputs = volume?.inputs.map(\.name) ?? []
+        hasVolume = volume != nil
+        struct Provisioning: Decodable { var ready: Bool }
+        isProvisioned = c.lenient(.provisioning, Provisioning?.none)?.ready ?? false
+    }
+
+    /// The part of a goal the list shows.
+    private struct Standing: Decodable {
+        var status: String?
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
+        case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
+        case general, volume, provisioning, ended, goal
+        case lastSeq = "last_seq"
+        case projectID = "project_id"
+    }
+
+    /// A person's title, else the label's, else the start of the first input.
+    public var displayTitle: String {
+        for t in [meta?.title, label?.title, title] {
+            if let t, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return t
+            }
+        }
+        return "New session"
+    }
+
+    /// Where the session works: its project, else its repo, else its
+    /// inputs, else the last path component of its directory. A general
+    /// chat's directory is a hash and a volume's is `data`, which say
+    /// nothing.
+    public var place: String {
+        if !projectName.isEmpty {
+            return projectName
+        }
+        if !repo.isEmpty, let last = repo.split(separator: "/").last {
+            return String(last)
+        }
+        if !inputs.isEmpty {
+            return inputs.joined(separator: ", ")
+        }
+        return general ? "Chat" : URL(fileURLWithPath: cwd).lastPathComponent
+    }
+
+    public var needsAttention: Bool {
+        status == "approval" || status == "question"
+    }
+
+    /// Why a session at rest did not finish its work, in words for a row:
+    /// its last turn failed, or it says it cannot go on. Nil for a session
+    /// at work, one that waits on an answer, and one that is done.
+    public var setback: Setback? {
+        guard status == "idle" else { return nil }
+        if let ended, ended.status == "error" {
+            // the first line: a provider's error can run to a paragraph.
+            let line = ended.error.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return .failed(line)
+        }
+        if let label, label.state == "blocked" {
+            return .blocked(label.next.isEmpty ? label.briefing : label.next)
+        }
+        return nil
+    }
+
+    public enum Setback: Equatable, Sendable {
+        case failed(String)
+        case blocked(String)
+    }
+}
+
+/// `GET /v1/info`.
+public struct ServerInfo: Decodable, Sendable {
+    public var api: Int
+    public var build: String
+    public var name: String
+    public var defaults: Defaults
+    public var host: Host?
+    /// What the server speaks beyond the API version, such as
+    /// `voice-room-v1`.
+    public var capabilities: [String]
+
+    public struct Defaults: Decodable, Sendable {
+        public var provider: String
+        public var model: String
+        public var effort: String
+        public var permissions: String
+        public init() {
+            provider = ""
+            model = ""
+            effort = ""
+            permissions = ""
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = c.lenient(.provider, "")
+            model = c.lenient(.model, "")
+            effort = c.lenient(.effort, "")
+            permissions = c.lenient(.permissions, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case provider, model, effort, permissions }
+    }
+
+    /// The machine the server runs on, for its card.
+    public struct Host: Decodable, Sendable {
+        public var os: String
+        public var arch: String
+        public var dir: String
+        public var cpus: Int
+        /// The one-minute load average.
+        public var load1: Double
+        public var memAvailable: Int64
+        public var memTotal: Int64
+        public var diskAvailable: Int64
+        public var diskTotal: Int64
+
+        /// How busy the processors are, 0 to 1, from load over cores.
+        public var cpuPressure: Double {
+            cpus > 0 ? min(1, load1 / Double(cpus)) : 0
+        }
+
+        public var memoryUsed: Double {
+            memTotal > 0 ? 1 - Double(memAvailable) / Double(memTotal) : 0
+        }
+
+        public var diskUsed: Double {
+            diskTotal > 0 ? 1 - Double(diskAvailable) / Double(diskTotal) : 0
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            os = c.lenient(.os, "")
+            arch = c.lenient(.arch, "")
+            dir = c.lenient(.dir, "")
+            cpus = c.lenient(.cpus, 0)
+            load1 = c.lenient(.load1, 0)
+            memAvailable = c.lenient(.memAvailable, 0)
+            memTotal = c.lenient(.memTotal, 0)
+            let disk = c.lenient(.disk, Disk())
+            diskAvailable = disk.available
+            diskTotal = disk.total
+        }
+
+        struct Disk: Decodable {
+            var available: Int64 = 0
+            var total: Int64 = 0
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case os, arch, dir, cpus, load1, disk
+            case memAvailable = "mem_available"
+            case memTotal = "mem_total"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        api = c.lenient(.api, 0)
+        build = c.lenient(.build, "")
+        name = c.lenient(.name, "")
+        defaults = c.lenient(.defaults, Defaults())
+        host = c.lenient(.host, nil)
+        capabilities = c.lenient(.capabilities, [])
+    }
+
+    enum CodingKeys: String, CodingKey { case api, build, name, defaults, host, capabilities }
+}
+
+/// One entry of `GET /v1/projects`.
+public struct Project: Decodable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        name = c.lenient(.name, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name }
+}

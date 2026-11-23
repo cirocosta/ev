@@ -206,7 +206,9 @@ pub fn classify(error: &RequestError) -> Failure {
         RequestError::Failed(message) if message.to_lowercase().contains("session is closed") => {
             Failure::Closed
         }
-        RequestError::Failed(_) | RequestError::Uncertain(_) => Failure::Other,
+        RequestError::Failed(_)
+        | RequestError::Uncertain(_)
+        | RequestError::MemoryWatchDecode(_) => Failure::Other,
     }
 }
 
@@ -376,7 +378,7 @@ impl Mode {
     pub fn of(planning: bool, goal: Option<Stand>) -> Self {
         match goal {
             _ if planning => Self::Plan,
-            Some(Stand::Working | Stand::Auditing) => Self::Goal,
+            Some(Stand::Working) => Self::Goal,
             Some(Stand::Paused) => Self::GoalPaused,
             _ => Self::Compose,
         }
@@ -1313,7 +1315,7 @@ impl Composer {
                         match error {
                             RequestError::Uncertain(_) => format!("{error}. Check the feed; Enter with the same draft reuses this command's ID."),
                             RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
-                            RequestError::Failed(_) => format!("Could not run the shell command: {error}."),
+                            RequestError::Failed(_) | RequestError::MemoryWatchDecode(_) => format!("Could not run the shell command: {error}."),
                         }
                     } else {
                         failure_text(error)

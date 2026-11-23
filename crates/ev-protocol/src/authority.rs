@@ -1912,6 +1912,31 @@ fn clean_absolute(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
 }
+fn check_microvm(s: &Value, p: &Value, plain: impl Fn(&str, usize) -> bool) -> Result<()> {
+    let spec: crate::event::MicrovmSpec = serde_json::from_value(p["spec"].clone())
+        .map_err(|e| format!("invalid microVM launch spec: {e}"))?;
+    if !present(s, "volume")
+        || !spec.valid()
+        || !plain(text(p, "pool"), 253)
+        || text(p, "pool").contains(['=', ','])
+        || text(p, "context") != text(p, "pool")
+        || p["namespace"] != ""
+        || p["name"] != format!("ev-{}", text(s, "id"))
+        || p["workspace"] != crate::event::MICROVM_WORKSPACE
+        || p["image"] != spec.image()
+        || text(p, "cpu").parse::<u8>().ok() != Some(spec.cpus)
+        || p["memory"] != format!("{}Mi", spec.memory_mib)
+        || text(p, "disk").parse::<u64>().ok() != Some(spec.disk_bytes)
+        || ["mounts", "env"].into_iter().any(|key| {
+            p.get(key)
+                .is_some_and(|v| !v.as_object().is_some_and(serde_json::Map::is_empty))
+        })
+    {
+        return Err("microVM pod must match its resolved launch spec and cannot mount or inherit environment".into());
+    }
+    Ok(())
+}
+
 /// A pod runs a volume session's tools; its name follows the session.
 fn check_pod(s: &Value) -> Result<()> {
     let p = &s["pod"];
@@ -1920,6 +1945,9 @@ fn check_pod(s: &Value) -> Result<()> {
             && value.len() <= limit
             && !value.chars().any(|c| c.is_whitespace() || c.is_control())
     };
+    if text(p, "provider") == crate::event::MICROVM_PROVIDER {
+        return check_microvm(s, p, plain);
+    }
     let label = crate::event::dns_label;
     let bare = |key: &str| p[key].as_object().is_none_or(serde_json::Map::is_empty);
     // a Kubernetes pod lives in a namespace; a Docker container or an SSH

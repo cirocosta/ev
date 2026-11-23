@@ -276,7 +276,7 @@ Requires an idle session: no running turn, an empty input queue, and no
 child session whose result is still pending. Otherwise the server
 answers `409` with
 `Plan mode requires an idle, open session; stop or finish pending work first`.
-A goal that is being worked on or audited answers `409` with
+A working goal answers `409` with
 `Pause or clear the goal before changing Plan mode`. The session's
 workspace must exist. Setting the value that is already set answers
 `200` and appends nothing. See [Plan mode](ev-view/planning.md).
@@ -302,36 +302,95 @@ the exact request and do not generate a new `request_id`.
 
 ## Goals
 
-A goal is an objective that the session keeps working toward across
-turns. After each turn, a completion auditor decides whether the goal is
-met. `GET /v1/info` lists `"goals"` in `capabilities` when the server
-has an auditor configured; without one, `goal.set` and `goal.resume`
-answer `503`. See [ev decide](decide.md) for the provider role that the
-auditor uses.
+The working model verifies the goal. `GET /v1/info` lists `"goals"` and
+`"goals-v2"` in `capabilities` for a default work adapter that carries ev
+goal tools. Provider rows advertise those capabilities for each adapter.
+Claude Code owns its tools; `goal.set` and `goal.resume` answer `409` for
+that adapter. Decisions credentials do not affect goals.
 
 | `type` | Fields | Preconditions |
 | --- | --- | --- |
-| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `budget` (optional, at most 100 turns) | Plan mode is off. |
-| `goal.edit` | `objective`, `budget` (both optional) | The session has a goal. |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `budget` and `token_budget` (optional) | Plan mode is off. |
+| `goal.edit` | `objective`, `budget`, `token_budget` (all optional) | The session has a goal. |
 | `goal.pause` | None | The session has a goal. |
 | `goal.resume` | None | The session has a goal; Plan mode is off. |
 | `goal.clear` | None | None. |
 
-`goal.set` appends a `goal` record and queues the objective as an input,
-which starts a turn. `goal.resume` queues a prompt to continue when no
-turn runs.
+`goal.set` appends a `goal` record and queues the objective as an input.
+`goal.resume` queues a continuation when no work is queued or running.
+The turn `budget` defaults to 8 on set; 0 on edit leaves it unchanged.
+The maximum is 100. A `token_budget` of 0 means no token limit; omitting
+it on edit leaves it unchanged. An edit does not reset usage. Resume
+answers `409` if a limit is already spent.
 
 Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
 with `the session has no goal to change; set one first`. With Plan mode
 on, `goal.set` and `goal.resume` answer `409` with
 `leave planning mode before starting a goal`.
 
-Repeats: `goal.set` with a recorded `id` and the same objective and
-budget answers `200` without a second goal; other content answers `409`
+Repeats: `goal.set` with a recorded `id` and the same objective,
+turn budget, and token budget answers `200` without a second goal; other content answers `409`
 with `this goal id was already used; set a new goal with a new id`.
 `goal.pause` on a paused goal, `goal.clear` with no goal or a cleared
 one, and `goal.resume` on a goal that is already being worked on all
 answer `200` and append nothing.
+
+### Goal records and status
+
+Each change is one event with `type: "goal"`. Examples below are separate
+events; `seq` and `time` are the normal event envelope.
+
+```jsonl
+{"seq":2,"time":"2026-11-23T10:00:00Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"set","objective":"Run tests","budget":8,"token_budget":20000}}
+{"seq":3,"time":"2026-11-23T10:00:01Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"edit","objective":"","token_budget":0}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"complete","origin":"model","reason":"Ran make test: exit 0"}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"block","origin":"model","reason":"The fixture is unavailable"}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"pause","origin":"model","reason":"User requested a pause"}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"block","origin":"server","reason":"Three consecutive goal continuations produced no output"}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"limit","origin":"server","reason":"Used its 20000-token budget"}}
+{"seq":9,"time":"2026-11-23T10:00:02Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"pause","reason":"The turn was stopped"}}
+{"seq":10,"time":"2026-11-23T10:00:03Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"resume"}}
+{"seq":11,"time":"2026-11-23T10:00:04Z","type":"goal","goal":{"id":"0123456789abcdef0123456789abcdef","action":"clear"}}
+```
+
+A client pause records `"reason":"You paused it"`; failed and restarted
+turns record their pause reason. Command records omit unspecified budgets.
+An accepted plan with `implementation.goal:true` creates its goal in the
+same `input` record instead of appending a separate `goal.set` event.
+Goal work carries `"goal":"<goal id>"` in `turn_end` alongside `usage`.
+A stalled turn also carries `"goal_stall":"empty"` or `"goal_stall":"command_failure"`.
+
+The `goal` field of a session listing/detail is the folded state, not the
+last event payload. Example:
+
+```json
+{"goal":{"id":"0123456789abcdef0123456789abcdef","objective":"Run tests","status":"complete","used":2,"budget":8,"reason":"Ran make test: exit 0","since":2,"audits":[],"token_budget":20000,"tokens_used":1234}}
+```
+
+`goal` is absent before a goal exists. `token_budget` is absent when
+unlimited, and `tokens_used` is absent when zero. `since` is the sequence
+that set the goal, not its current revision. The statuses are `working`,
+`complete`, `blocked`, `paused`, `budget_limited`, and `cleared`. Historical
+`audit` events still populate `audits` and can produce `verified`; older
+servers could also show the transient listing status `auditing`. A v2
+completion is never a Jev verdict.
+
+### Goal tools
+
+`get_goal` takes `{}` and returns JSON text of the form
+`{"goal":{...},"revision":2}` (the same goal state as above, or `null`).
+`update_goal` takes the observed ID and revision, a status, and a reason
+(1 to 4096 UTF-8 bytes), for example:
+
+```json
+{"id":"0123456789abcdef0123456789abcdef","revision":2,"status":"complete","reason":"Ran make test: exit 0"}
+```
+
+The only accepted status arguments are `complete`, `blocked`, and `paused`.
+The tool returns the same result shape as `get_goal` after the change.
+The caller must have read the same working goal in the current turn; an
+edit invalidates that observation. These are model tools, not HTTP commands.
+See [Goals](goals.md) for the model's verification and blocker rules.
 
 ## Voice
 

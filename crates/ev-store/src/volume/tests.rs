@@ -693,6 +693,37 @@ fn import_rejects_links_that_escape_through_other_links() {
     assert_eq!(volumes.list().unwrap(), []);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn replayed_generation_does_not_replace_later_edits() {
+    let (_dir, volumes) = store();
+    let volume = volumes.create(&spec()).unwrap();
+    let source = volumes.create(&spec()).unwrap();
+    stdfs::write(source.path.join("sentinel"), "from guest").unwrap();
+    let mut archive = Vec::new();
+    volumes
+        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
+        .unwrap();
+    let replay = || {
+        volumes
+            .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+            .unwrap()
+            .commit_generation("ev-microvm-test")
+            .unwrap()
+    };
+    replay();
+    assert_eq!(
+        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
+        "from guest"
+    );
+    stdfs::write(volume.path.join("sentinel"), "later edit").unwrap();
+    replay();
+    assert_eq!(
+        stdfs::read_to_string(volume.path.join("sentinel")).unwrap(),
+        "later edit"
+    );
+}
+
 #[test]
 fn replace_swaps_files_and_drops_escaping_links() {
     let (_dir, volumes) = store();

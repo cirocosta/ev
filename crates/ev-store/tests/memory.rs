@@ -16,6 +16,144 @@ fn draft(level: &str, text: &str) -> Draft {
         ..Draft::default()
     }
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_opens_at_the_journal_file_size_limit() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    const FIXTURE: &str = "EV_MEMORY_REPLAY_FILE_LIMIT_FIXTURE";
+    if let Some(path) = std::env::var_os(FIXTURE) {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let path = std::path::PathBuf::from(path);
+        let length = std::fs::metadata(path.join("machine.jsonl")).unwrap().len();
+        setrlimit(
+            Resource::Fsize,
+            Rlimit {
+                current: Some(length),
+                maximum: Some(length),
+            },
+        )
+        .unwrap();
+        let store = Store::open(&path, "test").unwrap();
+        let mut watch = store.watch(0).unwrap();
+        assert_eq!(watch.next_replay_page().unwrap()[0].seq, 1);
+        return;
+    }
+    let dir = private_temp().unwrap();
+    let mut journal = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.path().join("machine.jsonl"))
+        .unwrap();
+    writeln!(
+        journal,
+        r#"{{"id":"m0000000001","level":"machine","text":"fixture"}}"#
+    )
+    .unwrap();
+    let status = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; exec \"$@\"", "replay-file-limit"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "memory_opens_at_the_journal_file_size_limit",
+            "--nocapture",
+        ])
+        .env(FIXTURE, dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn replay_rejects_rewritten_journal_bytes() {
+    let dir = private_temp().unwrap();
+    let store = Store::open(dir.path(), "test").unwrap();
+    let committed = store
+        .add(
+            draft("machine", "Committed text"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let mut watcher = store.watch(0).unwrap();
+    let modified = original.replace("Committed text", "Different text");
+    assert_ne!(modified, original);
+    assert_eq!(modified.len(), original.len());
+    std::fs::write(&path, modified).unwrap();
+    assert!(
+        watcher.next_replay_page().is_err(),
+        "replay emitted a rewritten fact"
+    );
+    std::fs::write(&path, original.strip_suffix('\n').unwrap().to_owned() + " ").unwrap();
+    assert!(
+        watcher.next_replay_page().is_err(),
+        "replay did not verify the terminating newline"
+    );
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(watcher.next_replay_page().unwrap(), [committed]);
+}
+
+#[test]
+fn append_rejects_a_journal_with_a_truncated_tail() {
+    let dir = private_temp().unwrap();
+    {
+        let store = Store::open(dir.path(), "test").unwrap();
+        store
+            .add(draft("machine", "First fact"), FactSource::default(), false)
+            .unwrap();
+    }
+    let store = Store::open(dir.path(), "test").unwrap();
+    let mut watcher = store.watch(1).unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let bytes = std::fs::read(&path).unwrap();
+    let tail = bytes.strip_suffix(b"\n").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(tail.len() as u64)
+        .unwrap();
+    assert!(
+        store
+            .add(
+                draft("machine", "Another unrelated fact"),
+                FactSource::default(),
+                true
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), tail);
+    assert_eq!(store.seq().unwrap(), 1);
+    assert_eq!(watcher.next_replay_page().unwrap(), []);
+    assert!(watcher.receiver.try_recv().is_err());
+}
+
+#[test]
+fn append_rejects_a_replaced_journal_at_the_same_length() {
+    let dir = private_temp().unwrap();
+    let store = Store::open(dir.path(), "test").unwrap();
+    store
+        .add(draft("machine", "First fact"), FactSource::default(), false)
+        .unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::rename(&path, dir.path().join("original.jsonl")).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(
+        store
+            .add(
+                draft("machine", "Another unrelated fact"),
+                FactSource::default(),
+                true
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(store.seq().unwrap(), 1);
+}
+
 #[test]
 fn fact_length_error_counts_normalized_unicode_characters() {
     assert_eq!(memory::check_text("  a  \n b  ").unwrap(), "a b");
@@ -397,8 +535,8 @@ fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
         )
         .unwrap()
         .fact;
-    let watcher = store.watch(0).unwrap();
-    assert_eq!(watcher.replay.len(), 1);
+    let mut watcher = store.watch(0).unwrap();
+    assert!(watcher.has_replay());
     for index in 0..257 {
         store
             .change(
@@ -411,10 +549,16 @@ fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
             )
             .unwrap();
     }
+    let page = watcher.next_replay_page().unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].seq, 1);
+    assert!(!watcher.has_replay());
     let received = watcher.receiver.iter().collect::<Vec<_>>();
     assert_eq!(received.len(), 256);
     assert_eq!(received[0].seq, 2);
-    assert_eq!(store.watch(257).unwrap().replay.len(), 1);
+    let page = store.watch(257).unwrap().next_replay_page().unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].seq, 258);
 }
 #[test]
 fn recall_includes_changed_and_forgotten_facts_beyond_budget() {

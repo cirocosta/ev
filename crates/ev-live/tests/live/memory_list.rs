@@ -199,6 +199,64 @@ fn a_version_of_the_scope_lists_the_store_again() {
 }
 
 #[test]
+fn a_panel_warns_and_stops_after_repeated_unreadable_replays() {
+    let (server, hub, wakes, woken) = rig();
+    server.set_route(
+        "GET",
+        "/v1/memory/facts",
+        200,
+        machine_facts(&[("a", "one")]),
+    );
+    server.set_route("GET", "/v1/memory/proposals", 200, json!({"proposals": []}));
+    for _ in 0..4 {
+        server.push_stream(
+            "/v1/memory/watch",
+            &[
+                json!({"id":"b", "seq":4, "text":42}),
+                json!({"id":"c", "seq":5, "level":"machine"}),
+                json!({"type":"ready"}),
+            ],
+        );
+    }
+    let watch = hub.watch_memory_list(MemoryScope::Machine("local".into()));
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let warning = loop {
+        let snap = watch.slot().load();
+        if let Some(error) = &snap.watch_error {
+            assert_eq!(texts(&snap), ["one"]);
+            assert!(error.contains("unreadable memory watch record"), "{error}");
+            break Arc::clone(error);
+        }
+        let seen = server.seen_where("GET", "/v1/memory/watch");
+        assert!(
+            seen.len() < 4,
+            "a fourth replay without a panel warning: {seen_len}",
+            seen_len = seen.len()
+        );
+        assert!(std::time::Instant::now() < deadline, "no panel warning");
+        let _ = woken.recv_timeout(Duration::from_millis(50));
+        wakes.take();
+    };
+    server.set_route(
+        "GET",
+        "/v1/memory/facts",
+        503,
+        json!("temporarily unavailable"),
+    );
+    watch.refresh();
+    let snap = until(&watch, &wakes, &woken, |s| s.error.is_some());
+    assert_eq!(snap.watch_error.as_ref(), Some(&warning));
+    assert_eq!(texts(&snap), ["one"]);
+    // wait past the next backoff; there must be no fourth request.
+    std::thread::sleep(Duration::from_millis(2200));
+    let seen = server.seen_where("GET", "/v1/memory/watch");
+    assert_eq!(seen.len(), 3);
+    assert!(seen.iter().all(|s| s.path == "/v1/memory/watch?after=3"));
+    assert_eq!(watch.slot().load().watch_error.as_ref(), Some(&warning));
+    hub.shutdown();
+}
+
+#[test]
 fn a_write_whose_answer_was_lost_is_uncertain_and_a_refusal_is_not() {
     let (server, hub, wakes, woken) = rig();
     server.set_route(
