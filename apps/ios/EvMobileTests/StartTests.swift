@@ -7,31 +7,72 @@ private let ev = EvClient.Repository(url: "https://github.com/cirocosta/ev", bra
 private let a = URL(string: "http://a:7448")!
 private let b = URL(string: "http://b:7448")!
 
+private let router = StartSettings(provider: "", model: "shared", effort: "medium")
+private let claude = StartSettings(provider: "claude", model: "shared", effort: "high")
+
+private func next(
+    after last: Attempt?, _ repositories: [EvClient.Repository], project: String? = nil, chosen: URL? = nil,
+    target: URL
+) -> Attempt {
+    Attempt.next(after: last, repositories: repositories, project: project, chosen: chosen, target: target)
+}
+
 @Test
 func aRetryOfTheSameStartResumesIt() {
     // the stream dropped before its last frame: the server may hold the session.
-    let first = Attempt.next(after: nil, repositories: [ev], project: nil, chosen: nil, target: a)
+    let first = next(after: nil, [ev], target: a)
     #expect(first.machine == a)
     // "any machine" now ranks another machine first; the retry still goes
     // where the first try went, under the same id, which the server resumes.
-    let retry = Attempt.next(after: first, repositories: [ev], project: nil, chosen: nil, target: b)
+    let retry = next(after: first, [ev], target: b)
     #expect(retry == first)
+}
+
+/// The retry goes with the model it first went with: machine b ranks
+/// first now and offers the same model name on another provider, at
+/// another effort, but the server resumes the session a made (#1387).
+@Test
+func aResumedStartKeepsTheModelItWasSentWith() {
+    var first = next(after: nil, [ev], target: a)
+    // a new attempt goes with what the menu says, and keeps it.
+    let sent = first.confirms(router)
+    #expect(sent && first.settings == router)
+    var retry = next(after: first, [ev], target: b)
+    #expect(retry.machine == a && retry.id == first.id && retry.settings == router)
+    // the menu changed meanwhile: said once, then it resumes as it was.
+    let told = retry.confirms(claude)
+    let resumed = retry.confirms(claude)
+    #expect(!told && resumed)
+    #expect(retry.settings == router)
+    // with the menu as it was, there is nothing to say.
+    var same = next(after: first, [ev], target: b)
+    let quiet = same.confirms(router)
+    #expect(quiet && same.settings == router)
+}
+
+/// What goes on the wire names the provider, except the server's usual.
+@Test
+func aStartNamesTheProviderOfItsModel() {
+    let pick = ModelSelection(choice: ModelChoice(provider: "claude", model: "shared"), effort: "high")
+    #expect(StartSettings(pick, usual: "router") == claude)
+    let usual = ModelSelection(choice: ModelChoice(provider: "router", model: "shared"), effort: "medium")
+    #expect(StartSettings(usual, usual: "router") == router)
 }
 
 @Test
 func aDifferentStartIsANewSession() {
-    let first = Attempt.next(after: nil, repositories: [ev], project: nil, chosen: nil, target: a)
+    let first = next(after: nil, [ev], target: a)
     let branch = EvClient.Repository(url: ev.url, branch: "next")
-    #expect(Attempt.next(after: first, repositories: [branch], project: nil, chosen: nil, target: a).id != first.id)
-    #expect(Attempt.next(after: first, repositories: [ev], project: "p", chosen: nil, target: a).id != first.id)
+    #expect(next(after: first, [branch], target: a).id != first.id)
+    #expect(next(after: first, [ev], project: "p", target: a).id != first.id)
     // one more repository is another session.
-    #expect(Attempt.next(after: first, repositories: [ev, branch], project: nil, chosen: nil, target: a).id != first.id)
+    #expect(next(after: first, [ev, branch], target: a).id != first.id)
     // the person picked another machine: that is where they want it.
-    let moved = Attempt.next(after: first, repositories: [ev], project: nil, chosen: b, target: b)
+    let moved = next(after: first, [ev], chosen: b, target: b)
     #expect(moved.id != first.id)
     #expect(moved.machine == b)
     // picking the machine it already went to keeps it.
-    #expect(Attempt.next(after: first, repositories: [ev], project: nil, chosen: a, target: a) == first)
+    #expect(next(after: first, [ev], chosen: a, target: a) == first)
 }
 
 @Test
