@@ -73,6 +73,8 @@ public struct ToolItem: Sendable {
     /// The decision on `approval`: nil while it waits.
     public var approved: Bool?
     public var decisionReason = ""
+    /// How a shell call went, as the server recorded it with the result.
+    public var recorded: ToolStatus?
 
     public var isRunning: Bool {
         result == nil && !interrupted && !skipped
@@ -420,6 +422,7 @@ public struct Transcript: Sendable {
             }
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text
+                $0.recorded = m.shell
                 $0.failed = m.failed
                 $0.interrupted = m.interrupted
                 $0.skipped = m.skipped
