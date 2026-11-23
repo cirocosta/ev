@@ -38,3 +38,17 @@ private func played(_ playout: Playout, _ count: Int) -> [Int16] {
     playout.flush()
     #expect(played(playout, 2) == [0, 0])
 }
+
+@Test func aBufferThatFoundTheLockTakenIsNotAnEmptyRing() {
+    let playout = Playout()
+    playout.write(sound([1, 2, 3]))
+    // a packet is being written as the speaker asks: it gets silence,
+    // though sound waits, and what waits is still there for the next.
+    playout.holding { #expect(played(playout, 2) == [0, 0]) }
+    #expect(playout.shortfall == Playout.Shortfall(misses: 1, starved: 0))
+    // the ring runs out part way through a buffer: only that is hunger.
+    #expect(played(playout, 5) == [1, 2, 3, 0, 0])
+    #expect(playout.shortfall == Playout.Shortfall(misses: 1, starved: 2))
+    #expect(played(playout, 4) == [0, 0, 0, 0])
+    #expect(playout.shortfall == Playout.Shortfall(misses: 1, starved: 6))
+}
