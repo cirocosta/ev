@@ -19,7 +19,7 @@ test:
 test-app: project
 	xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile -destination '$(DESTINATION)' -only-testing:EvMobileTests
 
-# what the hang watch recorded; DEVICE=<udid> for a phone.
+# the notes of a run with EV_HANG set; DEVICE=<udid> for a phone.
 hang-report:
 	./hang-report $(DEVICE)
 

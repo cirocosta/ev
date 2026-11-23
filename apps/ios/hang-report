@@ -1,6 +1,6 @@
 #!/bin/bash
-# prints what the app's hang watch recorded: the main thread's stack when
-# it stopped responding, and the app's last notes before that.
+# prints the notes the app wrote about itself in a run with EV_HANG set.
+# the stack of a hang comes from Instruments, not from here; see README.md.
 # usage: ./hang-report [DEVICE_UDID]   without one, the booted simulator.
 set -euo pipefail
 bundle=dev.cirocosta.ev.mobile
@@ -11,9 +11,8 @@ if [ -n "${1:-}" ]; then
 else
   cp "$(xcrun simctl get_app_container booted "$bundle" data)/tmp/hang.txt" "$out"
 fi
-if ! grep -qE '^(HANG|NOTED)' "$out"; then
+if ! grep -q '^NOTED' "$out"; then
   echo "nothing recorded ($(head -1 "$out"))"
   exit 0
 fi
-# swift's names, as written in the source.
-xcrun swift-demangle < "$out"
+cat "$out"
