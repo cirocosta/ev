@@ -574,6 +574,23 @@ impl Transport {
         self.get_json(&crate::file::file_path(session, path)).await
     }
 
+    /// Bounded encoded attachment bytes. Dropping the future cancels the read.
+    pub async fn blob(&self, session: &str, reference: &str) -> Result<Arc<[u8]>, Error> {
+        let route = format!(
+            "/v1/sessions/{}/blobs/{}",
+            escape(session),
+            escape(reference)
+        );
+        let request = self.request(reqwest::Method::GET, &route);
+        // match the server's attachment upload ceiling, not the smaller
+        // workspace image limit.
+        let reply = self.exchange(request, 16 << 20).await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        Ok(Arc::from(reply.body.as_ref()))
+    }
+
     /// Bounded encoded raster bytes, with the captured workspace root
     /// checked by the server before it opens the asset.
     pub async fn image(&self, session: &str, root: &str, path: &str) -> Result<Arc<[u8]>, Error> {

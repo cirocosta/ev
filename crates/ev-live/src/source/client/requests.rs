@@ -220,9 +220,8 @@ fn goal_command(goal: GoalCommand) -> Wire {
     }
 }
 
-/// The bytes of a blob the session keeps. `ev-client`'s call blocks, so it
-/// runs on the blocking pool and the runtime's workers stay free. The
-/// blob is shared, not copied, from here on.
+/// Reads encoded blob bytes through the shared async transport so dropping
+/// the returned future also drops the HTTP read.
 pub(super) async fn blob(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -238,13 +237,11 @@ pub(super) async fn blob(
     if !plain(&session.id) || !plain(&reference) {
         return Err(RequestError::new("that is not a blob reference"));
     }
-    let client = client_of(&inner, &session.machine).await?;
-    let id = session.id.to_string();
-    let bytes = tokio::task::spawn_blocking(move || client.blob(&id, &reference))
+    transport_of(&inner, &session.machine)
+        .await?
+        .blob(&session.id, &reference)
         .await
-        .map_err(|_| RequestError::new("the blob load was cancelled"))?
-        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
-    Ok(Arc::from(bytes))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, RequestError> {

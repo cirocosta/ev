@@ -38,8 +38,12 @@ use rustc_hash::FxHashMap;
 /// where the answer goes. It never blocks; the answer comes from another
 /// thread.
 pub type Fetch = Arc<
-    dyn Fn(&SessionKey, &str, Box<dyn FnOnce(Result<Arc<[u8]>, RequestError>) + Send>)
-        + Send
+    dyn Fn(
+            &SessionKey,
+            &str,
+            tokio_util::sync::CancellationToken,
+            Box<dyn FnOnce(Result<Arc<[u8]>, RequestError>) + Send>,
+        ) + Send
         + Sync,
 >;
 
@@ -150,7 +154,7 @@ impl Pictures {
     pub fn none() -> Self {
         Self::new(
             ImageStore::new(),
-            Arc::new(|_, _, done| done(Err(RequestError::new("no blobs here")))),
+            Arc::new(|_, _, _, done| done(Err(RequestError::new("no blobs here")))),
         )
     }
 
@@ -594,6 +598,7 @@ fn fetch_bytes(fetch: &Fetch, session: &SessionKey, reference: &str) -> Result<A
     fetch(
         session,
         reference,
+        tokio_util::sync::CancellationToken::new(),
         Box::new(move |result| {
             let _ = tx.send(result);
         }),

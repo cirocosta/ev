@@ -19,7 +19,7 @@ impl Hold {
         let waiting = Arc::new(Mutex::new(Some(Vec::new())));
         // the fixture, not Pictures or a queued load, owns pending answers.
         let weak = Arc::downgrade(&waiting);
-        let fetch: Fetch = Arc::new(move |_, _, done| {
+        let fetch: Fetch = Arc::new(move |_, _, _, done| {
             if let Some(waiting) = weak.upgrade() {
                 let mut guard = waiting
                     .lock()
