@@ -28,6 +28,10 @@ struct GoalBar: View {
                     .contentTransition(.opacity)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // room above and below the words: with a reason of two lines
+            // they are taller than the menu beside them, and without this
+            // they ran to the bar's edges.
+            .padding(.vertical, Space.block)
             Menu {
                 switch goal.status {
                 case .working:
