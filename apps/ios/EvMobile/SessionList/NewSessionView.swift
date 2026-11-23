@@ -219,25 +219,36 @@ struct NewSessionView: View {
             } label: {
                 chip(project ?? "No project", symbol: Library.projectSymbol)
             }
-            Menu {
-                Picker("Folder", selection: $place) {
-                    Text("Own folder").tag(Workplace.ownFolder)
-                    ForEach(shortcuts, id: \.path) { d in
-                        Text(d.name).tag(Workplace.directory(d.path))
-                    }
-                }
-                // a repository gives the session a checkout of its own,
-                // on any machine: nothing has to be there beforehand.
-                Section("Repository") {
-                    Picker("Repository", selection: $place) {
-                        ForEach(repositories, id: \.self) { r in
-                            Text("\(r.name) · \(r.branch)").tag(Workplace.repository(r))
+            // a folder on the machine and a repository are two ways to
+            // say where: a pill each. a repository gives the session a
+            // checkout of its own, so with one chosen there is no folder
+            // to pick.
+            if repository.wrappedValue == nil {
+                Menu {
+                    Picker("Folder", selection: $place) {
+                        Text("Own folder").tag(Workplace.ownFolder)
+                        ForEach(shortcuts, id: \.path) { d in
+                            Text(folderLabel(d)).tag(Workplace.directory(d.path))
                         }
                     }
-                    Button("Add Repository…", systemImage: "plus") { addingRepository = true }
+                } label: {
+                    chip(placeName, symbol: "folder")
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+            Menu {
+                Picker("Repository", selection: repository) {
+                    Text("No repository").tag(EvClient.Repository?.none)
+                    ForEach(repositories, id: \.self) { r in
+                        Text("\(r.name) · \(r.branch)").tag(Optional(r))
+                    }
+                }
+                Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
-                chip(placeName, symbol: placeSymbol)
+                chip(
+                    repository.wrappedValue.map { "\($0.name) · \($0.branch)" } ?? "Repository",
+                    symbol: "arrow.triangle.branch"
+                )
             }
         }
         .padding(.horizontal, 16)
@@ -295,21 +306,6 @@ struct NewSessionView: View {
     /// Recent checkouts on the machine the session would run on.
     private var shortcuts: [Directory] {
         model.recentDirectories.filter { $0.server == target?.id }
-    }
-
-    private var placeName: String {
-        switch place {
-        case .ownFolder: "Own folder"
-        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
-        case let .repository(r): r.name
-        }
-    }
-
-    private var placeSymbol: String {
-        if case .repository = place {
-            return "arrow.triangle.branch"
-        }
-        return "folder"
     }
 
     private var repositories: [EvClient.Repository] {
@@ -475,4 +471,33 @@ enum Workplace: Hashable {
     case directory(String)
     /// A checkout of a repository, in a volume of the session's own.
     case repository(EvClient.Repository)
+}
+
+/// How the place a session starts in is named and chosen.
+private extension NewSessionView {
+    var placeName: String {
+        switch place {
+        case .ownFolder, .repository: "Own folder"
+        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
+        }
+    }
+
+    /// The repository the session starts from, when it does.
+    var repository: Binding<EvClient.Repository?> {
+        Binding {
+            if case let .repository(r) = place {
+                return r
+            }
+            return nil
+        } set: { chosen in
+            withAnimation(.snappy) { place = chosen.map(Workplace.repository) ?? .ownFolder }
+        }
+    }
+
+    /// A folder by its name; with the folder it is in when two share one.
+    func folderLabel(_ directory: Directory) -> String {
+        guard shortcuts.count(where: { $0.name == directory.name }) > 1 else { return directory.name }
+        let parent = URL(fileURLWithPath: directory.path).deletingLastPathComponent().lastPathComponent
+        return parent.isEmpty ? directory.name : "\(parent)/\(directory.name)"
+    }
 }
