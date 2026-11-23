@@ -224,9 +224,11 @@ final class MachineFinder {
         ledger.finish(ticket, with: Task.isCancelled ? nil : offer)
     }
 
-    /// With no credentials, as a search for a typed name asks.
+    /// With no credentials, as a search for a typed name asks, but not for
+    /// its sessions: the one a person adds is checked whole then (see
+    /// `AppModel.add`), and the others' lists are never downloaded.
     private nonisolated static func ask(_ name: String, at url: URL, place: Offer.Place) async -> Offer? {
-        switch await Discovery.search([url]) {
+        switch await Discovery.search([url], listing: false) {
         case .found: Offer(name: name, url: url, place: place, wantsToken: false)
         case .needsToken: Offer(name: name, url: url, place: place, wantsToken: true)
         default: nil

@@ -36,24 +36,31 @@ public enum Discovery {
 
     /// Searches over the network, with a session of its own that keeps no
     /// credentials or cookies and ends with the search.
-    public static func search(_ candidates: [URL], within limit: Duration = .seconds(6)) async -> Outcome {
+    public static func search(
+        _ candidates: [URL], within limit: Duration = .seconds(6), listing: Bool = true
+    ) async -> Outcome {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        return await search(candidates, within: limit) { try await session.data(for: $0) }
+        return await search(candidates, within: limit, listing: listing) { try await session.data(for: $0) }
     }
 
     /// Asks every candidate at once. The first that lets this device in
     /// wins; otherwise, once all have answered or the deadline passed, the
     /// lowest port that asks for a token, then one that cannot be used.
+    ///
+    /// `listing` also reads each server's session list, as connecting
+    /// would: a typed name is kept as the search found it, so the search
+    /// checks it whole. A machine that turned up by itself is only offered,
+    /// and its list, which can be large, waits until a person adds it.
     public static func search(
-        _ candidates: [URL], within limit: Duration, transport: @escaping Transport
+        _ candidates: [URL], within limit: Duration, listing: Bool = true, transport: @escaping Transport
     ) async -> Outcome {
         let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
         let (open, answers, timedOut) = await withTaskGroup(of: (Int, Answer)?.self) { group in
             for (i, url) in candidates.enumerated() {
-                group.addTask { await (i, ask(url, timeout: seconds, transport: transport)) }
+                group.addTask { await (i, ask(url, timeout: seconds, listing: listing, transport: transport)) }
             }
             // a port nothing listens on may never answer: not waited for.
             group.addTask {
@@ -102,9 +109,11 @@ public enum Discovery {
         case unusable(String)
     }
 
-    /// Asks one address what it is and whether its sessions can be read,
-    /// with no credentials, as the app's first two requests would.
-    static func ask(_ url: URL, timeout: TimeInterval, transport: Transport) async -> Answer {
+    /// Asks one address what it is, and with `listing` whether its
+    /// sessions can be read, with no credentials, as the app's first two
+    /// requests would. A server refuses its info too to a device it does
+    /// not let in, so the info alone says open or locked.
+    static func ask(_ url: URL, timeout: TimeInterval, listing: Bool, transport: Transport) async -> Answer {
         func get(_ path: String) async throws -> Data {
             var request = EvClient.request(base: url, path: path)
             // the deadline is the request's own too: a transport that
@@ -119,6 +128,7 @@ public enum Discovery {
             guard info.api == evAPIVersion else {
                 return .unusable(EvError.incompatible(info.api).message)
             }
+            guard listing else { return .open }
             do {
                 _ = try await JSONDecoder().decode([SessionInfo].self, from: get("/v1/sessions"))
                 return .open
