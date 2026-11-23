@@ -7,14 +7,29 @@ struct TurnEndRow: View {
     let summary: TurnSummary
     /// The session the turn belongs to, on its server.
     var session: SessionRef?
+    /// Asks for the failed turn again; set only on the failure a session
+    /// stopped at, where trying again is the next thing to do.
+    var retry: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
             Spacer(minLength: Space.close)
-            outcome
-                .font(.meta)
-                .foregroundStyle(Theme.inkDim)
-                .multilineTextAlignment(.trailing)
+            VStack(alignment: .trailing, spacing: Space.close) {
+                outcome
+                    .font(.meta)
+                    .foregroundStyle(Theme.inkDim)
+                    .multilineTextAlignment(.trailing)
+                if let retry, summary.end.status == "error" {
+                    Button("Try Again", action: retry)
+                        .font(.meta.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        // a full finger's target that takes no more room.
+                        .padding(.vertical, 14)
+                        .padding(.leading, Space.item)
+                        .contentShape(.rect)
+                        .padding(.vertical, -14)
+                }
+            }
         }
         // found by tests as the end of this turn.
         .accessibilityElement(children: .contain)

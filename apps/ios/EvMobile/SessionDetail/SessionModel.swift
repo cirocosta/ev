@@ -54,6 +54,9 @@ final class SessionModel {
         var planning = false
         /// The revision of the plan presented for review, while it stands.
         var proposal: String?
+        /// The turn that failed, when the session stopped at it: nothing
+        /// came after, and nothing runs. It can be tried again.
+        var failedLast: String?
 
         var isRunning: Bool {
             runningTurn != nil
@@ -263,7 +266,7 @@ final class SessionModel {
             activity: transcript.activity,
             endedTurns: transcript.endedTurns,
             discards: transcript.discardedInputs,
-            itemCount: transcript.items.count
+            itemCount: transcript.items.count, failedLast: transcript.failedLast
         )
         // the newest tool call, even when a queued message came after it.
         next.runningTool = runningTool
@@ -443,7 +446,9 @@ private extension SessionModel {
         let shown = ToolPresentation(tool)
         return shown.subject.isEmpty ? shown.verb : "\(shown.verb) \(shown.subject)"
     }
+}
 
+extension SessionModel {
     /// Styles the replayed messages before their rows exist, in the
     /// background, so the first scroll back through history builds rows
     /// without parsing Markdown on the main actor.
@@ -465,9 +470,7 @@ private extension SessionModel {
             await MarkdownText.prepare(sources)
         }
     }
-}
 
-extension SessionModel {
     /// Drops a message the server refused, handing it back whole, text
     /// and attachments, for editing. One whose delivery is unknown stays:
     /// edited and sent anew it could arrive twice, once under each id.
