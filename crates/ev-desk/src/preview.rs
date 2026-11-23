@@ -1,12 +1,10 @@
 //! The image preview over the window: what a click on a thumbnail opens.
 //!
-//! It follows the product's: the picture on a panel under a caption
-//! (`NAME . WxH . SIZE`) with a Close button, over a dark scrim. The
-//! picture is as large as fits the window (never larger than its own
-//! pixels at two to a point), the panel is at least 620 points wide, and
-//! Escape, Close, or a click outside the panel dismisses it. A click on
-//! the panel does not. Pinch and scroll move the retained image within
-//! its fitted viewport; Fit returns to the opening pose.
+//! A panel over a dark scrim shows the picture, its caption and controls.
+//! The panel fills the window inside a small margin. The picture fits the
+//! stage below the controls; pinch and scroll zoom and pan in that same
+//! stage. Fit returns to the opening pose. Escape, Close, or a click
+//! outside the panel dismisses it.
 //!
 //! The Ui tree holds the modal (it blocks the window below, takes Escape
 //! and the clicks) and draws the scrim and panel. The reserved picture
@@ -32,7 +30,7 @@ use crate::feed::paint::fmt;
 use crate::md_preview::expanded::viewport::Viewport;
 use crate::pane_ops::Origin;
 use crate::pictures::PreviewRaster;
-use crate::theme::slots;
+use crate::theme::{slots, space};
 
 mod svg;
 use svg::PreviewSvg;
@@ -51,30 +49,15 @@ pub struct Preview {
     pub height: u32,
 }
 
-/// The least width of the panel.
-const PANEL_MIN: f32 = 620.0;
-/// What the picture leaves of the window around it, horizontally and
-/// vertically.
-const AROUND: (f32, f32) = (96.0, 152.0);
 /// The scrim over the window.
 const SCRIM: Rgba = Rgba::new(0, 0, 0, 184);
 // wheel packets may have no end phase; allow a quiet interval for inertia too.
 const SVG_SETTLE: Duration = Duration::from_millis(120);
 
-/// The size the picture shows at in a window of `window`: its pixels at
-/// two to a point, shrunk to fit, never enlarged.
-fn fitted(pixels: (u32, u32), window: (f32, f32), backing: f32) -> (f32, f32) {
-    let (w, h) = pixel_points(pixels, backing.max(2.0));
-    fit_points((w, h), window)
-}
-
-fn fit_points((w, h): (f32, f32), window: (f32, f32)) -> (f32, f32) {
-    let room = (
-        (window.0 - AROUND.0).max(1.0),
-        (window.1 - AROUND.1).max(1.0),
-    );
-    let scale = (room.0 / w).min(room.1 / h).clamp(0.0, 1.0);
-    (w * scale, h * scale)
+// shrink to the stage, but don't enlarge the opening image.
+fn fit_points((w, h): (f32, f32), stage: Size) -> Size {
+    let scale = (stage.w.max(1.0) / w).min(stage.h.max(1.0) / h).min(1.0);
+    Size::new(w * scale, h * scale)
 }
 
 #[allow(clippy::cast_precision_loss)] // decoded source sides are bounded
@@ -118,8 +101,10 @@ pub(crate) struct Placed {
     annotate: Option<Id>,
     retry: Option<Id>,
     controls: [Option<Id>; 4],
-    picture: Option<Rect>,
+    stage: Option<Rect>,
     clip: Option<Rect>,
+    fit_limit: (f32, f32),
+    source: Option<(f32, f32)>,
     actual_zoom: Option<f32>,
     actual: bool,
     caption: String,
@@ -170,10 +155,12 @@ impl Placed {
         }
     }
 
-    fn resize(&mut self, fit: Size, source: Option<(f32, f32)>) {
-        self.viewport.resize(fit, fit);
+    fn resize(&mut self, stage: Size, fit: Size) {
+        self.viewport.resize(stage, fit);
         // use the long axis for density to avoid division by a tiny short side.
-        self.actual_zoom = source.map(|(w, h)| (w.max(h) / fit.w.max(fit.h)).max(1.0));
+        self.actual_zoom = self
+            .source
+            .map(|(w, h)| (w.max(h) / fit.w.max(fit.h)).max(1.0));
         if self.actual {
             self.zoom(Zoom::Actual);
         } else if self.viewport.zoom > self.max_zoom() {
@@ -423,7 +410,7 @@ impl Desk {
             frame.pinch_picture = false;
             frame.scroll_picture = None;
         }
-        let (Some(clip), Some(picture)) = (frame.clip, frame.picture) else {
+        let (Some(clip), Some(stage)) = (frame.clip, frame.stage) else {
             return false;
         };
         let before = frame.viewport;
@@ -440,7 +427,7 @@ impl Desk {
                     picture_gesture = true;
                     frame.viewport.magnify_bounded(
                         m.amount,
-                        Point::new(point.x - picture.x, point.y - picture.y),
+                        Point::new(point.x - stage.x, point.y - stage.y),
                         frame.max_zoom(),
                     );
                     if frame.viewport.zoom.to_bits() != before.zoom.to_bits() {
@@ -557,21 +544,18 @@ impl Desk {
             Some(Content::Svg(svg)) => svg.logical_size(),
             _ => None,
         };
-        let (w, h) = logical.map_or_else(
-            || fitted(dimensions.unwrap_or((640, 400)), window, backing),
-            |logical| fit_points(logical, window),
-        );
         let mut placed = std::mem::take(&mut self.preview_frame);
         placed.backing = backing;
+        placed.fit_limit = logical
+            .unwrap_or_else(|| pixel_points(dimensions.unwrap_or((640, 400)), backing.max(2.0)));
         placed.update_caption(&preview, dimensions.unwrap_or_default());
-        let actual = match &placed.content {
+        placed.source = match &placed.content {
             Some(Content::Svg(_)) => logical,
             Some(Content::Raster(raster)) if raster.has_source_pixels() => {
                 source.map(|px| pixel_points(px, backing))
             }
             _ => None,
         };
-        placed.resize(Size::new(w, h), actual);
         placed.apply_controls(clicked);
         let failed = match self.pictures.store().peek(key) {
             ImageState::Failed(reason) => Some(reason),
@@ -580,7 +564,7 @@ impl Desk {
         let covering = Style::column()
             .size(Sizing::Fixed(window.0), Sizing::Fixed(window.1))
             .align(Align::Center, Align::Center);
-        let panel_width = (w + 24.0).max(PANEL_MIN).min((window.0 - 32.0).max(1.0));
+        let inset = 2.0 * space::S16;
         let annotatable = origin
             .and_then(|origin| self.canvas_destination(origin))
             .is_some();
@@ -603,10 +587,12 @@ impl Desk {
                     |ui, _| {
                         let panel = Popup::PALETTE
                             .panel()
-                            .size(Sizing::Fixed(panel_width), Sizing::FIT)
-                            .padding(Edges::all(12.0))
-                            .gap(12.0)
-                            .align(Align::Start, Align::Center);
+                            .size(
+                                Sizing::Fixed((window.0 - inset).max(1.0)),
+                                Sizing::Fixed((window.1 - inset).max(1.0)),
+                            )
+                            .padding(Edges::all(space::S12))
+                            .gap(space::S12);
                         // the panel absorbs its own clicks
                         let mut picture = None;
                         let shown = ui.control(
@@ -616,14 +602,14 @@ impl Desk {
                             &panel,
                             |ui, _| {
                                 self.declare_image_caption(ui, annotatable, &mut placed);
-                                Self::declare_zoom_hud(ui, &mut placed);
-                                // the id as the panel's scope makes it
-                                picture = Some(ui.scoped(Id::new("picture")));
-                                ui.reserve(
-                                    Id::new("picture"),
-                                    Role::Image,
-                                    Sizing::Fixed(w),
-                                    Sizing::Fixed(h),
+                                picture = Some(
+                                    ui.reserve(
+                                        Id::new("picture"),
+                                        Role::Image,
+                                        Sizing::GROW,
+                                        Sizing::GROW,
+                                    )
+                                    .id(),
                                 );
                                 placed.retry =
                                     can_retry.then(|| ui.button(Id::new("retry"), "Retry").id());
@@ -656,6 +642,7 @@ impl Desk {
         ui.container(Id::new("caption"), &line, |ui| {
             ui.label_truncated(Id::new("text"), &placed.caption, &body);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            Self::declare_zoom_hud(ui, placed);
             placed.dismiss[1] = Some(ui.button(Id::new("close"), "Close").id());
             placed.annotate = None;
             if annotatable {
@@ -711,11 +698,24 @@ impl Desk {
         let Some((panel, image_node)) = self.preview_frame.nodes else {
             return;
         };
-        let (Some(panel), Some(picture), Some(clip)) =
+        let (Some(panel), Some(stage), Some(clip)) =
             (cx.rect(panel), cx.rect(image_node), cx.clip(image_node))
         else {
             return;
         };
+        let clip = stage.intersect(clip);
+        let size = Size::new(stage.w, stage.h);
+        let fit = fit_points(self.preview_frame.fit_limit, size);
+        let old_actual = self.preview_frame.actual_zoom.map(f32::to_bits);
+        let old_zoom = self.preview_frame.viewport.zoom.to_bits();
+        self.preview_frame.resize(size, fit);
+        if old_actual != self.preview_frame.actual_zoom.map(f32::to_bits)
+            || old_zoom != self.preview_frame.viewport.zoom.to_bits()
+        {
+            cx.request_frame();
+        }
+        self.preview_frame.stage = Some(stage);
+        self.preview_frame.clip = Some(clip);
         let Some(content) = &mut self.preview_frame.content else {
             return;
         };
@@ -723,23 +723,13 @@ impl Desk {
             Content::Raster(raster) => (raster.overview, raster.fallback, 10.0),
             Content::Svg(svg) => (svg.key(), svg.fallback, 0.0),
         };
-        let clip = picture.intersect(clip);
-        self.preview_frame.picture = Some(picture);
-        self.preview_frame.clip = Some(clip);
-        let viewport = self.preview_frame.viewport;
-        // layout snaps the reserved node's edges; use the unsnapped fit
-        // dimensions at raster zoom so 1:1 has the source aspect on both axes.
-        let extent = if matches!(content, Content::Raster(_)) && viewport.zoom > 1.0 {
-            viewport.clip()
-        } else {
-            Rect::new(0.0, 0.0, picture.w, picture.h)
-        };
-        let mut draw = viewport.image(
+        let extent = Rect::new(0.0, 0.0, fit.w, fit.h);
+        let mut draw = self.preview_frame.viewport.refinement(
             ImageDraw::new(extent, key)
                 .fallback(fallback)
                 .radius(radius),
         );
-        draw.rect = draw.rect.translate(picture.x, picture.y);
+        draw.rect = draw.rect.translate(stage.x, stage.y);
         self.preview_frame.drawn = Some((panel, draw.rect));
         if clip.is_empty() {
             return;
@@ -816,16 +806,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_fits_the_window_and_never_grows_past_two_pixels_to_a_point() {
-        // small: its own size at two to a point
-        assert_eq!(fitted((400, 200), (1200.0, 800.0), 2.0), (200.0, 100.0));
-        // big: as large as fits in the window less the margin
-        let (w, h) = fitted((4000, 2000), (1200.0, 800.0), 2.0);
-        assert_eq!(w, 1200.0 - 96.0);
-        assert!((h - w / 2.0).abs() < 0.01);
-        // tall: limited by the height
-        let (w, h) = fitted((1000, 4000), (1200.0, 800.0), 2.0);
-        assert_eq!(h, 800.0 - AROUND.1);
-        assert!((w - h / 4.0).abs() < 0.01);
+    fn fit_shrinks_wide_and_tall_pictures_to_the_stage_without_enlarging_small_ones() {
+        let stage = Size::new(1200.0, 800.0);
+        assert_eq!(fit_points((200.0, 100.0), stage), Size::new(200.0, 100.0));
+        assert_eq!(
+            fit_points((2000.0, 1000.0), stage),
+            Size::new(1200.0, 600.0)
+        );
+        assert_eq!(fit_points((500.0, 2000.0), stage), Size::new(200.0, 800.0));
     }
 }
