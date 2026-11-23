@@ -78,7 +78,7 @@ impl Pool {
     }
 
     /// Reserve durably before preparing the generation's private launch files.
-    /// Preparation and submission are serialized with reap. On any failure the
+    /// Preparation and submission are serialized with reap of this generation. On any failure the
     /// generation remains enumerated until explicitly reaped.
     pub fn launch(
         &self,
@@ -136,11 +136,21 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 }
 
 fn lock(root: &Path) -> Result<File> {
+    let file = open_lock(root)?;
+    acquire(&file)?;
+    Ok(file)
+}
+
+fn open_lock(root: &Path) -> Result<File> {
     let path = root.join("lock");
     let file = private_file(&path, true)?;
     check_private(&path, false)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
     Ok(file)
+}
+
+fn acquire(file: &File) -> Result<()> {
+    rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive)?;
+    Ok(())
 }
 
 fn generations(root: &Path) -> Result<Vec<Generation>> {
@@ -170,7 +180,7 @@ fn launch(
     supervisor: &impl Supervisor,
     prepare: impl FnOnce(&Generation, &Path) -> Result<Launch>,
 ) -> Result<Generation> {
-    let _lock = lock(root)?;
+    let ledger = lock(root)?;
     if generations(root)?.len() >= capacity.get() {
         return Err(
             "microVM pool is at capacity; wait for an owned generation to be reaped".into(),
@@ -182,7 +192,9 @@ fn launch(
     let generation = Generation::parse(&format!("{PREFIX}{id}"))?;
     let state = root.join(generation.name());
     fs::DirBuilder::new().mode(0o700).create(&state)?;
+    let _operation = lock(&state)?;
     sync_dir(root)?;
+    drop(ledger);
     let permit = state.join("permit");
     private_file(&permit, true)?.sync_all()?;
     sync_dir(&state)?;
@@ -192,12 +204,20 @@ fn launch(
 }
 
 fn reap(root: &Path, supervisor: &impl Supervisor, generation: &Generation) -> Result<()> {
-    let _lock = lock(root)?;
     let state = root.join(generation.name());
-    match fs::symlink_metadata(&state) {
-        Ok(_) => check_private(&state, true)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+    let operation = {
+        let _ledger = lock(root)?;
+        match fs::symlink_metadata(&state) {
+            Ok(_) => check_private(&state, true)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        open_lock(&state)?
+    };
+    acquire(&operation)?;
+    if !state.try_exists()? {
+        // Another reaper removed this never-reused generation while we waited.
+        return Ok(());
     }
     match fs::remove_file(state.join("permit")) {
         Ok(()) => (),
@@ -206,6 +226,7 @@ fn reap(root: &Path, supervisor: &impl Supervisor, generation: &Generation) -> R
     }
     sync_dir(&state)?;
     supervisor.stop_and_confirm_empty(generation)?;
+    let _ledger = lock(root)?;
     fs::remove_dir_all(state)?;
     sync_dir(root)?;
     Ok(())
@@ -242,11 +263,17 @@ impl Systemd {
 }
 
 fn control() -> Command {
-    let mut command = Command::new("/usr/bin/systemctl");
+    let mut command = manager_command("/usr/bin/systemctl");
     command
         .args(["--user", "--no-ask-password"])
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
+    command
+}
+
+fn manager_command(program: &str) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command.args(["--kill-after=1s", "10s", program]);
     command
 }
 
@@ -268,7 +295,7 @@ impl Supervisor for Systemd {
             return Err("microVM launch program must be absolute".into());
         }
         checked(
-            Command::new("/usr/bin/systemd-run")
+            manager_command("/usr/bin/systemd-run")
                 .args([
                     "--user",
                     "--quiet",

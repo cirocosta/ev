@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::time::Duration;
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -123,15 +124,29 @@ fn systemd_retains_reservations_across_launcher_death() {
     use rustix::process::{Signal, getpid, kill_process};
     use std::os::unix::process::ExitStatusExt as _;
 
+    struct LostReply(Systemd);
+    impl Supervisor for LostReply {
+        fn start(&self, generation: &Generation, permit: &Path, launch: Launch) -> Result<()> {
+            self.0.start(generation, permit, launch)?;
+            // The real manager accepted the service; kill before reporting that to launch.
+            die();
+        }
+
+        fn stop_and_confirm_empty(&self, generation: &Generation) -> Result<()> {
+            self.0.stop_and_confirm_empty(generation)
+        }
+    }
+
+    fn die() -> ! {
+        kill_process(getpid(), Signal::KILL).unwrap();
+        unreachable!("SIGKILL did not terminate launcher");
+    }
+
     const TEST: &str = "linux::pool::tests::systemd_retains_reservations_across_launcher_death";
     if let Some(root) = std::env::var_os("EV_POOL_CRASH_TEST_ROOT") {
         let pool = Pool::open(Path::new(&root), ONE).unwrap();
-        let die = || -> ! {
-            kill_process(getpid(), Signal::KILL).unwrap();
-            unreachable!("SIGKILL did not terminate launcher");
-        };
         let before_spawn = std::env::var_os("EV_POOL_CRASH_TEST_BEFORE_SPAWN").is_some();
-        pool.launch(|_, _| {
+        launch(&pool.root, ONE, &LostReply(pool.supervisor), |_, _| {
             if before_spawn {
                 die();
             }
@@ -142,7 +157,7 @@ fn systemd_retains_reservations_across_launcher_death() {
             })
         })
         .unwrap();
-        die();
+        panic!("launcher returned despite injected death");
     }
     for before_spawn in [true, false] {
         let parent = tempfile::Builder::new()
@@ -172,4 +187,127 @@ fn systemd_retains_reservations_across_launcher_death() {
         assert!(blocked.unwrap_err().to_string().contains("at capacity"));
         assert_eq!(pool.generations().unwrap(), []);
     }
+}
+
+#[test]
+fn a_slow_generation_does_not_block_other_ledger_operations() {
+    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+    struct BlockStop {
+        name: Generation,
+        entered: SyncSender<()>,
+        resume: std::sync::Mutex<Receiver<()>>,
+    }
+    impl Supervisor for BlockStop {
+        fn start(&self, _: &Generation, _: &Path, _: Launch) -> Result<()> {
+            Ok(())
+        }
+        fn stop_and_confirm_empty(&self, generation: &Generation) -> Result<()> {
+            if generation == &self.name {
+                self.entered.send(())?;
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))?;
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let two = NonZeroUsize::new(2).unwrap();
+    let (entered, waiting) = sync_channel(1);
+    let (resume, paused) = sync_channel(1);
+    let a = std::thread::scope(|s| {
+        let prep = s.spawn(move || {
+            launch(path, two, &Fake::default(), |_, _| {
+                entered.send(())?;
+                paused.recv_timeout(Duration::from_secs(3))?;
+                Ok(sleep())
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let b = launch(path, two, &Fake::default(), |_, _| Ok(sleep())).unwrap();
+        reap(path, &Fake::default(), &b).unwrap();
+        resume.send(()).unwrap();
+        prep.join().unwrap().unwrap()
+    });
+    let (entered, waiting) = sync_channel(1);
+    let (resume, paused) = sync_channel(1);
+    let supervisor = BlockStop {
+        name: a.clone(),
+        entered,
+        resume: std::sync::Mutex::new(paused),
+    };
+    std::thread::scope(|s| {
+        let stop = s.spawn(|| reap(path, &supervisor, &a));
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let b = launch(path, two, &supervisor, |_, _| Ok(sleep())).unwrap();
+        assert_eq!(
+            {
+                let _ledger = lock(path).unwrap();
+                generations(path).unwrap().len()
+            },
+            2
+        );
+        reap(path, &supervisor, &b).unwrap();
+        resume.send(()).unwrap();
+        stop.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires local systemd user manager and visible cgroup v2"]
+fn systemd_delayed_start_cannot_run_after_release() {
+    struct Delayed(std::sync::Mutex<Option<(Generation, PathBuf, Launch)>>);
+    impl Supervisor for Delayed {
+        fn start(&self, generation: &Generation, permit: &Path, command: Launch) -> Result<()> {
+            *self.0.lock().unwrap() = Some((generation.clone(), permit.to_owned(), command));
+            Err("submission delayed and caller lost".into())
+        }
+        fn stop_and_confirm_empty(&self, _: &Generation) -> Result<()> {
+            unreachable!();
+        }
+    }
+    let root = tempfile::Builder::new()
+        .prefix("ev-pool-")
+        .tempdir()
+        .unwrap();
+    let pool = Pool::open(&root.path().join("pool"), ONE).unwrap();
+    let marker = root.path().join("executed");
+    let delayed = Delayed(std::sync::Mutex::new(None));
+    assert!(
+        launch(&pool.root, ONE, &delayed, |_, _| Ok(Launch {
+            program: "/usr/bin/touch".into(),
+            args: vec![marker.clone().into_os_string()],
+        }))
+        .is_err()
+    );
+    let (generation, permit, command) = delayed.0.into_inner().unwrap().unwrap();
+    pool.reap(&generation).unwrap();
+    assert_eq!(pool.generations().unwrap(), []);
+    pool.supervisor
+        .start(&generation, &permit, command)
+        .unwrap();
+    let skipped = control()
+        .args([
+            "show",
+            "--property=ConditionResult",
+            "--value",
+            &generation.unit(),
+        ])
+        .output()
+        .unwrap();
+    let status = control()
+        .args(["is-active", &generation.unit()])
+        .output()
+        .unwrap();
+    pool.supervisor.stop_and_confirm_empty(&generation).unwrap();
+    assert!(!status.status.success());
+    assert_eq!(skipped.stdout, b"no\n");
+    assert!(
+        !marker.exists(),
+        "delayed start ran after its slot was released"
+    );
 }
