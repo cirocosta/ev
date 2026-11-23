@@ -146,6 +146,33 @@ private func port(_ n: Int) -> URL {
     #expect(wire.canceled == 10)
 }
 
+/// A machine that turned up by itself is only offered, not chosen: it is
+/// asked what it is and whether it lets this device in, and its session
+/// list, which can be large, is read only once a person adds it.
+@Test func anOfferIsProbedWithoutItsSessions() async {
+    let catalog = "[" + (0 ..< 2000).map { #"{"id":"s\#($0)","status":"idle"}"# }.joined(separator: ",") + "]"
+    let wire = Wire([
+        "7448/v1/info": info, "7448/v1/sessions": .ok(catalog),
+        "7449/v1/info": info, "7449/v1/sessions": .ok(catalog),
+        "7450/v1/info": info, "7450/v1/sessions": .ok(catalog),
+    ])
+    for n in 7448 ... 7450 {
+        let outcome = await Discovery.search([port(n)], within: .seconds(5), listing: false, transport: wire.send)
+        #expect(outcome == .found(port(n)))
+    }
+    #expect(wire.requests.map { $0.url?.path } == Array(repeating: "/v1/info", count: 3))
+
+    // the info alone tells a machine that asks for a token.
+    let locked = Wire(["7451/v1/info": refused])
+    #expect(await Discovery.search([port(7451)], within: .seconds(5), listing: false, transport: locked.send)
+        == .needsToken(port(7451)))
+
+    // a typed name is kept as the search found it, so it is read whole.
+    let typed = Wire(["7448/v1/info": info, "7448/v1/sessions": .ok(catalog)])
+    #expect(await Discovery.search([port(7448)], within: .seconds(5), transport: typed.send) == .found(port(7448)))
+    #expect(typed.requests.map { $0.url?.path } == ["/v1/info", "/v1/sessions"])
+}
+
 /// An address with a port, as a pairing code gives, is itself: there is
 /// nothing to search, so its token goes to that address and no other.
 @Test func aPairingCodeIsAnExactAddress() throws {
