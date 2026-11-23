@@ -268,3 +268,38 @@ private func settle(_ milliseconds: Int = 120) async {
     #expect(link.socket.sends == 0 && sound.played == 0)
     #expect(reasons == [nil])
 }
+
+/// Runs a room whose `ended` names the room itself, as a page's identity
+/// check may, and ends it; gives what is left of it once all has settled.
+@MainActor private func roomLeftBehind(allowed: Bool) async -> (room: CodexRoom?, ends: Int) {
+    weak var left: CodexRoom?
+    var ends = 0
+    do {
+        let room = CodexRoom(link: FakeLink(), session: "s", sound: FakeSound(), every: .milliseconds(20)) { allowed }
+        left = room
+        room.ended = { _ in
+            ends += room.muted ? 0 : 1
+        }
+        await room.start()
+        await settle()
+        // a second end says nothing more.
+        room.end()
+        room.end()
+    }
+    // what was pending settles: the poll, the socket's reader, the end.
+    await settle()
+    return (left, ends)
+}
+
+@MainActor @Test func aRoomThatWasEndedIsLetGo() async {
+    let after = await roomLeftBehind(allowed: true)
+    #expect(after.room == nil)
+    #expect(after.ends == 1)
+}
+
+@MainActor @Test func aRoomThatWasNotAdmittedIsLetGo() async {
+    // the microphone is refused: the room ends itself, with a reason.
+    let after = await roomLeftBehind(allowed: false)
+    #expect(after.room == nil)
+    #expect(after.ends == 1)
+}
