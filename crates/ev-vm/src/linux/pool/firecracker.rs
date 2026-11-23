@@ -29,7 +29,7 @@ impl Pool {
     }
 
     /// Probe launch prerequisites without reserving a slot. Launch still
-    /// verifies the exact copies it will give the VMM.
+    /// verifies the exact copies it will give the VMM, after reserving capacity.
     pub fn check_vm(&self, config: &Config, disk_bytes: u64) -> Result<()> {
         launch_prerequisites(config)?;
         if self
@@ -73,8 +73,9 @@ fn check_assets(config: &Config, disk_bytes: u64) -> Result<()> {
         (&config.kernel, MAX_KERNEL),
         (&config.rootfs, disk_bytes),
     ] {
-        let mut input = open_asset(asset, limit)?.take(limit.saturating_add(1));
-        verify_digest(asset, &mut input, &|| false)?;
+        // Inspect the opened file, but leave content verification to the
+        // cancellable preparation of the reserved generation.
+        open_asset(asset, limit)?;
     }
     Ok(())
 }
@@ -249,7 +250,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readiness_rejects_missing_changed_and_oversized_pins() {
+    fn readiness_checks_shape_but_launch_verifies_contents() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("asset");
         let asset = Asset {
@@ -278,11 +279,14 @@ mod tests {
                 .contains("within 2 bytes")
         );
         fs::write(&path, b"bad").unwrap();
+        check_assets(&config, 3).unwrap();
         assert!(
-            check_assets(&config, 3)
-                .unwrap_err()
-                .to_string()
-                .contains("SHA-256 mismatch")
+            copy_pinned(&config.rootfs, &temp.path().join("copy"), 3, 0o600, &|| {
+                false
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256 mismatch")
         );
     }
 }

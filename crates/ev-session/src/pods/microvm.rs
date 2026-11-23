@@ -52,16 +52,38 @@ pub(super) fn placement(
     Ok((record, target))
 }
 
+type Instance = Arc<Mutex<Option<Live>>>;
+pub(super) struct Live {
+    generation: Generation,
+    admission: Option<Admission>,
+    committed: bool,
+}
+
 pub(super) struct Microvm {
     pub pool: Arc<VmPool>,
     pub config: ev_vm::Config,
     pub disk: u64,
     pub name: String,
     pub runtime: tokio::runtime::Runtime,
-    pub instances: Mutex<BTreeMap<String, (Generation, Option<Admission>)>>,
+    pub instances: Mutex<BTreeMap<String, Instance>>,
+    pub cut_export: AtomicBool,
 }
 
 impl Microvm {
+    fn instance(&self, name: &str) -> Option<Instance> {
+        lock(&self.instances).get(name).cloned()
+    }
+
+    fn forget(&self, name: &str, entry: &Instance) {
+        let mut instances = lock(&self.instances);
+        if instances
+            .get(name)
+            .is_some_and(|current| Arc::ptr_eq(current, entry))
+        {
+            instances.remove(name);
+        }
+    }
+
     fn pins(&self) -> MicrovmSpec {
         MicrovmSpec {
             version: 1,
@@ -90,6 +112,73 @@ impl Microvm {
             return Err("recorded microVM pins are unavailable or incompatible".into());
         }
         Ok(spec)
+    }
+
+    fn boot(
+        &self,
+        disk: u64,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Outcome<Generation> {
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(90);
+        let cancelled = || cancelled() || Instant::now() >= deadline;
+        let generation = self
+            .pool
+            .launch_vm(&self.config, disk, &cancelled)
+            .map_err(string)?;
+        progress("Waiting for the microVM supervisor");
+        let ready = self.runtime.block_on(async {
+            loop {
+                if cancelled() {
+                    return Err("microVM readiness cancelled or timed out".into());
+                }
+                match self.pool.connect_supervisor(&generation).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(string(e)),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        });
+        if let Err(error) = ready {
+            return match self.pool.reap(&generation) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}; cleanup: {cleanup}")),
+            };
+        }
+        eprintln!("microVM supervisor ready in {:?}", started.elapsed());
+        Ok(generation)
+    }
+
+    fn fetch(&self, admission: &Option<Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
+        let admission = admission
+            .as_ref()
+            .ok_or("microVM import not acknowledged")?;
+        // A zero budget drops the response after its header, before reading
+        // the archive or accepting completion. The guest has already sealed.
+        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
+            0
+        } else {
+            ev_vm::pool::wire::EXPORT_LIMIT
+        };
+        self.runtime
+            .block_on(self.pool.export_workspace(admission, final_copy, limit))
+            .map_err(string)
+    }
+
+    fn copy(
+        &self,
+        pod: &Pod,
+        final_copy: bool,
+        consume: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>,
+    ) -> Outcome<()> {
+        let entry = self
+            .instance(&pod.name)
+            .ok_or("microVM generation missing")?;
+        let state = lock(&entry);
+        let live = state.as_ref().ok_or("microVM generation missing")?;
+        let bytes = self.fetch(&live.admission, final_copy)?;
+        consume(&mut bytes.as_slice())
     }
 
     fn import(
@@ -158,49 +247,51 @@ impl Pods for Microvm {
         cancelled: &dyn Fn() -> bool,
     ) -> Outcome<Started> {
         let spec = self.checked(pod)?;
-        let mut instances = lock(&self.instances);
-        if let Some((generation, admission)) = instances.get(&pod.name) {
+        let entry = Arc::new(Mutex::new(None));
+        let mut state = lock(&entry);
+        let existing = {
+            let mut instances = lock(&self.instances);
+            match instances.entry(pod.name.clone()) {
+                std::collections::btree_map::Entry::Occupied(occupied) => {
+                    Some(occupied.get().clone())
+                }
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(entry.clone());
+                    None
+                }
+            }
+        };
+        if let Some(existing) = existing {
+            let state = lock(&existing);
+            let Live {
+                generation,
+                admission,
+                ..
+            } = state.as_ref().ok_or("microVM start did not finish")?;
             return Ok(Started {
                 uid: generation.name().into(),
                 unpacked: admission.is_some(),
             });
         }
-        let started = Instant::now();
-        let generation = self
-            .pool
-            .launch_vm(&self.config, spec.disk_bytes, cancelled)
-            .map_err(string)?;
-        progress("Waiting for the microVM supervisor");
-        let ready = self.runtime.block_on(async {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            loop {
-                if cancelled() {
-                    return Err("microVM readiness cancelled".into());
-                }
-                match self.pool.connect_supervisor(&generation).await {
-                    Ok(_) => return Ok(()),
-                    Err(e)
-                        if e.kind() == io::ErrorKind::InvalidData || Instant::now() >= deadline =>
-                    {
-                        return Err(string(e));
-                    }
-                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
-                }
+        let result = self.boot(spec.disk_bytes, progress, cancelled);
+        match result {
+            Ok(generation) => {
+                let uid = generation.name().into();
+                *state = Some(Live {
+                    generation,
+                    admission: None,
+                    committed: false,
+                });
+                Ok(Started {
+                    uid,
+                    unpacked: false,
+                })
             }
-        });
-        if let Err(error) = ready {
-            return match self.pool.reap(&generation) {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!("{error}; cleanup: {cleanup}")),
-            };
+            Err(error) => {
+                self.forget(&pod.name, &entry);
+                Err(error)
+            }
         }
-        eprintln!("microVM supervisor ready in {:?}", started.elapsed());
-        let uid = generation.name().into();
-        instances.insert(pod.name.clone(), (generation, None));
-        Ok(Started {
-            uid,
-            unpacked: false,
-        })
     }
 
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> Outcome<()> {
@@ -213,10 +304,15 @@ impl Pods for Microvm {
         archive: &mut dyn Read,
         cancelled: &dyn Fn() -> bool,
     ) -> Outcome<()> {
-        let mut instances = lock(&self.instances);
-        let (generation, admitted) = instances
-            .get_mut(&pod.name)
+        let entry = self
+            .instance(&pod.name)
             .ok_or("microVM generation missing")?;
+        let mut state = lock(&entry);
+        let Live {
+            generation,
+            admission: admitted,
+            ..
+        } = state.as_mut().ok_or("microVM generation missing")?;
         if admitted.is_some() {
             return Err("microVM already admitted".into());
         }
@@ -231,7 +327,8 @@ impl Pods for Microvm {
                 self.pool
                     .reap(generation)
                     .map_err(|cleanup| format!("{error}; cleanup: {cleanup}"))?;
-                instances.remove(&pod.name);
+                *state = None;
+                self.forget(&pod.name, &entry);
                 Err(error)
             }
         }
@@ -239,10 +336,14 @@ impl Pods for Microvm {
 
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
         self.checked(pod).map_err(io::Error::other)?;
-        let instances = lock(&self.instances);
-        let (_, Some(admitted)) = instances
-            .get(&pod.name)
-            .ok_or_else(|| io::Error::other("microVM missing"))?
+        let entry = self
+            .instance(&pod.name)
+            .ok_or_else(|| io::Error::other("microVM missing"))?;
+        let state = lock(&entry);
+        let Some(Live {
+            admission: Some(admitted),
+            ..
+        }) = state.as_ref()
         else {
             return Err(io::Error::other("microVM import not acknowledged"));
         };
@@ -259,31 +360,115 @@ impl Pods for Microvm {
     }
 
     fn uid(&self, pod: &Pod) -> Outcome<Option<String>> {
-        Ok(lock(&self.instances)
-            .get(&pod.name)
-            .map(|(generation, _)| generation.name().into()))
+        Ok(self.instance(&pod.name).and_then(|entry| {
+            lock(&entry)
+                .as_ref()
+                .map(|live| live.generation.name().into())
+        }))
     }
     fn gone(&self, pod: &Pod, _: Duration) -> Outcome<bool> {
         self.uid(pod).map(|uid| uid.is_none())
     }
-    fn pack(&self, _: &Pod, _: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>) -> Outcome<()> {
-        Err("microVM export is not implemented in this proof".into())
+    fn pack(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>,
+    ) -> Outcome<()> {
+        self.copy(pod, true, consume)
     }
     fn snapshot(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>,
     ) -> Outcome<()> {
-        self.pack(pod, consume)
+        self.copy(pod, false, consume)
     }
+
+    fn finish_microvm(
+        &self,
+        pod: &Pod,
+        uid: &str,
+        commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        let entry = self
+            .instance(&pod.name)
+            .ok_or_else(|| SessionError::unavailable("microVM generation missing"))?;
+        let mut state = lock(&entry);
+        let live = state
+            .as_mut()
+            .filter(|live| live.generation.name() == uid)
+            .ok_or_else(|| SessionError::unavailable("microVM generation changed"))?;
+        commit_then_reap(
+            &mut live.committed,
+            || {
+                let bytes = self
+                    .fetch(&live.admission, true)
+                    .map_err(SessionError::unavailable)?;
+                commit(&mut bytes.as_slice())
+            },
+            || {
+                self.pool
+                    .reap(&live.generation)
+                    .map_err(|e| SessionError::unavailable(string(e)))
+            },
+        )?;
+        *state = None;
+        self.forget(&pod.name, &entry);
+        Ok(())
+    }
+
     fn delete(&self, pod: &Pod) -> Outcome<()> {
-        let mut instances = lock(&self.instances);
-        if let Some((generation, _)) = instances.get(&pod.name) {
-            self.pool.reap(generation).map_err(string)?;
-            instances.remove(&pod.name);
+        let Some(entry) = self.instance(&pod.name) else {
+            return Ok(());
+        };
+        let mut state = lock(&entry);
+        if let Some(live) = state.as_ref() {
+            self.pool.reap(&live.generation).map_err(string)?;
+            *state = None;
+            self.forget(&pod.name, &entry);
         }
         Ok(())
     }
+}
+
+fn commit_then_reap(
+    committed: &mut bool,
+    save: impl FnOnce() -> Result<()>,
+    reap: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if !*committed {
+        save()?;
+        *committed = true;
+    }
+    reap()
+}
+
+#[test]
+fn cleanup_retry_does_not_fetch_or_commit_again() {
+    use std::cell::Cell;
+    let mut committed = false;
+    let fetches = Cell::new(0);
+    let commits = Cell::new(0);
+    let save = || {
+        fetches.set(fetches.get() + 1);
+        commits.set(commits.get() + 1);
+        Ok(())
+    };
+    let mut slots = BTreeMap::from([("recorded", ()), ("other", ())]);
+    assert!(
+        commit_then_reap(&mut committed, save, || Err(SessionError::unavailable(
+            "injected reap error"
+        )))
+        .is_err()
+    );
+    assert_eq!(slots.len(), 2);
+    commit_then_reap(&mut committed, save, || {
+        slots.remove("recorded").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((fetches.get(), commits.get()), (1, 1));
+    assert_eq!(slots, BTreeMap::from([("other", ())]));
 }
 
 struct Disconnect(std::os::unix::net::UnixStream);
