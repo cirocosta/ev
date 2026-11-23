@@ -22,12 +22,14 @@ struct NewSessionView: View {
     @State private var place: Workplace = .ownFolder
     /// A project by name: ids belong to a server, resolved at Start.
     @State private var project: String?
-    @State private var modelName = ""
-    /// The provider of the model, when it is not the server's usual one.
-    @State private var provider = ""
-    @State private var effort = ""
+    /// The model by its provider, and its effort: one choice. A name alone
+    /// does not say whose model it is when two providers share it.
+    @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     @State private var permissions = "full-access"
     @State private var catalog: Catalog?
+    /// The machine `catalog` was read from: the choice is checked against
+    /// the catalog of the machine the session goes to, and no other.
+    @State private var catalogOf: URL?
     @State private var starting = false
     @State private var error: String?
     /// What the server does while it prepares a session from a repository.
@@ -111,7 +113,7 @@ struct NewSessionView: View {
         // the model is the session's main setting, so it is the title, as
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
-        .navigationTitle(modelName.isEmpty ? "New Session" : modelName)
+        .navigationTitle(selection.choice.model.isEmpty ? "New Session" : selection.choice.model)
         .navigationSubtitle(subtitle)
         // for the audit's own test only: a control that is plainly wrong,
         // which the audit has to report.
@@ -149,37 +151,12 @@ struct NewSessionView: View {
 
     // MARK: settings
 
-    /// The title's menu: the model inline, effort and permissions beneath.
-    @ViewBuilder
-    private var settings: some View {
-        Picker("Model", selection: $modelName) {
-            ForEach(usual?.models ?? catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
-        }
-        .onChange(of: modelName) { _, name in settle(name) }
-        // the other providers the server knows, each a menu of its models.
-        ForEach(others) { other in
-            Picker(other.name, selection: $modelName) {
-                ForEach(other.models, id: \.self) { Text($0).tag($0) }
-            }
-            .pickerStyle(.menu)
-        }
-        Picker("Effort", selection: $effort) {
-            ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
-        }
-        .pickerStyle(.menu)
-        Picker("Permissions", selection: $permissions) {
-            Text("Full access").tag("full-access")
-            Text("Ask before acting").tag("ask")
-            Text("Read only").tag("read-only")
-        }
-        .pickerStyle(.menu)
-    }
-
     /// Under the model's name: the effort, and the permissions when they
     /// are not the usual ones. A choice made in the menu has to show
     /// somewhere: a session that will ask before each act, or may only
     /// read, should not look like one with full access.
     private var subtitle: String {
+        let effort = selection.effort
         let parts = [
             effort.isEmpty ? nil : "\(effort.capitalized) effort",
             permissions == "ask" ? "Asks before acting" : permissions == "read-only" ? "Read only" : nil,
@@ -311,46 +288,6 @@ struct NewSessionView: View {
             .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
     }
 
-    /// The provider the server uses when none is named, and the rest.
-    private var usual: Catalog.Provider? {
-        catalog?.providers.first { $0.name == target?.info?.defaults.provider }
-    }
-
-    private var others: [Catalog.Provider] {
-        (catalog?.providers ?? []).filter { $0.name != usual?.name && !$0.models.isEmpty }
-    }
-
-    /// The efforts the chosen model can run at.
-    private var efforts: [String] {
-        let chosen = catalog?.providers.first { $0.name == (provider.isEmpty ? usual?.name : provider) }
-        return chosen?.efforts(for: modelName) ?? catalog?.efforts ?? [effort]
-    }
-
-    /// After a model is chosen: whose it is, and an effort it can run at.
-    /// The usual provider's models come first, so a name two providers
-    /// share means the usual one's.
-    private func settle(_ name: String) {
-        let owner = usual?.models.contains(name) == true ? usual : others.first { $0.models.contains(name) }
-        provider = owner?.name == usual?.name ? "" : owner?.name ?? ""
-        if let owner, !owner.accepts(effort, for: name) {
-            let offered = owner.efforts(for: name)
-            effort = offered.contains("medium") ? "medium" : offered.first ?? ""
-        }
-    }
-
-    private func loadCatalog() async {
-        guard let target else { return }
-        catalog = try? await target.client.catalog()
-        let defaults = target.info?.defaults
-        let known = catalog?.providers.contains { $0.models.contains(modelName) } ?? catalog?.models.contains(modelName)
-        if modelName.isEmpty || known == false {
-            modelName = defaults?.model ?? catalog?.models.first ?? ""
-        }
-        if effort.isEmpty {
-            effort = defaults?.effort ?? "medium"
-        }
-    }
-
     private func start() async {
         guard let target else { return }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -415,9 +352,10 @@ private extension NewSessionView {
         case let .repositories(repositories):
             return try await create(from: repositories, on: target, project: project)
         }
+        let settings = try checked(on: target)
         let session = try await target.client.createSession(
             place: place, project: project, permissions: permissions,
-            provider: provider, model: modelName, effort: effort
+            provider: settings.provider, model: settings.model, effort: settings.effort
         )
         return (session, target.id)
     }
@@ -426,21 +364,38 @@ private extension NewSessionView {
     /// leaves the outcome unknown: the server may hold the session already.
     /// So a try of the same request goes to the same machine under the same
     /// id, which the server resumes, even if another machine is now the
-    /// least busy; only a different request starts another session.
+    /// least busy; only a different request starts another session. The
+    /// try goes with the model it first went with: the server resumes the
+    /// session as it made it, whatever the menu says by then.
     func create(
         from repositories: [EvClient.Repository], on target: Machine, project: String?
     ) async throws -> (SessionInfo, URL) {
-        let attempt = Attempt.next(
+        let now = StartSettings(selection, usual: usualName)
+        var attempt = Attempt.next(
             after: attempt, repositories: repositories, project: project, chosen: machine, target: target.id
         )
+        if attempt.settings == nil {
+            // a new request: its choice is checked where it goes.
+            _ = try checked(on: target)
+        }
+        guard attempt.confirms(now) else {
+            // the menu moved on since it was sent. said once, before it
+            // resumes as something other than what the menu shows.
+            self.attempt = attempt
+            throw StartRefusal(
+                "A start from this repository may already be under way, on \(attempt.settings?.model ?? "its model"). "
+                    + "Start again to resume it as it was."
+            )
+        }
         guard let client = model.client(for: attempt.machine) else {
             throw URLError(.cannotFindHost)
         }
         self.attempt = attempt
+        let settings = attempt.settings ?? now
         // the server tells each slow step; the last frame is the session.
         let steps = client.createSession(
-            id: attempt.id, from: repositories, project: project,
-            permissions: permissions, provider: provider, model: modelName, effort: effort
+            id: attempt.id, from: repositories, project: project, permissions: permissions,
+            provider: settings.provider, model: settings.model, effort: settings.effort
         )
         for try await step in steps {
             switch step {
@@ -455,39 +410,104 @@ private extension NewSessionView {
     }
 }
 
-/// A start from a repository that may or may not have reached the server.
-struct Attempt: Equatable {
-    var machine: URL
-    var id: String
-    var repositories: [EvClient.Repository]
-    var project: String?
-
-    /// The attempt a start makes: the last one again when it asks for the
-    /// same thing, so a session the server already made is resumed and not
-    /// made twice. `chosen` is the machine the person picked, nil for any;
-    /// `target` is the machine a new attempt would go to, which for "any
-    /// machine" changes as machines get busy.
-    static func next(
-        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
-    ) -> Attempt {
-        if let last, last.repositories == repositories, last.project == project,
-           chosen == nil || chosen == last.machine
-        {
-            return last
+/// What the session runs on: a model by its provider, and its effort.
+private extension NewSessionView {
+    /// The title's menu: the model inline, effort and permissions beneath.
+    /// Each row is a provider's model, so a name two providers share is
+    /// two rows, and the tap says which.
+    @ViewBuilder
+    var settings: some View {
+        Picker("Model", selection: pick) {
+            ForEach(usual?.models ?? catalog?.models ?? [selection.choice.model], id: \.self) {
+                Text($0).tag(ModelChoice(provider: usualName, model: $0))
+            }
         }
-        return Attempt(machine: target, id: EvID.make(), repositories: repositories, project: project)
+        // the other providers the server knows, each a menu of its models.
+        ForEach(others) { other in
+            Picker(other.name, selection: pick) {
+                ForEach(other.models, id: \.self) { Text($0).tag(ModelChoice(provider: other.name, model: $0)) }
+            }
+            .pickerStyle(.menu)
+        }
+        Picker("Effort", selection: $selection.effort) {
+            ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
+        }
+        .pickerStyle(.menu)
+        Picker("Permissions", selection: $permissions) {
+            Text("Full access").tag("full-access")
+            Text("Ask before acting").tag("ask")
+            Text("Read only").tag("read-only")
+        }
+        .pickerStyle(.menu)
     }
-}
 
-/// Where a new session works.
-enum Workplace: Hashable {
-    /// A folder of its own that the server makes.
-    case ownFolder
-    /// A directory already on the machine.
-    case directory(String)
-    /// Checkouts of repositories, side by side in a volume of the
-    /// session's own; never empty.
-    case repositories([EvClient.Repository])
+    /// A pick by hand: that provider's model, at an effort it runs at.
+    var pick: Binding<ModelChoice> {
+        Binding {
+            selection.choice
+        } set: { choice in
+            selection.choice = choice
+            selection.deliberate = true
+            if let catalog {
+                selection.effort = catalog.effort(keeping: selection.effort, for: choice)
+            }
+        }
+    }
+
+    /// The provider the server uses when none is named, and the rest.
+    var usualName: String {
+        target?.info?.defaults.provider ?? ""
+    }
+
+    var usual: Catalog.Provider? {
+        catalog?.providers.first { $0.name == usualName }
+    }
+
+    var others: [Catalog.Provider] {
+        (catalog?.providers ?? []).filter { $0.name != usual?.name && !$0.models.isEmpty }
+    }
+
+    /// The efforts the chosen model can run at, on its own provider.
+    var efforts: [String] {
+        let offered = catalog?.efforts(for: selection.choice) ?? []
+        return offered.isEmpty ? [selection.effort] : offered
+    }
+
+    func loadCatalog() async {
+        guard let target else { return }
+        let loaded = try? await target.client.catalog()
+        // only the answer of the machine the session would start on now:
+        // one held since before the target changed is another machine's.
+        guard !Task.isCancelled, self.target?.id == target.id else { return }
+        (catalog, catalogOf) = (loaded, target.id)
+        let defaults = target.info?.defaults
+        let usual = ModelSelection(
+            choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded?.models.first ?? ""),
+            effort: defaults?.effort ?? "medium"
+        )
+        let before = selection
+        selection = (loaded ?? Catalog()).settled(before, usual: usual)
+        if before.deliberate, !selection.deliberate {
+            // a pick by hand is not moved without a word.
+            error = "\(name(of: target.id)) does not offer \(before.choice.model) on \(before.choice.provider). "
+                + "The model is now \(selection.choice.model)."
+        }
+    }
+
+    /// The choice as `target` takes it, checked whole against that
+    /// machine's own catalog right before it is sent.
+    func checked(on target: Machine) throws -> StartSettings {
+        guard catalogOf == target.id else {
+            throw StartRefusal("Still reading what \(name(of: target.id)) offers. Try again in a moment.")
+        }
+        // the machine's usual is its own to know; a pick by hand is not.
+        if selection.deliberate, let catalog,
+           !catalog.offers(selection.choice) || !catalog.accepts(selection.effort, for: selection.choice)
+        {
+            throw StartRefusal("\(name(of: target.id)) does not offer this model and effort. Choose another.")
+        }
+        return StartSettings(selection, usual: usualName)
+    }
 }
 
 /// How the place a session starts in is named and chosen.

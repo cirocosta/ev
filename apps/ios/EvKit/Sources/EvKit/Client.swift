@@ -550,6 +550,11 @@ public struct Catalog: Decodable, Sendable {
         }
     }
 
+    /// A server that said nothing of what it offers.
+    public init() {
+        (models, efforts, providers) = ([], [], [])
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         models = c.lenient(.models, [])
