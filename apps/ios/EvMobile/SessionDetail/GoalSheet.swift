@@ -109,17 +109,21 @@ struct GoalSheet: View {
                 HStack(alignment: .firstTextBaseline, spacing: Space.close) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.callout)
-                        .foregroundStyle(milestone.id == reached.first?.id && now.status == .working
-                            ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.faint))
+                        // each one was reached: green, as done is.
+                        .foregroundStyle(Theme.running)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: Space.hair) {
                         Text(inlineMarkdown(milestone.text))
                             .font(.callout)
                             .textSelection(.enabled)
                         if let when = EvTime.parse(milestone.time) {
-                            Text(when, format: .relative(presentation: .named))
-                                .font(.meta)
-                                .foregroundStyle(Theme.inkDim)
+                            // said again as time passes: "now" must not
+                            // still be there a minute later.
+                            TimelineView(.periodic(from: .now, by: 20)) { _ in
+                                Text(when, format: .relative(presentation: .named))
+                                    .font(.meta)
+                                    .foregroundStyle(Theme.inkDim)
+                            }
                         }
                     }
                 }
