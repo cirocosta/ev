@@ -303,7 +303,7 @@ public final class EvClient: Sendable {
     public func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
         AsyncStream { continuation in
             let task = Task {
-                var position = Position(cursor: after)
+                var position = Position(cursor: after, held: after)
                 let key = EventLog.key(base: endpoint.baseURL, session: session)
                 if let log {
                     // the stream goes on from where the kept log ends, so
@@ -315,6 +315,7 @@ public final class EvClient: Sendable {
                         continuation.yield(.event(event))
                     }
                     position.cursor = kept.cursor
+                    position.held = max(after, kept.cursor)
                     position.generation = kept.generation
                 }
                 var backoff = Backoff()
@@ -342,7 +343,7 @@ public final class EvClient: Sendable {
                         continuation.yield(.failed(e))
                         break
                     } catch let e as EvError where e.code == "cursor" {
-                        position.cursor = 0
+                        (position.cursor, position.held) = (0, 0)
                         // the log that starts now is this follower's to keep.
                         position.generation = log?.forget(key) ?? 0
                         continuation.yield(.reset)
@@ -361,11 +362,16 @@ public final class EvClient: Sendable {
         }
     }
 
-    /// Where a follower stands: the last record it holds, how many times
-    /// in a row the next line could not be read, and which kept log its
+    /// Where a follower stands: the last record it asks the server after,
+    /// the last one whoever follows already holds, how many times in a
+    /// row the next line could not be read, and which kept log its
     /// records go on from.
     struct Position {
         var cursor: UInt64
+        /// Above `cursor` when the kept log is shorter than the view:
+        /// the server's answer from `cursor` does not say it still has
+        /// the records between, only its replay reaching them does.
+        var held: UInt64 = 0
         var undecodable = 0
         var generation: UInt64 = 0
     }
@@ -415,6 +421,12 @@ public final class EvClient: Sendable {
                 throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
             }
             position.undecodable = 0
+            if case .live = event.payload, position.cursor < position.held {
+                // the replay ended before records the view holds: the
+                // journal started over since. the view starts over too,
+                // as from a cursor past the end, and so does the kept log.
+                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
+            }
             if event.seq > 0 {
                 position.cursor = max(position.cursor, event.seq)
                 if log != nil {

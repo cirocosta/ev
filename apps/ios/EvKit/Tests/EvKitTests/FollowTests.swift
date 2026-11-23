@@ -61,6 +61,104 @@ private func open(
     #expect(fourth.seqs == [1, 2, 3] && fourth.after == "3")
 }
 
+/// A record of the journal as it was before it started over.
+private func stale(_ seq: UInt64) -> String {
+    #"{"seq":\#(seq),"type":"turn.start","turn_start":{"id":"old\#(seq)"}}"#
+}
+
+/// A view that comes back holding records `1 ... view` of a journal that
+/// has since started over, from a kept log of `1 ... disk` of it. The
+/// server answers as ev's does: the records after the cursor asked from,
+/// then `live`, or 409 when the cursor is past its end; its journal is
+/// `journal[n]` long at the n-th connection. Folds what the follower
+/// gives as a view does, through three connections.
+private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws -> Reopened {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    let kept = EventLog(directory: dir)
+    let lines = disk == 0 ? [] : (1 ... disk).map { ($0, Data(stale($0).utf8)) }
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    kept.keep(key, lines, in: kept.kept(key).generation)
+    let client = ServerStub.client(log: EventLog(directory: dir)) { n, request in
+        let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
+        let after = query?.first { $0.name == "after" }?.value.flatMap { UInt64($0) } ?? 0
+        let end = journal[min(n, journal.count - 1)]
+        guard after <= end else {
+            return ServerStub.Answer(status: 409, body: Data(#"{"error":"shorter","code":"cursor"}"#.utf8))
+        }
+        return .lines((after + 1 ..< end + 1).map(record) + [live])
+    }
+    var transcript = Transcript()
+    for seq in 1 ... view {
+        try transcript.apply(JSONDecoder().decode(Event.self, from: Data(stale(seq).utf8)))
+    }
+    var (connected, resets) = (0, 0)
+    following: for await element in client.follow("s", after: transcript.cursor) {
+        switch element {
+        case .connected: connected += 1
+        case .reset: (transcript, resets) = (Transcript(), resets + 1)
+        case let .event(e):
+            transcript.apply(e)
+            if case .live = e.payload, connected >= 3 {
+                break following
+            }
+        default: break
+        }
+    }
+    let asked = ServerStub.requests(of: client).compactMap { request in
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "after" }?.value
+    }
+    let turns = EventLog(directory: dir).kept(key).events.compactMap { e -> String? in
+        guard case let .turnStart(start) = e.payload else { return nil }
+        return start.id
+    }
+    return Reopened(transcript: transcript, asked: asked, resets: resets, kept: turns)
+}
+
+/// What a view that came back holds, the cursors it asked the server
+/// from, how many times it started over, and the turns the kept log
+/// then starts.
+private struct Reopened {
+    var transcript: Transcript
+    var asked: [String]
+    var resets: Int
+    var kept: [String]
+}
+
+/// The view holds 1 to 5, the kept log 1 and 2, and the server's journal
+/// started over and is 4 long. Asking from 2 succeeds, but its replay
+/// ends behind the view: the view holds records the journal does not.
+/// It starts over from the server's replay, and takes the journal's
+/// next record 5 when it comes (#1422).
+@Test func aReplayThatEndsBehindTheViewStartsTheViewOver() async throws {
+    let reopened = try await reopen(view: 5, disk: 2, journal: [4, 4, 5])
+    #expect(reopened.resets == 1)
+    #expect(reopened.asked == ["2", "0", "4"])
+    #expect(reopened.transcript.cursor == 5 && reopened.transcript.runningTurn == "t5")
+    // the kept log, read from the old journal, starts over with the view.
+    #expect(reopened.kept == (1 ... 5).map { "t\($0)" })
+}
+
+/// The same, with the kept log gone: the view holds 1 to 100, the
+/// journal is 60 long. The view ends at 60 and takes 61.
+@Test func aReplayFromNothingKeptThatEndsBehindTheViewStartsItOver() async throws {
+    let reopened = try await reopen(view: 100, disk: 0, journal: [60, 60, 61])
+    #expect(reopened.resets == 1)
+    #expect(reopened.asked == ["0", "0", "60"])
+    #expect(reopened.transcript.cursor == 61 && reopened.transcript.runningTurn == "t61")
+    #expect(reopened.kept == (1 ... 61).map { "t\($0)" })
+}
+
+/// The control: the journal holds all the view does and more. The view
+/// is kept, and takes 6 and 7 as they come.
+@Test func aReplayThatReachesTheViewKeepsIt() async throws {
+    let reopened = try await reopen(view: 5, disk: 2, journal: [6, 6, 7])
+    #expect(reopened.resets == 0)
+    #expect(reopened.asked == ["2", "6", "6"])
+    #expect(reopened.transcript.cursor == 7 && reopened.transcript.runningTurn == "t7")
+    #expect(reopened.kept == ["old1", "old2"] + (3 ... 7).map { "t\($0)" })
+}
+
 /// A server or proxy that answers 200 and closes at once, again and
 /// again, is waited on longer each time, to the cap; a stream that
 /// catches up makes the next interruption a short one again (#1416).
