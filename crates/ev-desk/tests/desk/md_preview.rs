@@ -1049,29 +1049,38 @@ fn pending_preview_still_rejects_incompatible_width_scale_and_theme() {
 
 #[test]
 fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
+    use ev_host::Host as _;
     use ev_ui::surface::Anchor;
 
     let source: String = (0..128).map(|n| format!("Paragraph {n:03}.\n\n")).collect();
     for split in [false, true] {
         let (mut rig, _) = with_file("notes.md", &source);
+        let gate = rig.desk().md_gate().clone();
+        let initial_post = gate.posted();
         if split {
             rig.click_label("Split");
         } else {
             toggle(&mut rig);
         }
+        gate.wait_posted(initial_post);
         shown(&mut rig);
         if !split {
-            rig.cmd('f', code::F);
+            let wakes = common::wakes::Notifications::new();
+            let waker = wakes.observe(rig.script.host().waker());
+            rig.desk().shown_preview_mut().unwrap().start_search(&waker);
+            rig.nudge();
             rig.type_text("Paragraph 127");
-            assert_eq!(
-                rig.desk()
-                    .shown_preview_mut()
-                    .unwrap()
-                    .search()
-                    .unwrap()
-                    .query(),
-                "Paragraph 127"
-            );
+            // Installing Find matches changes the reader state a build captures.
+            // Finish Find first so only the height changes under the edit build.
+            wakes.until(&mut rig, "the preview installed the Find match", |desk| {
+                desk.shown_preview_mut()
+                    .and_then(|preview| preview.search())
+                    .is_some_and(|search| {
+                        search.query() == "Paragraph 127"
+                            && !search.scanning()
+                            && search.current() == Some(0)
+                    })
+            });
         }
         rig.desk()
             .shown_preview_mut()
@@ -1081,7 +1090,6 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
             .scroll_to(Anchor::Tail);
         rig.nudge();
 
-        let gate = rig.desk().md_gate().clone();
         gate.hold(true);
         type_in_editor(&mut rig, "Changed ");
         rig.nudge();
