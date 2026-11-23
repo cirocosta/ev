@@ -9,15 +9,23 @@ import SwiftUI
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Called once a server is added, as when this is a sheet.
     var added: (() -> Void)?
 
-    @AppStorage("connect.lastURL") private var address = ""
+    /// What is typed. It starts empty: a machine to add is another one
+    /// than the last, and what was typed and failed is not worth keeping.
+    @State private var address = ""
     @State private var token = ""
     @State private var connecting = false
     @State private var error: String?
     @State private var more = false
     @State private var scanning = false
+    /// Looks for machines by itself while the page is open.
+    @State private var finder = MachineFinder()
+    /// The page says it is looking for a while, then leaves it: machines
+    /// are still found after, but a promise that long is not kept up.
+    @State private var looking = true
     /// The fields were filled from a pairing code.
     @State private var paired = false
     @FocusState private var focus: Field?
@@ -39,6 +47,7 @@ struct ConnectView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
+                found
                 Section {
                     TextField("Name or address", text: $address, prompt: Text("xps"))
                         .keyboardType(.URL)
@@ -120,7 +129,22 @@ struct ConnectView: View {
             .onAppear {
                 // a refused token is the reason to show its field again.
                 focus = .address
+                finder.known = Set(model.clients.map(\.endpoint.baseURL))
+                finder.start()
             }
+            .onDisappear { finder.stop() }
+            .background {
+                // read by tests: whether the phone lets the page look.
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityIdentifier("finder-status")
+                    .accessibilityValue(finder.status)
+            }
+            .task {
+                try? await Task.sleep(for: .seconds(12))
+                withAnimation(Motion.toggle(reduceMotion)) { looking = false }
+            }
+            .animation(Motion.arrive(reduceMotion), value: finder.offers)
             .animation(.snappy, value: more)
             // an offer from a link or a scan fills the fields; the person
             // still taps Connect.
@@ -131,18 +155,77 @@ struct ConnectView: View {
                 }
             }
             .sheet(isPresented: $scanning) {
-                CodeScanner { pairing in
+                CodeScanner(found: { pairing in
                     scanning = false
                     take(pairing)
                     // scanning the code was the person's act: it connects
                     // without a second tap. a link from outside the app
                     // only fills the fields.
                     Task { await connect() }
-                }
+                }, failed: { reason in
+                    scanning = false
+                    error = reason
+                })
                 .ignoresSafeArea()
+                // a way out that is not a swipe: the camera fills the sheet.
+                .overlay(alignment: .topLeading) {
+                    Button(role: .close) { scanning = false }
+                        .buttonStyle(.glass)
+                        .padding(Space.card)
+                }
                 .presentationDetents([.medium, .large])
             }
         }
+    }
+
+    /// The machines that turned up by themselves: one tap adds one. Until
+    /// one does, a quiet line says the page is looking, so the field under
+    /// it is plainly the other way in, not the only one.
+    private var found: some View {
+        Section {
+            if finder.offers.isEmpty, looking {
+                Label("Looking for your machines", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .shimmering()
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(finder.offers) { offer in
+                Button { Task { await add(offer) } } label: {
+                    HStack(spacing: Space.block) {
+                        Image(systemName: offer.place == .tailnet ? "network" : "wifi")
+                            .foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: Space.hair) {
+                            Text(offer.name).foregroundStyle(Theme.ink)
+                            Text(offer.place == .tailnet ? "On your tailnet" : "On this network")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.inkDim)
+                        }
+                        Spacer(minLength: 0)
+                        Text(offer.wantsToken ? "Needs Token" : "Add")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(offer.wantsToken ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
+                    }
+                }
+                .disabled(connecting)
+                .listRowBackground(Theme.raised)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityIdentifier("offer-\(offer.name)")
+            }
+        }
+    }
+
+    /// Adds a machine that was found. One that asks for nothing is added
+    /// at once; one that asks for a token is put in the field, with the
+    /// token's field open under it.
+    private func add(_ offer: MachineFinder.Offer) async {
+        address = offer.url.absoluteString
+        guard !offer.wantsToken else {
+            more = true
+            focus = .token
+            return
+        }
+        await connect()
     }
 
     private func take(_ pairing: Pairing) {

@@ -24,6 +24,7 @@ targets:
       - path: EvMobile
     dependencies:
       - package: EvKit
+      - target: EvWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile
@@ -37,7 +38,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev connects to your ev server on the local network.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev finds and connects to your ev servers on the local network.
     scheme:
       testTargets:
         - EvMobileTests
@@ -47,9 +48,12 @@ targets:
       properties:
         # the ev server speaks plain HTTP; reach it over a trusted network
         # or Tailscale, which encrypts the traffic.
+        # arbitrary loads alone: where NSAllowsLocalNetworking is also set,
+        # the system ignores NSAllowsArbitraryLoads, and plain http to a
+        # tailnet address (100.64.0.0/10 is no local network to it) is
+        # refused, though the same server by its name is let through.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
         # without this, an iphone caps an app's own animations and display
         # links at 60 hz even on a 120 hz screen: the shimmer, the text
         # reveal, the start transition and every spring.
@@ -61,7 +65,27 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.cirocosta.ev.mobile
             CFBundleURLSchemes: [ev]
+        # the service ev servers advertise on the local network; without
+        # it the system refuses to browse for them.
+        NSBonjourServices: [_ev._tcp]
         NSSpeechRecognitionUsageDescription: ev turns what you say into the text of a message.
+  # the home screen widget: a way into the app, with nothing live in it.
+  EvWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: EvWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.widget
+        PRODUCT_NAME: EvWidget
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ev
+    info:
+      path: EvWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   # model tests that run in the app without a server.
   EvMobileTests:
     type: bundle.unit-test

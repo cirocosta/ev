@@ -154,12 +154,7 @@ struct MessageBubble: View {
                 .opacity(withdrawn ? 0.4 : 1)
                 .strikethrough(withdrawn)
             if long, let read {
-                Button { read(Reading(title: "Message", text: text)) } label: {
-                    Text("Show All").hitTarget()
-                }
-                .font(.caption2)
-                .buttonStyle(.borderless)
-                .tint(Theme.inkDim)
+                ShowAllButton { read(Reading(title: "Message", text: text)) }
             }
         }
     }
@@ -273,9 +268,7 @@ struct MonoBox: View {
                     .foregroundStyle(Theme.faint)
                 Spacer()
                 if long {
-                    Button { showingAll = true } label: { Text("Show All \(lines.count) Lines").hitTarget() }
-                        .font(.caption2.weight(.medium))
-                        .buttonStyle(.borderless)
+                    ShowAllButton(lines: lines.count) { showingAll = true }
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -299,7 +292,6 @@ struct FullText: View {
     let title: String
     let text: String
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
     /// The reading size, kept between sheets; a pinch changes it.
     @AppStorage("output.fontSize") private var size = FullText.standardSize
     /// The pinch in progress, applied on top of `size` until it ends.
@@ -373,14 +365,9 @@ struct FullText: View {
                     Button(role: .close) { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = text
-                        copied = true
-                    }
-                    .contentTransition(.symbolEffect(.replace))
+                    CopyToolbarButton { text }
                 }
             }
-            .sensoryFeedback(.success, trigger: copied)
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))

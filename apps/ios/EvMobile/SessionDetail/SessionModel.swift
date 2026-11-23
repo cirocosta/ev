@@ -16,6 +16,7 @@ final class SessionModel {
     /// The feed's rows, one element for each: made here once for each
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
+    @ObservationIgnored private var projection = FeedProjection()
     /// What the session's server can run it on, once asked for.
     private(set) var catalog: Catalog?
     /// The message this page last sent, and a count that goes up with each
@@ -183,7 +184,14 @@ final class SessionModel {
         } else if caughtUp {
             // only what the event changed: a setting, a ping or a record
             // already held projects no row and decodes no text.
-            publish(rows: change.contains(.rows), text: change.contains(.text))
+            // all lines anew, not from `transcript.touched`: with the lines
+            // kept, a sent message was seen to move once in 18 runs of
+            // `testASentMessageHoldsStill`, and never in 18 without. the
+            // kept projection is used only when asked for, to study that.
+            publish(
+                rows: change.contains(.rows), text: change.contains(.text),
+                touched: FeedProjection.isUsed ? transcript.touched : nil
+            )
         }
         switch e.payload {
         case .live:
@@ -222,11 +230,16 @@ final class SessionModel {
         }
     }
 
-    private func publish(rows: Bool, text: Bool = true) {
+    /// `touched` is the first item the event changed, when the rows are
+    /// published for one event; without it they are all made anew.
+    private func publish(rows: Bool, text: Bool = true, touched: Int? = nil) {
         if rows {
             FrameMeter.note("rows")
             blocks = transcript.blocks
-            lines = FeedLine.lines(of: blocks)
+            // the lines before the turn that changed are kept.
+            projection.update(blocks, touched: touched)
+            lines = projection.lines
+            HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
         if text {
             // decoded once, and only when the fold said it changed.
@@ -368,27 +381,30 @@ final class SessionModel {
         await run(.decide(approval: approval.id, approved: approved, reason: reason))
     }
 
+    /// Answers a question. Nil when the server took it; otherwise why not,
+    /// for the sheet that asked to show: the failure is the sheet's alone
+    /// and is not left in the session's bar after it closes.
     @discardableResult
-    func answer(_ question: Question, replies: [Reply]) async -> Bool {
-        guard stillWaiting(question) else { return false }
-        return await run(.answer(question: question.id, answers: replies))
+    func answer(_ question: Question, replies: [Reply]) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: replies))
     }
 
-    @discardableResult
-    func withdraw(_ question: Question) async -> Bool {
-        guard stillWaiting(question) else { return false }
-        return await run(.answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+    func withdraw(_ question: Question) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
     }
 
     /// A sheet opened earlier may outlive its question: another client
-    /// answered it or the stream dropped. Check before sending anything,
-    /// including the control claim.
-    private func stillWaiting(_ question: Question) -> Bool {
-        guard caughtUp, transcript.pendingQuestion?.id == question.id else {
-            error = caughtUp ? "This question is no longer waiting." : "Reconnecting; try again in a moment."
-            return false
+    /// answered it or the stream dropped. Checked before anything is
+    /// sent, the control claim included.
+    private func respond(to question: Question, _ command: Command) async -> String? {
+        guard caughtUp else { return "Reconnecting; try again in a moment." }
+        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
+        do {
+            try await client.commandClaiming(id, command)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
-        return true
     }
 
     func discard(_ input: Input) async {

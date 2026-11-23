@@ -291,19 +291,19 @@ mod tests {
             root.path().into(),
             root.path().into(),
         );
-        assert_eq!(crate::tailnet_settings(&config).unwrap(), (true, true));
+        assert_eq!(crate::network_settings(&config), (true, true, false));
         std::fs::write(
             root.path().join("settings.json"),
             r#"{"tailscale_announce":false}"#,
         )
         .unwrap();
-        let (listener_enabled, announce_enabled) = crate::tailnet_settings(&config).unwrap();
+        let (listener_enabled, announce_enabled, _) = crate::network_settings(&config);
         assert!(listener_enabled);
         assert!(!announce_enabled);
         config.tailscale_announce = Some(true);
-        assert_eq!(crate::tailnet_settings(&config).unwrap(), (true, true));
+        assert_eq!(crate::network_settings(&config), (true, true, false));
         config.tailscale = Some(false);
-        assert_eq!(crate::tailnet_settings(&config).unwrap(), (false, false));
+        assert_eq!(crate::network_settings(&config), (false, false, false));
         let (_stop, stopped) = watch::channel(false);
         while_serving(
             async {

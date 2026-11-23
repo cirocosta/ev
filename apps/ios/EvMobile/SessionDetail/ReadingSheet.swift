@@ -6,7 +6,6 @@ import SwiftUI
 struct ReadingSheet: View {
     let reading: Reading
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
 
     /// The message by paragraph, so a very long one is drawn a piece at a
     /// time and not as one view.
@@ -34,14 +33,9 @@ struct ReadingSheet: View {
                     Button(role: .close) { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = reading.text
-                        copied = true
-                    }
-                    .contentTransition(.symbolEffect(.replace))
+                    CopyToolbarButton { reading.text }
                 }
             }
-            .sensoryFeedback(.success, trigger: copied)
         }
         .presentationDetents([.medium, .large])
     }

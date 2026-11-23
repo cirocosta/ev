@@ -42,9 +42,13 @@ struct SessionView: View {
     }
 
     var body: some View {
+        _ = HangWatch.note(
+            "body anchor=\(anchor ?? "-") at=\(anchorAt.map { "\($0.y)" } ?? "-") visible=\(visible) "
+                + "floor=\(floor) atBottom=\(atBottom) lines=\(model.lines.count) out=\(model.outgoing.count)"
+        )
         // the feed appears once the replay is in, so its scroll view starts
         // at the end of the whole history instead of chasing a growing one.
-        Group {
+        return Group {
             if model.replayed || model.isNew {
                 feed
             } else {
@@ -150,6 +154,12 @@ struct SessionView: View {
     private func mark(_ held: Bool) -> AnchorMark {
         AnchorMark(held: held) { y in
             guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
+            HangWatch.note("mark y=\(y) was=\(anchorAt.map { "\($0.y)" } ?? "-")")
+            // the held message measured somewhere else than before: the
+            // thing that must not happen, put on record with what led to it.
+            if let was = anchorAt, was.id == target, abs(was.y - y) > 1 {
+                HangWatch.dump("held message moved \(was.y) -> \(y)")
+            }
             // the first time after a send, the feed glides the message up;
             // later corrections, as rows above are measured, are not acted
             // out.
@@ -210,7 +220,8 @@ struct SessionView: View {
         // composer showed through the field, one line over the other.
         .scrollEdgeEffectStyle(.soft, for: .all)
         // the container's height is already what shows between the bars.
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
+            HangWatch.note("visible \(old) -> \(height)")
             visible = height
         }
         .onChange(of: model.sent) { _, sent in
@@ -228,7 +239,11 @@ struct SessionView: View {
                 near: g.visibleRect.maxY >= g.contentSize.height - 60,
                 content: g.contentSize.height, visible: g.visibleRect.height
             )
-        } action: { _, reach in
+        } action: { old, reach in
+            HangWatch
+                .note(
+                    "reach \(old.near),\(old.content),\(old.visible) -> \(reach.near),\(reach.content),\(reach.visible)"
+                )
             atBottom = reach.near
         }
         .scrollDismissesKeyboard(.interactively)
@@ -393,87 +408,6 @@ struct PendingBubble: View {
     }
 }
 
-/// What the turn is doing now: the text streaming in, or the activity.
-struct LiveTail: View {
-    let model: SessionModel
-    @Environment(\.accessibilityReduceMotion) fileprivate var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let t = model.state
-        // spaced as the row that takes its place will be, so nothing moves
-        // when a streamed answer becomes its rows.
-        // a message on its way is what the tail follows, when there is one.
-        let before = model.outgoing.contains { $0.failure == nil } ? .message : model.lines.last.map(Space.kind(of:))
-        if !model.streamedText.isEmpty {
-            MarkdownText(source: model.streamedText, streaming: true)
-                .padding(.top, Space.between(before, .prose))
-                .transition(.opacity)
-            // also while a tool runs: taking the line away for the length of a
-            // command and bringing it back moved the whole feed down and up.
-        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
-            // the call that runs now, when one does: one line that changes
-            // its words in place, not a second line that pushes this one.
-            let activity = t.runningTool ?? (t.activity.isEmpty ? "Working" : t.activity.sentenceCased)
-            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
-                // the dot a running session has in the list, so "at work"
-                // looks the same in both places.
-                StatusGlyph(status: "running")
-                // one line: long words give way in the middle and the time
-                // keeps its place, so the line never changes height as the
-                // words do. at accessibility sizes the time goes under.
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: Space.hair) {
-                        activityText(activity)
-                        elapsed(since: t.startedAt)
-                    }
-                } else {
-                    activityText(activity)
-                    elapsed(since: t.startedAt)
-                        .fixedSize()
-                        .layoutPriority(1)
-                }
-            }
-            .font(.subheadline)
-            .accessibilityElement(children: .combine)
-            // room of its own: pressed against the composer it read as a
-            // caption of the field, not as what the session is doing.
-            .padding(.top, Space.between(before, .aside))
-            .padding(.bottom, Space.passage)
-            .transition(.opacity)
-        }
-    }
-}
-
-private extension LiveTail {
-    /// What the session does, in shimmering text. The shimmer dims and
-    /// lifts full-strength text, so it starts from primary and rests near
-    /// secondary.
-    func activityText(_ activity: String) -> some View {
-        Text(activity)
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            // the words cross-fade as what the session does changes.
-            .contentTransition(.opacity)
-            .animation(Motion.arrive(reduceMotion), value: activity)
-            .shimmering()
-    }
-
-    /// How long the turn has run. Only this redraws each second, and it
-    /// stays still: quieter than what the session does.
-    @ViewBuilder
-    func elapsed(since started: Date?) -> some View {
-        if let started {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.faint)
-            }
-        }
-    }
-}
-
 /// The bar's subtitle: where the session runs and on what model, or how
 /// its connection fares. a modifier, so a status frame re-runs this body
 /// alone and not the session view's.
@@ -535,7 +469,7 @@ struct SessionMenu: View {
                 Button("Live Voice", systemImage: "waveform", action: startLive)
             }
             if model.state.isRunning {
-                Button("Interrupt Turn", systemImage: "stop.circle", role: .destructive) {
+                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }
                 }
             }

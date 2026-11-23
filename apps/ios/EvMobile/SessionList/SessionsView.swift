@@ -22,6 +22,21 @@ struct SessionsView: View {
                     .foregroundStyle(Theme.failed)
                     .listRowBackground(Color.clear)
             }
+            if let failure = model.failure {
+                // what a person did and did not go through: said as that,
+                // and theirs to dismiss.
+                Button {
+                    withAnimation { model.failure = nil }
+                } label: {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.failed)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .accessibilityHint("Dismisses this message")
+            }
             // live sessions get the weight Mail gives unread mail, without a dot.
             section("Needs you", filtered(model.attention), prominent: true)
             section("Running", filtered(model.running), prominent: true)

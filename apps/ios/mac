@@ -16,6 +16,11 @@ s = s.replace(
     "        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO\n",
     1,
 )
+# the app alone: the widget and the test targets are for the phone.
+s = s.replace("      - target: EvWidget\n", "", 1)
+j = s.index("  # the home screen widget")
+k = s.index("  # model tests that run in the app without a server.")
+s = s[:j] + s[k:]
 # the app alone: the test targets are for the phone.
 i = s.index("  # model tests that run in the app without a server.")
 s = s[:i].replace("    scheme:\n      testTargets:\n        - EvMobileTests\n        - EvMobileUITests\n", "")

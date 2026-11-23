@@ -52,6 +52,11 @@ final class SessionsModel {
     private(set) var loaded = false
     /// Which of the machines have answered, once the first has.
     private(set) var reach = Reach.waiting
+    /// Something a person did here that did not go through: an archive, a
+    /// decision. Not `error`, which is the machines' reachability and is
+    /// rewritten by every refresh; this stays until it is dismissed or
+    /// the next action succeeds.
+    var failure: String?
     /// How often the fleet's list was put in order again, for tests.
     @ObservationIgnored private(set) var arranges = 0
 
@@ -383,9 +388,20 @@ final class SessionsModel {
         guard let client = client(for: s.server) else { return }
         do {
             try await client.commandClaiming(s.id, command)
+            failure = nil
             await refresh()
         } catch {
-            self.error = error.localizedDescription
+            failure = "\(Self.name(of: command)): \(error.localizedDescription)"
+        }
+    }
+
+    /// What a command is called where it fails.
+    private static func name(of command: Command) -> String {
+        switch command {
+        case .interrupt: "Could not stop the turn"
+        case .decide: "Could not send the decision"
+        case .answer: "Could not send the answer"
+        default: "That did not go through"
         }
     }
 
@@ -401,7 +417,13 @@ final class SessionsModel {
         if let server = s.server {
             snapshots[server]?.removeAll { $0.id == s.id }
         }
-        do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
+        do {
+            try await client.archive(s.id)
+            failure = nil
+        } catch {
+            failure = "Could not archive the session: \(error.localizedDescription)"
+        }
+        // the refresh brings the session back when the archive failed.
         await refresh()
     }
 }

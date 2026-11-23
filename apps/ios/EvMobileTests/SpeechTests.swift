@@ -79,3 +79,21 @@ func theRevealIsBoundedHoweverTextArrives() {
     _ = small.snapshot(total: 40, at: 0, arrived: 0)
     #expect(small.fading == 40)
 }
+
+/// A display that goes from 60 to 120 Hz hands out an 8.3 ms interval
+/// right after a 16.7 ms one. The frame that follows came 16.7 ms after
+/// the last, on time for the interval it was given: not late. A frame
+/// that misses a whole refresh still is, by one refresh (#1296).
+@Test
+func aFrameIsJudgedByTheIntervalItWasGiven() throws {
+    let slow = 1.0 / 60, fast = 1.0 / 120
+    // the frame after the change of rate: 16.7 ms since the last.
+    #expect(FrameMeter.lateness(gap: slow, interval: fast, previous: slow) == nil)
+    // steady rates: on time, and one refresh missed.
+    #expect(FrameMeter.lateness(gap: fast, interval: fast, previous: fast) == nil)
+    let missed = try #require(FrameMeter.lateness(gap: 2 * fast, interval: fast, previous: fast))
+    #expect(abs(missed - fast) < 1e-9)
+    #expect(FrameMeter.lateness(gap: 2 * slow, interval: slow, previous: slow) != nil)
+    // slowing down: 8.3 ms was allowed before, 16.7 ms now; a frame 16.7 ms on is on time.
+    #expect(FrameMeter.lateness(gap: slow, interval: slow, previous: fast) == nil)
+}

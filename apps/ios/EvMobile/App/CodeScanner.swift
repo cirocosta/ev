@@ -7,7 +7,7 @@ import SwiftUI
         let found: (Pairing) -> Void
         static let isAvailable = false
 
-        init(found: @escaping (Pairing) -> Void) {
+        init(found: @escaping (Pairing) -> Void, failed _: @escaping (String) -> Void = { _ in }) {
             self.found = found
         }
 
@@ -22,6 +22,8 @@ import SwiftUI
     /// `ev://connect…`. It hands on the first one it reads.
     struct CodeScanner: UIViewControllerRepresentable {
         let found: (Pairing) -> Void
+        /// The camera could not start: said, not swallowed.
+        var failed: (String) -> Void = { _ in }
 
         /// Whether this device can scan: it has a camera and may use it.
         @MainActor static var isAvailable: Bool {
@@ -37,7 +39,14 @@ import SwiftUI
                 recognizedDataTypes: [.barcode(symbologies: [.qr])], isHighlightingEnabled: true
             )
             scanner.delegate = context.coordinator
-            try? scanner.startScanning()
+            do {
+                try scanner.startScanning()
+            } catch {
+                let failed = failed
+                let reason = error.localizedDescription
+                // not during the update that builds this view.
+                Task { @MainActor in failed("The camera could not start: \(reason)") }
+            }
             return scanner
         }
 

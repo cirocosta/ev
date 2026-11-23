@@ -43,6 +43,8 @@ final class FrameMeter: NSObject {
     private(set) var summary = "0 0 0 0 0"
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var last: CFTimeInterval = 0
+    /// The interval the previous frame was given.
+    @ObservationIgnored private var lastInterval: CFTimeInterval = 0
     @ObservationIgnored private var frames = 0
     @ObservationIgnored private var late = 0
     @ObservationIgnored private var lateTime = 0.0
@@ -79,6 +81,16 @@ final class FrameMeter: NSObject {
         result += causes.map { " " + $0 }.joined()
         print("FRAMES \(result)")
         fflush(stdout)
+    }
+
+    /// How much later than it should a frame came, `gap` after the one
+    /// before it, or nil when it was on time. The display allowed
+    /// `interval` for the next frame and `previous` for this one; a frame
+    /// is judged by the longer, and is late only well over it, since a
+    /// callback's own timing wobbles a little.
+    nonisolated static func lateness(gap: Double, interval: Double, previous: Double) -> Double? {
+        let budget = max(interval, previous)
+        return gap > budget * 1.5 ? gap - budget : nil
     }
 
     /// Says what the app just did, in measurement runs: a late frame is
@@ -120,9 +132,14 @@ final class FrameMeter: NSObject {
         longest = max(longest, interval)
         frames += 1
         total += gap
-        if gap > interval * 1.5 {
+        // a display that speeds up hands out a short interval right after a
+        // long one: the gap since the last frame is then the old, longer
+        // interval, met on time. judged by the longer of the two.
+        let previous = lastInterval
+        lastInterval = interval
+        if let over = Self.lateness(gap: gap, interval: interval, previous: previous) {
             late += 1
-            lateTime += gap - interval
+            lateTime += over
             if gap > worst {
                 worst = gap
                 worstAt = total

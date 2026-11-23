@@ -6,7 +6,7 @@ import SwiftUI
 struct Composer: View {
     let model: SessionModel
     /// Starts a conversation by voice; nil where there is none to start.
-    var startLive: (() -> Void)?
+    let startLive: () -> Void
     @Binding var draft: String
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -78,7 +78,7 @@ struct Composer: View {
                 // speak at a time. and not beside a draft: a conversation
                 // by voice starts from an empty field, so it steps aside
                 // for the words being written.
-                if let startLive, Dictation.shared.owner == nil, draft.isEmpty {
+                if Dictation.shared.owner == nil, draft.isEmpty {
                     Button(action: startLive) {
                         Image(systemName: "waveform")
                             .font(.system(size: 17, weight: .medium))

@@ -70,6 +70,8 @@ struct MarkdownText: View {
             CodeBlock(language: language, code: code)
         case .rule:
             Divider()
+        case let .table(header, rows, first):
+            TableBlock(header: header, rows: rows, first: first)
         }
     }
 
@@ -105,6 +107,10 @@ extension MarkdownText {
                 case let .list(items):
                     for item in items {
                         _ = Inline.styled(item.text, cache: true)
+                    }
+                case let .table(header, rows, _):
+                    for cell in header + rows.flatMap(\.self) {
+                        _ = inlineMarkdown(cell)
                     }
                 case .code, .rule:
                     break
@@ -198,13 +204,10 @@ struct CodeBlock: View {
             }
             if let head {
                 Divider()
-                Button("Show all \(head.count) lines") { showingAll = true }
-                    .font(.footnote)
-                    .buttonStyle(.borderless)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                ShowAllButton(lines: head.count) { showingAll = true }
+                    .padding(.horizontal, Space.block)
+                    .padding(.vertical, Space.close)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
             }
         }
         .sheet(isPresented: $showingAll) {

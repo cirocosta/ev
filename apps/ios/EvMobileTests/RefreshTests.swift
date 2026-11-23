@@ -355,35 +355,6 @@ func runsArePutIntoWordsOneAtATime() async {
     #expect(await engine.asked.count == 3)
 }
 
-/// What the device's own model says of three real runs, printed for a
-/// person to judge. Asked for by name: a simulator says its model is
-/// available and then has none to run.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_PHRASES_EVAL"] != nil))
-func theDeviceModelPutsRunsIntoWords() async {
-    let runs = [
-        [
-            "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
-            "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
-        ],
-        [
-            "Edited src/pair.rs", "Edited src/main.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
-            "Edited src/pair.rs", "Ran cargo test -p ev-cli pair", "Ran cargo clippy -p ev-cli -- -D warnings",
-        ],
-        [
-            "Ran gh pr view 1267 --json title,body,files", "Ran gh pr diff 1267",
-            "Read SessionDetail/SessionView.swift", "Searched anchorAt", "Ran gh pr checks 1267",
-        ],
-    ]
-    let engine = OnDevice()
-    for (i, lines) in runs.enumerated() {
-        let start = ContinuousClock.now
-        let raw = await engine.phrase(for: ToolDigest(key: "run\(i)", lines: lines))
-        let took = ContinuousClock.now - start
-        print("PHRASE \(i) took \(took) raw=\(raw ?? "nil") kept=\(raw.flatMap(ToolDigest.clean) ?? "nil")")
-        #expect(raw != nil)
-    }
-}
-
 /// A message queued while a turn still ran sits after the turn's last
 /// line. The turn's end belongs to that line, and the message keeps the
 /// time it was sent (#1274).
@@ -551,40 +522,65 @@ func aGenericAnswerDoesNotTurnTheModelOff() async {
     #expect(await engine.asked.count == 8)
 }
 
-/// What one projection of a long history costs, printed for #1294: the
-/// rows of 5,000 and 20,000 records, each made again as a real append
-/// would make them. Run by name; it measures, it asserts nothing.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_ROWS_COST"] != nil), arguments: [5000, 20000])
-func whatProjectingALongHistoryCosts(records: Int) throws {
-    var t = Transcript()
-    var seq = 0
-    func apply(_ body: String) throws {
-        seq += 1
-        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#.utf8)))
+/// An archive that fails says so as what it is, and a refresh that then
+/// succeeds does not take the message away; the machines' own trouble is
+/// a separate message that the refresh does rewrite.
+@MainActor
+@Test
+func aFailedActionOutlivesTheNextRefresh() async throws {
+    // nothing listens here: the archive itself fails at once.
+    let a = try #require(URL(string: "http://127.0.0.1:9"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
+    let first = Task { await model.refresh() }
+    await lists.settle(requests: 1)
+    try lists.answer(0, title: "kept")
+    await first.value
+    let session = try #require(model.sessions.first)
+
+    let archive = Task { await model.archive(session) }
+    await lists.settle(requests: 2)
+    try lists.answer(1, title: "kept")
+    await archive.value
+    #expect(model.failure?.hasPrefix("Could not archive the session") == true)
+    #expect(model.error == nil)
+    // the session is back: the archive did not happen.
+    #expect(model.sessions.map(\.displayTitle) == ["kept"])
+
+    let again = Task { await model.refresh() }
+    await lists.settle(requests: 3)
+    try lists.answer(2, title: "kept")
+    await again.value
+    #expect(model.failure != nil)
+}
+
+/// A table of an answer is rows of the feed, a few of its rows each, the
+/// header shown once; a small one is one row. Short cells make a grid,
+/// long ones records.
+@Test
+func aLongTableIsSeveralLines() throws {
+    let rows = (1 ... 8).map { "| \($0) | finding \($0) with a sentence of evidence that is long | change |" }
+    let text = "Findings:\\n\\n| # | Evidence | Change |\\n|---|---|---|\\n" + rows.joined(separator: "\\n")
+    let line = #"{"seq":1,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    var transcript = Transcript()
+    try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+    let feed = FeedLine.lines(of: transcript.blocks)
+    var seen: [String] = []
+    var firsts: [Bool] = []
+    for case let .prose(.table(header, part, first)) in feed.map(\.content) {
+        #expect(header == ["#", "Evidence", "Change"])
+        #expect(part.count <= FeedLine.tableRows)
+        seen += part.map { $0[0] }
+        firsts.append(first)
     }
-    // turns of a message, a few calls with results, and an answer.
-    while seq < records {
-        let n = seq
-        try apply(#""type":"input","input":{"id":"i\#(n)","text":"Look at file \#(n)","mode":"queue"}"#)
-        try apply(#""type":"turn.start","turn_start":{"id":"t\#(n)"}"#)
-        for c in 0 ..< 3 {
-            let call = #"{"id":"c\#(n)-\#(c)","name":"read_file","arguments":{"path":"/a/f\#(n)-\#(c).swift"}}"#
-            try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
-            try apply(#""type":"message","message":{"role":"tool","tool_call_id":"c\#(n)-\#(c)","text":"ok"}"#)
-        }
-        let answer = "File \(n) holds **three** types and a `main`.\\n\\n- one\\n- two\\n\\nThat is all of it."
-        try apply(#""type":"message","message":{"role":"assistant","text":"\#(answer)"}"#)
-        try apply(#""type":"turn.end","turn_end":{"id":"t\#(n)","status":"done"}"#)
-    }
-    let clock = ContinuousClock()
-    // the first pass parses every answer; the ones after find them kept.
-    let cold = clock.measure { _ = FeedLine.lines(of: t.blocks) }
-    var lines = 0
-    let warm = clock.measure {
-        for _ in 0 ..< 10 {
-            lines = FeedLine.lines(of: t.blocks).count
-        }
-    }
-    print("ROWS \(seq) records, \(lines) lines: cold \(cold), warm \(warm / 10) per projection")
+    #expect(seen == (1 ... 8).map(String.init))
+    #expect(firsts == [true, false, false])
+    #expect(Set(feed.map(\.id)).count == feed.count)
+
+    #expect(TableBlock.isGrid(header: ["Name", "Port"], rows: [["xps", "7448"], ["studio", "7449"]]))
+    #expect(!TableBlock.isGrid(
+        header: ["#", "Evidence", "Change"],
+        rows: [["1", String(repeating: "x", count: 60), "c"]]
+    ))
+    #expect(!TableBlock.isGrid(header: ["a", "b", "c", "d"], rows: []))
 }

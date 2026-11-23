@@ -169,7 +169,10 @@ final class DriverTests: XCTestCase {
         let before = "\(button.frame) hittable=\(button.isHittable) value=\(button.value ?? "")\n"
         let result = tap(button, name)
         sleep(1)
-        return before + result + "after: value=\(app.buttons[name].firstMatch.value ?? "")\n"
+        // the tap may have taken the button away with its page: asking a
+        // button that is gone for its value fails the whole run.
+        let after = app.buttons[name].firstMatch
+        return before + result + "after: value=\(after.exists ? after.value ?? "" : "(gone)")\n"
     }
 
     /// Reveals a row's trailing swipe actions.
