@@ -1,6 +1,6 @@
 //! Optional diagnostic drawable. SDL owns the window and GL context;
 //! the exact same retained renderer owns resources created inside it.
-//! ABI definitions are from SDL2's SDL_video.h, SDL_mouse.h and SDL_error.h.
+//! ABI definitions are from SDL2's `SDL_video.h`, `SDL_mouse.h` and `SDL_error.h`.
 
 use core::ffi::{c_char, c_void};
 use std::cell::Cell;
