@@ -284,3 +284,18 @@ private func deleteFiles(in dir: URL) throws {
     log.forget(base: a)
     #expect(keys.map { log.kept($0).cursor } == [0, 0, 1])
 }
+
+/// A follower that opened a session with nothing kept has no file yet:
+/// forgetting its server retires it all the same, and its first batch,
+/// read before the forget, makes no file after it.
+@Test func forgettingAServerRetiresAFollowerWithNoFileYet() throws {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let base = try #require(URL(string: "http://a:7448"))
+    let key = EventLog.key(base: base, session: "s")
+    let follower = log.kept(key).generation
+    log.forget(base: base)
+    log.keep(key, [line(1)], in: follower)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    #expect(EventLog(directory: dir).kept(key).cursor == 0)
+}
