@@ -104,3 +104,46 @@ func projectsAreCountedOnceForEachChangeOfTheSessions() async throws {
     }
     #expect(!reordered && model.projectCounts == ["App": 1, "Lib": 2])
 }
+
+/// A session archived from its own page leaves the rows and its
+/// project's count at once, as one archived from the list does, while
+/// the machines' answers are still out. The lists ask again once, when
+/// the session leaves the screen, and not also from the archive.
+@MainActor
+@Test
+func aSessionArchivedFromItsPageLeavesTheCountsAtOnce() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let b = try #require(URL(string: "http://b.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: [a, b].map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) },
+        fetch: lists.fetch
+    )
+    let only = try row("1", project: "p")
+    await refresh(model, lists) { url in
+        SessionsModel.Fetched(sessions: url == a ? [only] : [], projects: ["p": "App"])
+    }
+    #expect(model.projectCounts == ["App": 1])
+
+    model.sessionOpened()
+    model.archived(SessionRef(server: a, id: "1"), problem: nil)
+    #expect(model.sessions.isEmpty && model.projectCounts.isEmpty)
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    #expect(lists.requests.count == 2, "nothing is asked while the session is on screen")
+
+    model.sessionClosed()
+    await lists.settle(requests: 4)
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    #expect(lists.requests.count == 4 && Set(lists.requests[2...]) == [a, b], "one request for each machine")
+    // the machines' answers, held until now, agree.
+    lists.answerEmpty(2)
+    lists.answerEmpty(3)
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    #expect(model.sessions.isEmpty && model.projectCounts.isEmpty)
+}

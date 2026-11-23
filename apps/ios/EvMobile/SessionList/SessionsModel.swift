@@ -366,28 +366,17 @@ final class SessionsModel {
     }
 
     /// A session was archived from its own page: it leaves the lists now,
-    /// and the next poll agrees. A problem the server reported after
-    /// closing it is said here, where the person lands.
+    /// and the lists ask again when the session leaves the screen (see
+    /// `sessionClosed`). A problem the server reported after closing it
+    /// is said here, where the person lands.
     func archived(_ ref: SessionRef, problem: String?) {
-        sessions.removeAll { $0.ref == ref }
-        snapshots[ref.server]?.removeAll { $0.id == ref.id }
+        remove(ref)
         failure = problem.map { "The session was archived, with a problem: \($0)" }
-        Task { await refresh() }
     }
 
     func archive(_ s: SessionInfo) async {
-        guard let client = client(for: s.server) else { return }
-        sessions.removeAll { $0.ref == s.ref }
-        recount()
-        // and from its machine's snapshot, so another machine's answer
-        // does not bring it back before the archive lands.
-        if let server = s.server {
-            snapshots[server]?.removeAll { $0.id == s.id }
-            // no longer the list the server named: an answer of
-            // "unchanged" would keep the session out though the archive
-            // failed.
-            tags[server] = nil
-        }
+        guard let client = client(for: s.server), let ref = s.ref else { return }
+        remove(ref)
         do {
             try await client.archive(s.id)
             failure = nil
@@ -473,6 +462,19 @@ extension SessionsModel {
             machines[i].waiting = waiting
         }
         return mine
+    }
+
+    /// Takes an archived session out of the lists before its machine says
+    /// so, from wherever it was archived: from the rows and their counts,
+    /// and from its machine's snapshot, so another machine's answer does
+    /// not bring it back first. That is no longer the list the server
+    /// named: an answer of "unchanged" would keep the session out though
+    /// the archive failed.
+    private func remove(_ ref: SessionRef) {
+        sessions.removeAll { $0.ref == ref }
+        snapshots[ref.server]?.removeAll { $0.id == ref.id }
+        tags[ref.server] = nil
+        recount()
     }
 
     /// Counts the sessions shown by project, in one pass, after a change
