@@ -1461,7 +1461,7 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|c| c == "goals"),
+            .all(|c| c == "goals" || c == "goals-v2"),
         "{info}"
     );
     local.sessions.shutdown().unwrap();

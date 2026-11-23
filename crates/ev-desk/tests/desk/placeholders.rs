@@ -263,7 +263,7 @@ fn sections_with_completed_work() -> Rig {
 fn completed_plan_and_progress_have_readable_contrast() {
     let mut rig = sections_with_completed_work();
     for label in [
-        "Jev is checking",
+        "Working",
         "1/2",
         "Completed setup",
         "Keep completed work readable",

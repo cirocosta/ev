@@ -77,7 +77,7 @@ pub const METRICS: &[Metric] = {
             "model_ns",
             Counter,
             Nanoseconds,
-            "Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run.",
+            "Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run.",
         ),
         metric(
             "tools_ns",
