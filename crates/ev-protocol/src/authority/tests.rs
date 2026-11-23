@@ -23,6 +23,8 @@ fn microvm_history_requires_exact_pins_and_v1_worker() {
         assert!(check_pod(&other).is_err(), "accepted {key}");
     }
     session["pod"]["spec"]["worker_version"] = json!(2);
+    check_pod(&session).unwrap();
+    session["pod"]["spec"]["worker_version"] = json!(3);
     assert!(check_pod(&session).is_err());
 }
 

@@ -7,9 +7,12 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 
 pub const PORT: u32 = 8001;
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const IMPORT: u8 = 1;
 pub const TOOLS: u8 = 2;
+pub const CHECKPOINT: u8 = 3;
+pub const FINAL_EXPORT: u8 = 4;
+pub const EXPORT_LIMIT: usize = 8 << 20;
 pub const ACCEPTED: u8 = 1;
 pub const RECEIPT_BYTES: usize = 36;
 pub const MAX_ARCHIVE: u64 = 64 << 30;
@@ -88,6 +91,24 @@ impl Pool {
         }
     }
 
+    /// Fetch a bounded, completed archive from the admitted generation.
+    pub async fn export_workspace(
+        &self,
+        admission: &Admission,
+        final_copy: bool,
+        limit: usize,
+    ) -> io::Result<Vec<u8>> {
+        let mut link = self.connect_supervisor(&admission.generation).await?;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            link.write_u8(if final_copy { FINAL_EXPORT } else { CHECKPOINT })
+                .await?;
+            link.write_all(&admission.receipt).await?;
+            receive_archive(&mut link, limit).await
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+
     pub async fn connect_tools(&self, admission: &Admission) -> io::Result<UnixStream> {
         let mut link = self.connect_supervisor(&admission.generation).await?;
         tokio::time::timeout(DEADLINE, async {
@@ -101,6 +122,25 @@ impl Pool {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+}
+
+async fn receive_archive(link: &mut (impl AsyncRead + Unpin), limit: usize) -> io::Result<Vec<u8>> {
+    let size = link.read_u32().await? as usize;
+    if size == 0 || size > limit.min(EXPORT_LIMIT) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid microVM export size",
+        ));
+    }
+    let mut bytes = vec![0; size];
+    link.read_exact(&mut bytes).await?;
+    if link.read_u8().await? != ACCEPTED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "microVM export did not complete",
+        ));
+    }
+    Ok(bytes)
 }
 
 async fn send_archive(
@@ -176,6 +216,28 @@ mod tests {
 
     fn generation() -> Generation {
         Generation::parse("ev-microvm-18cad40a40504ac2a80f879c2ecaaf03").unwrap()
+    }
+
+    #[tokio::test]
+    async fn export_requires_both_whole_payload_and_completion() {
+        for reply in [
+            b"\0\0\0\x03ab".as_slice(),
+            b"\0\0\0\x03abc",
+            b"\0\0\0\x03abc\0",
+            b"\xff\xff\xff\xff",
+        ] {
+            assert!(
+                receive_archive(&mut &reply[..], EXPORT_LIMIT)
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            receive_archive(&mut &b"\0\0\0\x03abc\x01"[..], EXPORT_LIMIT)
+                .await
+                .unwrap(),
+            b"abc"
+        );
     }
 
     #[tokio::test]

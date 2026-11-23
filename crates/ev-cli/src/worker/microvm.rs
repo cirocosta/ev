@@ -30,6 +30,12 @@ pub(super) fn run() -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&socket_dir)?;
     grant(&socket_dir)?;
     let worker_socket = socket_dir.join("worker.sock");
+    let group = Path::new("/sys/fs/cgroup/ev-workload");
+    fs::create_dir(group)?;
+    // Refuse to admit a workload unless this guest supports process fencing.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(group.join("cgroup.kill"))?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -37,6 +43,9 @@ pub(super) fn run() -> Result<()> {
             let listener = GuestListener::bind(wire::PORT).map_err(message)?;
             let mut worker = None;
             let mut receipt = None;
+            let mut sealed = false;
+            let mut relay = None;
+            let mut final_bytes = None;
             loop {
                 let (mut stream, peer) = listener.accept().await?;
                 if peer != HOST_CID || wire::hello(&mut stream, &generation).await.is_err() {
@@ -60,10 +69,35 @@ pub(super) fn run() -> Result<()> {
                         }
                     }
                     Ok(Ok(TOOLS)) => {
+                        if sealed
+                            || relay
+                                .as_ref()
+                                .is_some_and(|task: &tokio::task::JoinHandle<()>| {
+                                    !task.is_finished()
+                                })
+                            || !confirm_receipt(&mut stream, receipt.as_ref()).await
+                        {
+                            continue;
+                        }
+                        serve_tools(root, group, &worker_socket, &mut worker, stream)
+                            .await
+                            .map(|task| relay = Some(task))
+                    }
+                    Ok(Ok(operation @ (wire::CHECKPOINT | wire::FINAL_EXPORT))) => {
                         if !confirm_receipt(&mut stream, receipt.as_ref()).await {
                             continue;
                         }
-                        serve_tools(root, &worker_socket, &mut worker, stream).await
+                        if operation == wire::FINAL_EXPORT {
+                            sealed = true;
+                            if let Some(task) = relay.take() {
+                                task.abort();
+                            }
+                            final_export(root, group, &mut worker, &mut final_bytes, stream).await
+                        } else if sealed {
+                            continue;
+                        } else {
+                            export(root, false, stream).await
+                        }
                     }
                     _ => continue,
                 };
@@ -94,10 +128,11 @@ fn grant(path: &Path) -> io::Result<()> {
 
 async fn serve_tools(
     root: &Path,
+    group: &Path,
     worker_socket: &Path,
     worker: &mut Option<Child>,
     mut stream: tokio::net::UnixStream,
-) -> Result<()> {
+) -> Result<tokio::task::JoinHandle<()>> {
     let workspace = root.join("workspace");
     if !workspace.is_dir() {
         return Err(Error::Message(
@@ -105,8 +140,23 @@ async fn serve_tools(
         ));
     }
     if worker.is_none() {
+        let procs = fs::OpenOptions::new()
+            .write(true)
+            .open(group.join("cgroup.procs"))?;
+        let mut command = Command::new(std::env::current_exe()?);
+        // SAFETY: the child writes to a preopened descriptor before exec;
+        // only async-signal-safe syscalls run in the pre-exec callback.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(move || {
+                if rustix::io::write(&procs, b"0")? != 1 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                Ok(())
+            });
+        }
         *worker = Some(
-            Command::new(std::env::current_exe()?)
+            command
                 .args(["worker", "serve", "--socket"])
                 .arg(worker_socket)
                 .arg(&workspace)
@@ -137,7 +187,86 @@ async fn serve_tools(
     tokio::time::timeout(Duration::from_secs(5), stream.write_u8(ACCEPTED))
         .await
         .map_err(message)??;
-    tokio::io::copy_bidirectional(&mut stream, &mut tools).await?;
+    Ok(tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut stream, &mut tools).await;
+    }))
+}
+
+async fn final_export(
+    root: &Path,
+    group: &Path,
+    worker: &mut Option<Child>,
+    cached: &mut Option<Vec<u8>>,
+    stream: tokio::net::UnixStream,
+) -> Result<()> {
+    if cached.is_none() {
+        fs::write(group.join("cgroup.kill"), b"1")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_to_string(group.join("cgroup.events"))?
+                .lines()
+                .any(|line| line == "populated 0")
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if let Some(mut child) = worker.take() {
+            child.wait()?;
+        }
+        *cached = Some(stage_export(root, true).await?);
+    }
+    send_export(stream, cached.as_deref().expect("staged final export")).await
+}
+
+async fn export(root: &Path, final_copy: bool, stream: tokio::net::UnixStream) -> Result<()> {
+    let bytes = stage_export(root, final_copy).await?;
+    send_export(stream, &bytes).await
+}
+
+async fn stage_export(root: &Path, final_copy: bool) -> Result<Vec<u8>> {
+    let workspace = root.join("workspace");
+    tokio::task::spawn_blocking(move || {
+        let mut output = Archive(Vec::new());
+        let ignored = ev_store::volume::git_ignored(&workspace);
+        if final_copy {
+            ev_store::volume::export_dir(&workspace, &ignored, &mut output)
+        } else {
+            ev_store::volume::snapshot_dir(&workspace, &ignored, &mut output)
+        }
+        .map_err(message)?;
+        Ok(output.0)
+    })
+    .await
+    .map_err(message)?
+}
+
+struct Archive(Vec<u8>);
+impl io::Write for Archive {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > wire::EXPORT_LIMIT - self.0.len() {
+            return Err(io::Error::other("microVM export exceeds size limit"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn send_export(mut stream: tokio::net::UnixStream, bytes: &[u8]) -> Result<()> {
+    let size = u32::try_from(bytes.len()).map_err(message)?;
+    tokio::time::timeout(Duration::from_secs(25), async {
+        stream.write_u32(size).await?;
+        stream.write_all(bytes).await?;
+        stream.write_u8(ACCEPTED).await
+    })
+    .await
+    .map_err(message)??;
     Ok(())
 }
 

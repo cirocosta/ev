@@ -2127,7 +2127,7 @@ impl MicrovmSpec {
     #[must_use]
     pub fn valid(&self) -> bool {
         self.version == 1
-            && self.worker_version == 1
+            && (1..=2).contains(&self.worker_version)
             && [
                 &self.firecracker_sha256,
                 &self.kernel_sha256,
