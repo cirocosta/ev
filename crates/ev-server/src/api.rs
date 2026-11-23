@@ -190,7 +190,12 @@ pub(crate) fn info(call: &Call) -> Reply {
         // every server serves every route; only goals depend on a
         // configured decisions provider.
         capabilities: if providers.goals {
-            &["goals", "goals-v2", ev_protocol::voice_room::CAPABILITY]
+            &[
+                "goals",
+                "goals-v2",
+                "goal-milestones-v1",
+                ev_protocol::voice_room::CAPABILITY,
+            ]
         } else {
             &[ev_protocol::voice_room::CAPABILITY]
         },
