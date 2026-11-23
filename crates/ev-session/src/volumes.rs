@@ -31,10 +31,6 @@ struct Request {
     settings: RequestSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pod: Option<ev_protocol::PodRequest>,
-    // The proof fixture keeps provenance separate without changing the public wire.
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    #[serde(default)]
-    devcontainer_image_hint: String,
 }
 
 /// What a volume session request asks for, hashed as its retry identity.
@@ -42,42 +38,47 @@ struct Request {
 struct Identity<'a> {
     id: &'a str,
     inputs: &'a [VolumeInput],
-    pod: Option<&'a ev_protocol::PodRequest>,
+    pod: Option<IdentityPod<'a>>,
     project_id: Option<&'a str>,
 }
 
+// Keep the legacy JSON field order and omission rules. Provenance changes
+// placement validation, but not the identity of an equivalent request.
+#[derive(Serialize)]
+struct IdentityPod<'a> {
+    context: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    image: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    on: &'a BTreeMap<String, String>,
+}
+
 impl Request {
-    /// The identity is what was asked for, not the defaults a client filled
-    /// in, so rerunning the same command resumes the session.
-    fn identity_hash(&self) -> Result<String> {
+    fn identity_hash(&self, microvm: bool) -> Result<String> {
+        let pod = self
+            .pod
+            .as_ref()
+            .map(|pod| {
+                if microvm {
+                    crate::pods::validate_microvm_image(&pod.image)?;
+                }
+                Ok::<_, SessionError>(IdentityPod {
+                    context: &pod.context,
+                    image: if microvm { "" } else { pod.effective_image() },
+                    on: &pod.on,
+                })
+            })
+            .transpose()?;
         hash_json(&Identity {
             id: &self.id,
             inputs: &self.inputs,
-            pod: self.pod.as_ref(),
+            pod,
             project_id: self.project_id.as_deref(),
         })
     }
 }
 
 impl Manager {
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-    fn apply_proof_image_hint(
-        &self,
-        mut request: Request,
-        pool: Option<&crate::pods::Pool>,
-    ) -> Request {
-        if let Some(pod) = request.pod.as_mut()
-            && pod.image.is_empty()
-            && !pool.is_some_and(|pool| {
-                pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
-                    && self.config.pods.microvm_spec(&pool.name).is_some()
-            })
-        {
-            pod.image = std::mem::take(&mut request.devcontainer_image_hint);
-        }
-        request
-    }
-
     pub fn volume_store(&self) -> Result<Volumes> {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(dirty_as_conflict)
     }
@@ -104,14 +105,9 @@ impl Manager {
             .filter(|pod| pod.on.is_empty())
             .map(|pod| self.request_pool(pod, listed_only))
             .transpose()?;
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-        let request = self.apply_proof_image_hint(request, named.as_ref());
-        // the identity is what was asked for, not the defaults a client
-        // filled in, so rerunning the same command resumes the session.
-        let hash = request.identity_hash()?;
         let existing = {
             let _operation = self.operation();
-            self.existing_volumes(&request.id, &hash)?
+            self.existing_volumes(&request)?
         };
         let session = if let Some(session) = existing {
             session
@@ -132,8 +128,11 @@ impl Manager {
                 }
                 (None, _) => None,
             };
+            let hash = request.identity_hash(pod.as_ref().is_some_and(|pod| {
+                pod.provider == ev_protocol::MICROVM_PROVIDER
+            }))?;
             let _operation = self.operation();
-            if let Some(session) = self.existing_volumes(&request.id, &hash)? {
+            if let Some(session) = self.existing_volumes(&request)? {
                 session
             } else {
                 let handle = Volumes::new_handle().map_err(dirty_as_conflict)?;
@@ -207,15 +206,16 @@ impl Manager {
         result.map(|()| session)
     }
 
-    fn existing_volumes(&self, id: &str, hash: &str) -> Result<Option<Arc<Session>>> {
-        let Some(session) = self.existing_lifecycle(id)? else {
+    fn existing_volumes(&self, request: &Request) -> Result<Option<Arc<Session>>> {
+        let Some(session) = self.existing_lifecycle(&request.id)? else {
             return Ok(None);
         };
-        if text(
-            &lock(&session.inner).state.session["volume"],
-            "request_hash",
-        ) != hash
-        {
+        let microvm = {
+            let inner = lock(&session.inner);
+            text(&inner.state.session["pod"], "provider") == ev_protocol::MICROVM_PROVIDER
+        };
+        let hash = request.identity_hash(microvm)?;
+        if text(&lock(&session.inner).state.session["volume"], "request_hash") != hash {
             return Err(SessionError::conflict(
                 "session id belongs to a different request",
             ));

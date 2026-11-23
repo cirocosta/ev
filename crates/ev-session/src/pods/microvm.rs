@@ -15,11 +15,7 @@ pub(super) fn placement(
     pool: &Pool,
     spec: &MicrovmSpec,
 ) -> Result<(SessionPod, Pod)> {
-    if !image.is_empty() {
-        return Err(SessionError::invalid(
-            "microVM image overrides are not supported; remove --image to boot the pool's pinned image",
-        ));
-    }
+    validate_microvm_image(image)?;
     if !spec.valid()
         || pool.context != pool.name
         || !matches!(pool.settings.idle.as_deref(), None | Some("1s"))
