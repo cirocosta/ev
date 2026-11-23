@@ -657,6 +657,17 @@ impl Manager {
     pub(crate) fn loaded(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
     }
+    /// Read a durable event without loading a dormant session or folding its journal.
+    pub fn loaded_event(&self, id: &str, seq: u64) -> Result<Option<Value>> {
+        validate_id(id)?;
+        if let Some(session) = self.loaded(id) {
+            return Ok(session.event(seq));
+        }
+        if self.path(id).try_exists()? {
+            return Err(SessionError::unavailable("the session is not loaded"));
+        }
+        Err(SessionError::not_found())
+    }
     /// The copy of `environment` that sessions with an equal one hold, or
     /// `environment` as the first of them.
     fn share_environment(&self, environment: Environment) -> Arc<Environment> {

@@ -221,8 +221,6 @@ async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
     let seq = 3;
     let replacement_seq = 5;
     let mut repair = json!({"turn":"turn","block":3,"message_seq":seq,"language":"mermaid","attempt":1,"status":"requested","source":"pie","target":format!("{:x}", Sha256::digest(markdown))});
-    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
-    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
     let start = json!({"type":"diagram.repair","diagram_repair":repair});
     repair["status"] = json!("corrected");
     repair["replacement_seq"] = json!(replacement_seq);
@@ -235,18 +233,8 @@ async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
         json!({"type":"diagram.repair","diagram_repair":repair}),
         json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
     ];
-    let lines = records
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut event)| {
-            event["seq"] = json!(index + 1);
-            event["time"] = json!("2026-11-01T00:00:00Z");
-            event.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    std::fs::write(journal, lines).unwrap();
+    seed_preview_journal(&app, &id, records);
+    drop(app.sessions.get(&id).unwrap());
     let route = format!("/v1/sessions/{id}/visual-preview");
     let svg_offset = markdown.find("~~~SVG").unwrap();
     let mermaid_offset = markdown.find("````mermaid").unwrap();
@@ -331,6 +319,80 @@ async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
     assert_eq!(
         request(network, "GET", &svg, "").await.status(),
         StatusCode::UNAUTHORIZED
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+fn seed_preview_journal(app: &App, id: &str, records: impl IntoIterator<Item = Value>) {
+    use std::io::Write as _;
+
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(journal).unwrap());
+    for (index, mut event) in records.into_iter().enumerate() {
+        event["seq"] = json!(index + 1);
+        event["time"] = json!("2026-11-01T00:00:00Z");
+        writeln!(file, "{event}").unwrap();
+    }
+    file.flush().unwrap();
+}
+
+#[tokio::test]
+async fn visual_preview_leaves_long_parked_journal_unloaded() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let message = json!({"type":"message","message":{"role":"assistant","text":"```mermaid\nflowchart LR\nA --> B\n```"}});
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(message, 10_000))
+        .chain([json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}})]),
+    );
+    drop(app.sessions.get(&id).unwrap());
+    assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
+    let initial = app.sessions.listing_generation();
+    let early = format!("/v1/sessions/{id}/visual-preview?seq=3&block=1");
+    let late = format!("/v1/sessions/{id}/visual-preview?seq=10002&block=1");
+    let worker = app.previews.hold_worker().await;
+    let early_request = request(app.clone(), "GET", &early, "");
+    let late_request = request(app.clone(), "GET", &late, "");
+    tokio::pin!(early_request, late_request);
+    assert!(futures_util::poll!(&mut early_request).is_pending());
+    assert!(futures_util::poll!(&mut late_request).is_pending());
+    assert_eq!(app.sessions.listing_generation(), initial);
+
+    let other = "b".repeat(32);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // fork_source uses the live submit route with an unconfigured provider.
+        let seq = fork_source(&app, root.path(), &other).await;
+        assert!(seq > 1);
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{other}/events"),
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    })
+    .await
+    .expect("submit and events do not wait for the preview worker");
+
+    drop(worker);
+    for response in [early_request.await, late_request.await] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(value(response).await["code"], "visual_preview_dormant");
+    }
+    assert!(
+        app.sessions
+            .loaded_infos()
+            .iter()
+            .all(|info| info["id"] != id)
     );
     app.sessions.shutdown().unwrap();
 }

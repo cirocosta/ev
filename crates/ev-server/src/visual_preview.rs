@@ -54,6 +54,11 @@ impl Entry {
 }
 
 impl Previews {
+    #[cfg(test)]
+    pub(crate) async fn hold_worker(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.worker.acquire().await.unwrap()
+    }
+
     fn png(&self, key: Key) -> Png {
         // only the preview worker touches the cache; the second request for
         // the same content finds the completed result, even if it queued first.
@@ -136,9 +141,21 @@ pub(crate) fn get(call: Call) -> Pending {
             let _admitted = admitted;
             // CLIENT admission already ran. Resolve the session and its
             // recorded source before even consulting the content cache.
-            let session = call.app.sessions.get(call.param(0))?;
-            let record = session
-                .event(seq)
+            let record = call
+                .app
+                .sessions
+                .loaded_event(call.param(0), seq)
+                .map_err(|error| {
+                    if error.code == ev_session::ErrorCode::Unavailable {
+                        ServerError::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "visual_preview_dormant",
+                            error.message,
+                        )
+                    } else {
+                        error.into()
+                    }
+                })?
                 .filter(|record| record["type"] == "message");
             let markdown = record
                 .as_ref()
