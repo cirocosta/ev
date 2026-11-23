@@ -13,10 +13,10 @@ struct ConnectView: View {
     /// Called once a server is added, as when this is a sheet.
     var added: (() -> Void)?
 
-    /// What is typed. It starts empty: a machine to add is another one
-    /// than the last, and what was typed and failed is not worth keeping.
-    @State private var address = ""
-    @State private var token = ""
+    /// What is typed, and the machine a pairing code chose. It starts
+    /// empty: a machine to add is another one than the last, and what was
+    /// typed and failed is not worth keeping.
+    @State private var form = ConnectForm()
     @State private var connecting = false
     @State private var error: String?
     @State private var more = false
@@ -51,7 +51,7 @@ struct ConnectView: View {
                 }
                 found
                 Section {
-                    TextField("Name or address", text: $address, prompt: Text("xps"))
+                    TextField("Name or address", text: $form.address, prompt: Text("xps"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
@@ -75,7 +75,7 @@ struct ConnectView: View {
                 .listRowBackground(Theme.raised)
                 Section {
                     DisclosureGroup("More Options", isExpanded: $more) {
-                        SecureField("Token", text: $token, prompt: Text("Token"))
+                        SecureField("Token", text: $form.token, prompt: Text("Token"))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($focus, equals: .token)
@@ -123,7 +123,7 @@ struct ConnectView: View {
                     .padding(.vertical, Space.tight)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(connecting || form.address.trimmingCharacters(in: .whitespaces).isEmpty)
                 .padding(.horizontal, Space.card)
                 .padding(.vertical, Space.close)
                 .background { Theme.background.ignoresSafeArea() }
@@ -228,7 +228,7 @@ struct ConnectView: View {
     /// at once; one that asks for a token is put in the field, with the
     /// token's field open under it.
     private func add(_ offer: MachineFinder.Offer) {
-        address = offer.url.absoluteString
+        form.address = offer.url.absoluteString
         guard !offer.wantsToken else {
             more = true
             focus = .token
@@ -238,8 +238,7 @@ struct ConnectView: View {
     }
 
     private func take(_ pairing: Pairing) {
-        address = pairing.url.absoluteString
-        token = pairing.token
+        form.take(pairing)
         paired = true
         error = nil
     }
@@ -253,27 +252,29 @@ extension ConnectView {
     }
 
     private func connect() async {
-        let candidates = Address.candidates(address)
-        guard let exact = candidates.first else {
+        guard let target = form.target else {
             error = "That is not a machine's name or address."
             return
         }
         connecting = true
         error = nil
         defer { connecting = false }
-        let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Discovery.isSearch(candidates) else {
-            await connect(to: exact, token: entered)
-            return
+        switch target {
+        case let .exact(url, token): await connect(to: url, token: token)
+        case let .search(candidates): await search(candidates)
         }
-        // a name alone, such as a machine of the tailnet, is searched for
-        // on the ports a server takes there, with no token: what was typed
-        // as one goes only to an address the person has seen.
-        let name = exact.host ?? address
+    }
+
+    /// A name alone, such as a machine of the tailnet, is searched for on
+    /// the ports a server takes there, with no token: what was typed as
+    /// one goes only to an address the person has seen.
+    private func search(_ candidates: [URL]) async {
+        let name = candidates.first?.host ?? form.address
+        let entered = form.token.trimmingCharacters(in: .whitespacesAndNewlines)
         switch await Discovery.search(candidates) {
         case let .found(url):
             // it let this device in with no token: kept as it answered.
-            address = url.absoluteString
+            form.address = url.absoluteString
             do {
                 try await model.keep(Endpoint(baseURL: url, token: ""))
                 added?()
@@ -283,14 +284,14 @@ extension ConnectView {
         case let .needsToken(url):
             // the address stays in the field, so the token typed next
             // goes there and the name is not searched for again.
-            address = url.absoluteString
+            form.address = url.absoluteString
             error = entered.isEmpty
                 ? "This server asks for a token."
                 : "Found \(name) at port \(url.port ?? 0). Connect to send it the token."
             more = true
             focus = .token
         case let .unusable(url, reason):
-            address = url.absoluteString
+            form.address = url.absoluteString
             error = reason
         case .noMatch:
             error = "No ev server answered at \(name)."
@@ -305,7 +306,7 @@ extension ConnectView {
     private func connect(to url: URL, token: String) async {
         do {
             try await model.add(url: url, token: token)
-            address = url.absoluteString
+            form.address = url.absoluteString
             added?()
         } catch let e as EvError where e.status == 401 {
             error = token.isEmpty ? "This server asks for a token." : "The server refused the token."
