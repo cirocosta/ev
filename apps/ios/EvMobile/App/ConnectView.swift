@@ -225,10 +225,10 @@ struct ConnectView: View {
     }
 
     /// Adds a machine that was found. One that asks for nothing is added
-    /// at once; one that asks for a token is put in the field, with the
-    /// token's field open under it.
+    /// at once, with no token; one that asks for a token is put in the
+    /// field, with the token's field open, emptied of another machine's.
     private func add(_ offer: MachineFinder.Offer) {
-        form.address = offer.url.absoluteString
+        form.choose(offer.url, open: !offer.wantsToken)
         guard !offer.wantsToken else {
             more = true
             focus = .token
