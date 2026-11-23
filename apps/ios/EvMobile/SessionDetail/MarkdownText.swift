@@ -170,19 +170,15 @@ struct CodeBlock: View {
     /// Lines of code shown in the feed; a longer block shows these and
     /// opens whole in a sheet, so no row of the feed is screens tall.
     nonisolated static let inlineLines = 30
+    /// And as much text at most, about those lines at a full width: one
+    /// line of any length is otherwise drawn whole.
+    nonisolated static let inlineBytes = 4096
 
-    /// The first lines of `code` and how many it has; nil when it is
-    /// short enough to show whole.
-    nonisolated static func head(of code: String) -> (text: Substring, count: Int)? {
-        var count = 1
-        var end: String.Index?
-        for i in code.indices where code[i].isNewline {
-            if count == inlineLines {
-                end = i
-            }
-            count += 1
-        }
-        return end.map { (code[..<$0], count) }
+    /// The first lines of `code`; nil when it is short enough to show
+    /// whole. It reads no more of the code than it shows, so how many
+    /// lines there are in all is not known, and not said.
+    nonisolated static func head(of code: String) -> String? {
+        Excerpt.head(of: code, lines: inlineLines, bytes: inlineBytes)
     }
 
     var body: some View {
@@ -198,15 +194,15 @@ struct CodeBlock: View {
             .padding(.top, 8)
             let head = compact ? nil : Self.head(of: code)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(verbatim: compact ? String(code.prefix(1024)) : head.map { String($0.text) } ?? code)
+                Text(verbatim: compact ? String(code.prefix(1024)) : head ?? code)
                     .lineLimit(compact ? 4 : nil)
                     .font(.system(.footnote, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(12)
             }
-            if let head {
+            if head != nil {
                 Divider()
-                ShowAllButton(lines: head.count) { showingAll = true }
+                ShowAllButton { showingAll = true }
                     .padding(.horizontal, Space.block)
                     .padding(.vertical, Space.close)
                     .frame(maxWidth: .infinity, alignment: .leading)
