@@ -1,30 +1,15 @@
 import Foundation
 
-/// The title of a session as a client last saw it: what a rename is
-/// checked against, so one editor does not overwrite another.
-public enum TitleSeen: Hashable, Sendable {
-    /// No one named the session: its title is the automatic one.
-    case automatic
-    /// A person's title, exactly as the server sent it: its text, who set
-    /// it and when. The server compares all of it.
-    case custom(JSONValue)
-    /// An older server's bare title: there is nothing to compare with.
-    case unknown
-}
-
-public extension SessionInfo {
-    /// The title as this entry has it, for a rename's precondition.
-    var titleSeen: TitleSeen {
-        meta?.titleSeen ?? .automatic
-    }
-}
-
-/// One request to rename a session: the title to save, the title seen,
-/// and the id that makes sending it again safe.
+/// One request to rename a session: the title to save, the revision of
+/// the title it was typed over, and the id that makes sending it again
+/// safe. The server compares the revision, the seq of the record that
+/// last set the title, so any edit since fails it, a return to an older
+/// text included; it looks for the id before that, so a repeat of a
+/// recorded request answers that record.
 public struct Rename: Equatable, Sendable {
     public let id: String
     public let title: String
-    public let seen: TitleSeen
+    public let revision: UInt64
 
     /// The characters the server takes in a title.
     public static let limit = 200
@@ -35,21 +20,60 @@ public struct Rename: Equatable, Sendable {
         text.trimmingCharacters(in: .whitespacesAndNewlines).count > limit
     }
 
-    /// The request that saves `text`. `last` is a request whose outcome
-    /// is not known: when this one asks the same, it goes again as
-    /// itself, and the server answers with the change it recorded, if it
-    /// did. Another text, or another title seen, is a new request.
-    public static func next(
-        after last: Rename?, text: String, seen: TitleSeen, id: () -> String = EvID.make
-    ) -> Rename {
-        let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let last, last.title == title, last.seen == seen {
-            return last
-        }
-        return Rename(id: id(), title: title, seen: seen)
+    public var command: Command {
+        .changeTitle(title, revision: revision, request: id)
+    }
+}
+
+/// What a rename sheet edits against: the title the person saw, its
+/// revision, and a save whose outcome is not known. It is read once,
+/// when the sheet opens, and again only after a conflict was shown: a
+/// refresh behind the sheet must not let it overwrite a title the
+/// person never saw.
+public struct RenameForm: Equatable, Sendable {
+    /// The title shown when the sheet opened, or the one a conflict told.
+    public private(set) var title: String
+    public private(set) var revision: UInt64
+    /// A person's title stood then: an empty one resets it.
+    public private(set) var custom: Bool
+    /// A save whose answer was lost: the same text goes again as the
+    /// same request, id and revision, which the server answers with what
+    /// it recorded.
+    public private(set) var unconfirmed: Rename?
+
+    public init(title: String, info: SessionInfo?) {
+        self.title = title
+        revision = info?.meta?.titleRevision ?? 0
+        custom = info?.meta?.title != nil
     }
 
-    public var command: Command {
-        .changeTitle(title, seen: seen, request: id)
+    /// Something to save: another title, within the limit; an empty one
+    /// only where there is a title to reset. A save that could not be
+    /// confirmed can go again as it is.
+    public func canSave(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !Rename.tooLong(trimmed) else { return false }
+        return unconfirmed?.title == trimmed || trimmed != title && !(trimmed.isEmpty && !custom)
+    }
+
+    /// The request that saves `text`.
+    public func request(_ text: String, id: () -> String = EvID.make) -> Rename {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let unconfirmed, unconfirmed.title == trimmed {
+            return unconfirmed
+        }
+        return Rename(id: id(), title: trimmed, revision: revision)
+    }
+
+    /// `request` failed with `error`. Only the server's refusal says
+    /// nothing was saved; otherwise it is kept to go again as itself.
+    public mutating func failed(_ request: Rename, _ error: Error) {
+        unconfirmed = (error as? EvError)?.isRefusal == true ? nil : request
+    }
+
+    /// The conflict was shown, with the title it found: the next save is
+    /// checked against that one.
+    public mutating func rebase(title: String, info: SessionInfo?) {
+        self = RenameForm(title: title, info: info)
     }
 }

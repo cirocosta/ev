@@ -23,10 +23,10 @@ public enum Command: Encodable, Sendable {
     /// goal: the exact revision and text that were reviewed.
     case implementPlan(id: String, version: String, content: String)
     /// Sets the session's title; empty resets it to the automatic one.
-    /// `seen` is the title this client last saw, which the server checks
-    /// so one rename does not overwrite another. `request` makes a repeat
-    /// answer the recorded change.
-    case changeTitle(String, seen: TitleSeen, request: String)
+    /// `revision` is the title revision this client last saw, which the
+    /// server checks so one rename does not overwrite another. `request`
+    /// makes a repeat answer the recorded change.
+    case changeTitle(String, revision: UInt64, request: String)
 
     public enum InputMode: String, Encodable, Sendable {
         /// Reaches the model at its next step during a running turn.
@@ -118,18 +118,14 @@ extension Command {
             try plan.encode(version, forKey: .version)
             try plan.encode(content, forKey: .content)
             try plan.encode(true, forKey: .goal)
-        case let .changeTitle(title, seen, request):
+        case let .changeTitle(title, revision, request):
             try c.encode("meta.change", forKey: .type)
             // an empty title is sent: it is how the title is reset.
             try c.encode(title, forKey: .title)
             try c.encode(request, forKey: .request)
-            switch seen {
-            case let .custom(title): try c.encode(["title": title], forKey: .expect)
-            // said as null: left out, it would guard nothing.
-            case .automatic: try c.encode(["title": JSONValue.null], forKey: .expect)
-            // an empty `expect` is refused: none is sent.
-            case .unknown: break
-            }
+            // the server that takes `request_id` takes this too: both came
+            // in one change. 0 is said, not left out: it is never edited.
+            try c.encode(["title_revision": revision], forKey: .expect)
         default: break
         }
     }
