@@ -1,0 +1,126 @@
+import Foundation
+
+/// Sessions that start from inputs: the server composes a volume for the
+/// session and reports each slow step while it does.
+public extension EvClient {
+    /// A Git repository a session starts from: the server gives the session
+    /// a volume of its own with a checkout of the branch in `name`.
+    struct Repository: Hashable, Codable, Sendable {
+        public var url: String
+        public var branch: String
+
+        public init(url: String, branch: String) {
+            self.url = url
+            self.branch = branch
+        }
+
+        /// The checkout's directory in the session: the repository's name.
+        public var name: String {
+            let last = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
+            let name = last.hasSuffix(".git") ? String(last.dropLast(4)) : last
+            return name.isEmpty ? "checkout" : name
+        }
+    }
+
+    /// A step of preparing a session from inputs: what the server does now,
+    /// then the session.
+    enum Preparation: Sendable, Equatable {
+        case progress(String)
+        case created(SessionInfo)
+    }
+
+    /// Creates a session from repositories (`POST /v1/volume-sessions`),
+    /// reporting each slow step, such as copying the checkout from another
+    /// machine. A failure after the stream opened arrives as its last frame.
+    ///
+    /// The caller owns `id`: a stream that ends without its last frame
+    /// leaves the outcome unknown, and the same request sent again with the
+    /// same id resumes that session instead of creating another.
+    func createSession(
+        id: String,
+        from repositories: [Repository],
+        project: String? = nil,
+        permissions: String? = nil,
+        model: String? = nil,
+        effort: String? = nil
+    ) -> AsyncThrowingStream<Preparation, Error> {
+        let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
+        var body: [String: Any] = [
+            "id": id,
+            // each is a checkout of its own, side by side in the session.
+            "inputs": repositories.map { ["name": $0.name, "repository": $0.url, "branch": $0.branch] },
+        ]
+        body["project_id"] = nonempty(project)
+        var settings: [String: String] = [:]
+        settings["permissions"] = nonempty(permissions)
+        settings["model"] = nonempty(model)
+        settings["effort"] = nonempty(effort)
+        body["settings"] = settings
+        // dictionaries of strings always serialize.
+        let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var r = request("/v1/volume-sessions", method: "POST", body: data)
+                    // unbuffered, as the event stream is; a fetch can be slow.
+                    r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                    r.timeoutInterval = 20 * 60
+                    let (bytes, response) = try await streams.bytes(for: r)
+                    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                        var data = Data()
+                        for try await b in bytes {
+                            data.append(b)
+                        }
+                        try Self.check(response, data)
+                    }
+                    var created = false
+                    for try await line in bytes.lines {
+                        if let step = try Self.preparation(line, id: id) {
+                            if case .created = step {
+                                created = true
+                            }
+                            continuation.yield(step)
+                        }
+                    }
+                    // a stream cut before its last frame made no session
+                    // the caller can know of.
+                    continuation.finish(throwing: created ? nil : EvError(
+                        status: 502, code: "unavailable", message: "The server ended before the session was ready"
+                    ))
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// One frame of a preparation stream; nil for pings and unknown frames.
+    /// The last frame must be the session that was asked for, in a filled
+    /// volume: the caller opens it and sends its first message there, so
+    /// any other session is refused, as the Rust client refuses it.
+    static func preparation(_ line: String, id: String) throws -> Preparation? {
+        struct Frame: Decodable {
+            var type: String
+            var message: String?
+            var code: String?
+            var status: Int?
+            var result: SessionInfo?
+        }
+        guard let frame = try? JSONDecoder().decode(Frame.self, from: Data(line.utf8)) else { return nil }
+        switch frame.type {
+        case "progress": return frame.message.map(Preparation.progress)
+        case "result":
+            guard let session = frame.result, session.id == id, session.hasVolume, session.isProvisioned else {
+                throw EvError(
+                    status: 502, code: "invalid_result",
+                    message: "The server answered with a session that is not the one asked for, or not ready"
+                )
+            }
+            return .created(session)
+        case "error":
+            throw EvError(status: frame.status ?? 500, code: frame.code ?? "", message: frame.message ?? "")
+        default: return nil
+        }
+    }
+}

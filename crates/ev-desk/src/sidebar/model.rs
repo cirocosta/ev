@@ -21,6 +21,16 @@ use super::seen::SeenIndex;
 /// when the minute changes.
 const MINUTE_MS: i64 = 60_000;
 
+const MORE_ID: u64 = 0x9e37_79b9_7f4a_7c15;
+
+pub(super) fn display_title(title: &str) -> &str {
+    if title.is_empty() {
+        "No input yet"
+    } else {
+        title
+    }
+}
+
 /// The id a session's row has in the sidebar surface, from its key.
 pub fn row_id(key: &SessionKey) -> u64 {
     let mut hasher = FxHasher::default();
@@ -81,7 +91,6 @@ fn hidden_mark(hidden: &Hidden) -> Mark {
         Attention::Approval => Mark::Approval,
         Attention::Question => Mark::Question,
         Attention::Running => Mark::Working,
-        Attention::Failed => Mark::Failed,
         Attention::Quiet => Mark::Quiet,
     }
 }
@@ -186,6 +195,15 @@ impl SidebarRow {
         }
     }
 
+    /// What the muted branch cue says, if any descendants currently failed.
+    pub(crate) fn failure_cue(&self) -> Option<std::borrow::Cow<'static, str>> {
+        match self.hidden.failed {
+            0 => None,
+            1 => Some("1 child failed".into()),
+            n => Some(format!("{n} children failed").into()),
+        }
+    }
+
     fn new(
         (summary, depth, more): (Arc<Summary>, u8, Option<More>),
         now_ms: i64,
@@ -198,7 +216,7 @@ impl SidebarRow {
         let (offline, unread, lit) = marks;
         let id = match &more {
             // a "View more" row is not its parent's row
-            Some(more) => row_id(&more.parent) ^ 0x9e37_79b9_7f4a_7c15,
+            Some(more) => row_id(&more.parent) ^ MORE_ID,
             None => row_id(&summary.key),
         };
         let lit = lit.contains(&Some(id));
@@ -213,7 +231,14 @@ impl SidebarRow {
         (project_assigned, &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
-        (hidden.count, hidden.strongest, descendants, fold).hash(&mut hasher);
+        (
+            hidden.count,
+            hidden.failed,
+            hidden.strongest,
+            descendants,
+            fold,
+        )
+            .hash(&mut hasher);
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
@@ -356,6 +381,13 @@ impl SidebarList {
     /// What the reader has seen.
     pub fn seen(&self) -> &Arc<SeenIndex> {
         &self.seen
+    }
+
+    pub(super) fn id_at(&self, index: usize) -> Option<u64> {
+        Some(match &self.rows.get(index)?.body {
+            SidebarBody::Session { summary, .. } => row_id(&summary.key),
+            SidebarBody::More { parent, .. } => row_id(parent) ^ MORE_ID,
+        })
     }
 
     /// The session at `index`; none for a "View more" row.

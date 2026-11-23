@@ -135,6 +135,7 @@ struct State {
     labels: HashMap<String, Value>,
     listing: Vec<u8>,
     etag: u64,
+    listing_gate: Option<ResponseGate>,
     down: bool,
     hang: bool,
     drop_puts: bool,
@@ -179,6 +180,17 @@ fn time() -> &'static str {
 impl FakeServer {
     /// Starts a server named `name` in a new temporary directory.
     pub fn start(name: &str) -> Self {
+        Self::new(name, true)
+    }
+
+    /// A read-only TCP fixture on hosts without Unix socket support.
+    pub fn start_loopback(name: &str) -> (Self, std::net::SocketAddr) {
+        let server = Self::new(name, false);
+        let address = server.listen_loopback_read_only();
+        (server, address)
+    }
+
+    fn new(name: &str, listen_unix: bool) -> Self {
         // a short path: unix socket paths are limited to about 100 bytes.
         let dir = tempfile::Builder::new()
             .prefix("evl")
@@ -210,6 +222,7 @@ impl FakeServer {
                 file_refusals: HashMap::new(),
                 listing: b"[]".to_vec(),
                 etag: 1,
+                listing_gate: None,
                 down: false,
                 hang: false,
                 drop_puts: false,
@@ -233,24 +246,26 @@ impl FakeServer {
             most_streams: AtomicUsize::new(0),
             hung: AtomicUsize::new(0),
         });
-        let listener = {
-            let _guard = runtime.enter();
-            UnixListener::bind(&path).expect("bind")
-        };
-        let accepting = Arc::clone(&shared);
-        runtime.spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                accepting.connections.fetch_add(1, Ordering::SeqCst);
-                if accepting.state.lock().down {
-                    drop(stream);
-                    continue;
+        if listen_unix {
+            let listener = {
+                let _guard = runtime.enter();
+                UnixListener::bind(&path).expect("bind")
+            };
+            let accepting = Arc::clone(&shared);
+            runtime.spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    accepting.connections.fetch_add(1, Ordering::SeqCst);
+                    if accepting.state.lock().down {
+                        drop(stream);
+                        continue;
+                    }
+                    tokio::spawn(connection(Arc::clone(&accepting), stream, false));
                 }
-                tokio::spawn(connection(Arc::clone(&accepting), stream, false));
-            }
-        });
+            });
+        }
         let server = Self {
             shared,
             path,
@@ -444,6 +459,21 @@ impl FakeServer {
     pub fn set_sessions(&self, sessions: &[Value]) {
         let body = serde_json::to_vec(sessions).expect("listing");
         self.set_listing_raw(body);
+    }
+
+    /// Holds the next listing after fixing its response body and tag.
+    pub fn hold_next_listing(&self) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().listing_gate.replace(ResponseGate {
+            entered,
+            release: held,
+        });
+        assert!(old.is_none(), "the listing is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// Lists a body that is already encoded, under a new entity tag.
@@ -898,10 +928,18 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
         ("GET", "/v1/sessions") => {
-            let (tag, body) = {
-                let state = shared.state.lock();
-                (format!("\"{}\"", state.etag), state.listing.clone())
+            let (tag, body, gate) = {
+                let mut state = shared.state.lock();
+                (
+                    format!("\"{}\"", state.etag),
+                    state.listing.clone(),
+                    state.listing_gate.take(),
+                )
             };
+            if let Some(ResponseGate { entered, release }) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
             if request.headers.get("if-none-match") == Some(&tag) {
                 return respond(stream, 304, &[("ETag", tag)], b"").await;
             }

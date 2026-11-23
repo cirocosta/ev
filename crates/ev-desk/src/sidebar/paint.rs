@@ -29,7 +29,7 @@ use ev_ui::LINK;
 use crate::icons::Icon;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
-use super::model::{Fold, Mark, SidebarRow, age};
+use super::model::{Fold, Mark, SidebarRow, age, display_title};
 use crate::text::{baseline_offset, clip, put, run};
 use crate::theme::{Styles, Type, height, icon, role, side, space};
 
@@ -62,8 +62,10 @@ const FOLD_GAP: f32 = space::S4;
 pub const PROJECT: &str = "Unassigned";
 
 /// How far in the row's card starts, for a row `depth` levels deep.
-pub fn card_left(depth: u8) -> f32 {
-    side::FILL + STEP * f32::from(depth.min(MAX_DEPTH))
+pub fn card_left(depth: u8, width: f32) -> f32 {
+    // leave enough room for a short title even beside the fold and age
+    let step = (12.0 + (width - 200.0) / f32::from(MAX_DEPTH)).clamp(12.0, STEP);
+    side::FILL + step * f32::from(depth.min(MAX_DEPTH))
 }
 
 /// The state word of a row's mark and the palette slot it reads in: what
@@ -162,7 +164,7 @@ impl SidebarPrepare {
     /// The first line: the title, cut at the fold's column (or the age's),
     /// the fold control, and the age right-aligned in its column, both on
     /// the title's baseline.
-    fn title_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) {
+    fn title_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) -> bool {
         let styles = &self.styles;
         let columns = self.columns(cx);
         let untitled = row.summary.title.is_empty();
@@ -177,11 +179,7 @@ impl SidebarPrepare {
         } else {
             styles.ui
         };
-        let title = if untitled {
-            "No input yet"
-        } else {
-            &row.summary.title
-        };
+        let title = display_title(&row.summary.title);
         let (style, meta) = (dimmed(style, offline), dimmed(self.meta(row), offline));
         let caption_top = TOP + columns.caption_top;
         let mut when = String::with_capacity(4);
@@ -190,9 +188,27 @@ impl SidebarPrepare {
         self.text(cx, &when, meta, Point::new(right - when_w, caption_top));
         let age_left = right - columns.age;
         let mut room = age_left - GAP - x;
+        let mut cue_on_detail = false;
         if row.fold != Fold::None {
             let left = age_left - GAP - columns.fold;
             room = (left - GAP - x).max(0.0);
+            if let Some(cue) = row.failure_cue() {
+                let cue_style = dimmed(
+                    TextStyle {
+                        paint: Paint::indexed(role::TEXT_2),
+                        ..meta
+                    },
+                    offline,
+                );
+                let cue_left = left - GAP - self.width_of(cx, &cue, cue_style);
+                let title_room = cue_left - GAP - x;
+                if title_room >= self.width_of(cx, title, style).min(32.0) {
+                    self.text(cx, &cue, cue_style, Point::new(cue_left, caption_top));
+                    room = title_room;
+                } else {
+                    cue_on_detail = true;
+                }
+            }
             // the control's hit area covers the row's height and a bleed
             // beside it
             cx.builder.hit(
@@ -222,6 +238,7 @@ impl SidebarPrepare {
         // the old rows clip a title without an ellipsis
         let shown = clip(&self.shapes, cx.shaper, title, style, room);
         self.text(cx, &shown, style, Point::new(x, TOP));
+        cue_on_detail
     }
 
     /// The second line's ink: the faint one, and the second one on a row
@@ -239,11 +256,26 @@ impl SidebarPrepare {
 
     /// The second line: the project and the machine, and the state word
     /// at the right edge.
-    fn detail_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) {
+    fn detail_line(
+        &self,
+        cx: &mut PrepareCx<'_>,
+        row: &SidebarRow,
+        x: f32,
+        right: f32,
+        cue_on_detail: bool,
+    ) {
         let y = TOP + TITLE_LINE;
-        let offline = row.mark() == Mark::Offline;
+        let mark = row.mark();
+        let offline = mark == Mark::Offline;
         let meta = dimmed(self.meta(row), offline);
-        let word_w = mark_word(row.mark()).map_or(0.0, |(text, ink)| {
+        let mut edge = right;
+        let own = row.own_mark();
+        let extra = (mark != own && own == Mark::Failed).then_some(own);
+        for (text, ink) in [Some(mark), extra]
+            .into_iter()
+            .flatten()
+            .filter_map(mark_word)
+        {
             let style = dimmed(
                 TextStyle {
                     paint: Paint::indexed(ink),
@@ -251,18 +283,39 @@ impl SidebarPrepare {
                 },
                 offline,
             );
-            let width = self.width_of(cx, text, style);
-            self.text(cx, text, style, Point::new(right - width, y));
-            width
-        });
+            let left = edge - self.width_of(cx, text, style);
+            self.text(cx, text, style, Point::new(left, y));
+            edge = left - GAP;
+        }
+        if cue_on_detail && let Some(cue) = row.failure_cue() {
+            let style = dimmed(
+                TextStyle {
+                    paint: Paint::indexed(role::TEXT_2),
+                    ..meta
+                },
+                offline,
+            );
+            // Use the detail line before sacrificing the owning title.
+            // Keep the full wording unless it would collide with the states.
+            let available = edge - side::TEXT;
+            let compact;
+            let cue: &str = if self.width_of(cx, &cue, style) <= available {
+                &cue
+            } else {
+                compact = format!("{} failed", row.hidden.failed);
+                &compact
+            };
+            let left = edge - self.width_of(cx, cue, style);
+            self.text(cx, cue, style, Point::new(left, y));
+            edge = left - GAP;
+        }
         let project = match (&row.project_name, row.project_assigned) {
             (Some(name), _) => name.as_ref(),
             (None, true) => "Project unavailable",
             (None, false) => PROJECT,
         };
         let detail = format!("{project} \u{b7} {}", row.summary.key.machine);
-        // the gap before the state word is there even when it is empty
-        let room = right - word_w - GAP - x;
+        let room = (edge.min(right - GAP) - x).max(0.0);
         let shown = clip(&self.shapes, cx.shaper, &detail, meta, room);
         if !shown.is_empty() {
             self.text(cx, &shown, meta, Point::new(x, y));
@@ -279,7 +332,7 @@ impl Prepare for SidebarPrepare {
 
     fn prepare(&self, row: &SidebarRow, cx: &mut PrepareCx<'_>) -> Prepared {
         let depth = row.depth.min(MAX_DEPTH);
-        let x = card_left(depth) + INSET;
+        let x = card_left(depth, cx.width) + INSET;
         let right = (cx.width - PAD - INSET).max(x);
         if let Some(more) = &row.more {
             cx.builder
@@ -295,8 +348,8 @@ impl Prepare for SidebarPrepare {
         }
         // a hit region over the whole row gives the pointing hand
         cx.builder.hit(Rect::new(0.0, 0.0, cx.width, ROW), LINK);
-        self.title_line(cx, row, x, right);
-        self.detail_line(cx, row, x, right);
+        let cue_on_detail = self.title_line(cx, row, x, right);
+        self.detail_line(cx, row, x, right, cue_on_detail);
         let chunk = cx.builder.finish(Size::new(cx.width, ROW), cx.arena);
         Prepared { height: ROW, chunk }
     }

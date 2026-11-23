@@ -531,12 +531,25 @@ impl Ui<'_> {
         height: Sizing,
         extra: u16,
     ) -> Response {
+        self.reserve_labeled(id, role, width, height, extra, "")
+    }
+
+    /// Like [`Ui::reserve_with`], with a semantic label for the painted content.
+    pub fn reserve_labeled(
+        &mut self,
+        id: Id,
+        role: Role,
+        width: Sizing,
+        height: Sizing,
+        extra: u16,
+        label: &str,
+    ) -> Response {
         let mut flags = flag::HIT | flag::WHEEL | extra;
         if role.focusable() {
             flags |= flag::FOCUS;
         }
         let style = Style::default().size(width, height);
-        let at = self.core.open(&Self::spec(id, role, flags, &style, ""));
+        let at = self.core.open(&Self::spec(id, role, flags, &style, label));
         let response = self.core.response(at);
         self.core.close();
         response

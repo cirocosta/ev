@@ -73,6 +73,23 @@ fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
     }
 }
 
+/// Saves `meta`. A guarded title save answers the receipt of the title it
+/// wrote.
+async fn set_meta(
+    transport: &Transport,
+    session: &str,
+    meta: command::Meta,
+    guarded_title: bool,
+) -> Result<Option<command::TitleEdit>, Error> {
+    if guarded_title {
+        return transport
+            .command(session, &Wire::Meta(meta))
+            .await
+            .map(|accepted| accepted.title_edit);
+    }
+    transport.set_meta(session, &meta).await.map(|()| None)
+}
+
 /// Sends `command`, moving its text and lists into the wire value: the
 /// transport borrows that value for delivery, and for a retry, so
 /// nothing is copied on the way.
@@ -145,15 +162,10 @@ async fn send(
             let meta = command::Meta {
                 title,
                 description,
-                expect: expect_title,
+                expect: expect_title.map(Into::into),
+                ..command::Meta::default()
             };
-            if guarded_title {
-                return transport
-                    .command(session, &Wire::Meta(meta))
-                    .await
-                    .map(|accepted| accepted.title_edit);
-            }
-            transport.set_meta(session, &meta).await
+            return set_meta(transport, session, meta, guarded_title).await;
         }
         Command::Goal(goal) => transport
             .command(session, &goal_command(goal))
@@ -192,10 +204,13 @@ fn goal_command(goal: GoalCommand) -> Wire {
             id,
             objective,
             budget,
+            token_budget: None,
         }),
-        GoalCommand::Edit { objective, budget } => {
-            Wire::GoalEdit(command::GoalEdit { objective, budget })
-        }
+        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
+            objective,
+            budget,
+            token_budget: None,
+        }),
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
         GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
@@ -238,6 +253,22 @@ async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, Re
         .registry
         .client(machine)
         .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
+}
+
+pub(super) async fn phone_pairing(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<Option<ev_client::pairing::Target>, RequestError> {
+    let client = client_of(&inner, &machine).await?;
+    if matches!(client.endpoint(), ev_client::Endpoint::Socket(_))
+        && client.endpoint() == inner.local.endpoint()
+    {
+        return client
+            .local_pairing_async()
+            .await
+            .map_err(|_| RequestError::new("Could not get a phone address from this server."));
+    }
+    Ok(ev_client::pairing::Target::from_endpoint(client.endpoint()))
 }
 
 /// The models and efforts the server of `machine` offers.
@@ -509,7 +540,7 @@ pub(super) async fn refresh_label(
         Some(title) => {
             let reset = command::Meta {
                 title: Some(String::new()),
-                expect: Some(command::ExpectTitle { title: Some(title) }),
+                expect: Some(command::ExpectTitle { title: Some(title) }.into()),
                 ..command::Meta::default()
             };
             transport
@@ -971,7 +1002,10 @@ async fn watch_memory_at(
             }
         })
         .await;
-    ended.map_err(|error| RequestError::new(&client_error_text(&error)))
+    ended.map_err(|error| match error {
+        Error::Decode(message) => RequestError::MemoryWatchDecode(message.into()),
+        other => RequestError::new(&client_error_text(&other)),
+    })
 }
 
 #[cfg(test)]

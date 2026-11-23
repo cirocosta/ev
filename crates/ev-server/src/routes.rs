@@ -217,6 +217,7 @@ fn table() -> Vec<Route> {
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
+        route(M::GET, "/v1/pairing", LOCAL, Empty, Async(api::pairing)),
         route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Async(api::shutdown)),
         route(M::GET, "/v1/models", CLIENT, Empty, Blocking(providers::models)),
         route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(providers::provider_metrics)),
@@ -265,6 +266,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
         route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
         route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
+        route(M::GET, "/v1/sessions/{}/visual-preview", CLIENT, Empty, Async(crate::visual_preview::get)),
         route(M::GET, "/v1/sessions/{}/skill/file", CLIENT, Empty, Blocking(sessions::read_skill_file)),
         route(M::PUT, "/v1/sessions/{}/skill/file", CLIENT, file, Blocking(sessions::save_skill_file)),
         route(M::GET, "/v1/sessions/{}/skill/files", CLIENT, Empty, Blocking(sessions::list_skill_files)),
@@ -305,6 +307,11 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/voice", LOCAL, Empty, Async(voice::state)),
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
         route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),
+        route(M::POST, "/v1/sessions/{}/voice/rooms", CLIENT, Read(1024), Async(voice::room::create)),
+        route(M::GET, "/v1/sessions/{}/voice/rooms/{}", CLIENT, Empty, Async(voice::room::status)),
+        route(M::DELETE, "/v1/sessions/{}/voice/rooms/{}", CLIENT, Empty, Async(voice::room::end)),
+        route(M::POST, "/v1/sessions/{}/voice/rooms/{}/control", CLIENT, Read(1024), Async(voice::room::control)),
+        route(M::GET, "/v1/sessions/{}/voice/rooms/{}/media", CLIENT, Empty, Async(voice::room::media)),
         // MCP
         route(M::GET, "/v1/mcp-servers", CLIENT, Empty, Blocking(mcp::servers)),
         route(M::POST, "/v1/mcp-servers/probe", LOCAL, Empty, Blocking(mcp::probe)),

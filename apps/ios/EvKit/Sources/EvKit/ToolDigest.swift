@@ -1,0 +1,181 @@
+import Foundation
+
+/// A run of tool calls as a small model reads it, and what may be kept of
+/// its answer.
+///
+/// Tried against Apple's on-device model on real runs: given only the
+/// calls, it names nothing ("Checked the code for errors") or repeats a
+/// line; given also what the agent said right after the run, it says what
+/// the run was for ("Found the machine page", "Reviewed the PR and
+/// suggested a regression test"). So a run is put into words once
+/// something follows it, and the agent's own words go with the calls.
+public struct ToolDigest: Sendable, Equatable {
+    /// Names the run for a cache: the same calls, in the same states.
+    public let key: String
+    /// The calls worth a line, bounded however long the run is.
+    public let lines: [String]
+    /// What the agent said right after the run; empty when what follows
+    /// is not its words.
+    public let after: String
+
+    /// The calls a run needs before a sentence says more than its tally.
+    public static let least = 3
+    /// The lines a model is given: the start of a long run and its end.
+    static let most = 10
+    /// The characters of one line.
+    static let width = 70
+    /// The characters kept of what the agent said.
+    static let said = 400
+    /// The characters of a sentence that still fits a phone's row.
+    public static let longest = 64
+
+    /// The key of a run that may have a sentence, without reading its
+    /// results: nil for a run still at work, one too short to need one,
+    /// or one nothing follows yet (`after` nil), whose account is still
+    /// to come.
+    public static func key(of tools: [ToolItem], after: String?) -> String? {
+        guard after != nil, tools.count >= least, let first = tools.first, let last = tools.last,
+              !tools.contains(where: \.isRunning)
+        else { return nil }
+        return "\(first.call.id)-\(last.call.id)-\(tools.count)"
+    }
+
+    public init(key: String, lines: [String], after: String = "") {
+        self.key = key
+        self.lines = lines
+        self.after = after
+    }
+
+    /// Reads every call's result, which can be large: not for a view's body.
+    public init?(_ tools: [ToolItem], after: String?) {
+        guard let key = Self.key(of: tools, after: after) else { return nil }
+        self.key = key
+        var all: [String] = []
+        for tool in tools {
+            // the same call again and again reads once.
+            if let line = Self.line(tool), all.last != line {
+                all.append(line)
+            }
+        }
+        if all.count > Self.most {
+            all = Array(all.prefix(Self.most / 2)) + Array(all.suffix(Self.most / 2))
+        }
+        lines = all
+        let words = (after ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        self.after = String(words.prefix(Self.said))
+    }
+
+    /// What the model is asked to do with `prompt`. The examples have the
+    /// prompt's own shape: a small model follows a shape more readily
+    /// than a rule.
+    public static let instructions = """
+    You name what a coding agent did in one run of tool calls. You get the calls, oldest first, and what the \
+    agent said right after them.
+    Answer with one phrase of 3 to 7 words: past tense, starting with a verb, saying what the run found, \
+    changed or checked. Take it from what the agent said when that is there, and name the main file, pull \
+    request or thing. Use the past tense (Found, Added, Fixed, Reviewed, Checked, Opened), never a command \
+    (not "Add", not "Require"). Say only what the text says happened: do not say merged, fixed or passed \
+    unless it says so. No period, no quotes, no backticks, no count of calls.
+
+    Example.
+
+    Calls:
+    Ran git status --short
+    Read SessionDetail/FeedRows.swift
+    Searched ToolSummary
+
+    What the agent said afterwards: The tally comes from ToolSummary.describe in ToolPresentation.swift; \
+    the row only shows it. I'll add the phrase there.
+
+    Answer: Found where the tally is built
+
+    Example.
+
+    Calls:
+    Edited src/pair.rs
+    Ran cargo test -p ev-cli pair
+    Edited src/pair.rs
+    Ran cargo test -p ev-cli pair
+
+    What the agent said afterwards: (nothing)
+
+    Answer: Fixed the failing pair tests
+    """
+
+    public var prompt: String {
+        (["Calls:"] + lines + ["", "What the agent said afterwards: " + (after.isEmpty ? "(nothing)" : after), ""]
+            + ["Answer:"]).joined(separator: "\n")
+    }
+
+    /// The model's answer as a row may show it, or nil when it is not a
+    /// phrase: empty, several sentences, a refusal, or too long to fit.
+    public static func clean(_ raw: String) -> String? {
+        guard var text = raw.split(whereSeparator: \.isNewline).first.map(String.init) else { return nil }
+        // the marks of code mean nothing in a row of plain words.
+        text = text.replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”*`"))
+        while let last = text.last, ".!:;, ".contains(last) {
+            text.removeLast()
+        }
+        let lower = text.lowercased()
+        let refusal = ["i can", "i'm ", "i am ", "sorry", "as an ai", "unable to"].contains { lower.hasPrefix($0) }
+        guard text.count >= 8, text.count <= longest, text.contains(" "), !refusal, !text.contains(". ")
+        else { return nil }
+        return text.sentenceCased
+    }
+
+    /// Whether `phrase` names something of the run: a word of four letters
+    /// or more that is in what the calls acted on, their verbs aside, or
+    /// in what the agent said. "Checked code changes" names nothing and
+    /// could be said of any run, which is less than the tally it replaces.
+    public func names(_ phrase: String) -> Bool {
+        // each line without its verb: what the call acted on.
+        let subjects = (lines.map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() } + [after])
+            .joined(separator: "\n")
+            .lowercased()
+        return phrase.lowercased()
+            .split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+            .contains { $0.count >= 4 && subjects.contains($0) }
+    }
+
+    /// A call as one line, or nil for one that says nothing of the work:
+    /// a plan kept, a command looked in on, the agent's own bookkeeping.
+    private static func line(_ tool: ToolItem) -> String? {
+        let name = tool.call.name
+        let action = tool.call.arguments["action"]?.string ?? ""
+        if ["plan", "codemode", "memory"].contains(name) || name.hasPrefix("session_")
+            || (name == "shell" && ["poll", "stop", "list"].contains(action))
+        {
+            return nil
+        }
+        let shown = ToolPresentation(tool)
+        var subject = shown.subject
+        if ["read_file", "write_file", "edit_file"].contains(name) {
+            // a path says enough with its last two parts.
+            subject = subject.split(separator: "/").suffix(2).joined(separator: "/")
+        } else if name == "shell" {
+            subject = command(subject)
+        }
+        var line = subject.isEmpty ? shown.verb : "\(shown.verb) \(subject)"
+        if line.count > width {
+            line = line.prefix(width - 1) + "…"
+        }
+        if tool.failed || tool.interrupted {
+            line += " (failed)"
+        } else if let code = shown.outcome.exitCode, code != 0 {
+            line += " (exit \(code))"
+        }
+        return line
+    }
+
+    /// The first command of a shell line and its first words: a pipeline
+    /// of five commands is noise to a small model, and its first is
+    /// nearly always what it was run for.
+    static func command(_ line: String) -> String {
+        var first = line
+        for mark in [";", "&&", "||", "|"] {
+            first = first.components(separatedBy: mark).first ?? first
+        }
+        return first.split(separator: " ").prefix(6).joined(separator: " ")
+    }
+}

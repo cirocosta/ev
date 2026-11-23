@@ -149,7 +149,7 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
     let (send, receive) = mpsc::channel();
     let (app, session) = scripted_session(&root, &id, receive);
     let mut fast = Viewer::new(
-        events(app.clone(), id.clone(), 0)
+        events(app.clone(), id.clone(), 0, EventView::Full)
             .await
             .unwrap()
             .into_body(),
@@ -183,7 +183,8 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
 
     // the provider now waits in silence. only a replacement snapshot
     // can supply the last delta while the assistant message is withheld.
-    let mut slow = Viewer::new(follow(app.clone(), id.clone(), attached).into_body());
+    let mut slow =
+        Viewer::new(follow(app.clone(), id.clone(), attached, EventView::Full).into_body());
     slow.until(|view| view.streamed.text == expected).await;
     assert!(!slow.streamed.gap);
     assert_eq!(slow.count(TYPE_TEXT), capacity);
@@ -261,7 +262,7 @@ async fn finish_while_retired(
 
     slow.until(|view| view.count(TYPE_LIVE) == 4).await;
     let replacement = slow.events.last().unwrap().live.as_deref().unwrap();
-    assert!(replacement.text.is_empty());
+    assert_eq!(replacement.text, "");
     for view in [&*fast, &*slow] {
         assert_eq!(view.count(TYPE_TURN_END), 1);
         assert_eq!(view.streamed, Streamed::default());

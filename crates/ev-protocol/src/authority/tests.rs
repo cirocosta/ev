@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn microvm_history_requires_exact_pins_and_v1_worker() {
+    let sha = "a".repeat(64);
+    let mut session = json!({"id":"abc","volume":{},"pod":{
+        "provider":"microvm","pool":"proof","context":"proof","namespace":"","name":"ev-abc",
+        "image":format!("sha256:{sha}"),"cpu":"1","memory":"512Mi","disk":"1024",
+        "workspace":crate::MICROVM_WORKSPACE,"spec":{
+            "version":1,"worker_version":1,"firecracker_sha256":sha,"kernel_sha256":sha,
+            "rootfs_sha256":sha,"boot_args":"quiet","cpus":1,"memory_mib":512,"disk_bytes":1024
+        }
+    }});
+    check_pod(&session).unwrap();
+    for (key, value) in [
+        ("workspace", json!("/host")),
+        ("image", json!("latest")),
+        ("cpu", json!("2")),
+        ("env", json!({"SECRET":"value"})),
+    ] {
+        let mut other = session.clone();
+        other["pod"][key] = value;
+        assert!(check_pod(&other).is_err(), "accepted {key}");
+    }
+    session["pod"]["spec"]["worker_version"] = json!(2);
+    check_pod(&session).unwrap();
+    session["pod"]["spec"]["worker_version"] = json!(3);
+    assert!(check_pod(&session).is_err());
+}
+
 fn event(state: &AuthoritativeState, kind: &str, payload_key: &str, payload: Value) -> Value {
     let mut raw = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":kind});
     raw[payload_key] = payload;
@@ -271,6 +299,42 @@ fn human_notices_follow_all_pending_tool_results_and_replay_identically() {
         replay.apply(&e).unwrap();
     }
     assert_eq!(replay, s);
+}
+
+#[test]
+fn meta_revisions_fold_from_record_seqs_and_requests_are_unique() {
+    // records as older servers wrote them, with no revision or request.
+    let mut s = state();
+    apply(&mut s, "meta", "meta", json!({"title":"A","client":"c"}));
+    let first = s.last_seq;
+    for title in ["B", "A"] {
+        apply(&mut s, "meta", "meta", json!({"title":title,"client":"c"}));
+    }
+    assert_eq!(s.view.meta.title.as_ref().unwrap().text, "A");
+    assert_ne!(s.view.meta.title_revision, first);
+    assert_eq!(s.view.meta.title_revision, s.last_seq);
+    assert_eq!(s.view.meta.description_revision, 0);
+    apply(
+        &mut s,
+        "meta",
+        "meta",
+        json!({"title":"","description":"d"}),
+    );
+    assert_eq!(s.view.meta.title, None);
+    assert_eq!(s.view.meta.title_revision, s.last_seq);
+    assert_eq!(s.view.meta.description_revision, s.last_seq);
+
+    let request = json!({"title":"E","client":"c","request":"b".repeat(32)});
+    apply(&mut s, "meta", "meta", request.clone());
+    assert_eq!(s.view.meta_requests[&"b".repeat(32)].seq, s.last_seq);
+    let before = s.clone();
+    // admission refuses what the fold would, so no such line is journaled.
+    for change in [request, json!({"title":"F","request":"not-an-id"})] {
+        let raw = event(&s, "meta", "meta", change);
+        assert!(s.prepare(&raw).is_err());
+        assert!(s.apply(&raw).is_err());
+        assert_eq!(s, before);
+    }
 }
 
 #[test]

@@ -139,7 +139,12 @@ impl Ui<'_> {
                 );
             }
             if let Some(goal) = &self.state.goal {
-                parts.push(format!("goal {}", goal.status));
+                let status = if goal.status == "budget_limited" {
+                    "budget reached"
+                } else {
+                    &goal.status
+                };
+                parts.push(format!("goal {status}"));
             }
             // these can run past the width, which must clip nothing shorter.
             if !self.activity.is_empty() && !self.turn.is_empty() {

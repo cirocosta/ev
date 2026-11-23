@@ -7,7 +7,7 @@ use ev_store::routine::RunResult;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hasher as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,10 @@ const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
 pub(crate) struct Cache {
     kept: Mutex<Kept>,
     gzip_slot: Arc<tokio::sync::Mutex<()>>,
+    /// Admits one listing request to the blocking workers at a time. The
+    /// others would only wait for `kept` there, so they queue here first,
+    /// holding no worker that other routes need.
+    pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
 }
 #[derive(Default)]
 struct Kept {
@@ -47,7 +51,6 @@ struct Entry {
     /// The directory whose origin it shows, and that origin.
     cwd: Option<String>,
     repo: Option<String>,
-    results: u64,
     decisions: bool,
     /// When a checking verdict in it lapses.
     lapses: Option<Instant>,
@@ -65,6 +68,7 @@ struct Listed {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     sessions: u64,
+    /// How many jev results were written: the only routine rows show.
     results: u64,
     decisions: bool,
 }
@@ -85,7 +89,7 @@ pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
     app.repositories.refresh(std::iter::once(&*info));
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
     let now = chrono::Utc::now().fixed_offset();
-    let entry = decorate(app, &info, repo, 0, decisions, now, Instant::now())?;
+    let entry = decorate(app, &info, repo, decisions, now, Instant::now())?;
     let tag = format!("\"{:016x}\"", entry.hash);
     Ok((Bytes::from(entry.bytes), tag))
 }
@@ -93,20 +97,24 @@ pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let decisions = decisions(app);
     // read before listing: a change after this moves the key again.
-    let key = Key {
-        sessions: app.sessions.listing_generation(),
-        results: app
-            .results
-            .version()
-            .map_err(|e| ServerError::internal(e.to_string()))?,
-        decisions,
-    };
+    let sessions = app.sessions.listing_generation();
     // one listing at a time; the others wait for it and reuse it.
     let mut kept = app
         .listing
         .kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // also read before listing, with the sessions whose results changed
+    // since the kept listing.
+    let (results, changed) = app
+        .results
+        .changes("jev", kept.listed.as_ref().map(|listed| listed.key.results))
+        .map_err(|e| ServerError::internal(e.to_string()))?;
+    let key = Key {
+        sessions,
+        results,
+        decisions,
+    };
     if kept
         .listed
         .as_ref()
@@ -114,6 +122,18 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     {
         return Ok(kept);
     }
+    rebuild(app, &mut kept, key, changed.as_ref())?;
+    Ok(kept)
+}
+/// List afresh as of `key`, reusing the entries of sessions whose jev
+/// result is not `changed`; with `None`, any may have.
+fn rebuild(
+    app: &App,
+    kept: &mut Kept,
+    key: Key,
+    changed: Option<&HashSet<String>>,
+) -> Result<(), ServerError> {
+    let decisions = key.decisions;
     let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();
     let infos = app.sessions.list_shared()?;
@@ -125,7 +145,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     };
     let mut refreshed = kept.origins_due.is_none_or(|due| started >= due);
     if refreshed {
-        refresh(&mut kept);
+        refresh(kept);
     }
     let mut until = started + MAX_AGE;
     let mut entries = HashMap::with_capacity(infos.len());
@@ -148,7 +168,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
             (_, true) if !refreshed => {
                 drop(origins);
                 refreshed = true;
-                refresh(&mut kept);
+                refresh(kept);
                 origins = app.repositories.origins();
                 origins.at(cwd, Instant::now()).0
             }
@@ -156,21 +176,16 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
         };
         let reused = held.filter(|entry| {
             entry.repo.as_deref() == repo
-                && entry.results == key.results
+                && changed.is_some_and(|changed| {
+                    // the id is read only when some result changed.
+                    changed.is_empty() || !changed.contains(info["id"].as_str().unwrap_or_default())
+                })
                 && entry.decisions == decisions
                 && entry.lapses.is_none_or(|at| started < at)
         });
         let entry = match reused {
             Some(reused) => reused,
-            None => decorate(
-                app,
-                info,
-                repo.map(str::to_owned),
-                key.results,
-                decisions,
-                now,
-                started,
-            )?,
+            None => decorate(app, info, repo.map(str::to_owned), decisions, now, started)?,
         };
         if let Some(at) = entry.lapses {
             until = until.min(at);
@@ -195,7 +210,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
         tag,
         gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
     });
-    Ok(kept)
+    Ok(())
 }
 
 /// The entry of `info` as `sessions` decorates it, encoded.
@@ -203,11 +218,12 @@ fn decorate(
     app: &App,
     info: &Arc<Value>,
     repo: Option<String>,
-    results: u64,
     decisions: bool,
     now: Time,
     started: Instant,
 ) -> Result<Entry, ServerError> {
+    #[cfg(test)]
+    DECORATED.set(DECORATED.get() + 1);
     let id = info["id"].as_str().unwrap_or_default();
     let result = app.results.get("jev", id).ok().flatten();
     let jev = verdict(info, result.as_ref(), decisions, now);
@@ -229,12 +245,15 @@ fn decorate(
         summary: info.clone(),
         cwd: crate::repositories::directory(info).map(str::to_owned),
         repo,
-        results,
         decisions,
         lapses,
         bytes,
         hash: hash.finish(),
     })
+}
+#[cfg(test)]
+thread_local! {
+    static DECORATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// `info` with `jev` and `repo` set, encoded as setting them in a copy
 /// of it would be, without the copy.
@@ -319,14 +338,15 @@ pub(crate) fn verdict(
         if let Some(last) = goal.last().filter(|last| last.turn == turn) {
             return serde_json::to_value(last).ok();
         }
-        if goal.status == "auditing" {
-            return Some(checking());
-        }
         if goal.status == "working" {
             return None;
         }
     }
-    if info["status"] != "idle" || info["parent"].is_object() || ended["status"] != "done" {
+    if info["status"] != "idle"
+        || info["parent"].is_object()
+        || ended["status"] != "done"
+        || ended["goal"].is_string()
+    {
         return None;
     }
     if let Some(last) = result
@@ -356,6 +376,7 @@ mod perf;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::fixture;
     #[test]
     fn decorated_encodes_as_a_decorated_copy() {
         let infos = [
@@ -420,10 +441,299 @@ mod tests {
         let mut goal = info;
         goal["goal"] = json!({"status":"working"});
         assert!(verdict(&goal, Some(&result), true, now).is_none());
-        goal["goal"]["status"] = json!("auditing");
-        assert_eq!(
-            verdict(&goal, Some(&result), false, now).unwrap()["verdict"],
-            "checking"
+        goal["goal"]["status"] = json!("complete");
+        goal["ended"]["goal"] = json!("g");
+        assert!(verdict(&goal, Some(&result), true, now).is_none());
+    }
+
+    /// An app whose `n` sessions each ended a turn long ago, so each
+    /// lists the verdict its jev result gives, and nothing by time.
+    fn finished(n: usize) -> (tempfile::TempDir, App) {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("state").join("sessions");
+        std::fs::create_dir_all(&directory).unwrap();
+        let time = "2025-01-01T00:00:00Z";
+        for i in 0..n {
+            let id = finished_id(i);
+            let journal = [
+                json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path()}}),
+                json!({"seq":2,"time":time,"type":"turn.start","turn_start":{"id":TURN}}),
+                json!({"seq":3,"time":time,"type":"turn.end","turn_end":{"id":TURN,"status":"done"}}),
+            ]
+            .map(|record| format!("{record}\n"));
+            std::fs::write(directory.join(format!("{id}.jsonl")), journal.concat()).unwrap();
+        }
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
         );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
+        (root, app)
+    }
+    const TURN: &str = "0123456789abcdef0123456789abcdef";
+    fn finished_id(i: usize) -> String {
+        format!("f1ca0000000040008000{i:012x}")
+    }
+    fn put(app: &App, routine: &str, target: &str, verdict: &str) {
+        app.results
+            .put(RunResult {
+                routine: routine.into(),
+                target: target.into(),
+                marker: TURN.into(),
+                time: chrono::Utc::now().fixed_offset(),
+                data: json!({"verdicts":[{"turn":TURN,"verdict":verdict}]}),
+                error: String::new(),
+            })
+            .unwrap();
+    }
+    /// The listing's body, checked against one built afresh.
+    fn listed(app: &App) -> Bytes {
+        let (body, _, _) = listing(app).unwrap();
+        let (fresh, _) = sessions(app, false).unwrap();
+        let mut expected = serde_json::to_vec(&fresh).unwrap();
+        expected.push(b'\n');
+        assert_eq!(body, expected);
+        body
+    }
+    /// How many entries this thread decorated since the last call.
+    fn decorated() -> usize {
+        DECORATED.replace(0)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn other_routines_keep_the_listing_and_jev_redecorates_its_rows() {
+        let (_root, app) = finished(2);
+        let (a, b) = (finished_id(0), finished_id(1));
+        let body = listed(&app);
+        let (_, tag, _) = listing(&app).unwrap();
+        // more than the store recalls, for both sessions.
+        for i in 0..300 {
+            put(&app, "memory", if i % 2 == 0 { &a } else { &b }, "x");
+        }
+        let (kept, kept_tag, _) = listing(&app).unwrap();
+        assert_eq!(
+            kept.as_ptr(),
+            body.as_ptr(),
+            "the same listing, not rebuilt"
+        );
+        assert_eq!(kept_tag, tag);
+        decorated();
+        put(&app, "jev", &a, "verified");
+        assert!(listed(&app).windows(8).any(|w| w == b"verified"));
+        assert_eq!(decorated(), 1, "only a's entry, whose verdict changed");
+        // more jev writes than recalled: every entry is decorated again.
+        for _ in 0..300 {
+            put(&app, "jev", &b, "verified");
+        }
+        put(&app, "jev", &a, "rejected");
+        listed(&app);
+        assert_eq!(decorated(), 2);
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_jev_result_written_while_listing_shows_next_time() {
+        let (_root, app) = finished(1);
+        let id = finished_id(0);
+        listed(&app);
+        // a rebuild as `current` runs it, with a result written after it
+        // read what changed and before it decorates.
+        let mut kept = app.listing.kept.lock().unwrap();
+        let held = kept.listed.as_ref().unwrap().key;
+        let (results, changed) = app.results.changes("jev", Some(held.results)).unwrap();
+        put(&app, "jev", &id, "verified");
+        let key = Key { results, ..held };
+        rebuild(&app, &mut kept, key, changed.as_ref()).unwrap();
+        assert!(
+            !kept
+                .listed
+                .as_ref()
+                .unwrap()
+                .body
+                .windows(8)
+                .any(|w| w == b"verified")
+        );
+        drop(kept);
+        // the listing kept names the count it read, so this one sees the
+        // write, rather than reusing a listing that misses it.
+        assert!(listed(&app).windows(8).any(|w| w == b"verified"));
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warm_routes_bypass_an_unrelated_routine_write() {
+        use axum::{body::to_bytes, http::StatusCode};
+
+        let (_root, app) = finished(2);
+        let (hit, miss) = (finished_id(0), finished_id(1));
+        put(&app, "jev", &hit, "verified");
+        let catalogue = "/v1/sessions";
+        let hit_path = format!("{catalogue}/{hit}");
+        let miss_path = format!("{catalogue}/{miss}");
+        let fetch = |path: &str, tag: Option<&str>, sample: Option<&'static str>| {
+            let request = get_with_tag(&app, path, tag);
+            async move {
+                let started = Instant::now();
+                let response = request.await.unwrap();
+                let queue = response
+                    .extensions()
+                    .get::<crate::api::HandlerQueueTime>()
+                    .copied();
+                let status = response.status();
+                assert!(matches!(status, StatusCode::OK | StatusCode::NOT_MODIFIED));
+                let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
+                let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                if let Some(sample) = sample {
+                    eprintln!(
+                        "{sample}: wall={:?}, dispatch queue={:?}",
+                        started.elapsed(),
+                        queue.unwrap().0
+                    );
+                }
+                (status, tag, body)
+            }
+        };
+        let (_, tag, _) = fetch(catalogue, None, None).await;
+        let hit_row = fetch(&hit_path, None, None).await;
+        let miss_row = fetch(&miss_path, None, None).await;
+        let hit_info: Value = serde_json::from_slice(&hit_row.2).unwrap();
+        let miss_info: Value = serde_json::from_slice(&miss_row.2).unwrap();
+        assert_eq!(hit_info["jev"]["verdict"], "verified");
+        assert!(miss_info.get("jev").is_none());
+        let unchanged = (StatusCode::NOT_MODIFIED, tag.clone(), Bytes::new());
+        assert_eq!(
+            fetch(catalogue, Some(&tag), Some("unchanged 304")).await,
+            unchanged
+        );
+
+        let (renamed, at_sync) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn({
+            let app = app.clone();
+            move || {
+                ev_store::fs::before_next_replace_sync(move || {
+                    renamed.send(()).unwrap();
+                    let _ = resume.recv();
+                });
+                put(&app, "label", &hit, "unused");
+            }
+        });
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, at_sync)
+            .await
+            .unwrap()
+            .unwrap();
+        let (conditional, cached_hit, cached_miss) = tokio::join!(
+            tokio::time::timeout(
+                deadline,
+                fetch(catalogue, Some(&tag), Some("held write 304"))
+            ),
+            tokio::time::timeout(deadline, fetch(&hit_path, None, None)),
+            tokio::time::timeout(deadline, fetch(&miss_path, None, None)),
+        );
+        // release even on timeout so failed requests cannot strand the test runtime.
+        drop(release);
+        writer.join().unwrap();
+        assert!(
+            conditional.is_ok() && cached_hit.is_ok() && cached_miss.is_ok(),
+            "responses before label directory sync: catalogue={}, cached hit={}, cached absence={}",
+            conditional.is_ok(),
+            cached_hit.is_ok(),
+            cached_miss.is_ok(),
+        );
+        assert_eq!(conditional.unwrap(), unchanged);
+        assert_eq!(cached_hit.unwrap(), hit_row);
+        assert_eq!(cached_miss.unwrap(), miss_row);
+
+        put(&app, "jev", &miss, "verified");
+        let (status, next, body) = fetch(catalogue, Some(&tag), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(next, tag);
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let updated = rows.iter().find(|row| row["id"] == miss).unwrap();
+        assert_eq!(updated["jev"]["verdict"], "verified");
+        assert_eq!(
+            fetch(catalogue, Some(&next), None).await,
+            (StatusCode::NOT_MODIFIED, next, Bytes::new()),
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    fn get(app: &App, path: &str) -> crate::routes::Pending {
+        get_with_tag(app, path, None)
+    }
+
+    fn get_with_tag(app: &App, path: &str, tag: Option<&str>) -> crate::routes::Pending {
+        use tower::ServiceExt as _;
+        let mut request = axum::http::Request::builder()
+            .uri(path)
+            .header("X-Ev-Client", "test");
+        if let Some(tag) = tag {
+            request = request.header("If-None-Match", tag);
+        }
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let router = crate::router(app.clone());
+        Box::pin(async move { Ok(router.oneshot(request).await.unwrap()) })
+    }
+
+    #[tokio::test]
+    #[expect(clippy::await_holding_lock, reason = "a rebuild in progress")]
+    async fn queued_listings_leave_workers_to_other_routes() {
+        let (_root, mut app) = fixture(true);
+        // one worker for the listing that builds, one for everything else.
+        app.shared_mut().handlers = Arc::new(tokio::sync::Semaphore::new(2));
+        let building = app.listing.kept.lock().unwrap();
+        // the trailing slash names the same route, and queues the same way.
+        let listings: Vec<_> = ["/v1/sessions", "/v1/sessions/", "/v1/sessions"]
+            .into_iter()
+            .map(|path| tokio::spawn(get(&app, path)))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // a session's own row does not wait for the catalogue.
+        let row = format!("/v1/sessions/{}", "a".repeat(32));
+        let row = tokio::time::timeout(Duration::from_secs(5), get(&app, &row))
+            .await
+            .expect("a free worker")
+            .unwrap();
+        assert_eq!(row.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(app.handlers.available_permits(), 1);
+        drop(building);
+        for listing in listings {
+            let listing = listing.await.unwrap().unwrap();
+            assert_eq!(listing.status(), axum::http::StatusCode::OK);
+        }
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listing_canceled_before_a_worker_frees_its_turn() {
+        let (_root, app) = fixture(true);
+        let all = u32::try_from(crate::api::BLOCKING_HANDLERS).unwrap();
+        let busy = app.handlers.clone().acquire_many_owned(all).await.unwrap();
+        for path in ["/v1/sessions", "/v1/sessions/"] {
+            let mut waiting = get(&app, path);
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
+            assert!(polled.is_pending());
+            assert!(app.listing.turn.try_lock().is_err(), "{path} owns the turn");
+            drop(waiting);
+            // freed with every worker still taken: nothing else releases it.
+            assert!(app.listing.turn.try_lock().is_ok(), "{path} released it");
+            assert_eq!(app.handlers.available_permits(), 0);
+        }
+        // neither canceled request started a listing.
+        assert!(app.listing.kept.lock().unwrap().listed.is_none());
+        drop(busy);
+        let listing = get(&app, "/v1/sessions").await.unwrap();
+        assert_eq!(listing.status(), axum::http::StatusCode::OK);
+        app.sessions.shutdown().unwrap();
     }
 }

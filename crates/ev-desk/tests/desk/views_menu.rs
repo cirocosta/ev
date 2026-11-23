@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{Rig, journal_titled};
+use common::{Bus, Rig, journal_titled};
 
 fn rig() -> Rig {
     Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]))
@@ -129,11 +129,270 @@ fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
     rig.pump();
     // the full title as the menu's first line, then where the session is
     assert!(shown(&rig, "Unassigned - alpha"), "project and machine");
+    assert!(!shown(&rig, COPY_PATH), "not a file tab");
     // the menu's row, not the selected tab's own close button
     let row = common::views::tree_node(&rig, "Close Tab").expect("the menu's Close Tab");
     rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
     rig.pump();
     assert!(rig.desk().tabs().is_empty(), "the tab closed");
+}
+
+const COPY_PATH: &str = "Copy Absolute Path";
+
+fn dirty_remote_and_local_files(relative: &str) -> (Rig, Bus, [u64; 2]) {
+    use ev_live::SessionKey;
+    let local = journal_titled("Local", &[("hi", "hello")]);
+    let remote = journal_titled("Remote", &[("hi", "hello")]).replace("\"/w\"", "\"/remote root\"");
+    let (mut rig, bus) = Rig::with_children(&local, "", &[("remote", &remote)]);
+    rig.resize(1400.0, 800.0);
+    let local = SessionKey::new("alpha", "fixture");
+    let remote = SessionKey::new("remote-machine", "remote");
+    let mut serials = [0; 2];
+    for (n, (key, root)) in [(&remote, "/remote root"), (&local, "/w")]
+        .into_iter()
+        .enumerate()
+    {
+        rig.desk().open_session(key);
+        rig.settle("the session's workspace is known", |desk| {
+            desk.tabs()
+                .active_tab()
+                .is_some_and(|tab| tab.key == *key && &*tab.data.facts().facts.cwd == root)
+        });
+        rig.desk().open_file(relative, 0);
+        rig.settle("the file is requested", |_| bus.file_calls().len() == n + 1);
+        super::md_preview::load(&mut rig, &bus, n, "Original\n");
+        rig.key(
+            ev_host::Key::char('i'),
+            ev_host::Modifiers::NONE,
+            ev_host::code::I,
+        );
+        rig.type_text("Unsaved ");
+        let tab = rig.desk().file_tabs().shown_tab().unwrap();
+        assert!(tab.dirty());
+        serials[n] = tab.serial;
+    }
+    (rig, bus, serials)
+}
+
+fn shown_file_selection(rig: &mut Rig) -> Vec<std::ops::Range<usize>> {
+    rig.desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .selection_ranges()
+}
+
+#[test]
+fn copying_an_inactive_remote_file_uses_its_captured_identity() {
+    use ev_desk::panes::Resource;
+    use ev_ui::Role;
+
+    let (mut rig, bus, [remote_file, local_file]) =
+        dirty_remote_and_local_files("link/../Résumé notes.md");
+    let remote_index = {
+        let panes = rig.desk().panes();
+        let pane = panes.pane(panes.command()).unwrap();
+        assert_eq!(pane.selected(), Some(Resource::View(local_file)));
+        pane.tabs()
+            .iter()
+            .take_while(|tab| **tab != Resource::View(remote_file))
+            .filter(|tab| **tab == Resource::View(local_file))
+            .count()
+    };
+    let geometry = rig.script.handler().geometry();
+    let at = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|node| node.role() == Role::Tab && node.label() == "Résumé notes.md")
+        .nth(remote_index)
+        .expect("the inactive remote file tab")
+        .rect();
+    let files = |rig: &mut Rig| {
+        rig.desk()
+            .file_tabs()
+            .iter()
+            .map(|tab| {
+                (
+                    tab.serial,
+                    tab.mode,
+                    tab.dirty(),
+                    tab.host.editor().document().text().clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    press(&mut rig, ev_host::Key::Escape, ev_host::code::ESCAPE);
+    press(&mut rig, ev_host::Key::char('v'), ev_host::code::V);
+    press(&mut rig, ev_host::Key::char('l'), ev_host::code::L);
+    let selected = shown_file_selection(&mut rig);
+    assert_ne!(selected, Vec::<std::ops::Range<usize>>::new());
+    assert!(rig.desk().keyboard_in_file());
+    let before = files(&mut rig);
+    let requests = bus.file_calls();
+    let commands = bus.sent();
+    right_click(&mut rig, at.x + at.w / 2.0, at.y + at.h / 2.0);
+    rig.pump();
+    assert!(
+        shown(&rig, "remote-machine"),
+        "the menu belongs to the remote tab"
+    );
+    let copy =
+        common::views::tree_node(&rig, COPY_PATH).expect("the file tab offers Copy Absolute Path");
+    let close = common::views::tree_node(&rig, "Close Tab").unwrap();
+    assert!(copy.y < close.y);
+    rig.click(copy.x + copy.w / 2.0, copy.y + copy.h / 2.0);
+    rig.pump();
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("/remote root/link/../Résumé notes.md")
+    );
+    assert!(!shown(&rig, COPY_PATH), "copy dismisses the menu");
+    assert_eq!(
+        rig.desk().file_tabs().shown_tab().unwrap().serial,
+        local_file
+    );
+    assert_eq!(files(&mut rig), before);
+    assert_eq!(
+        shown_file_selection(&mut rig),
+        selected,
+        "the editor selection stays"
+    );
+    assert!(
+        rig.desk().keyboard_in_file(),
+        "copy keeps real editor focus"
+    );
+    press(&mut rig, ev_host::Key::char('c'), ev_host::code::C);
+    rig.type_text("Replacement");
+    assert!(
+        files(&mut rig)
+            .iter()
+            .any(|(serial, _, _, text)| { *serial == local_file && text.contains("Replacement") })
+    );
+    assert_eq!(bus.file_calls(), requests, "no new file-source requests");
+    assert_eq!(bus.sent(), commands, "no command sent");
+}
+
+#[test]
+fn copying_from_another_pane_keeps_the_command_pane_and_its_composer() {
+    use ev_desk::panes::Resource;
+    use ev_live::SessionKey;
+
+    let journal = journal_titled("Local", &[("hi", "hello")]);
+    let neighbor = journal_titled("Neighbor", &[("hi", "hello")]);
+    let (mut rig, bus) = Rig::with_children(&journal, "", &[("neighbor", &neighbor)]);
+    rig.resize(1800.0, 800.0);
+    rig.desk().open_file("/w/notes.txt", 0);
+    rig.settle("the file is requested", |_| bus.file_calls().len() == 1);
+    super::md_preview::load(&mut rig, &bus, 0, "Notes\n");
+    let left = rig.desk().panes().command();
+    let file = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    let neighbor = SessionKey::new("alpha", "neighbor");
+    rig.desk().open_session_beside(left, &neighbor);
+    rig.settle("the neighbor's composer is ready", |desk| {
+        desk.active_key() == Some(&neighbor) && desk.keyboard_in_composer()
+    });
+    let right = rig.desk().panes().command();
+    assert_ne!(left, right);
+    let focus = rig.script.handler().focused_node_id().unwrap();
+    let at = rig.center_of("notes.txt").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
+    rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("/w/notes.txt"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+    let panes = rig.desk().panes();
+    assert_eq!(panes.command(), right);
+    assert_eq!(
+        panes.pane(left).unwrap().selected(),
+        Some(Resource::View(file))
+    );
+    rig.type_text("Still in the neighbor");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "Still in the neighbor"
+    );
+}
+
+#[test]
+fn closing_the_clean_file_by_shortcut_dismisses_its_menu() {
+    let (mut rig, _) = super::md_preview::with_file("/w/notes.md", "# Notes\n");
+    let tab = rig.desk().file_tabs().shown_tab().unwrap();
+    assert!(!tab.dirty());
+    let serial = tab.serial;
+    let at = rig.center_of("notes.md").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    assert!(shown(&rig, COPY_PATH));
+
+    rig.cmd('w', ev_host::code::W);
+    rig.pump();
+    assert!(rig.desk().views().get(serial).is_none(), "the file closed");
+    assert!(rig.desk().conversation_shown());
+    assert!(!shown(&rig, COPY_PATH), "the closed tab's menu is gone");
+    assert!(common::views::tree_node(&rig, "Close Tab").is_none());
+}
+
+#[test]
+fn an_absolute_file_path_is_copied_in_each_markdown_mode() {
+    use ev_desk::file_tabs::FileMode;
+
+    let path = "/outside/link/../notes.md";
+    let (mut rig, bus) = super::md_preview::with_file(path, "# Notes\n");
+    rig.resize(1400.0, 800.0);
+    let serial = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    for (label, mode) in [
+        ("Edit", FileMode::Edit),
+        ("Split", FileMode::Split),
+        ("Preview", FileMode::Preview),
+    ] {
+        rig.click_label(label);
+        assert_eq!(rig.desk().file_tabs().shown_tab().unwrap().mode, mode);
+        rig.script.host_mut().clipboard = Some("sentinel".into());
+        let at = rig.center_of("notes.md").unwrap();
+        right_click(&mut rig, at.x, at.y);
+        let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
+        rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+        rig.pump();
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(path));
+        assert!(!shown(&rig, COPY_PATH));
+        let tab = rig.desk().file_tabs().shown_tab().unwrap();
+        assert_eq!((tab.serial, tab.mode), (serial, mode));
+    }
+    assert_eq!(bus.file_calls().len(), 1, "only the initial read");
+}
+
+#[test]
+fn a_missing_absolute_root_explains_why_copy_is_disabled() {
+    let journal = journal_titled("No workspace", &[("hi", "hello")]).replace("\"/w\"", "\"\"");
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.desk().open_file("notes.txt", 0);
+    rig.settle("the file is requested", |_| bus.file_calls().len() == 1);
+    super::md_preview::load(&mut rig, &bus, 0, "Notes\n");
+    let at = rig.center_of("notes.txt").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    assert!(shown(&rig, "No absolute root"));
+    let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
+    rig.script.host_mut().clipboard = Some("sentinel".into());
+    let writes = rig.script.host().clipboard_writes();
+    rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("sentinel"));
+    assert_eq!(rig.script.host().clipboard_writes(), writes);
+    assert!(shown(&rig, COPY_PATH), "disabled row did not activate");
+    assert_eq!(bus.file_calls().len(), 1);
+}
+
+#[test]
+fn a_non_file_view_tab_does_not_offer_copy_path() {
+    let mut rig = rig();
+    rig.click_label("Open view");
+    rig.pump();
+    rig.click_label("Details");
+    let at = rig.center_of("Details").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    assert!(common::views::tree_node(&rig, "Close Tab").is_some());
+    assert!(!shown(&rig, COPY_PATH));
 }
 
 #[test]

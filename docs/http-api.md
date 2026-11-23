@@ -113,7 +113,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"goals"` when goal commands can run. |
+| `capabilities` | A list of strings. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -200,7 +200,7 @@ instead of following the event stream.
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
-| `title`, `meta` | The shown title, and the title and description that a person set. |
+| `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
 | `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
 | `controller` | The client name that holds control; empty when none does. |
@@ -300,6 +300,14 @@ list of records, each with a sequence number `seq` that starts at 1.
 curl -N --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
   "http://localhost/v1/sessions/$id/events?after=0"
 ```
+
+Clients that only display events can add `view=compact` to the events URL.
+In both replayed and newly published `message` records, this omits
+`message.replay` (provider replay data) and keeps only `path` in
+`message.facts.edit`. Other facts, including `message.facts.proposal`, are
+unchanged. The option does not change sequence numbers, ordering, transient
+frames, or the journal. Use it on each reconnect if desired. Without
+`view=compact`, the response still forwards the original record bytes.
 
 Each line has a `type` and a `time`. Two kinds of line arrive:
 
@@ -406,8 +414,12 @@ changes, with a `ping` every 15 seconds, its first drawn as above:
 | Route | First frames | Cursor |
 | --- | --- | --- |
 | `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
-| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}` | `after` |
+| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
+
+After its snapshot, the notification stream sends `upsert` and `remove`
+frames. Each frame's `version` is higher than the one before, but the
+numbers can skip, so compare versions rather than count them.
 
 ## A complete exchange
 

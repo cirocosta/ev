@@ -242,8 +242,8 @@ mod tests {
             })
             .unwrap();
             let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            let summary = crate::summarize(&state, "", 0, "", false);
-            assert_eq!(summary, crate::summarize(&lined, "", 0, "", false));
+            let summary = crate::summarize(&state, "", 0, "");
+            assert_eq!(summary, crate::summarize(&lined, "", 0, ""));
             summaries.insert(name, summary);
         }
         let current = json!({"version": VERSION, "summaries": summaries});

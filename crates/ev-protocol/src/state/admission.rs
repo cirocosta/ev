@@ -59,11 +59,28 @@ impl State {
                 .ok_or_else(|| "missing planning".into()),
             crate::TYPE_GOAL => self.check_goal_event(e),
             crate::TYPE_OBSERVATION => self.check_observation_event(e),
-            TYPE_META => check_meta_event(e),
+            TYPE_META => self.check_meta_event(e),
             crate::TYPE_FORK_CREATED => self.check_fork_created(e),
             crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e),
             _ => Ok(()),
         }
+    }
+    pub(super) fn check_meta_event(&self, e: &Event) -> Result<(), String> {
+        let change = e
+            .meta
+            .as_deref()
+            .filter(|change| change.title.is_some() || change.description.is_some())
+            .ok_or("missing meta")?;
+        if change.request.is_empty() {
+            return Ok(());
+        }
+        if !valid_id(&change.request) {
+            return Err("meta request needs a lowercase 32-hex id".into());
+        }
+        if self.meta_requests.contains_key(&change.request) {
+            return Err("meta request identity already used".into());
+        }
+        Ok(())
     }
     pub(super) fn check_fork_created(&self, e: &Event) -> Result<(), String> {
         let fork = e.fork_created.as_deref().ok_or("missing fork receipt")?;
@@ -367,11 +384,4 @@ pub(super) fn check_settings_event(e: &Event) -> Result<(), String> {
         .filter(|change| **change != crate::Change::default())
         .map(|_| ())
         .ok_or_else(|| "missing settings".into())
-}
-pub(super) fn check_meta_event(e: &Event) -> Result<(), String> {
-    e.meta
-        .as_ref()
-        .filter(|change| change.title.is_some() || change.description.is_some())
-        .map(|_| ())
-        .ok_or_else(|| "missing meta".into())
 }

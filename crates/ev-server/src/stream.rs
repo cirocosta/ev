@@ -46,39 +46,178 @@ impl Source {
         }
     }
 }
-pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response, ServerError> {
+#[derive(Clone, Copy)]
+pub(crate) enum EventView {
+    Full,
+    Compact,
+}
+
+pub(crate) async fn events(
+    app: App,
+    id: String,
+    after: u64,
+    view: EventView,
+) -> Result<Response, ServerError> {
+    let attached = attach(&app, &id, after, view).await?;
+    Ok(follow(app, id, attached, view))
+}
+
+async fn attach(
+    app: &App,
+    id: &str,
+    after: u64,
+    view: EventView,
+) -> Result<ev_session::Attached, ServerError> {
     let sessions = app.sessions.clone();
-    let attach_id = id.clone();
-    let attached =
-        tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after)).await??;
-    Ok(follow(app, id, attached))
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut attached = sessions.attach(&id, after)?;
+        if let EventView::Compact = view {
+            compact_replay(&mut attached).map_err(|error| {
+                ServerError::internal(format!("cannot compact session replay: {error}"))
+            })?;
+        }
+        Ok(attached)
+    })
+    .await?
+}
+
+fn compact_replay(attached: &mut ev_session::Attached) -> Result<(), serde_json::Error> {
+    match attached {
+        ev_session::Attached::Live(subscription) => {
+            for piece in &mut subscription.replay {
+                if let Some(bytes) = compact_lines(piece)? {
+                    *piece = Bytes::from(bytes);
+                }
+            }
+        }
+        ev_session::Attached::Dormant(dormant) => {
+            if let Some(bytes) = compact_lines(&dormant.replay)? {
+                dormant.replay = bytes;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Build a new piece only when a record changes. The logged bytes of
+/// unaffected records, including their field order and escaping, pass through.
+fn compact_lines(piece: &[u8]) -> Result<Option<Vec<u8>>, serde_json::Error> {
+    let mut output = None;
+    let mut offset = 0;
+    for bytes in piece.split_inclusive(|&b| b == b'\n') {
+        let mut event: Value = serde_json::from_slice(bytes)?;
+        if is_compactable(&event) {
+            compact_message(&mut event);
+            let out = output.get_or_insert_with(|| piece[..offset].to_vec());
+            serde_json::to_writer(&mut *out, &event)?;
+            out.push(b'\n');
+        } else if let Some(out) = &mut output {
+            out.extend_from_slice(bytes);
+        }
+        offset += bytes.len();
+    }
+    Ok(output)
+}
+
+fn is_compactable(event: &Value) -> bool {
+    event["type"] == "message"
+        && (event["message"].get("replay").is_some()
+            || event["message"]["facts"]["edit"]
+                .as_object()
+                .is_some_and(|edit| edit.keys().any(|key| key != "path")))
+}
+
+fn compact_message(event: &mut Value) {
+    if let Some(message) = event["message"].as_object_mut() {
+        message.remove("replay");
+    }
+    if let Some(edit) = event
+        .pointer_mut("/message/facts/edit")
+        .and_then(Value::as_object_mut)
+    {
+        edit.retain(|key, _| key == "path");
+    }
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
-    let mut watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
-    let mut replay = std::mem::take(&mut watcher.replay)
-        .into_iter()
-        .map(|version| json!(version))
-        .collect::<Vec<_>>();
-    replay.push(json!({"type":"ready"}));
-    Ok(values(app, replay, Source::Memory(watcher)))
+    let watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
+    Ok(values(&app, Source::Memory(watcher)))
 }
-/// Stream `replay`, then live frames from `source`, with a `ping` for each
-/// heartbeat.
-pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Response {
+
+/// Stream the initial replay or snapshot, then live frames and heartbeats.
+pub(crate) fn values(app: &App, source: Source) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
+    let mut shutdown = app.shutdown.subscribe();
     tokio::spawn(async move {
-        let mut shutdown = app.shutdown.subscribe();
         let mut buffer = Vec::with_capacity(64 << 10);
-        for event in replay {
-            if serde_json::to_writer(&mut buffer, &event).is_err() {
-                return;
+        let mut source = match source {
+            Source::Memory(mut watcher) => {
+                if let Some(mut replay) = watcher.take_replay() {
+                    while replay.has_more() {
+                        if sender.is_closed() {
+                            return;
+                        }
+                        // only the disk cursor belongs to the blocking job.
+                        let seq = replay.next_seq();
+                        let mut job = tokio::task::spawn_blocking(move || {
+                            let page = replay.next_page();
+                            (replay, page)
+                        });
+                        let result = tokio::select! {
+                            biased;
+                            () = sender.closed() => {
+                                job.abort();
+                                return;
+                            }
+                            result = &mut job => result,
+                        };
+                        let page = result
+                            .map_err(|error| format!("worker at sequence {seq}: {error}"))
+                            .and_then(|(next, page)| {
+                                page.map(|page| (next, page))
+                                    .map_err(|error| format!("page from sequence {seq}: {error}"))
+                            });
+                        let (next, page) = match page {
+                            Ok(page) => page,
+                            Err(error) => {
+                                eprintln!("ev: memory replay {error}");
+                                // keep complete records buffered from earlier pages. a
+                                // JSON string cannot look like ready to older clients.
+                                buffer.extend_from_slice(b"\"memory_replay_failed\"\n");
+                                let _ = send(&sender, buffer).await;
+                                return;
+                            }
+                        };
+                        replay = next;
+                        for event in page {
+                            if serde_json::to_writer(&mut buffer, &event).is_err() {
+                                return;
+                            }
+                            buffer.push(b'\n');
+                            if buffer.len() >= 64 << 10
+                                && !send(&sender, std::mem::take(&mut buffer)).await
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+                // page boundaries stay off the wire. gzip picks the stream
+                // encoding from the first frame, which can include ready.
+                buffer.extend_from_slice(b"{\"type\":\"ready\"}\n");
+                Source::Memory(watcher)
             }
-            buffer.push(b'\n');
-            if buffer.len() >= 64 << 10 && !send(&sender, std::mem::take(&mut buffer)).await {
-                return;
+            Source::Notifications(mut subscription) => {
+                let initial = std::mem::take(&mut subscription.snapshot);
+                let snapshot = json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
+                if serde_json::to_writer(&mut buffer, &snapshot).is_err() {
+                    return;
+                }
+                buffer.push(b'\n');
+                Source::Notifications(subscription)
             }
-        }
+        };
         if !buffer.is_empty() && !send(&sender, buffer).await {
             return;
         }
@@ -111,7 +250,7 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Respon
 /// a loaded session's frames until an unload ends its subscription, read
 /// an unloaded one's records from its journal and wait for it to load,
 /// and attach again from the cursor after the records sent each time.
-fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
+fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
@@ -158,7 +297,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                             Ok(bytes) => (Bytes::from(bytes), true),
                             Err(_) => return,
                         },
-                        Some(frame) => forward(subscription, frame, &mut next),
+                        Some(frame) => forward(subscription, frame, &mut next, view),
                     };
                     if !bytes.is_empty() && !send_bytes(&sender, bytes).await {
                         return;
@@ -198,12 +337,8 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             if started.elapsed() < Duration::from_secs(1) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            let sessions = app.sessions.clone();
-            let attach_id = id.clone();
-            attached = match tokio::task::spawn_blocking(move || sessions.attach(&attach_id, next))
-                .await
-            {
-                Ok(Ok(attached)) => attached,
+            attached = match attach(&app, &id, next, view).await {
+                Ok(attached) => attached,
                 // the client attaches again and learns why.
                 _ => return,
             };
@@ -328,6 +463,7 @@ fn forward(
     subscription: &ev_session::Subscription,
     first: ev_session::Published,
     next: &mut u64,
+    view: EventView,
 ) -> (Bytes, bool) {
     let mut in_order = true;
     let mut advance = |published: ev_session::Published| {
@@ -336,7 +472,15 @@ fn forward(
         if in_order && seq > 0 {
             *next = seq;
         }
-        in_order.then_some(published.line)
+        in_order.then(|| {
+            if matches!(view, EventView::Compact) && is_compactable(&published.event) {
+                let mut event = std::sync::Arc::unwrap_or_clone(published.event);
+                compact_message(&mut event);
+                Bytes::from(line(&event).expect("a JSON value serializes to a vector"))
+            } else {
+                published.line
+            }
+        })
     };
     let Some(first) = advance(first) else {
         return (Bytes::new(), false);

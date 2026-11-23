@@ -74,6 +74,24 @@ struct Reply {
 }
 
 impl Client {
+    /// Cancellation-aware local phone lookup with a short, whole-response deadline.
+    pub async fn local_pairing_async(&self) -> Result<Option<crate::pairing::Target>, Error> {
+        self.require_pairing_socket()?;
+        let transport = self.transport()?;
+        let reply = transport
+            .exchange_within(
+                transport.request(reqwest::Method::GET, "/v1/pairing"),
+                16 << 10,
+                Duration::from_secs(3),
+            )
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        serde_json::from_slice(&reply.body)
+            .map_err(|_| Error::Decode("invalid pairing response".into()))
+    }
+
     /// The shared transport of this client's server, for the async calls
     /// and follows of [`Transport`]. Create it once per server and keep
     /// it: it holds the HTTP client.

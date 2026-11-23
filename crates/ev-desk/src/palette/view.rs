@@ -250,8 +250,8 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
         },
         &root,
         |ui| {
-            // a click outside the panel closes it
-            let scrim = ui.clickable(
+            // a click outside closes the panel without tinting the window
+            let scrim = ui.control(
                 Id::new("scrim"),
                 Role::Button,
                 "Close palette",
@@ -260,8 +260,8 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
                     let panel = Popup::PALETTE
                         .panel()
                         .size(Sizing::Fixed(width), Sizing::FIT);
-                    // the panel absorbs its own clicks
-                    ui.clickable(Id::new("panel"), Role::Group, "Palette", &panel, |ui, _| {
+                    // the panel absorbs clicks without tinting its chrome
+                    ui.control(Id::new("panel"), Role::Group, "Palette", &panel, |ui, _| {
                         panel_body(ui, styles, palette, (window, width), &mut out);
                     });
                 },

@@ -35,7 +35,7 @@ impl Inner {
             || self
                 .latest
                 .get(&proposal.fact)
-                .is_none_or(|index| self.versions[*index].fact.text == proposal.text)
+                .is_none_or(|index| self.versions()[*index].fact.text == proposal.text)
     }
 }
 impl Store {

@@ -1233,3 +1233,7 @@ impl AuditBudget {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) type TestAuditor =
+    dyn Fn(&[Value], &ev_protocol::Goal, &AtomicBool) -> Result<ev_protocol::Verdict> + Send + Sync;

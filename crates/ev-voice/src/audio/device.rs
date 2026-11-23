@@ -20,10 +20,7 @@ pub struct Config {
     pub output: Option<PathBuf>,
     pub discard_output: bool,
 }
-pub struct Captured {
-    pub pcm: Vec<u8>,
-    pub generation: u64,
-}
+pub use crate::media::Captured;
 enum Command {
     Play(Vec<u8>, u64),
     Interrupt,

@@ -59,6 +59,10 @@ impl Wiring {
         &self.hub
     }
 
+    pub(crate) fn slot<T>(&self, initial: T) -> Slot<T> {
+        Slot::new(Arc::new(initial), &self.wakes)
+    }
+
     /// The directory's slot.
     pub fn directory(&self) -> &Slot<DirectorySnap> {
         &self.directory

@@ -889,6 +889,98 @@ fn results_whose_write_failed_stay_followed_until_they_are_delivered() {
     f.close();
 }
 
+/// Leave `parent`'s journal room for two more updates of `status`, not a
+/// third, as a nearly full log would.
+fn room_for_two(parent: &Session, child: &str, status: &str, body: &str) {
+    let mut owner = lock(&parent.inner);
+    let update = json!({"action":"update","child":child,"status":status,"text":body});
+    let event =
+        json!({"seq":owner.state.last_seq+1,"time":now(),"type":"delegation","delegation":update});
+    let length = crate::journal::encode(&event).unwrap().len() as u64;
+    // two bytes for a longer seq; nothing else fits after the two.
+    owner.journal.limit = Some(owner.journal.size + 2 * length + 2);
+}
+/// How many times `parent` recorded `child`'s delegation with `status`.
+fn recorded_times(parent: &Session, child: &str, status: &str) -> usize {
+    parent
+        .events()
+        .iter()
+        .filter(|e| {
+            text(e, "type") == "delegation"
+                && text(&e["delegation"], "child") == child
+                && text(&e["delegation"], "status") == status
+        })
+        .count()
+}
+/// The one child of `children` whose `status` update was refused, once
+/// the other two are recorded.
+fn refused_one(parent: &Session, children: &[String], status: &str) -> String {
+    until(Duration::from_secs(10), "two updates recorded", || {
+        children
+            .iter()
+            .filter(|id| recorded_times(parent, id, status) == 1)
+            .count()
+            == 2
+    });
+    children
+        .iter()
+        .find(|id| recorded_times(parent, id, status) == 0)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn updates_refused_for_size_stay_followed_until_they_are_recorded() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("gate:refused", 3);
+    let parent_id = text(&parent.info(), "id").to_owned();
+    let children: Vec<_> = (0..3).map(|n| child(&parent, n)).collect();
+    // the children launch while their first observation is held.
+    assert!(f.manager.followers.hold(&parent_id));
+    parent.submit("client", input("fan out")).unwrap();
+    until(Duration::from_secs(10), "children at the gate", || {
+        f.fanout.started.load(Ordering::Acquire) == 3
+            && f.manager.followers.census().2 == 3
+            && text(&parent.info(), "status") == "idle"
+    });
+    room_for_two(&parent, &children[0], "running", "");
+    f.manager.followers.release(&parent_id);
+    let refused = refused_one(&parent, &children, "running");
+    // swept again while still refused, and still followed.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(recorded_times(&parent, &refused, "running"), 0);
+    assert_eq!(f.manager.followers.census().2, 3);
+    lock(&parent.inner).journal.limit = None;
+    until(Duration::from_secs(5), "the refused child running", || {
+        recorded_times(&parent, &refused, "running") == 1
+    });
+    until(Duration::from_secs(5), "observation held", || {
+        f.manager.followers.hold(&parent_id)
+    });
+    f.fanout.open("refused");
+    until(Duration::from_secs(10), "children finish", || {
+        children.iter().all(|id| {
+            let child = f.manager.get(id).unwrap();
+            text(&child.info(), "status") == "idle"
+        })
+    });
+    room_for_two(&parent, &children[0], "done", "child result");
+    f.manager.followers.release(&parent_id);
+    let refused = refused_one(&parent, &children, "done");
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(recorded_times(&parent, &refused, "done"), 0);
+    assert_eq!(f.manager.followers.census().2, 1);
+    lock(&parent.inner).journal.limit = None;
+    until(Duration::from_secs(10), "results delivered", || {
+        delivered(&parent) == 3 && f.manager.followers.census().2 == 0
+    });
+    for id in &children {
+        assert_eq!(recorded_times(&parent, id, "running"), 1, "{id} running");
+        assert_eq!(recorded_times(&parent, id, "done"), 1, "{id} done");
+    }
+    f.close();
+}
+
 /// A parent's stop of a child parked mid-call must set the child's turn
 /// cancel and drive the cleanup releases, not merely end the turn: the
 /// child holds a two-key chord and a pointer button (down without its up),

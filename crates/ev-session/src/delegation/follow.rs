@@ -741,9 +741,9 @@ fn observe(session: &Session, follow: &mut Follow) {
 
 /// Record on the parent `session`, in one write, the children `observed`
 /// now running and the outcomes of those that finished. A child with an
-/// outcome is finished once its record is durable, or refused for good;
-/// after a failed write, the rest stay followed. Whether any update was
-/// recorded.
+/// outcome is finished once its record is durable, or no longer wanted;
+/// after a failed or refused write, the rest stay followed. Whether any
+/// update was recorded.
 fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
     // whether the parent still lacks this update of child `id`.
     fn wanted(owner: &Inner, id: &str, status: &str) -> bool {
@@ -775,12 +775,11 @@ fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
         .filter(|(id, status, _)| wanted(&owner, id, status))
         .map(|(id, status, body)| ("delegation", "delegation", update(id, status, body)))
         .collect();
-    if !records.is_empty()
+    let failed = !records.is_empty()
         && session
             .append_group(&mut owner, records, AppendClass::Normal)
-            .is_err()
-        && owner.broken.is_none()
-    {
+            .is_err();
+    if failed && owner.broken.is_none() {
         // refused, as by a full journal, rather than failed: record each
         // alone, as before, so one refusal does not hold back the rest.
         for (index, status, body) in &updates {
@@ -796,12 +795,14 @@ fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
             }
         }
     }
-    // after a failed write, the state holds only durable records.
-    let durable = owner.broken.is_none();
     let mut recorded = false;
     for (index, status, _) in updates {
         let (follow, finished) = &mut observed[index];
-        let settled = durable || !wanted(&owner, &follow.id, &status);
+        // after a refused or failed write the state holds only durable
+        // records: an update it still lacks is retried on a sweep. a child's
+        // turn ends as done, error, or interrupted, which an update always
+        // admits, so none is refused for good.
+        let settled = !failed || !wanted(&owner, &follow.id, &status);
         if follow.task.outcome.is_some() {
             *finished = settled;
         } else {

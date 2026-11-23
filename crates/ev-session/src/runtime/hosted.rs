@@ -111,7 +111,7 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
-            if let Err(error) = self.recall(&query, false) {
+            if let Err(error) = self.recall(&settings.provider, &settings.model, &query, false) {
                 return (usage, Some(error.to_string()));
             }
             let request = self.request_for(settings, super::Offer::Hosted, None);

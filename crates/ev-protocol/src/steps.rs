@@ -234,6 +234,7 @@ mod tests {
             let original = out.clone();
             let turn = Turn {
                 id: String::new(),
+                human_shell: false,
                 start: time(0),
                 end: None,
                 items: Vec::new(),
@@ -260,6 +261,7 @@ mod tests {
         ] {
             let turn = Turn {
                 id: String::new(),
+                human_shell: false,
                 start: time(0),
                 end: None,
                 items: Vec::new(),

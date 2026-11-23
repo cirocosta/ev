@@ -80,7 +80,7 @@ model ID, such as claude-sonnet-5-5`.
 | --- | --- | --- |
 | `work` | The model that runs session turns. It must stay enabled. | `codex`, `gpt-6.1-terra`, effort `low` |
 | `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour |
-| `decisions` | Jev, the judge behind [goals](goals.md) and [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
+| `decisions` | Jev, the judge behind [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
 | `realtime` | Voice conversation with a session | `codex`, `gpt-live-1.1-codex`, voice `maple` |
 | `dictation` | Speech transcription | `codex`, no model |
 
@@ -141,9 +141,9 @@ Defaults**, set `defaults.background.enabled` to `false` with `PUT
 which also disables `decisions`. To raise the budget, change
 `defaults.background.budget`.
 
-The same server thread also asks Jev about finished turns. Those audits
-belong to the `decisions` role and its budget, not to this one; see
-[Goals](goals.md).
+The same thread can ask Jev about ordinary finished turns using the
+Decisions budget. [Goals](goals.md) instead use the working model and
+require an adapter with `goals-v2`, not Decisions credentials.
 
 ## Where credentials come from
 
@@ -444,18 +444,18 @@ values and the rules that combine them.
 
 ### `settings.json`
 
-`settings.json` is one JSON object for settings that are not about
-providers. The provider code ignores it: a `provider` key here has no
-effect. Each reader takes its own keys and ignores the others.
+`settings.json` holds non-provider settings as one JSON object. Each reader
+uses only its own keys; a `provider` key here has no effect.
 
-Keep the file valid JSON. When it is not, `ev serve` without a
-`--tailscale` flag refuses to start with `invalid settings JSON`, and
-the session tools that reach other sessions fail with `cannot load
-session approvals from <path>`.
+If the server cannot read or parse `settings.json`, unset Tailscale and
+announcement options use their defaults. The server logs if it disables
+mDNS. Cross-session tools report `cannot load session approvals from <path>`.
 
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |
 | `tailscale` | Boolean. Whether the server also serves its API to your Tailscale network. `ev serve --tailscale=false` overrides it. | `true` | [Remote work](remote.md), [HTTP API](http-api.md) |
+| `tailscale_announce` | Boolean. Whether a server with a Tailscale listener announces itself to online phones of the same Tailscale user. `ev serve --tailscale-announce=false` overrides it. | `true` when the Tailscale listener is active | [Machines on your tailnet](remote.md#machines-on-your-tailnet) |
+| `mdns` | Boolean. Whether to advertise a non-loopback `--listen` listener on the LAN. `ev serve --mdns=false` overrides it. | `true` | [LAN discovery](remote.md#find-a-server-on-your-lan) |
 | `memory` | Boolean. `false` turns durable memory off, as does `EV_MEMORY=off`. | on | [Memory](memory.md) |
 | `approvals.sessions` | Object with `list_machine`, `read_outside_tree`, and `send_outside_tree`, each `allow`, `ask`, or `deny`: what a session may do to sessions outside its own tree | `allow` | [Subagents](subagents.md) |
 | `compute` | Object of named compute pools for pod sessions | none | [Remote work](remote.md) |
@@ -492,8 +492,7 @@ example.
 
 - [Getting started](getting-started.md): the server and a first session
 - [Prompt cache](prompt-cache.md): what a model call records about the cache
-- [ev decide](decide.md) and [Goals](goals.md): the `decisions` role in
-  use
+- [ev decide](decide.md): the `decisions` role in use
 - Source: [config.rs](../crates/ev-provider/src/config.rs),
   [auth.rs](../crates/ev-provider/src/auth.rs),
   [providers.rs](../crates/ev-protocol/src/providers.rs),

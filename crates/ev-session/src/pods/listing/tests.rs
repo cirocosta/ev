@@ -303,7 +303,7 @@ fn no_pools_skip_sessions_on_first_list_and_refresh() {
                 |_| panic!("empty listings have no pods to prepare"),
             )
             .unwrap();
-        assert!(listed.is_empty());
+        assert_eq!(listed, [] as [ev_protocol::ComputePool; 0]);
         assert_eq!(settings_reads.load(Ordering::SeqCst), expected_reads);
     }
     assert_eq!(fake.checks.load(Ordering::SeqCst), 0);

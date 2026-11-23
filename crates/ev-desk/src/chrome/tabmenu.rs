@@ -1,13 +1,13 @@
 //! The context menu of a tab: a right click opens it at the pointer. Its
 //! first lines are the tab's full title and where it is (project and
-//! machine), which a cut label cannot say; they are not controls. The one
-//! row is Close Tab.
+//! machine), which a cut label cannot say; they are not controls. File tabs
+//! can copy their absolute path before the Close Tab row.
 
 use ev_draw::geom::Point;
 use ev_ui::{Anchor, Edges, Id, Sizing, Style, Ui};
 
 use super::popup::{self, Item, Popup};
-use super::titlebar::TabAction;
+use crate::panes::Resource;
 use crate::theme::{Styles, space};
 
 /// A tab's menu, while it is open.
@@ -15,13 +15,22 @@ pub struct TabMenu {
     pub title: String,
     /// "project - machine", or the machine alone.
     pub place: String,
-    pub close: TabAction,
+    pub copy_path: CopyPath,
+    pub target: Resource,
     pub at: Point,
+}
+
+pub enum CopyPath {
+    NotFile,
+    Unavailable,
+    Available(String),
 }
 
 /// What a frame of the menu says.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
+    /// Copy Absolute Path was chosen at this input order.
+    pub copy: Option<usize>,
     /// Close Tab was chosen.
     pub close: bool,
     /// A press outside: the menu closes.
@@ -40,6 +49,7 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
     }
     let popup = Popup::MENU;
     let panel = popup.panel().size(Sizing::Fixed(WIDTH), Sizing::FIT);
+    let focused = ui.focused();
     ui.floating(float, Anchor::Point(state.at), &panel, |ui| {
         // the head: the title and the place on the rows' text edge
         let head = Style::column()
@@ -51,6 +61,22 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
             ui.label_truncated(Id::new("place"), &state.place, &styles.caption);
         });
         popup.rule(ui, Id::new("rule"));
+        if !matches!(state.copy_path, CopyPath::NotFile) {
+            let id = Id::new("copy-path");
+            let mut item = Item::new("Copy Absolute Path");
+            if matches!(state.copy_path, CopyPath::Unavailable) {
+                item.enabled = false;
+                item.aside = "No absolute root";
+            }
+            let enabled = item.enabled;
+            if popup::item(ui, styles, &popup, id, item) {
+                out.copy = ui.last_click_order(ui.scoped(id));
+            }
+            // copying is a pointer action, not a change of keyboard owner
+            if enabled && let Some(node) = focused {
+                ui.pointer_focus(id, node);
+            }
+        }
         out.close = popup::item(ui, styles, &popup, Id::new("close"), Item::new("Close Tab"));
     });
     out

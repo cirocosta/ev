@@ -15,11 +15,14 @@ mod model;
 mod paint;
 pub mod seen;
 
-use std::sync::Arc;
+use std::fmt::Write;
+use std::ops::Range;
+use std::sync::{Arc, mpsc};
 
-use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, SidebarBody};
+use ev_host::Waker;
+use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, SidebarBody, Slot};
 use ev_ui::surface::{Change, RowList, Surface};
-use ev_ui::{Context, Id, SurfaceView};
+use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
 pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
 pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, ROW, STEP, SidebarPrepare, card_left, mark_word};
@@ -40,15 +43,150 @@ pub struct Sidebar {
     list: SidebarList,
     snap: Arc<DirectorySnap>,
     seen: u64,
+    held: HeldRefresh,
     changes: Vec<Change>,
     /// The row the keyboard is on, by index, while the list has the
     /// keyboard.
     cursor: Option<usize>,
+    cursor_label: CursorLabel,
     /// Focus the list in the next frame.
     focus: bool,
     /// The machines that cannot be listed, with the error, for the rows
     /// that say so.
     lost: Vec<(Arc<str>, Arc<str>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeldKey {
+    epoch: u64,
+    generation: u64,
+    range: Range<usize>,
+}
+
+// An obsolete answer must not own hidden membership: dropping its last
+// reference on the UI thread would walk every hidden key.
+struct HeldFacts {
+    summary: Arc<ev_live::Summary>,
+    project: Option<Arc<str>>,
+    failed: u32,
+}
+
+type HeldRows = Vec<(usize, HeldFacts)>;
+
+#[derive(Default)]
+struct HeldRefresh {
+    epoch: u64,
+    done: Option<HeldKey>,
+    pending: Option<(HeldKey, mpsc::Receiver<HeldRows>)>,
+}
+
+impl HeldRefresh {
+    fn take(&mut self, wanted: Option<&HeldKey>) -> Option<HeldRows> {
+        let (key, receiver) = self.pending.as_ref()?;
+        match receiver.try_recv() {
+            Ok(rows) => {
+                let current = wanted == Some(key);
+                let (key, _) = self.pending.take().unwrap();
+                if current {
+                    self.done = Some(key);
+                    return Some(rows);
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct CursorLabel {
+    title: Option<Arc<str>>,
+    failed: u32,
+    text: String,
+}
+
+impl CursorLabel {
+    fn get(&mut self, title: &Arc<str>, failed: u32) -> &str {
+        if failed == 0 {
+            return "";
+        }
+        if self.failed != failed || self.title.as_ref() != Some(title) {
+            self.title = Some(Arc::clone(title));
+            self.failed = failed;
+            self.text.clear();
+            let title = model::display_title(title);
+            let child = if failed == 1 { "child" } else { "children" };
+            let _ = write!(self.text, "{title}: {failed} {child} failed");
+        }
+        &self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CursorLabel, HeldKey, HeldRefresh};
+    use ev_gauge::alloc::{installed, thread_counts};
+    use std::hint::black_box;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_late_held_answer_cannot_overwrite_the_current_request() {
+        let wanted = HeldKey {
+            epoch: 2,
+            generation: 5,
+            range: 100..120,
+        };
+        let mut held = HeldRefresh::default();
+        for stale in [
+            HeldKey {
+                epoch: 1,
+                ..wanted.clone()
+            },
+            HeldKey {
+                generation: 4,
+                ..wanted.clone()
+            },
+            HeldKey {
+                range: 0..20,
+                ..wanted.clone()
+            },
+            wanted.clone(),
+        ] {
+            let (send, receive) = mpsc::sync_channel(1);
+            held.pending = Some((stale, receive));
+            assert!(held.take(Some(&wanted)).is_none());
+            assert!(
+                held.pending.is_some(),
+                "keep the slot while work is in flight"
+            );
+            send.send(Vec::new()).unwrap();
+            let current = held.pending.as_ref().unwrap().0 == wanted;
+            assert_eq!(held.take(Some(&wanted)).is_some(), current);
+            assert!(
+                held.pending.is_none(),
+                "release the slot even for stale work"
+            );
+            assert_eq!(held.done.as_ref(), current.then_some(&wanted));
+        }
+    }
+
+    #[test]
+    fn a_warm_plural_cursor_label_does_not_allocate() {
+        assert!(installed());
+        let mut label = CursorLabel::default();
+        let title = "".into();
+        assert_eq!(label.get(&title, 2), "No input yet: 2 children failed");
+        let before = thread_counts().0;
+        for _ in 0..64 {
+            black_box(label.get(black_box(&title), black_box(2)));
+        }
+        assert_eq!(thread_counts().0 - before, 0);
+        let title = "New title".into();
+        assert_eq!(label.get(&title, 2), "New title: 2 children failed");
+        assert_eq!(label.get(&title, 1), "New title: 1 child failed");
+        assert_eq!(label.get(&title, 0), "");
+    }
 }
 
 /// What the sidebar says when no row shows: `Looking for ev servers`
@@ -89,8 +227,10 @@ impl Sidebar {
             list,
             snap,
             seen: 0,
+            held: HeldRefresh::default(),
             changes: Vec::with_capacity(16),
             cursor: None,
+            cursor_label: CursorLabel::default(),
             focus: false,
             lost: Vec::new(),
         }
@@ -109,6 +249,22 @@ impl Sidebar {
     /// The surface's view, to declare and paint.
     pub fn view(&mut self) -> &mut SurfaceView<SidebarList, SidebarPrepare> {
         &mut self.view
+    }
+
+    /// Declares the list with the focused cursor's toolkit semantic label.
+    pub(crate) fn declare(&mut self, ui: &mut Ui, focused: bool) -> ViewResponse {
+        let label = if focused {
+            self.cursor()
+                .and_then(|at| self.list.rows().get(at))
+                .and_then(|row| {
+                    row.session()
+                        .map(|summary| (&summary.title, row.hidden.failed))
+                })
+                .map_or("", |(title, failed)| self.cursor_label.get(title, failed))
+        } else {
+            ""
+        };
+        self.view.declare_labeled(ui, label)
     }
 
     /// The generation of the directory snapshot shown.
@@ -146,6 +302,7 @@ impl Sidebar {
     /// the snapshot it replaces back to the hub.
     pub fn apply(&mut self, next: Arc<DirectorySnap>, generation: u64, hub: &Hub) {
         self.seen = generation;
+        self.invalidate_hold();
         if Arc::ptr_eq(&next, &self.snap) {
             return;
         }
@@ -164,11 +321,9 @@ impl Sidebar {
             names.cloned().collect()
         };
         // ages move on their own clock (`retime`), not with snapshots
-        let searching = !next.filter.query.trim().is_empty()
-            || next.filter.project != ev_live::ProjectFilter::Any;
         let mut list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
             .with_marks(offline, Arc::clone(self.list.seen()))
-            .with_searching(searching)
+            .with_searching(next.filter.opens_branches())
             .with_lit(self.list.lit());
         list.project_names = Arc::clone(&self.list.project_names);
         diff(&self.list, &list, &mut self.changes);
@@ -247,6 +402,10 @@ impl Sidebar {
         self.list.seen()
     }
 
+    pub(crate) fn id_at(&self, index: usize) -> Option<u64> {
+        self.list.id_at(index)
+    }
+
     /// The row at `index`, as the painter sees it.
     pub fn row(&self, index: usize) -> Option<SidebarRow> {
         self.list.get(index)
@@ -322,66 +481,97 @@ impl Sidebar {
         view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len)
     }
 
-    /// The row at `index` with the session's facts from `next`, when
-    /// `next` has newer ones. Only the facts of the row change: its
-    /// place, its depth and what its branch hides are as shown.
-    fn fresher(&self, index: usize, next: &DirectorySnap) -> Option<ev_live::SidebarRow> {
-        let row = self.list.rows().get(index)?;
-        let SidebarBody::Session { summary, .. } = &row.body else {
-            return None;
+    /// Invalidates answers for the previous hold or row projection without
+    /// freeing the worker slot until the outstanding job actually returns.
+    pub(crate) fn invalidate_hold(&mut self) {
+        self.held.epoch += 1;
+        self.held.done = None;
+    }
+
+    pub(crate) fn held_seen(&self) -> u64 {
+        self.held.done.as_ref().map_or(0, |key| key.generation)
+    }
+
+    fn held_key(&self, generation: u64) -> Option<HeldKey> {
+        let layout = self.view.layout()?;
+        (!layout.rows_in_view.is_empty()).then(|| HeldKey {
+            epoch: self.held.epoch,
+            generation,
+            range: self.near_view(),
+        })
+    }
+
+    pub(crate) fn request_held(
+        &mut self,
+        generation: u64,
+        directory: &Slot<DirectorySnap>,
+        hub: &Hub,
+        waker: &Waker,
+    ) {
+        if self.held.pending.is_some() {
+            // when it returns, read the latest generation and layout again
+            return;
+        }
+        let Some(key) = self.held_key(generation) else {
+            return;
         };
-        let newer = next.session(&summary.key)?;
-        // the held row can outlive a change to its branch root's project.
-        let mut root = newer;
-        for _ in 0..newer.depth {
-            let Some(parent) = root.parent.as_ref().and_then(|key| next.session(key)) else {
-                break;
-            };
-            root = parent;
+        if self.held.done.as_ref() == Some(&key) {
+            return;
         }
-        if (Arc::ptr_eq(newer, summary) || **newer == **summary) && root.project == row.project {
-            return None;
-        }
-        let mut row = row.clone();
-        row.project.clone_from(&root.project);
-        if let SidebarBody::Session { summary, .. } = &mut row.body {
-            *summary = Arc::clone(newer);
-        }
-        Some(row)
+        let rows = self.list.rows().clone();
+        // `generation` was read before this load, so another publication
+        // can only make the snapshot newer and prompt a follow-up pass.
+        let next = directory.load();
+        let range = key.range.clone();
+        let (send, receive) = mpsc::sync_channel(1);
+        let waker = waker.clone();
+        self.held.pending = Some((key, receive));
+        hub.compute(
+            move || {
+                range
+                    .filter_map(|index| Some((index, fresher(rows.get(index)?, &next)?)))
+                    .collect()
+            },
+            move |result| {
+                if send.send(result).is_ok() {
+                    waker.wake();
+                }
+            },
+        );
     }
 
-    /// While the order is held: whether a row near the view has newer
-    /// facts in `next`. A new or gone session is not a difference here:
-    /// it waits for the hold to end.
-    pub fn held_differs(&self, next: &DirectorySnap) -> bool {
-        self.near_view()
-            .any(|index| self.fresher(index, next).is_some())
-    }
-
-    /// While the order is held: takes the facts of `next` for the rows
-    /// near the view, each in its place. The snapshot shown stays the
-    /// one the hold began with, so the rest, and the order, apply when it
-    /// ends. The work is bounded by the rows near the view.
-    pub fn hold_apply(&mut self, next: &DirectorySnap) {
+    /// Applies only changed row facts, not a new projection. In particular,
+    /// the worker cannot change the cursor, focus, anchor or membership.
+    pub(crate) fn take_held(&mut self, generation: Option<u64>) -> bool {
+        let wanted = generation.and_then(|generation| self.held_key(generation));
+        let Some(updated) = self.held.take(wanted.as_ref()) else {
+            return false;
+        };
+        if updated.is_empty() {
+            return false;
+        }
         let mut rows = self.list.rows().clone();
         self.changes.clear();
-        for index in self.near_view() {
-            if let Some(row) = self.fresher(index, next) {
-                rows.set(index, row);
-                self.changes.push(Change {
-                    old: index..index + 1,
-                    new: index..index + 1,
-                });
-            }
-        }
-        if self.changes.is_empty() {
-            return;
+        for (index, facts) in updated {
+            let mut row = rows.get(index).expect("matching held projection").clone();
+            let SidebarBody::Session { summary, .. } = &mut row.body else {
+                unreachable!("held facts only update session rows");
+            };
+            *summary = facts.summary;
+            row.project = facts.project;
+            row.hidden.failed = facts.failed;
+            rows.set(index, row);
+            self.changes.push(Change {
+                old: index..index + 1,
+                new: index..index + 1,
+            });
         }
         let list = self.list.with_rows(rows);
         self.view
             .surface_mut()
             .set_rows(list.clone(), &self.changes);
         self.list = list;
+        true
     }
 
     /// The rows of the surface, for tests and counters.
@@ -393,6 +583,35 @@ impl Sidebar {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
+}
+
+/// Refreshes facts for a held row without changing its membership or place.
+/// Walking its hidden members belongs on the worker, not on the UI thread.
+fn fresher(row: &ev_live::SidebarRow, next: &DirectorySnap) -> Option<HeldFacts> {
+    let SidebarBody::Session { summary, .. } = &row.body else {
+        return None;
+    };
+    let newer = next.session(&summary.key)?;
+    // the held row can outlive a change to its branch root's project.
+    let mut root = newer;
+    for _ in 0..newer.depth {
+        let Some(parent) = root.parent.as_ref().and_then(|key| next.session(key)) else {
+            break;
+        };
+        root = parent;
+    }
+    let failed = row.hidden_failures_in(next);
+    if (Arc::ptr_eq(newer, summary) || **newer == **summary)
+        && root.project == row.project
+        && failed == row.hidden.failed
+    {
+        return None;
+    }
+    Some(HeldFacts {
+        summary: Arc::clone(newer),
+        project: root.project.clone(),
+        failed,
+    })
 }
 
 /// Names a row for the layout dump: a session by its title, a "View

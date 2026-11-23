@@ -2,6 +2,8 @@
 //! each connection with the next canned response and reports what the
 //! client sent.
 
+use std::fmt::Write as _;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -70,5 +72,17 @@ pub(crate) fn refused(status: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
+    )
+}
+
+/// A 200 answer that sends each of `parts` as its own chunk of the
+/// body, so the client reads at least these boundaries.
+pub(crate) fn chunked(parts: &[&str]) -> String {
+    let mut body = String::new();
+    for part in parts {
+        let _ = write!(body, "{:x}\r\n{part}\r\n", part.len());
+    }
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n{body}0\r\n\r\n"
     )
 }
