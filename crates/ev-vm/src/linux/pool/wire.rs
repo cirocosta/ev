@@ -13,6 +13,7 @@ pub const TOOLS: u8 = 2;
 pub const CHECKPOINT: u8 = 3;
 pub const FINAL_EXPORT: u8 = 4;
 pub const EXPORT_LIMIT: usize = 8 << 20;
+pub const EXPORT_TOO_LARGE: u32 = u32::MAX;
 pub const ACCEPTED: u8 = 1;
 pub const RECEIPT_BYTES: usize = 36;
 pub const MAX_ARCHIVE: u64 = 64 << 30;
@@ -125,7 +126,13 @@ impl Pool {
 }
 
 async fn receive_archive(link: &mut (impl AsyncRead + Unpin), limit: usize) -> io::Result<Vec<u8>> {
-    let size = link.read_u32().await? as usize;
+    let size = link.read_u32().await?;
+    if size == EXPORT_TOO_LARGE {
+        return Err(io::Error::other(
+            "microVM workspace exceeds export size limit; the last committed checkpoint is intact; discard the guest to release its slot",
+        ));
+    }
+    let size = size as usize;
     if size == 0 || size > limit.min(EXPORT_LIMIT) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

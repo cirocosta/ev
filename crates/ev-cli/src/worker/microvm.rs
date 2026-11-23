@@ -196,7 +196,7 @@ async fn final_export(
     root: &Path,
     group: &Path,
     worker: &mut Option<Child>,
-    cached: &mut Option<Vec<u8>>,
+    cached: &mut Option<StagedExport>,
     stream: tokio::net::UnixStream,
 ) -> Result<()> {
     if cached.is_none() {
@@ -219,7 +219,7 @@ async fn final_export(
         }
         *cached = Some(stage_export(root, true).await?);
     }
-    send_export(stream, cached.as_deref().expect("staged final export")).await
+    send_export(stream, cached.as_ref().expect("staged final export")).await
 }
 
 async fn export(root: &Path, final_copy: bool, stream: tokio::net::UnixStream) -> Result<()> {
@@ -227,30 +227,43 @@ async fn export(root: &Path, final_copy: bool, stream: tokio::net::UnixStream) -
     send_export(stream, &bytes).await
 }
 
-async fn stage_export(root: &Path, final_copy: bool) -> Result<Vec<u8>> {
+enum StagedExport {
+    Complete(Vec<u8>),
+    TooLarge,
+}
+
+async fn stage_export(root: &Path, final_copy: bool) -> Result<StagedExport> {
     let workspace = root.join("workspace");
     tokio::task::spawn_blocking(move || {
-        let mut output = Archive(Vec::new());
+        let mut output = Archive::default();
         let ignored = ev_store::volume::git_ignored(&workspace);
-        if final_copy {
+        let result = if final_copy {
             ev_store::volume::export_dir(&workspace, &ignored, &mut output)
         } else {
             ev_store::volume::snapshot_dir(&workspace, &ignored, &mut output)
+        };
+        if output.overflow {
+            return Ok(StagedExport::TooLarge);
         }
-        .map_err(message)?;
-        Ok(output.0)
+        result.map_err(message)?;
+        Ok(StagedExport::Complete(output.bytes))
     })
     .await
     .map_err(message)?
 }
 
-struct Archive(Vec<u8>);
+#[derive(Default)]
+struct Archive {
+    bytes: Vec<u8>,
+    overflow: bool,
+}
 impl io::Write for Archive {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > wire::EXPORT_LIMIT - self.0.len() {
+        if bytes.len() > wire::EXPORT_LIMIT - self.bytes.len() {
+            self.overflow = true;
             return Err(io::Error::other("microVM export exceeds size limit"));
         }
-        self.0.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -258,10 +271,14 @@ impl io::Write for Archive {
     }
 }
 
-async fn send_export(mut stream: tokio::net::UnixStream, bytes: &[u8]) -> Result<()> {
-    let size = u32::try_from(bytes.len()).map_err(message)?;
+async fn send_export(mut stream: tokio::net::UnixStream, staged: &StagedExport) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(25), async {
-        stream.write_u32(size).await?;
+        let StagedExport::Complete(bytes) = staged else {
+            return stream.write_u32(wire::EXPORT_TOO_LARGE).await;
+        };
+        stream
+            .write_u32(u32::try_from(bytes.len()).map_err(io::Error::other)?)
+            .await?;
         stream.write_all(bytes).await?;
         stream.write_u8(ACCEPTED).await
     })
@@ -362,6 +379,21 @@ fn import(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[tokio::test]
+    async fn oversized_workspace_stages_no_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::File::create(workspace.join("oversized"))
+            .unwrap()
+            .set_len(wire::EXPORT_LIMIT as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            stage_export(root.path(), true).await.unwrap(),
+            StagedExport::TooLarge
+        ));
+    }
 
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
