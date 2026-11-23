@@ -132,7 +132,9 @@ fn reload_fences_an_answer_with_the_same_buffer_revision() {
 
 #[test]
 fn queued_answers_wait_for_actual_sidebar_resize_scale_and_theme_geometry() {
-    for change in 0..6 {
+    // a change of height alone is not here: the worker indexes by width,
+    // and its build still fits (see `md_preview`'s height-only case).
+    for change in 0..5 {
         let (mut rig, _bus) = with_file("README.md", &text("before"));
         toggle(&mut rig);
         shown(&mut rig);
@@ -145,14 +147,10 @@ fn queued_answers_wait_for_actual_sidebar_resize_scale_and_theme_geometry() {
                 scale: 2.0,
             }),
             3 => rig.send(Event::Resized {
-                size: (1200.0, 600.0),
-                scale: 2.0,
-            }),
-            4 => rig.send(Event::Resized {
                 size: (1200.0, 800.0),
                 scale: 1.0,
             }),
-            5 => {
+            4 => {
                 let dark = !rig.desk().dark();
                 rig.desk().set_script(Box::new(ThemeOnce(dark)));
             }

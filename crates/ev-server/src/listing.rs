@@ -83,15 +83,19 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String, crate::gzip::Memo), S
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
 /// bytes. It describes that session alone, so reading one costs the same
 /// however many sessions there are, and the listing is left as it stands.
-pub(crate) fn row(app: &App, id: &str) -> Result<(Bytes, String), ServerError> {
+/// The inner `Err` names the session's directory when another request is
+/// reading it for the first time, for the caller to wait on.
+pub(crate) fn row(app: &App, id: &str) -> Result<Result<(Bytes, String), String>, ServerError> {
     let info = app.sessions.listed(id)?;
     let decisions = decisions(app);
-    app.repositories.refresh(std::iter::once(&*info));
+    if let Some(cwd) = app.repositories.refresh_row(&info) {
+        return Ok(Err(cwd));
+    }
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
     let now = chrono::Utc::now().fixed_offset();
     let entry = decorate(app, &info, repo, decisions, now, Instant::now())?;
     let tag = format!("\"{:016x}\"", entry.hash);
-    Ok((Bytes::from(entry.bytes), tag))
+    Ok(Ok((Bytes::from(entry.bytes), tag)))
 }
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {

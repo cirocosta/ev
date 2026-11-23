@@ -234,6 +234,11 @@ impl RetainedGl {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub fn set_cursor(&self, cursor: super::SdlCursor) {
+        self.context.set_cursor(cursor);
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub fn publish_copy(&self, text: &str) -> Result<(), String> {
         self.context.publish_copy(text)
     }
