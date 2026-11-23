@@ -315,6 +315,7 @@ public final class EvClient: Sendable {
                         continuation.yield(.event(event))
                     }
                     position.cursor = kept.cursor
+                    position.generation = kept.generation
                 }
                 var backoff = Backoff()
                 var attempt = 0
@@ -342,7 +343,8 @@ public final class EvClient: Sendable {
                         break
                     } catch let e as EvError where e.code == "cursor" {
                         position.cursor = 0
-                        log?.forget(key)
+                        // the log that starts now is this follower's to keep.
+                        position.generation = log?.forget(key) ?? 0
                         continuation.yield(.reset)
                     } catch let e as EvError where [401, 403, 404].contains(e.status) {
                         continuation.yield(.failed(e))
@@ -359,11 +361,13 @@ public final class EvClient: Sendable {
         }
     }
 
-    /// Where a follower stands: the last record it holds, and how many
-    /// times in a row the next line could not be read.
+    /// Where a follower stands: the last record it holds, how many times
+    /// in a row the next line could not be read, and which kept log its
+    /// records go on from.
     struct Position {
         var cursor: UInt64
         var undecodable = 0
+        var generation: UInt64 = 0
     }
 
     /// Reads one connection of the event stream, yielding what arrives
@@ -401,7 +405,8 @@ public final class EvClient: Sendable {
         // whenever the stream pauses at a line that is not a record.
         var unkept: [(seq: UInt64, line: Data)] = []
         var unkeptBytes = 0
-        defer { log?.keep(key, unkept) }
+        let generation = position.generation
+        defer { log?.keep(key, unkept, in: generation) }
         for try await line in bytes.lines where !line.isEmpty {
             // an unreadable line may be a record: stop here rather than let
             // the next record's seq skip it. unknown types decode as .other.
@@ -418,7 +423,7 @@ public final class EvClient: Sendable {
                 }
             }
             if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
-                log.keep(key, unkept)
+                log.keep(key, unkept, in: generation)
                 unkept = []
                 unkeptBytes = 0
             }

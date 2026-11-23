@@ -6,16 +6,35 @@ private func scratch() -> URL {
     FileManager.default.temporaryDirectory.appending(path: "event-log-\(UUID().uuidString)")
 }
 
-private func line(_ seq: UInt64) -> (seq: UInt64, line: Data) {
-    (seq, Data(#"{"seq":\#(seq),"type":"turn_start","turn":"t\#(seq)"}"#.utf8))
+private func line(_ seq: UInt64, turn: String? = nil) -> (seq: UInt64, line: Data) {
+    (seq, Data(#"{"seq":\#(seq),"type":"turn.start","turn_start":{"id":"\#(turn ?? "t\(seq)")"}}"#.utf8))
+}
+
+/// The turns the kept records start, to tell one log's records from
+/// another's with the same seq.
+private func turns(_ events: [Event]) -> [String] {
+    events.compactMap {
+        if case let .turnStart(start) = $0.payload {
+            start.id
+        } else {
+            nil
+        }
+    }
+}
+
+private func deleteFiles(in dir: URL) throws {
+    for file in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+        try FileManager.default.removeItem(at: file)
+    }
 }
 
 @Test func aLogGivesBackWhatItWasGivenInOrder() {
     let dir = scratch()
     let log = EventLog(directory: dir)
-    #expect(log.kept("k").cursor == 0)
-    log.keep("k", [line(1), line(2)])
-    log.keep("k", [line(3)])
+    let read = log.kept("k")
+    #expect(read.cursor == 0)
+    log.keep("k", [line(1), line(2)], in: read.generation)
+    log.keep("k", [line(3)], in: read.generation)
     // read by a later launch of the app, which holds nothing in memory.
     let later = EventLog(directory: dir).kept("k")
     #expect(later.events.map(\.seq) == [1, 2, 3])
@@ -24,24 +43,26 @@ private func line(_ seq: UInt64) -> (seq: UInt64, line: Data) {
 
 @Test func aRecordIsKeptOnceWhoeverSendsIt() {
     let log = EventLog(directory: scratch())
-    _ = log.kept("k")
-    log.keep("k", [line(1), line(2)])
-    // a second follower of the same session, a little behind the first.
-    log.keep("k", [line(2), line(3)])
-    #expect(log.kept("k").events.map(\.seq) == [1, 2, 3])
+    let first = log.kept("k").generation
+    log.keep("k", [line(1), line(2)], in: first)
+    // a second follower of the same session, a little behind the first:
+    // both add to the one file, whichever has the next record.
+    let second = log.kept("k").generation
+    log.keep("k", [line(2), line(3)], in: second)
+    log.keep("k", [line(3), line(4)], in: first)
+    #expect(log.kept("k").events.map(\.seq) == [1, 2, 3, 4])
 }
 
 @Test func nothingIsAddedToALogWhoseEndIsNotKnown() {
     let dir = scratch()
-    EventLog(directory: dir).keep("k", [line(5)])
+    EventLog(directory: dir).keep("k", [line(1)], in: 0)
     #expect(EventLog(directory: dir).kept("k").events.isEmpty)
 }
 
 @Test func aWriteCutShortIsCutAway() throws {
     let dir = scratch()
     let log = EventLog(directory: dir)
-    _ = log.kept("k")
-    log.keep("k", [line(1), line(2)])
+    log.keep("k", [line(1), line(2)], in: log.kept("k").generation)
     let file = try #require(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
     let handle = try FileHandle(forWritingTo: file)
     try handle.seekToEnd()
@@ -49,33 +70,160 @@ private func line(_ seq: UInt64) -> (seq: UInt64, line: Data) {
     try handle.close()
 
     let again = EventLog(directory: dir)
-    #expect(again.kept("k").cursor == 2)
+    let read = again.kept("k")
+    #expect(read.cursor == 2)
     // and the log goes on from there, whole.
-    again.keep("k", [line(3)])
+    again.keep("k", [line(3)], in: read.generation)
     #expect(EventLog(directory: dir).kept("k").events.map(\.seq) == [1, 2, 3])
 }
 
+/// A file is the start of the journal or nothing: its first record is
+/// seq 1 and each record is one after the last (#1379).
+@Test func aLogIsOnlyEverTheStartOfTheJournal() throws {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let read = log.kept("k")
+    // a batch that does not start the log is not kept.
+    log.keep("k", [line(7)], in: read.generation)
+    #expect(log.kept("k").cursor == 0)
+    // a record missing in the middle ends the batch before it.
+    log.keep("k", [line(1), line(2), line(4)], in: read.generation)
+    #expect(log.kept("k").events.map(\.seq) == [1, 2])
+    log.keep("k", [line(3), line(4)], in: read.generation)
+    #expect(log.kept("k").events.map(\.seq) == [1, 2, 3, 4])
+
+    // a file left by an earlier build, holding only later records.
+    let old = dir.appending(path: "old.ndjson")
+    try Data([line(3), line(4)].flatMap { $0.line + [0x0A] }).write(to: old)
+    #expect(log.kept("old").cursor == 0)
+    #expect(EventLog(directory: dir).kept("old").events.isEmpty)
+}
+
+/// The file is deleted after a follower read it and before the follower
+/// adds its next records: the file must not come back holding only those
+/// (#1379).
+@Test func aLogWhoseFileWasDeletedKeepsNoSuffix() throws {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let follower = log.kept("k").generation
+    log.keep("k", [line(1), line(2)], in: follower)
+    try deleteFiles(in: dir)
+    log.keep("k", [line(3), line(4)], in: follower)
+    let later = EventLog(directory: dir).kept("k")
+    #expect(later.events.isEmpty)
+    #expect(later.cursor == 0)
+
+    // the next to open the session starts the log over, whole; the
+    // follower from before the deletion still adds nothing to it.
+    let next = log.kept("k")
+    #expect(next.cursor == 0)
+    log.keep("k", [line(1), line(2)], in: next.generation)
+    log.keep("k", [line(3), line(4), line(5)], in: follower)
+    #expect(EventLog(directory: dir).kept("k").events.map(\.seq) == [1, 2])
+}
+
+/// The path names another file than the one read: one made by someone
+/// else after the first was deleted. Nothing is added to it.
+@Test func nothingIsAddedToAFileThatReplacedTheOneRead() throws {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let follower = log.kept("k").generation
+    log.keep("k", [line(1), line(2)], in: follower)
+    try deleteFiles(in: dir)
+    let other = EventLog(directory: dir)
+    other.keep("k", [line(1, turn: "other")], in: other.kept("k").generation)
+    log.keep("k", [line(3)], in: follower)
+    let later = EventLog(directory: dir).kept("k")
+    #expect(turns(later.events) == ["other"])
+}
+
+/// What a follower still held of a log that started over is not added
+/// to the log that replaced it, though its seq would fit (#1379).
 @Test func aForgottenLogStartsOver() {
-    let log = EventLog(directory: scratch())
-    _ = log.kept("k")
-    log.keep("k", [line(7)])
-    log.forget("k")
-    log.keep("k", [line(1)])
-    #expect(log.kept("k").events.map(\.seq) == [1])
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let old = log.kept("k").generation
+    log.keep("k", [line(1), line(2)], in: old)
+    #expect(log.kept("k").cursor == 2)
+    let new = log.forget("k")
+    #expect(EventLog(directory: dir).kept("k").cursor == 0)
+    // a batch of the old log, read before it started over.
+    log.keep("k", [line(1, turn: "old"), line(2, turn: "old")], in: old)
+    log.keep("k", [line(1, turn: "new")], in: new)
+    log.keep("k", [line(2, turn: "old")], in: old)
+    #expect(turns(EventLog(directory: dir).kept("k").events) == ["new"])
 }
 
 @Test func logsLongUnopenedAreDeleted() {
     let dir = scratch()
     let log = EventLog(directory: dir)
-    _ = log.kept("old")
-    _ = log.kept("new")
-    log.keep("old", [line(1)])
-    log.keep("new", [line(1)])
+    log.keep("old", [line(1)], in: log.kept("old").generation)
+    log.keep("new", [line(1)], in: log.kept("new").generation)
     log.prune(now: Date().addingTimeInterval(EventLog.unusedFor - 60))
     #expect(log.kept("old").cursor == 1)
     // `old` was just opened; a month on, both are long unopened.
     log.prune(now: Date().addingTimeInterval(EventLog.unusedFor + 60))
     #expect(log.kept("old").cursor == 0 && log.kept("new").cursor == 0)
+}
+
+/// A log deleted for room while its session is followed: the follower
+/// keeps nothing more, rather than the records after the ones deleted.
+@Test func aLogDeletedForRoomUnderAFollowerKeepsNoSuffix() {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let follower = log.kept("k").generation
+    log.keep("k", [line(1), line(2)], in: follower)
+    log.prune(now: Date().addingTimeInterval(EventLog.unusedFor + 60))
+    log.keep("k", [line(3)], in: follower)
+    #expect(EventLog(directory: dir).kept("k").cursor == 0)
+}
+
+/// The limit holds within one launch: as logs grow past it, the one
+/// opened longest ago goes, without waiting for the next launch.
+@Test func theLimitHoldsAsLogsGrow() {
+    let dir = scratch()
+    let size = line(1).line.count + 1
+    let log = EventLog(directory: dir, limit: 5 * size, pruneEvery: size)
+    let old = log.kept("old").generation
+    log.keep("old", [line(1), line(2)], in: old)
+    let new = log.kept("new").generation
+    log.keep("new", [line(1), line(2), line(3)], in: new)
+    // five records in all: within the limit, and both are whole.
+    #expect(log.kept("old").cursor == 2)
+    _ = log.kept("new")
+    log.keep("new", [line(4)], in: new)
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+    #expect(files.count == 1)
+    #expect(log.kept("new").events.map(\.seq) == [1, 2, 3, 4])
+    // and the follower of the one that went adds no suffix to it.
+    log.keep("old", [line(3)], in: old)
+    #expect(EventLog(directory: dir).kept("old").cursor == 0)
+}
+
+/// Reads, which cut a file back to what they could read, and writes to
+/// the same file do not cross: whatever the order, the file is the start
+/// of the journal and holds every record the follower added.
+@Test func readsAndWritesOfOneLogDoNotCross() async {
+    let dir = scratch()
+    let log = EventLog(directory: dir)
+    let follower = log.kept("k").generation
+    await withTaskGroup(of: Void.self) { group in
+        group.addTask {
+            for seq in 1 ... 400 {
+                log.keep("k", [line(UInt64(seq))], in: follower)
+            }
+        }
+        for _ in 0 ..< 4 {
+            group.addTask {
+                for _ in 0 ..< 100 {
+                    let read = log.kept("k")
+                    #expect(read.events.map(\.seq) == (0 ..< read.events.count).map { UInt64($0 + 1) })
+                    #expect(read.cursor == UInt64(read.events.count))
+                }
+            }
+        }
+    }
+    #expect(EventLog(directory: dir).kept("k").events.map(\.seq) == Array(1 ... 400))
 }
 
 @Test func twoServersSessionsDoNotShareALog() throws {
@@ -93,8 +241,7 @@ private func line(_ seq: UInt64) -> (seq: UInt64, line: Data) {
         EventLog.key(base: b, session: "s"),
     ]
     for key in keys {
-        _ = log.kept(key)
-        log.keep(key, [line(1)])
+        log.keep(key, [line(1)], in: log.kept(key).generation)
     }
     log.forget(base: a)
     #expect(keys.map { log.kept($0).cursor } == [0, 0, 1])
