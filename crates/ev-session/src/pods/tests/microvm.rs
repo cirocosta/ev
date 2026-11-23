@@ -8,6 +8,116 @@ fn microvm_runs_a_synthetic_provider_turn() {
     with_pool(NonZeroUsize::MIN, |backend| journey(&backend));
 }
 
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_isolates_guest_disks_and_host_resources() {
+    with_pool(NonZeroUsize::new(2).unwrap(), |backend| {
+        use std::os::unix::{fs::FileTypeExt as _, net::UnixListener};
+
+        let mut fixture = Fixture::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        let host_home = config.user_home.clone();
+        let auth = host_home.join(".codex/auth.json");
+        fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        fs::write(&auth, r#"{"OPENAI_API_KEY":"synthetic-host-canary"}"#).unwrap();
+        let agent = host_home.join("agent.sock");
+        let _listener = UnixListener::bind(&agent).unwrap();
+        fixture.manager.shutdown().unwrap();
+        config.pods = backend.clone();
+        fixture.manager = Manager::open(config).unwrap();
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
+        let create =
+            || {
+                fixture.manager.create_volumes(
+                json!({"id":new_id(),"inputs":[{"name":"checkout","directory":fixture.checkout}],
+                    "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                    "pod":{"context":"proof"}}),
+                vec!["OPENAI_API_KEY=synthetic-host-canary".into(),
+                    format!("SSH_AUTH_SOCK={}", agent.display())],
+                true,
+                &CancellationToken::new(),
+                &|_| {},
+            )
+            };
+        let shell = |session: &Session, command: &str| {
+            let result = session.toolset().execute(
+                &call("shell", json!({"command":command})),
+                &AtomicBool::new(false),
+            );
+            assert!(
+                !result.failed && result.text.contains("isolation-ok"),
+                "{}",
+                result.text
+            );
+        };
+        // This is on the writable guest disk, outside the imported checkout
+        // and the workspace that gets checkpointed back to the host.
+        let disk_path = "/data/ev-microvm/tools/disk-sentinel";
+        let first = create().unwrap();
+        let a = new_id();
+        shell(
+            &first,
+            &format!("set -eu; printf %s {a} > {disk_path}; echo isolation-ok"),
+        );
+        let second = create().unwrap();
+        let b = new_id();
+        shell(
+            &second,
+            &format!(
+                "set -eu; test ! -e {disk_path}; printf %s {b} > {disk_path}; echo isolation-ok"
+            ),
+        );
+
+        let owned = backend.pool.generations().unwrap();
+        assert_eq!(owned.len(), 2);
+        let sockets: Vec<_> = owned.iter().map(|id| backend.pool.vsock_path(id)).collect();
+        for path in sockets.iter().chain([&agent]) {
+            assert!(
+                fs::symlink_metadata(path).unwrap().file_type().is_socket(),
+                "{path:?}"
+            );
+        }
+        let capacity = create().err().expect("third session started");
+        assert!(capacity.to_string().contains("at capacity"), "{capacity}");
+        assert_eq!(backend.pool.generations().unwrap(), owned);
+        assert!(owned.iter().all(|id| backend.pool.populated(id).unwrap()));
+
+        assert!(auth.is_file());
+        for (session, expected) in [(&first, a), (&second, b)] {
+            // Match the offline image's exact mount topology. A type-only
+            // denylist would miss a host bind mount of an ordinary filesystem.
+            shell(
+                session,
+                &format!(
+                    r#"set -eu
+                test "$(cat {disk_path})" = '{expected}'
+                test -z "${{OPENAI_API_KEY+x}}"
+                test -z "${{SSH_AUTH_SOCK+x}}"
+                for path in '{}' '{}' '{}' '{}' '{}'; do
+                    test ! -e "$path" && test ! -L "$path" || exit 1
+                done
+                test ! -e "$HOME/.codex/auth.json"
+                awk '
+                    $4 == "/" && $5 == "/" && $(NF-2) == "ext4" && $(NF-1) == "/dev/vda" {{ root++; next }}
+                    $4 == "/" && $5 == "/proc" && $(NF-2) == "proc" && $(NF-1) == "proc" {{ proc++; next }}
+                    $4 == "/" && $5 == "/sys" && $(NF-2) == "sysfs" && $(NF-1) == "sysfs" {{ sys++; next }}
+                    $4 == "/" && $5 == "/sys/fs/cgroup" && $(NF-2) == "cgroup2" && $(NF-1) == "none" {{ cg++; next }}
+                    {{ print "unexpected mount:", $0; bad = 1 }}
+                    END {{ exit (bad || root != 1 || proc != 1 || sys != 1 || cg != 1) }}
+                ' /proc/self/mountinfo
+                echo isolation-ok"#,
+                    host_home.display(),
+                    auth.display(),
+                    agent.display(),
+                    sockets[0].display(),
+                    sockets[1].display()
+                ),
+            );
+        }
+    });
+}
+
 fn with_pool(capacity: NonZeroUsize, run: impl FnOnce(Arc<Microvm>)) {
     let path = std::env::var_os("EV_MICROVM_WORKER_CONFIG").expect("set EV_MICROVM_WORKER_CONFIG");
     let config = serde_json::from_reader(fs::File::open(path).unwrap()).unwrap();
