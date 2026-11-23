@@ -85,6 +85,7 @@ impl Desk {
         if self.expansion.blocked() {
             return false;
         }
+        self.expansion.fence_gesture_tails();
         self.expansion.preview = true;
         self.expansion.preview_opened = true;
         self.expansion.events_owned = true;
@@ -485,7 +486,6 @@ impl Desk {
 
     fn gesture_tail(&mut self, event: &Event) -> bool {
         use ev_host::ScrollPhase as Phase;
-        let owned = self.expansion.gesture_owner();
         let (tail, cancelled, phase, fresh, end) = match event {
             Event::Scroll(s) => (
                 &mut self.expansion.scroll_tail,
@@ -506,8 +506,8 @@ impl Desk {
         let suppress = *cancelled && !fresh;
         if fresh || end {
             *cancelled = false;
-            *tail = fresh && owned && phase != Phase::None;
-        } else if owned && phase != Phase::None {
+            *tail = fresh && phase != Phase::None;
+        } else if !suppress && phase != Phase::None {
             *tail = true;
         }
         suppress

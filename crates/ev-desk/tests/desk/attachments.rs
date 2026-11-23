@@ -310,6 +310,40 @@ fn preview_pinch_tail_does_not_reach_a_reopened_preview() {
 }
 
 #[test]
+fn preview_ignores_feed_momentum_and_keeps_its_own_pan_across_the_edge() {
+    use ev_host::{Scroll, ScrollPhase as Phase, ScrollUnit};
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    bus.set_blob(SHOT1, png(640, 480));
+    let first = attachment_rows(&mut rig)[0];
+    let scroll = |rig: &mut Rig, phase, at, dx| {
+        rig.send(Event::Scroll(Scroll {
+            phase,
+            ..Scroll::new((dx, 0.0), ScrollUnit::Pixels).with_position(at)
+        }));
+        rig.pump();
+    };
+    scroll(&mut rig, Phase::Began, (400.0, 300.0), 0.0);
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    let (panel, fit) = rig.desk().preview_drawn().unwrap();
+    let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    let caption = (inside.0, f32::midpoint(panel.y, fit.y));
+    pinch(&mut rig, Phase::Began, inside, 1.0);
+    let zoom = rig.desk().preview_drawn().unwrap().1;
+    scroll(&mut rig, Phase::Momentum, inside, 20.0);
+    assert_eq!(rig.desk().preview_drawn().unwrap().1, zoom);
+    scroll(&mut rig, Phase::MomentumEnded, inside, 0.0);
+    scroll(&mut rig, Phase::Began, inside, 0.0);
+    scroll(&mut rig, Phase::Changed, caption, 20.0);
+    let panned = rig.desk().preview_drawn().unwrap().1;
+    assert_ne!(panned.x, zoom.x);
+    scroll(&mut rig, Phase::MomentumEnded, caption, 0.0);
+    scroll(&mut rig, Phase::Began, caption, 0.0);
+    scroll(&mut rig, Phase::Changed, inside, -20.0);
+    assert_eq!(rig.desk().preview_drawn().unwrap().1, panned);
+}
+
+#[test]
 fn preview_magnify_packets_do_not_cancel_a_button_press() {
     use ev_host::ScrollPhase;
     let (mut rig, panel, fit) = pinch_preview();
@@ -392,6 +426,26 @@ fn preview_controls_use_source_pixels_and_live_backing_scale() {
     assert_eq!(width(&mut rig), 2400.0);
     rig.click_label("+");
     assert_eq!(width(&mut rig), 3000.0);
+}
+
+#[test]
+fn preview_hides_actual_size_without_source_pixels() {
+    use ev_host::{KeyEvent, KeyState};
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    bus.set_blob(SHOT1, png(4097, 16));
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    let key = rig.desk().preview_overview_key().unwrap();
+    assert_eq!(rig.images.source_size(key), Some((4097, 16)));
+    assert!(rig.rect_of("1:1").is_none());
+    assert!(rig.rect_of("100%").is_none());
+    let fit = rig.desk().preview_drawn().unwrap().1;
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('1')).with_modifiers(Modifiers::META),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().preview_drawn().unwrap().1, fit);
 }
 
 fn shown_picture(rig: &Rig) -> (ev_draw::image::ImageDraw, ev_draw::image::ImageKey) {

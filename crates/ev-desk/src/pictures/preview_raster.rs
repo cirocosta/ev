@@ -112,6 +112,10 @@ impl PreviewRaster {
         }
     }
 
+    pub(crate) fn has_source_pixels(&self) -> bool {
+        self.backing.pixels.get().is_some()
+    }
+
     pub(crate) fn detail(
         &self,
         store: &ImageStore,

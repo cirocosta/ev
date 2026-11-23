@@ -570,7 +570,6 @@ impl Desk {
         let dimensions = source
             .or((preview.width > 0 && preview.height > 0)
                 .then_some((preview.width, preview.height)));
-        let is_svg = matches!(self.preview_frame.content, Some(Content::Svg(_)));
         let logical = match &self.preview_frame.content {
             Some(Content::Svg(svg)) => svg.logical_size(),
             _ => None,
@@ -582,10 +581,12 @@ impl Desk {
         let mut placed = std::mem::take(&mut self.preview_frame);
         placed.backing = backing;
         placed.update_caption(&preview, dimensions.unwrap_or_default());
-        let actual = if is_svg {
-            logical
-        } else {
-            source.map(|px| pixel_points(px, backing))
+        let actual = match &placed.content {
+            Some(Content::Svg(_)) => logical,
+            Some(Content::Raster(raster)) if raster.has_source_pixels() => {
+                source.map(|px| pixel_points(px, backing))
+            }
+            _ => None,
         };
         placed.resize(Size::new(w, h), actual);
         placed.apply_controls(clicked);
