@@ -199,16 +199,9 @@ public struct Transcript: Sendable {
             cursor = e.seq
         }
         var change: Change = streamed.apply(e) ? .text : []
-        switch e.payload {
-        // these touch no item: settings, what the session does, who
-        // controls it, the start of a turn, and what this app does not know.
-        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other, .goal, .planning,
-             .fileEdit: break
-        default: change.insert(.rows)
-        }
         fold(e)
-        // and whichever of them touched an item after all, as a goal's
-        // milestone adds one: said, or its row waits for the next record.
+        // every change of an item goes through `touch`: a record that made
+        // none, as a child's relayed message, leaves the rows as they are.
         if touched != nil {
             change.insert(.rows)
         }
