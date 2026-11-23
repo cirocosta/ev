@@ -1277,79 +1277,6 @@ fn human_save_rejects_stale_version_and_records_context() {
     fs::remove_dir_all(root).unwrap();
 }
 
-struct Auditor(Mutex<usize>);
-impl GoalAuditor for Auditor {
-    fn audit(
-        &self,
-        _events: &[Value],
-        _goal: &ev_protocol::Goal,
-        _cancel: &AtomicBool,
-    ) -> Result<ev_protocol::Verdict> {
-        let mut n = lock(&self.0);
-        *n += 1;
-        Ok(ev_protocol::Verdict {
-            verdict: if *n == 1 { "not_done" } else { "verified" }.into(),
-            reason: if *n == 1 {
-                "A requested check remains"
-            } else {
-                "The requested check passed"
-            }
-            .into(),
-            ..Default::default()
-        })
-    }
-}
-#[test]
-fn working_goal_continues_only_after_independent_audit() {
-    let script = Script::new(vec![]);
-    let root = std::env::temp_dir().join(format!("ev-goal-test-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(script.clone()));
-    config.auditor = Some(Arc::new(Auditor(Mutex::new(0))));
-    config.config_directory = root.join("home");
-    config.user_home = root.clone();
-    let manager = Manager::open(config).unwrap();
-    let session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec![],
-            Settings {
-                provider: "test".into(),
-                model: "test-model".into(),
-                permissions: "full-access".into(),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-    session
-        .goal(
-            "client",
-            json!({"id":new_id(),"action":"set","objective":"Run the requested check","budget":3}),
-        )
-        .unwrap();
-    wait(|| session.info()["goal"]["status"] == "verified");
-    assert_eq!(session.info()["goal"]["used"], 2);
-    assert_eq!(lock(&script.requests).len(), 2);
-    assert!(
-        lock(&script.requests)[1]
-            .messages
-            .iter()
-            .any(|m| m.text.contains("independent completion auditor"))
-    );
-    // the person typed the objective; the server wrote the continuation.
-    let origins: Vec<_> = session
-        .events()
-        .iter()
-        .filter(|e| !text(&e["message"], "input").is_empty())
-        .map(|e| crate::peers::origin(&e["message"]))
-        .collect();
-    assert_eq!(origins, ["human", "goal"]);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
 #[test]
 fn unloaded_listing_does_not_recover_or_acquire_writer_lock() {
     let script = Script::new(vec![]);
@@ -1559,91 +1486,6 @@ fn child_intent_is_durable_results_are_delivered_and_children_can_delegate() {
     fs::remove_dir_all(root).unwrap();
 }
 
-struct RevisionAuditor {
-    started: Arc<AtomicBool>,
-    release: Arc<AtomicBool>,
-}
-impl GoalAuditor for RevisionAuditor {
-    fn audit(
-        &self,
-        _events: &[Value],
-        goal: &ev_protocol::Goal,
-        _cancel: &AtomicBool,
-    ) -> Result<ev_protocol::Verdict> {
-        if goal.objective == "initial objective" {
-            self.started.store(true, Ordering::Release);
-            while !self.release.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(2));
-            }
-            Ok(ev_protocol::Verdict {
-                verdict: "verified".into(),
-                reason: "old objective completed".into(),
-                ..Default::default()
-            })
-        } else {
-            Ok(ev_protocol::Verdict {
-                verdict: "uncertain".into(),
-                reason: "new objective needs user context".into(),
-                ..Default::default()
-            })
-        }
-    }
-}
-#[test]
-fn editing_goal_while_auditing_cannot_verify_the_new_objective() {
-    let script = Script::new(vec![]);
-    let root = std::env::temp_dir().join(format!("ev-goal-revision-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let started = Arc::new(AtomicBool::new(false));
-    let release = Arc::new(AtomicBool::new(false));
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(script));
-    config.config_directory = root.join("home");
-    config.user_home = root.clone();
-    config.auditor = Some(Arc::new(RevisionAuditor {
-        started: started.clone(),
-        release: release.clone(),
-    }));
-    let manager = Manager::open(config).unwrap();
-    let session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec![],
-            Settings {
-                provider: "test".into(),
-                model: "test".into(),
-                permissions: "full-access".into(),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-    session
-        .goal(
-            "client",
-            json!({"id":new_id(),"action":"set","objective":"initial objective"}),
-        )
-        .unwrap();
-    wait(|| started.load(Ordering::Acquire));
-    session
-        .goal(
-            "client",
-            json!({"action":"edit","objective":"revised objective"}),
-        )
-        .unwrap();
-    release.store(true, Ordering::Release);
-    wait(|| session.info()["goal"]["status"] == "paused");
-    assert_eq!(session.info()["goal"]["objective"], "revised objective");
-    assert!(
-        !session
-            .events()
-            .iter()
-            .any(|e| e["goal"]["verdict"]["verdict"] == "verified")
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
 #[test]
 fn restart_pauses_goal_even_when_crash_precedes_first_input() {
     let script = Script::new(vec![]);
@@ -2972,4 +2814,193 @@ fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
     assert_eq!(fs::read_to_string(root.join("outside")).unwrap(), "outside");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+fn goal_call(name: &str, arguments: Value) -> Message {
+    Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: new_id(),
+            name: name.into(),
+            arguments,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn working_model_completes_only_the_goal_revision_it_observed() {
+    let script = Script {
+        disable: None,
+        ..Script::new(vec![])
+    };
+    let script = Script {
+        disable: Some(script.release.clone()),
+        ..script
+    };
+    let (root, manager, session) = fixture(&script);
+    let id = new_id();
+    let update = |revision| {
+        goal_call(
+            "update_goal",
+            json!({"id":id,"revision":revision,"status":"complete","reason":"The requested check passed"}),
+        )
+    };
+    session
+        .goal(
+            "client",
+            json!({"id":id,"action":"set","objective":"Original check"}),
+        )
+        .unwrap();
+    let original = session.info()["goal"]["since"].as_u64().unwrap();
+    // The default first response stops without updating the goal.
+    wait(|| script.requests().len() == 2);
+    assert!(
+        script.requests()[1]
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Completion audit:"))
+    );
+    script.reply(goal_call("get_goal", json!({})));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 3);
+    assert!(
+        script.requests()[2]
+            .messages
+            .iter()
+            .any(|m| m.role == "tool" && m.text.contains("Original check"))
+    );
+    session
+        .goal(
+            "client",
+            json!({"action":"edit","objective":"Revised check"}),
+        )
+        .unwrap();
+    let revised = session.info()["last_seq"].as_u64().unwrap();
+    script.reply(update(original));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 4);
+    assert_eq!(session.info()["goal"]["status"], "working");
+    assert!(
+        script.requests()[3]
+            .messages
+            .iter()
+            .any(|m| m.role == "tool" && m.text.contains("goal changed"))
+    );
+    script.reply(goal_call("get_goal", json!({})));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 5);
+    script.reply(update(revised));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 6);
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    wait(|| session.info()["goal"]["used"] == 2);
+    let goal = session.info()["goal"].clone();
+    assert_eq!(goal["status"], "complete");
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["goal"]["action"] == "complete" && e["goal"]["origin"] == "model")
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| e["goal"]["action"] == "audit"));
+    let mut replay = ev_protocol::State::default();
+    for record in events {
+        replay
+            .apply(&serde_json::from_value(record).unwrap())
+            .unwrap();
+    }
+    assert_eq!(json!(replay.goal), goal);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn goal_blocks_after_three_empty_continuations() {
+    let script = Script::new(vec![Message::default(); 4]);
+    let (root, manager, session) = fixture(&script);
+    // A nonempty first turn starts the continuation loop.
+    lock(&script.replies)[0] = Message {
+        role: "assistant".into(),
+        text: "started".into(),
+        ..Default::default()
+    };
+    session
+        .goal(
+            "client",
+            json!({"id":new_id(),"action":"set","objective":"Finish"}),
+        )
+        .unwrap();
+    wait(|| session.info()["goal"]["status"] == "blocked");
+    assert_eq!(session.info()["goal"]["used"], 4);
+    assert_eq!(script.requests().len(), 4);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
+    let script = Script::new(vec![goal_call(
+        "shell",
+        json!({"command":"touch over-budget"}),
+    )]);
+    let (root, manager, session) = fixture(&script);
+    session
+        .goal(
+            "client",
+            json!({"id":new_id(),"action":"set","objective":"Finish","token_budget":5}),
+        )
+        .unwrap();
+    wait(|| session.info()["goal"]["status"] == "budget_limited");
+    assert_eq!(session.info()["goal"]["tokens_used"], 10);
+    assert_eq!(session.info()["goal"]["used"], 1);
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].tools.is_empty());
+    assert!(
+        requests[1]
+            .instructions
+            .contains("goal token budget has been reached")
+    );
+    assert!(!root.join("over-budget").exists());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stopped_and_failed_goal_turns_pause_even_with_queued_input() {
+    for stopped in [false, true] {
+        let script = Script::new(vec![]);
+        script.release.store(false, Ordering::Release);
+        let (root, manager, session) = fixture(&script);
+        session
+            .goal(
+                "client",
+                json!({"id":new_id(),"action":"set","objective":"Finish"}),
+            )
+            .unwrap();
+        wait(|| script.requests().len() == 1);
+        session.submit("client", input("Other work")).unwrap();
+        if stopped {
+            session
+                .interrupt("client", text(&session.info(), "turn"))
+                .unwrap();
+        } else {
+            *lock(&script.failure) = Some(Error::Protocol("fixture failure".into()));
+        }
+        script.release.store(true, Ordering::Release);
+        wait(|| session.info()["goal"]["status"] == "paused");
+        assert!(
+            text(&session.info()["goal"], "reason").starts_with(if stopped {
+                "The turn was stopped"
+            } else {
+                "The turn failed:"
+            })
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }

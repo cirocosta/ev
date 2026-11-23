@@ -7,14 +7,13 @@ fn kinds(events: &[Value], kind: &str) -> usize {
     events.iter().filter(|e| text(e, "type") == kind).count()
 }
 
-/// A session whose goals have an auditor that never finishes them.
+/// A session whose model never calls update_goal.
 fn goal_fixture() -> (PathBuf, Manager, Arc<Session>) {
     let script = Script::new(vec![]);
     let root = std::env::temp_dir().join(format!("ev-retry-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(script));
-    config.auditor = Some(Arc::new(Auditor(Mutex::new(0))));
     config.config_directory = root.join("home");
     config.user_home = root.clone();
     let manager = Manager::open(config).unwrap();

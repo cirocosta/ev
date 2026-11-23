@@ -854,6 +854,16 @@ impl State {
         }
         self.question = None;
         self.usage.add(end.usage);
+        if let Some(goal) = self
+            .goal
+            .as_mut()
+            .filter(|g| !end.goal.is_empty() && g.id == end.goal)
+        {
+            goal.used = goal.used.saturating_add(1);
+            let tokens = u64::try_from(end.usage.input_tokens.max(0)).unwrap_or_default()
+                + u64::try_from(end.usage.output_tokens.max(0)).unwrap_or_default();
+            goal.tokens_used = goal.tokens_used.saturating_add(tokens);
+        }
         Ok(())
     }
 
