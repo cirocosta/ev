@@ -357,7 +357,13 @@ public final class EvClient: Sendable {
     ) async throws {
         var r = request(
             "/v1/sessions/\(session)/events",
-            query: [URLQueryItem(name: "after", value: String(position.cursor))]
+            // compact: without the provider's replay items and the text
+            // of edits, which this app does not read and which are half of
+            // a long log. a server that does not know the view sends all.
+            query: [
+                URLQueryItem(name: "after", value: String(position.cursor)),
+                URLQueryItem(name: "view", value: "compact"),
+            ]
         )
         // compressed: a long session's replay is megabytes, and half of
         // that as gzip. the server ends its compression where the replay
