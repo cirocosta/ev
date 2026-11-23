@@ -25,6 +25,9 @@ private func open(
     }
     var seqs: [UInt64] = []
     for await element in client.follow("s") {
+        if case let .events(kept) = element {
+            seqs += kept.map(\.seq)
+        }
         guard case let .event(e) = element else { continue }
         if case .live = e.payload {
             break
@@ -96,6 +99,7 @@ private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws 
         switch element {
         case .connected: connected += 1
         case .reset: (transcript, resets) = (Transcript(), resets + 1)
+        case let .events(kept): kept.forEach { transcript.apply($0) }
         case let .event(e):
             transcript.apply(e)
             if case .live = e.payload, connected >= 3 {
@@ -157,6 +161,31 @@ private struct Reopened {
     #expect(reopened.asked == ["2", "6", "6"])
     #expect(reopened.transcript.cursor == 7 && reopened.transcript.runningTurn == "t7")
     #expect(reopened.kept == ["old1", "old2"] + (3 ... 7).map { "t\($0)" })
+}
+
+/// What the kept log gives goes to the view a batch at a time, not one
+/// handoff per record: each is a suspension of the view's actor, and a
+/// long session's kept log is thousands of records (#1422).
+@Test func keptRecordsAreHandedOverInBatches() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    let kept = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    kept.keep(key, (1 ... 300).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation)
+    let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
+    var batches: [[UInt64]] = []
+    var others = 0
+    for await element in client.follow("s") {
+        if case .connected = element {
+            break
+        }
+        if case let .events(kept) = element {
+            batches.append(kept.map(\.seq))
+        } else {
+            others += 1
+        }
+    }
+    #expect(batches.map(\.count) == [128, 128, 44] && others == 0)
+    #expect(batches.flatMap(\.self) == Array(1 ... 300))
 }
 
 /// A server or proxy that answers 200 and closes at once, again and
