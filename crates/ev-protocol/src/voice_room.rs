@@ -1,0 +1,61 @@
+//! Binary media for the session-scoped voice room protocol.
+
+pub const CAPABILITY: &str = "voice-room-v1";
+pub const VERSION: u32 = 1;
+pub const FORMAT: &str = "pcm_s16le_24000_mono_20ms";
+pub const PCM_BYTES: usize = 960;
+pub const PACKET_BYTES: usize = 16 + PCM_BYTES;
+
+pub struct Packet<'a> {
+    pub sequence: u64,
+    pub epoch: u64,
+    pub pcm: &'a [u8; PCM_BYTES],
+}
+
+impl<'a> Packet<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        let bytes: &[u8; PACKET_BYTES] = bytes.try_into().ok()?;
+        let (sequence, rest) = bytes.split_first_chunk::<8>()?;
+        let (epoch, pcm) = rest.split_first_chunk::<8>()?;
+        let sequence = u64::from_le_bytes(*sequence);
+        (sequence != 0).then_some(Self {
+            sequence,
+            epoch: u64::from_le_bytes(*epoch),
+            pcm: pcm.try_into().ok()?,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(PACKET_BYTES);
+        bytes.extend_from_slice(&self.sequence.to_le_bytes());
+        bytes.extend_from_slice(&self.epoch.to_le_bytes());
+        bytes.extend_from_slice(self.pcm);
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_bytes_and_length() {
+        let pcm = [0x7f; PCM_BYTES];
+        let frame = Packet {
+            sequence: 0x102,
+            epoch: 3,
+            pcm: &pcm,
+        }
+        .encode();
+        assert_eq!(
+            &frame[..16],
+            &[2, 1, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]
+        );
+        let decoded = Packet::decode(&frame).unwrap();
+        assert_eq!(
+            (decoded.sequence, decoded.epoch, decoded.pcm),
+            (0x102, 3, &pcm)
+        );
+        assert!(Packet::decode(&frame[..975]).is_none());
+    }
+}
