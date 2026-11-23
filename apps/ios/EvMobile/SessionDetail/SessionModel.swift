@@ -584,13 +584,10 @@ extension SessionModel {
 
 /// The handoff of a reviewed plan: here, beside the state it keeps.
 extension SessionModel {
-    /// Accepts the plan as read: the session leaves Plan mode and works on
-    /// it as its goal. How it went is in `handoff`, for the sheet that
-    /// asked and for one opened later. While an earlier handoff is
-    /// unresolved, that one is sent again, as it was, in place of `file`.
+    /// Accepts the plan as read; how it went is in `handoff`. While an
+    /// earlier handoff is unresolved, that one is sent again in its place.
     func accept(plan file: FileContent) async {
-        // one request at a time.
-        guard handoff?.phase != .sending else { return }
+        guard handoff?.phase != .sending else { return } // one request at a time.
         let attempt = PlanHandoff.attempt(after: handoff, version: file.version, content: file.content)
         handoff = attempt
         do {
