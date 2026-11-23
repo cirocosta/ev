@@ -54,17 +54,34 @@ pub fn check(request: &Request) -> Result<Response, String> {
     if request.version != VERSION {
         return Err("visual validator protocol mismatch".into());
     }
-    if request.markdown.len() > MAX_REQUEST {
-        return Err("visual validation request exceeds 4 MiB".into());
-    }
-    let blocks = extract(&request.markdown)?;
+    let blocks = closed_fences(&request.markdown)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, fence)| Block {
+            index: index + 1,
+            error: validate(&fence.language, &fence.source),
+            language: fence.language,
+            source: fence.source,
+        })
+        .collect();
     Ok(Response {
         version: VERSION,
         blocks,
     })
 }
 
-fn extract(markdown: &str) -> Result<Vec<Block>, String> {
+pub struct Fence {
+    pub language: String,
+    pub source: String,
+    /// The opening marker's byte offset in the original Markdown.
+    pub offset: usize,
+}
+
+/// Extracts closed visual fences in validator order without validating their contents.
+pub fn closed_fences(markdown: &str) -> Result<Vec<Fence>, String> {
+    if markdown.len() > MAX_REQUEST {
+        return Err("visual validation request exceeds 4 MiB".into());
+    }
     let mut blocks = Vec::new();
     let mut current: Option<(String, String)> = None;
     for (event, range) in Parser::new_ext(
@@ -90,19 +107,18 @@ fn extract(markdown: &str) -> Result<Vec<Block>, String> {
                 }
             }
             Event::End(TagEnd::CodeBlock) => {
-                if let Some((language, source)) =
-                    current.take().filter(|_| fence_closed(&markdown[range]))
+                if let Some((language, source)) = current
+                    .take()
+                    .filter(|_| fence_closed(&markdown[range.clone()]))
                 {
                     if blocks.len() == MAX_BLOCKS {
                         return Err("visual validation request exceeds 64 diagrams".into());
                     }
                     let source = source.strip_suffix('\n').unwrap_or(&source).to_owned();
-                    let error = validate(&language, &source);
-                    blocks.push(Block {
-                        index: blocks.len() + 1,
+                    blocks.push(Fence {
                         language,
                         source,
-                        error,
+                        offset: range.start,
                     });
                 }
             }

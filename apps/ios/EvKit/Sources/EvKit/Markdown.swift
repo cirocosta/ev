@@ -9,6 +9,8 @@ public enum MarkdownBlock: Equatable, Sendable {
     case list([ListItem])
     case quote(String)
     case code(language: String, text: String)
+    /// A closed visual fence; `offset` is its opening marker's UTF-8 offset.
+    case visual(language: String, text: String, offset: Int)
     case rule
     /// A table: the cells of its header and of each row, as inline text.
     /// `first` is false for a later part of a table shown in parts, which
@@ -49,8 +51,10 @@ public enum MarkdownBlock: Equatable, Sendable {
 
     public static func parse(_ source: String) -> [MarkdownBlock] {
         var parser = MarkdownParser()
+        var offset = 0
         for line in source.components(separatedBy: "\n") {
-            parser.feed(line)
+            parser.feed(line, at: offset)
+            offset += line.utf8.count + 1
         }
         return parser.finish()
     }
@@ -88,7 +92,7 @@ public struct GrowingMarkdown: Sendable {
             let lineEnd = utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.count
             // a slice of valid UTF-8 between newlines is valid UTF-8.
             let line = String(bytes: utf8[lineStart ..< lineEnd], encoding: .utf8) ?? ""
-            parser.feed(line)
+            parser.feed(line, at: lineStart)
             // a blank line that another line follows: what came before it
             // cannot change, unless a fence is open across it.
             if lineEnd < utf8.count, parser.isAtRest, line.allSatisfy({ $0 == " " || $0 == "\t" }) {
@@ -117,8 +121,36 @@ struct MarkdownParser {
     private var fence: Fence?
 
     private struct Fence {
-        var language: String
+        let language: String
+        let marker: Character
+        let width: Int
+        let offset: Int
         var lines: [String] = []
+
+        init?(_ line: Substring, offset: Int) {
+            guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
+            let width = line.prefix(while: { $0 == marker }).count
+            guard width >= 3 else { return nil }
+            let info = line.dropFirst(width)
+            guard marker != "`" || !info.contains("`") else { return nil }
+            language = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            self.marker = marker
+            self.width = width
+            self.offset = offset
+        }
+
+        func closes(with line: String) -> Bool {
+            line.count >= width && line.allSatisfy { $0 == marker }
+        }
+
+        func block(closed: Bool) -> MarkdownBlock {
+            let text = lines.joined(separator: "\n")
+            let format = language.lowercased()
+            if closed, format == "mermaid" || format == "svg" {
+                return .visual(language: format, text: text, offset: offset)
+            }
+            return .code(language: language, text: text)
+        }
     }
 
     /// Nothing is being built: no open fence, paragraph, list or quote.
@@ -131,13 +163,15 @@ struct MarkdownParser {
         blocks.count
     }
 
-    mutating func feed(_ raw: String) {
+    mutating func feed(_ raw: String, at offset: Int) {
+        let raw = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
         let line = raw.trimmingCharacters(in: .whitespaces)
+        let indent = raw.utf8.prefix(while: { $0 == 32 }).count
         if fence != nil {
-            continueFence(raw, line)
-        } else if line.hasPrefix("```") {
+            continueFence(raw, line, indent: indent)
+        } else if indent <= 3, let open = Fence(raw.dropFirst(indent), offset: offset + indent) {
             flush()
-            fence = Fence(language: String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces))
+            fence = open
         } else if line.isEmpty {
             flush()
         } else if ["---", "***", "___"].contains(line) {
@@ -186,16 +220,16 @@ struct MarkdownParser {
 
     mutating func finish() -> [MarkdownBlock] {
         if let fence {
-            blocks.append(.code(language: fence.language, text: fence.lines.joined(separator: "\n")))
+            blocks.append(fence.block(closed: false))
             self.fence = nil
         }
         flush()
         return blocks
     }
 
-    private mutating func continueFence(_ raw: String, _ line: String) {
-        if line.hasPrefix("```"), let open = fence {
-            blocks.append(.code(language: open.language, text: open.lines.joined(separator: "\n")))
+    private mutating func continueFence(_ raw: String, _ line: String, indent: Int) {
+        if raw.utf8.dropFirst(indent).first != 9, indent <= 3, let open = fence, open.closes(with: line) {
+            blocks.append(open.block(closed: true))
             fence = nil
         } else {
             // in place: a copy of the fence would copy its lines each time.

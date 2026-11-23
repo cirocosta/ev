@@ -11,8 +11,17 @@ struct EvMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
+            #if DEBUG
+                if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] != nil {
+                    PreviewRetryFixture()
+                } else {
+                    RootView()
+                        .environment(model)
+                }
+            #else
+                RootView()
+                    .environment(model)
+            #endif
         }
     }
 }
