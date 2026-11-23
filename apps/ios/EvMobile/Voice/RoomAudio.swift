@@ -90,12 +90,37 @@ final class RoomAudio: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let playout = Playout()
     private var player: AVAudioSourceNode?
-    private var converter: AVAudioConverter?
+    private var changes: NSObjectProtocol?
+    /// Where the engine is joined, started and stopped: one thing at a time.
+    private let setup = DispatchQueue(label: "ev.room.audio")
     /// Microphone sound not yet a whole packet; the tap's thread only.
     private var pending = Data()
     private let shut = OSAllocatedUnfairLock(initialState: false)
     /// When the speaker last gave sound that could be heard.
     private let voiced = OSAllocatedUnfairLock(initialState: 0.0)
+    /// What the sound did so far, for the record: a room that joins and
+    /// then hears or says nothing shows here which half is missing.
+    struct Tally: Sendable {
+        var taps = 0
+        var refused = 0
+        var packets = 0
+        var loudest = 0.0
+        var queued = 0
+        var rendered = 0
+        var format = ""
+        var restarts = 0
+    }
+
+    private let tally = OSAllocatedUnfairLock(initialState: Tally())
+
+    var counted: Tally {
+        tally.withLock { $0 }
+    }
+
+    var isRunning: Bool {
+        engine.isRunning
+    }
+
     /// One packet of microphone sound, on the tap's thread.
     var captured: (@Sendable (Data) -> Void)?
 
@@ -116,16 +141,23 @@ final class RoomAudio: @unchecked Sendable {
         guard let wire = Self.wire, let speaker = Self.speaker else { throw Failure.format }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        // the microphone's sound in small pieces: the room takes it 20 ms
+        // at a time, and what arrives in one large piece arrives late.
+        try? session.setPreferredIOBufferDuration(0.01)
         try session.setActive(true)
         do {
             let input = engine.inputNode
-            try input.setVoiceProcessingEnabled(true)
+            if ProcessInfo.processInfo.environment["EV_ROOM_NOVP"] == nil {
+                try input.setVoiceProcessingEnabled(true)
+            }
             let playout = playout
             let voiced = voiced
+            let tally = tally
             let player = AVAudioSourceNode(format: speaker) { _, _, frames, buffers in
                 let out = UnsafeMutableAudioBufferListPointer(buffers)
                 guard let samples = out.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
                 let rms = playout.read(into: samples, count: Int(frames))
+                tally.withLockIfAvailable { $0.rendered += 1 }
                 // the voice shows in the room's ring, as the person's does.
                 let level = Loudness.level(rms: rms)
                 if level > 0.08 {
@@ -137,28 +169,59 @@ final class RoomAudio: @unchecked Sendable {
             }
             self.player = player
             engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: speaker)
-            if ProcessInfo.processInfo.environment["EV_ROOM_SILENT"] != nil {
-                // for a check that must not speak in the room it runs in.
-                engine.mainMixerNode.outputVolume = 0
+            // the system stops the engine when the route or its format
+            // changes, as it does when voice processing comes on: an
+            // engine that is not started again plays and hears nothing.
+            changes = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            ) { [weak self] _ in
+                self?.setup.async {
+                    guard let self, self.captured != nil else { return }
+                    self.tally.withLock { $0.restarts += 1 }
+                    try? self.run(wire: wire, speaker: speaker)
+                }
             }
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, let converter = AVAudioConverter(from: format, to: wire) else {
-                throw Failure.format
-            }
-            self.converter = converter
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                self?.heard(buffer, as: wire)
-            }
-            engine.prepare()
-            try engine.start()
+            try setup.sync { try run(wire: wire, speaker: speaker) }
         } catch {
             stop()
             throw error
         }
     }
 
+    /// Joins the nodes for the formats the hardware has now, and starts.
+    /// On `setup` only.
+    private func run(wire: AVAudioFormat, speaker: AVAudioFormat) throws {
+        guard let player else { return }
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        engine.connect(player, to: engine.mainMixerNode, format: speaker)
+        if ProcessInfo.processInfo.environment["EV_ROOM_SILENT"] != nil {
+            // for a check that must not speak in the room it runs in.
+            engine.mainMixerNode.outputVolume = 0
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, let converter = AVAudioConverter(from: format, to: wire) else {
+            throw Failure.format
+        }
+        let speakerFormat = engine.outputNode.outputFormat(forBus: 0)
+        tally.withLock {
+            $0.format = "in \(Int(format.sampleRate))Hz x\(format.channelCount) "
+                + "out \(Int(speakerFormat.sampleRate))Hz x\(speakerFormat.channelCount)"
+        }
+        // the tap owns its converter: a restart makes another of each.
+        nonisolated(unsafe) let mine = converter
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.heard(buffer, with: mine, as: wire)
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
     func stop() {
+        if let changes {
+            NotificationCenter.default.removeObserver(changes)
+        }
+        changes = nil
         captured = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -168,6 +231,7 @@ final class RoomAudio: @unchecked Sendable {
 
     /// Queues one packet's sound for the speaker.
     func play(_ audio: Data) {
+        tally.withLock { $0.queued += 1 }
         playout.write(audio)
     }
 
@@ -176,8 +240,9 @@ final class RoomAudio: @unchecked Sendable {
         playout.flush()
     }
 
-    private func heard(_ buffer: AVAudioPCMBuffer, as wire: AVAudioFormat) {
-        guard !muted, let converter, let captured else {
+    private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, as wire: AVAudioFormat) {
+        tally.withLock { $0.taps += 1 }
+        guard !muted, let captured else {
             pending.removeAll(keepingCapacity: true)
             return
         }
@@ -196,12 +261,24 @@ final class RoomAudio: @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        guard failure == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
-        pending.append(UnsafeBufferPointer(start: samples, count: Int(out.frameLength)))
+        guard failure == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else {
+            tally.withLock { $0.refused += 1 }
+            return
+        }
+        let heard = UnsafeBufferPointer(start: samples, count: Int(out.frameLength))
+        let peak = Double(heard.reduce(0) { max($0, abs(Int32($1))) }) / 32768
+        pending.append(heard)
         let size = LiveRoom.samples * 2
+        var made = 0
         while pending.count >= size {
             captured(Data(pending.prefix(size)))
             pending.removeFirst(size)
+            made += 1
+        }
+        let count = made
+        tally.withLock {
+            $0.packets += count
+            $0.loudest = max($0.loudest, peak)
         }
     }
 
