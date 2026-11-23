@@ -43,9 +43,10 @@ final class ToolSummaries {
         guard let file else { return }
         // read off the main actor: the file is not worth a frame of the
         // first feed. a phrase made meanwhile is the newer one and stays.
+        // a file of another revision of the prompt holds nothing to keep.
         loading = Task {
             let saved = await Task.detached(priority: .userInitiated) {
-                (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+                (try? Data(contentsOf: file)).map { PhraseFile.phrases(in: $0) }
             }.value
             known.merge(saved ?? [:]) { made, _ in made }
             loading = nil
@@ -135,7 +136,7 @@ final class ToolSummaries {
             }
             let all = known
             Task.detached(priority: .utility) {
-                try? JSONEncoder().encode(all).write(to: file, options: .atomic)
+                try? PhraseFile.data(all)?.write(to: file, options: .atomic)
             }
         }
     }

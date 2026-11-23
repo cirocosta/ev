@@ -6,11 +6,15 @@ struct ToolGroupRow: View {
     let tools: [ToolItem]
     /// What the agent said right after the run; see `FeedLine.Content`.
     var after: String?
+    /// The journal record of those words; 0 without them.
+    var record: UInt64 = 0
     @State private var expanded = false
     /// The phrase that arrived while this row was shown, and for which run.
-    @State private var arrived: (key: String, text: String)?
-    /// A phrase found on disk after the row was drawn.
-    @State private var known: String?
+    @State private var arrived: RunPhrase?
+    /// A phrase found on disk after the row was drawn, and for which run:
+    /// the row lives on as its run grows, and that phrase is not the
+    /// grown run's.
+    @State private var known: RunPhrase?
     /// The tally is on its way out, the phrase about to be written.
     @State private var leaving = false
     /// The model is putting this run into words.
@@ -21,9 +25,10 @@ struct ToolGroupRow: View {
     var body: some View {
         let running = tools.last { $0.isRunning && !$0.isBackground }
         let failed = tools.count { $0.failed || $0.interrupted }
-        let key = ToolDigest.key(of: tools, after: after)
-        let fresh = arrived.flatMap { $0.key == key ? $0.text : nil }
-        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:)) ?? (key == nil ? nil : known)
+        let key = ToolDigest.key(of: tools, after: after, record: record)
+        let fresh = arrived?.text(of: key)
+        // the tally, until this very run has a phrase.
+        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:)) ?? known?.text(of: key)
         let tally = ToolSummary.describe(tools)
         VStack(alignment: .leading, spacing: Space.item) {
             Button {
@@ -116,8 +121,10 @@ struct ToolGroupRow: View {
         // a phrase kept on disk may land after the row was first drawn:
         // it is shown as one that was always there, not written in.
         await ToolSummaries.shared.loaded()
+        // the row may have moved on to another run while the file was read.
+        guard !Task.isCancelled else { return }
         if let kept = ToolSummaries.shared.phrase(of: key) {
-            known = kept
+            known = RunPhrase(key: key, text: kept)
             return
         }
         guard ToolSummaries.shared.mayAsk(key) else { return }
@@ -126,8 +133,9 @@ struct ToolGroupRow: View {
         guard !Task.isCancelled else { return }
         // reading the calls' results is not work for the main actor.
         let tools = tools
-        let after = after
-        guard let digest = await Task.detached(operation: { ToolDigest(tools, after: after) }).value else { return }
+        let (after, record) = (after, record)
+        let reading = Task.detached { ToolDigest(tools, after: after, record: record) }
+        guard let digest = await reading.value else { return }
         let text = await ToolSummaries.shared.phrase(for: digest) {
             withAnimation(Motion.toggle(reduceMotion)) { forming = true }
         }
@@ -148,7 +156,7 @@ struct ToolGroupRow: View {
         withAnimation(Motion.toggle(reduceMotion)) {
             forming = false
             leaving = false
-            arrived = (key, text)
+            arrived = RunPhrase(key: key, text: text)
         }
     }
 }

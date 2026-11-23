@@ -32,12 +32,17 @@ public struct ToolDigest: Sendable, Equatable {
     /// The key of a run that may have a sentence, without reading its
     /// results: nil for a run still at work, one too short to need one,
     /// or one nothing follows yet (`after` nil), whose account is still
-    /// to come.
-    public static func key(of tools: [ToolItem], after: String?) -> String? {
+    /// to come. `record` is the journal record of the agent's words that
+    /// follow, 0 when what follows is not its words: the phrase is made
+    /// from those words too, so a run that another record follows, as
+    /// after a reset or a resume, is another run. The record's number
+    /// stands for the words; a reply of any length is not hashed here.
+    public static func key(of tools: [ToolItem], after: String?, record: UInt64 = 0) -> String? {
         guard after != nil, tools.count >= least, let first = tools.first, let last = tools.last,
               !tools.contains(where: \.isRunning)
         else { return nil }
-        return "\(first.call.id)-\(last.call.id)-\(tools.count)"
+        let run = "\(first.call.id)-\(last.call.id)-\(tools.count)"
+        return record == 0 ? run : "\(run)@\(record)"
     }
 
     public init(key: String, lines: [String], after: String = "") {
@@ -47,8 +52,8 @@ public struct ToolDigest: Sendable, Equatable {
     }
 
     /// Reads every call's result, which can be large: not for a view's body.
-    public init?(_ tools: [ToolItem], after: String?) {
-        guard let key = Self.key(of: tools, after: after) else { return nil }
+    public init?(_ tools: [ToolItem], after: String?, record: UInt64 = 0) {
+        guard let key = Self.key(of: tools, after: after, record: record) else { return nil }
         self.key = key
         var all: [String] = []
         for tool in tools {
