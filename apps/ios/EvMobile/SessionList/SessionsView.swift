@@ -50,7 +50,7 @@ struct SessionsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         .animation(.snappy, value: model.sessions.map(\.ref))
         .onScrollPhaseChange { _, phase in
             if phase != .idle {

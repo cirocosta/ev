@@ -47,6 +47,9 @@ struct VoiceSession {
 final class LiveVoice {
     enum Phase: Equatable {
         case off
+        /// A room was asked for on the session's server and is not yet
+        /// joined: nothing is heard or sent.
+        case connecting
         case listening
         /// What was said is with the session; its turn runs.
         case working
@@ -67,6 +70,10 @@ final class LiveVoice {
     /// The last capture was lost to a recognizer that could not start:
     /// the person is asked to say it again.
     private(set) var repeats = false
+    /// In a room held with codex: the exchange under way, as it is said.
+    private(set) var said = Turn()
+    /// The room is held with codex on the session's server, not on the phone.
+    private(set) var isRoom = false
 
     struct Line: Identifiable, Equatable {
         let id: Int
@@ -84,6 +91,10 @@ final class LiveVoice {
     /// capture's end, prose still being prepared, a speaker's callback.
     @ObservationIgnored private var epoch = 0
     @ObservationIgnored private let owner = "live-\(UUID().uuidString)"
+    /// The room held with Codex through the session's server, when the
+    /// server has one: then nothing below listens or speaks on the phone.
+    @ObservationIgnored private var room: CodexRoom?
+    @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
         self.listener = listener
@@ -103,11 +114,134 @@ final class LiveVoice {
         listen()
     }
 
+    /// Starts a room with Codex on the session's own server. The phone
+    /// gives its microphone and speaker; what is said is recognized and
+    /// answered there, and the session's feed records it.
+    func start(room client: EvClient, session id: String, report: @escaping (String) -> Void) {
+        guard phase == .off else { return }
+        // one owner of the microphone: a dictation under way gives way.
+        if let other = Dictation.shared.owner {
+            Dictation.shared.cancel(owner: other)
+        }
+        let room = CodexRoom(client: client, session: id)
+        self.room = room
+        isRoom = true
+        exchange = []
+        heard = ""
+        said = Turn()
+        muted = false
+        repeats = false
+        startedAt = .now
+        phase = .connecting
+        room.changed = { [weak self] in self?.adopt($0, speaking: $1) }
+        room.ended = { [weak self] reason in
+            guard let self, self.room === room else { return }
+            self.room = nil
+            isRoom = false
+            phase = .off
+            said = Turn()
+            if let reason {
+                report(reason)
+            }
+        }
+        #if DEBUG
+            if RoomDemo.isOn {
+                return replay()
+            }
+        #endif
+        Task { await room.start() }
+    }
+
+    #if DEBUG
+        /// Plays a recorded room, in its own time.
+        private func replay() {
+            Task {
+                let began = Date.now
+                for step in RoomDemo.steps {
+                    try? await Task.sleep(for: .seconds(max(0, step.at - Date.now.timeIntervalSince(began))))
+                    guard room != nil, let snapshot = RoomDemo.snapshot(step) else { return }
+                    adopt(snapshot, speaking: step.speaking)
+                    if step.speaking {
+                        Loudness.shared.feed(0.5 + 0.4 * Double.random(in: 0 ... 1))
+                    }
+                }
+            }
+        }
+    #endif
+
+    /// The room as its server describes it, as what the page shows.
+    private func adopt(_ snapshot: LiveRoom.Snapshot, speaking: Bool) {
+        guard room != nil, phase != .off else { return }
+        if muted != snapshot.muted {
+            muted = snapshot.muted
+        }
+        let now: Phase = switch snapshot.state {
+        case .connecting: .connecting
+        // the server's packets never stop; the sound says who has the floor.
+        case .ready, .listening, .muted, .speaking: speaking ? .speaking : .listening
+        case .ending, .ended, .error: phase
+        }
+        if phase != now {
+            phase = now
+        }
+        let turn = Self.turn(snapshot.transcripts)
+        if turn != said {
+            said = turn
+            saidAt = .now
+        } else if turn.settled, !speaking, Date.now.timeIntervalSince(saidAt) > Self.linger {
+            // said, heard and recorded: the thread has it now.
+            said = Turn()
+        }
+    }
+
+    /// How long a finished exchange stays in the room before the thread
+    /// alone holds it.
+    static let linger: TimeInterval = 5
+
+    /// What the room shows of a conversation: the person's last words and,
+    /// once it answers, the voice's. Both grow a word at a time.
+    struct Turn: Equatable {
+        var mine = ""
+        var voice = ""
+        /// Nothing in it is still being said.
+        var settled = true
+
+        var isEmpty: Bool {
+            mine.isEmpty && voice.isEmpty
+        }
+    }
+
+    /// The current exchange in a server's transcript window. Lines are
+    /// numbered in the order they began (`t1`, `t2`, ...), whatever order
+    /// the window lists them in. The voice's line shows only while it is
+    /// the answer to the person's last words: once they speak again, their
+    /// new words stand alone.
+    nonisolated static func turn(_ window: [LiveRoom.Line]) -> Turn {
+        func order(_ line: LiveRoom.Line) -> Int {
+            Int(line.id.drop { !$0.isNumber }) ?? 0
+        }
+        let clean = { (line: LiveRoom.Line?) in line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        let mine = window.filter(\.mine).max { order($0) < order($1) }
+        let voice = window.filter { !$0.mine }.max { order($0) < order($1) }
+        let answered = if let mine, let voice {
+            order(voice) > order(mine)
+        } else {
+            voice != nil
+        }
+        return Turn(
+            mine: clean(mine), voice: answered ? clean(voice) : "",
+            settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true))
+        )
+    }
+
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
     /// the session says is still spoken.
     func toggleMute() {
         guard phase != .off else { return }
         muted.toggle()
+        if let room {
+            return room.mute(muted)
+        }
         guard phase == .listening else { return }
         if muted {
             // the capture under way is dropped, its words with it.
@@ -129,6 +263,11 @@ final class LiveVoice {
 
     func end() {
         guard phase != .off else { return }
+        if let room {
+            HangWatch.note("live voice ended from the page")
+            // its `ended` puts the room away.
+            return room.end()
+        }
         // words said and not yet sent stay with the person, as text; the
         // capture's own late ending is retired below and cannot keep them
         // twice.
@@ -146,6 +285,9 @@ final class LiveVoice {
     /// Cuts an answer short and listens: the person has something to say.
     func interrupt() {
         guard phase == .speaking else { return }
+        if let room {
+            return room.interrupt()
+        }
         epoch += 1
         speaker.stop()
         listen()

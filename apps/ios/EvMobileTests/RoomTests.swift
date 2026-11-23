@@ -1,0 +1,79 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// Samples as the room's wire carries them.
+private func sound(_ values: [Int16]) -> Data {
+    values.withUnsafeBufferPointer { Data(buffer: $0) }
+}
+
+private func played(_ playout: Playout, _ count: Int) -> [Int16] {
+    var out = [Float](repeating: -1, count: count)
+    _ = out.withUnsafeMutableBufferPointer { playout.read(into: $0.baseAddress!, count: count) }
+    return out.map { Int16(($0 * 32768).rounded()) }
+}
+
+@Test func whatArrivesIsPlayedInOrderThenSilence() {
+    let playout = Playout()
+    playout.write(sound([100, 200, 300]))
+    playout.write(sound([400]))
+    #expect(played(playout, 2) == [100, 200])
+    #expect(played(playout, 4) == [300, 400, 0, 0])
+    #expect(playout.waiting == 0)
+}
+
+@Test func soundThatWaitedTooLongIsSkippedNotPlayedLate() {
+    let playout = Playout()
+    // more than the room holds: the oldest goes.
+    playout.write(sound([Int16](repeating: 1, count: Playout.most)))
+    playout.write(sound([2, 2, 2]))
+    #expect(playout.waiting == Playout.most)
+    let all = played(playout, Playout.most)
+    #expect(all.first == 1 && all.suffix(3) == [2, 2, 2])
+}
+
+@Test func aCutInDropsWhatWaits() {
+    let playout = Playout()
+    playout.write(sound([5, 6, 7]))
+    playout.flush()
+    #expect(played(playout, 2) == [0, 0])
+}
+
+/// A transcript window from lines written as `t1 user final: words`.
+private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
+    let rows = lines.map { line -> [String: Any] in
+        let head = line.prefix { $0 != ":" }.split(separator: " ")
+        let text = String(line.drop { $0 != ":" }.dropFirst())
+        return ["id": String(head[0]), "role": String(head[1]), "text": text, "final": head.count > 2]
+    }
+    return try JSONDecoder().decode([LiveRoom.Line].self, from: JSONSerialization.data(withJSONObject: rows))
+}
+
+@Test func theRoomShowsTheExchangeUnderWay() throws {
+    // as recorded from a real room: the person speaks, a word at a time.
+    var turn = try LiveVoice.turn(window(["t1 user:Hey there! Can you"]))
+    #expect(turn == LiveVoice.Turn(mine: "Hey there! Can you", voice: "", settled: false))
+    // the voice answers before the person's line is final, and the window
+    // lists it first.
+    turn = try LiveVoice.turn(window([
+        "t2 assistant: It's about",
+        "t1 user final:what this is about",
+    ]))
+    #expect(turn == LiveVoice.Turn(mine: "what this is about", voice: "It's about", settled: false))
+    turn = try LiveVoice.turn(window([
+        "t1 user final:what this is about",
+        "t2 assistant final: It's voice.",
+    ]))
+    #expect(turn.settled)
+}
+
+@Test func speakingAgainLeavesTheOldAnswerBehind() throws {
+    let turn = try LiveVoice.turn(window([
+        "t1 user final:first", "t2 assistant final:an answer", "t3 user:and anoth",
+    ]))
+    #expect(turn == LiveVoice.Turn(mine: "and anoth", voice: "", settled: false))
+    // a voice that speaks first, with nothing asked.
+    #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
+    #expect(LiveVoice.turn([]).isEmpty)
+}

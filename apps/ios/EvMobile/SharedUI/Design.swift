@@ -193,3 +193,55 @@ extension View {
         scrollContentBackground(.hidden).background(Theme.background.ignoresSafeArea())
     }
 }
+
+/// Lays views out in centered lines, starting another when one is full.
+struct Flow: Layout {
+    var spacing: CGFloat = 8
+    /// Between lines; views with a touch region of their own need less.
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let lines = lines(of: subviews, in: proposal.width ?? .infinity)
+        let width = lines.map(\.width).max() ?? 0
+        let height = lines.reduce(0) { $0 + $1.height } + lineSpacing * CGFloat(max(0, lines.count - 1))
+        return CGSize(width: proposal.width.map { min($0, max(width, 0)) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var y = bounds.minY
+        for line in lines(of: subviews, in: bounds.width) {
+            var x = bounds.midX - line.width / 2
+            for index in line.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (line.height - size.height) / 2), proposal: ProposedViewSize(size)
+                )
+                x += size.width + spacing
+            }
+            y += line.height + lineSpacing
+        }
+    }
+
+    private struct Line {
+        var items: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func lines(of subviews: Subviews, in width: CGFloat) -> [Line] {
+        var lines = [Line()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let grown = lines[lines.count - 1].width + (lines[lines.count - 1].items.isEmpty ? 0 : spacing) + size.width
+            if grown > width, !lines[lines.count - 1].items.isEmpty {
+                lines.append(Line())
+            }
+            var line = lines[lines.count - 1]
+            line.width += (line.items.isEmpty ? 0 : spacing) + size.width
+            line.height = max(line.height, size.height)
+            line.items.append(index)
+            lines[lines.count - 1] = line
+        }
+        return lines
+    }
+}

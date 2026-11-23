@@ -51,12 +51,17 @@ struct SessionView: View {
         return Group {
             if model.replayed || model.isNew {
                 feed
+            } else if case let .failed(reason) = model.connection {
+                // a stream that ended for good has nothing more to wait for.
+                ContentUnavailableView(
+                    "Can't Open This Session", systemImage: "exclamationmark.triangle", description: Text(reason)
+                )
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -110,6 +115,30 @@ struct SessionView: View {
 
     /// Starts a conversation by voice with this session.
     private func startLive() {
+        Task {
+            // a server that holds rooms with codex gives the real thing:
+            // then nothing is recognized or spoken on the phone.
+            let info = try? await model.client.info()
+            HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
+            if info?.capabilities.contains(LiveRoom.capability) == true || Self.demoRoom {
+                live.start(room: model.client, session: model.id) { model.error = $0 }
+            } else {
+                startLocalVoice()
+            }
+        }
+    }
+
+    private static var demoRoom: Bool {
+        #if DEBUG
+            RoomDemo.isOn
+        #else
+            false
+        #endif
+    }
+
+    /// The conversation an older server gets: recognized and spoken on
+    /// the phone, turn by turn.
+    private func startLocalVoice() {
         live.start(with: VoiceSession(
             // while a turn runs, what is said steers it.
             send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
