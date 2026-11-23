@@ -224,6 +224,31 @@ public extension LiveRoom {
             joined = max(joined, ordinal)
         }
     }
+
+    /// Where each line of a room's voice stands among its finished ones,
+    /// counted from 1. The server records a line in the journal as it
+    /// finishes, and its window keeps the room's finished lines in the
+    /// order they began, so the n-th the phone sees finish is the n-th
+    /// the thread records: what places a line for a server that names
+    /// none, without guessing by its words.
+    struct Finals: Sendable {
+        private var places: [String: Int] = [:]
+
+        public init() {}
+
+        /// Takes the voice's lines the window shows finished for the
+        /// first time.
+        public mutating func note(_ window: [Line]) {
+            for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
+                places[line.id] = places.count + 1
+            }
+        }
+
+        /// A line's place: its own once it finished, else the next.
+        public func place(of id: String) -> Int {
+            places[id] ?? places.count + 1
+        }
+    }
 }
 
 public extension LiveRoom {

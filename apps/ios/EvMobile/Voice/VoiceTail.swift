@@ -37,7 +37,7 @@ extension LiveVoice {
     /// name is not this one.
     nonisolated static func arriving(_ said: Turn, in thread: Transcript) -> String? {
         guard !said.voice.isEmpty,
-              !thread.records(voice: said.voice, utterance: said.line, room: said.room)
+              !thread.records(utterance: said.line, order: said.order, room: said.room)
         else { return nil }
         return said.voice
     }
