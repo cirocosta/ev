@@ -35,6 +35,7 @@ public struct Event: Decodable, Sendable {
         case live(Live)
         case status(Status)
         case control(Control)
+        case voice(Voice)
         case ping
         case other
     }
@@ -83,6 +84,7 @@ public struct Event: Decodable, Sendable {
         case "live": p(Live.self).map(Payload.live)
         case "status": p(Status.self).map(Payload.status)
         case "control": p(Control.self).map(Payload.control)
+        case "voice": p(Voice.self).map(Payload.voice)
         case "ping": .ping
         default: nil
         }
@@ -151,9 +153,37 @@ public struct Input: Decodable, Sendable {
         mode = c.lenient(.mode, "")
         attachments = c.lenient(.attachments, [])
         from = c.lenient(.from, "")
+        // a request spoken in a live room: the server wraps its text for
+        // the model, and keeps the words the person said beside it. The
+        // thread shows those words.
+        if let voice = try? c.decodeIfPresent(Spoken.self, forKey: .voice) {
+            from = from.isEmpty ? "voice" : from
+            text = voice.human?.isEmpty == false ? voice.human ?? text : text
+        }
     }
 
-    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from }
+    private struct Spoken: Decodable {
+        var human: String?
+    }
+
+    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from, voice }
+}
+
+/// What a live voice room left in the session: that it opened or closed,
+/// or a line said in it by the person or by the voice.
+public struct Voice: Decodable, Sendable {
+    public var action: String
+    public var role: String
+    public var text: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = c.lenient(.action, "")
+        role = c.lenient(.role, "")
+        text = c.lenient(.text, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case action, role, text }
 }
 
 public struct Discard: Decodable, Sendable {
