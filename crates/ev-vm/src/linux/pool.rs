@@ -254,6 +254,7 @@ fn release(root: &Path, state: &Path) -> Result<()> {
 mod firecracker;
 #[cfg(test)]
 mod tests;
+pub mod wire;
 
 struct Systemd {
     slice: PathBuf,

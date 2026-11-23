@@ -3,6 +3,7 @@ use crate::linux::{
     Asset, Config, Result, check_cancelled, check_kvm, copy_chunks, manifest, validate_geometry,
 };
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Seek as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -28,7 +29,14 @@ impl Pool {
         if !Path::new(BWRAP).is_file() {
             return Err("microVM pool requires bubblewrap at /usr/bin/bwrap".into());
         }
-        self.launch(|_, root| prepare(config, disk_bytes, root, cancelled))
+        if config
+            .boot_args
+            .split_ascii_whitespace()
+            .any(|arg| arg.starts_with(super::wire::BOOT_KEY))
+        {
+            return Err("microVM boot arguments must not supply a generation".into());
+        }
+        self.launch(|generation, root| prepare(config, disk_bytes, generation, root, cancelled))
     }
 
     pub fn vsock_path(&self, generation: &Generation) -> PathBuf {
@@ -39,6 +47,7 @@ impl Pool {
 fn prepare(
     config: &Config,
     disk_bytes: u64,
+    generation: &Generation,
     root: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Launch> {
@@ -60,10 +69,17 @@ fn prepare(
         .create_new(true)
         .mode(0o400)
         .open(root.join("config"))?;
+    let mut boot = config.clone();
+    write!(
+        boot.boot_args,
+        " {}{}",
+        super::wire::BOOT_KEY,
+        generation.name()
+    )?;
     serde_json::to_writer(
         &mut file,
         &manifest(
-            config,
+            &boot,
             Path::new("/kernel"),
             Path::new("/rootfs"),
             Path::new("/socket/vsock"),
