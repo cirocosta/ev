@@ -88,6 +88,7 @@ impl Manager {
     /// Create a session from inputs; `progress` hears each slow step. With
     /// `listed_only`, as for a network caller, a pod must run in a pool
     /// that the server's settings list.
+    #[allow(clippy::too_many_lines)] // keep admission, retry identity and placement in order.
     pub fn create_volumes(
         &self,
         raw: Value,
