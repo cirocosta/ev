@@ -445,6 +445,7 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
     private let lock = NSLock()
     private var done: (@Sendable () -> Void)?
     private var progress: (@Sendable (Int) -> Void)?
+    private var first: VoiceTrace.Once?
 
     override init() {
         super.init()
@@ -455,10 +456,13 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
         lock.withLock {
             self.done = done
             self.progress = progress
+            first = VoiceTrace.Once("speak: first word")
         }
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
+        VoiceTrace.during("speak: session") {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio)
+            try? session.setActive(true)
+        }
         synthesizer.speak(AVSpeechUtterance(string: text))
     }
 
@@ -468,8 +472,10 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
             done = nil
             progress = nil
         }
-        synthesizer.stopSpeaking(at: .immediate)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        VoiceTrace.during("speak: stop") {
+            synthesizer.stopSpeaking(at: .immediate)
+            _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// The characters of `text` before a place the synthesizer names. It
@@ -485,6 +491,7 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
     func speechSynthesizer(
         _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance
     ) {
+        lock.withLock { first }?.mark()
         lock.withLock { progress }?(Self.characters(upTo: range.upperBound, in: utterance.speechString))
         // a beat for each word said: the synthesizer gives no level.
         Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
