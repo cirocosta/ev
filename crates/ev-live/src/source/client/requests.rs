@@ -662,12 +662,11 @@ pub(super) async fn list_dir(
     let registry = &inner.registry;
     let mut changed = registry.subscribe();
     let moved = || RequestError::new("The machine connection changed. Refresh the folder.");
-    let mut route = match registry.routed(&session.machine) {
-        Some(route) => route,
-        None => {
-            transport_of(&inner, &session.machine).await?;
-            registry.routed(&session.machine).ok_or_else(moved)?
-        }
+    let mut route = if let Some(route) = registry.routed(&session.machine) {
+        route
+    } else {
+        transport_of(&inner, &session.machine).await?;
+        registry.routed(&session.machine).ok_or_else(moved)?
     };
     // A coalesced caller must not wait on an obsolete endpoint. Carry
     // the same read to one replacement under its existing admission.

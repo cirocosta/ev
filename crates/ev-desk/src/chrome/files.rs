@@ -469,6 +469,10 @@ impl Tree {
     /// Joins a read already in flight. A refresh schedules one follow-up
     /// unless the GET starts late enough to cover it.
     pub(crate) fn ask(&mut self, path: &str, refresh: bool) -> Option<(u64, Arc<AtomicU64>)> {
+        // A completion left over from a discarded tree cannot match the
+        // first request of its replacement, even on the same host/path.
+        static TICKETS: AtomicU64 = AtomicU64::new(1);
+
         if let Some(FolderRequest {
             state: FolderState::Waiting(generation),
             ..
@@ -479,9 +483,6 @@ impl Tree {
             }
             return None;
         }
-        // A completion left over from a discarded tree cannot match the
-        // first request of its replacement, even on the same host/path.
-        static TICKETS: AtomicU64 = AtomicU64::new(1);
         let ticket = TICKETS.fetch_add(1, Ordering::Relaxed);
         let generation = Arc::new(AtomicU64::new(0));
         self.asked.insert(
