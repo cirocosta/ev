@@ -154,6 +154,8 @@ final class LiveVoice {
             guard let self, let room, self.room === room else { return }
             adopt(snapshot, speaking: speaking)
         }
+        // still the room held: one that is over asks nothing.
+        room.asking = { [weak self] in self?.opening.asked() }
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
             self.room = nil
@@ -208,13 +210,13 @@ final class LiveVoice {
         }
         // a line that finished is held by the session before the turn
         // that shows it moves on: one update.
-        let finished = finals.note(snapshot.transcripts, room: opening.ordinal)
+        let finished = finals.note(snapshot.transcripts, room: opening.ordinal, doubt: opening.doubt)
         if !finished.isEmpty {
             hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
         if !turn.line.isEmpty {
-            turn.room = opening.ordinal
+            (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
             turn.order = finals.place(of: turn.line)
         }
         if turn != said {

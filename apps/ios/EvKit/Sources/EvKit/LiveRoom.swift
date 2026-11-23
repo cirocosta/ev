@@ -205,22 +205,42 @@ public extension LiveRoom {
     /// room is recorded after every room the thread already shows, and
     /// after every room this phone joined before it. That places it, as
     /// long as no room of another client started unseen in between.
+    ///
+    /// A room the phone asked for and never saw joined may have started
+    /// all the same: the server records the start before the phone hears
+    /// of it, and the person can end the room in between. The rooms after
+    /// it are then one of a span, `ordinal` to `ordinal + doubt`, and
+    /// nothing local says which: see `Recorded.records`. A server that
+    /// named the room in its start record would settle it.
     struct Opening: Sendable {
-        /// The room the phone holds, or asked for last; 0 before any.
+        /// The room the phone holds, or asked for last, at the earliest
+        /// it can be; 0 before any.
         public private(set) var ordinal = 0
-        /// The last room the phone joined: its start is in the journal,
-        /// whether or not the thread shows it yet.
+        /// How many rooms later it may be.
+        public private(set) var doubt = 0
+        /// The last room the phone joined, at the earliest: its start is
+        /// in the journal, whether or not the thread shows it yet.
         private var joined = 0
+        /// The latest room the phone asked for may be: no more starts of
+        /// its rooms can be in the journal.
+        private var latest = 0
 
         public init() {}
 
         /// The phone asks for a room, with `rooms` starts in the thread.
         public mutating func begin(after rooms: Int) {
             ordinal = max(rooms, joined) + 1
+            doubt = max(rooms, latest) + 1 - ordinal
+        }
+
+        /// The room was asked of the server: it may start from now on.
+        public mutating func asked() {
+            latest = max(latest, ordinal + doubt)
         }
 
         /// The room was joined, which the server records before it says so.
         public mutating func join() {
+            asked()
             joined = max(joined, ordinal)
         }
     }
@@ -241,8 +261,10 @@ public extension LiveRoom {
             public var id: String
             public var text: String
             public var order: Int
-            /// Which room of the journal said it (see `Opening`).
+            /// Which room of the journal said it, at the earliest, and how
+            /// many rooms later it may be (see `Opening`).
             public var room: Int
+            public var doubt = 0
         }
 
         private var places: [String: Int] = [:]
@@ -250,16 +272,16 @@ public extension LiveRoom {
         public init() {}
 
         /// The voice's lines the window shows finished for the first
-        /// time, said in `room`, oldest first.
+        /// time, said in `room` or up to `doubt` rooms later, oldest first.
         @discardableResult
-        public mutating func note(_ window: [Line], room: Int) -> [Said] {
+        public mutating func note(_ window: [Line], room: Int, doubt: Int = 0) -> [Said] {
             var said: [Said] = []
             for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 // as the thread, which records no line without words.
                 guard !text.isEmpty else { continue }
                 places[line.id] = places.count + 1
-                said.append(Said(id: line.id, text: text, order: places.count, room: room))
+                said.append(Said(id: line.id, text: text, order: places.count, room: room, doubt: doubt))
             }
             return said
         }

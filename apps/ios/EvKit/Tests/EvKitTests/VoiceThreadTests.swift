@@ -178,21 +178,57 @@ private func spoken(_ t: Transcript) -> [String] {
 
 /// The journal can be held back before the first room's own start: the
 /// second room is still the one after the room the phone joined, not the
-/// first start the thread comes to show. A room that never joined
-/// recorded no start, and is not counted.
+/// first start the thread comes to show. A room that never asked the
+/// server recorded no start, and is not counted.
 @Test func aRoomOpensAfterTheRoomsThePhoneJoined() {
     var opening = LiveRoom.Opening()
     opening.begin(after: 0)
     opening.join()
     opening.begin(after: 0)
     #expect(opening.ordinal == 2)
-    // this one fails before it joins; the next takes its place.
+    // this one fails before it asks the server; the next takes its place.
     opening.begin(after: 0)
     #expect(opening.ordinal == 2)
     // rooms of other clients, as the thread shows them, count as well.
     opening.join()
     opening.begin(after: 5)
     #expect(opening.ordinal == 6)
+}
+
+/// Room A is admitted and its server records its start, but the person
+/// ends it before the phone sees it ready or sees that start; B joins.
+/// A-start, A-end and B-start then reach the phone: B's reply, held with
+/// no record of B's in the journal, is not taken as recorded (#1422).
+@Test func aRoomStartedUnseenDoesNotRetireTheNextRoomsLines() throws {
+    var opening = LiveRoom.Opening()
+    opening.begin(after: 0)
+    opening.asked()
+    opening.begin(after: 0)
+    opening.join()
+    let b = (room: opening.ordinal, doubt: opening.doubt)
+    #expect(b == (1, 1), "B is room 1 or room 2")
+    let journal = [voice("start"), voice("end"), voice("start"), line("t1", "user", "and?")]
+    for count in 1 ... journal.count {
+        let held = try folded(Array(journal[..<count]))
+        #expect(!held.records(utterance: "t2", order: 1, room: b.room, doubt: b.doubt), "\(count) records")
+    }
+    // B's own line: in the newest room it can be, found by its name.
+    let answered = try folded(journal + [line("t2", "assistant", "Done.")])
+    #expect(answered.records(utterance: "t2", order: 1, room: b.room, doubt: b.doubt))
+    // a room after every room B can be: B's lines are all there.
+    let after = try folded(journal + [voice("end"), voice("start")])
+    #expect(after.records(utterance: "t9", order: 9, room: b.room, doubt: b.doubt))
+
+    // what remains: had A recorded no start, B is room 1 and the thread
+    // never reaches room 2 while B lasts. B's line is then held beside
+    // its row: shown twice rather than lost.
+    let alone = try folded([voice("start"), line("t2", "assistant", "Done.")])
+    #expect(!alone.records(utterance: "t2", order: 1, room: b.room, doubt: b.doubt))
+    // an attempt that never asked the server adds no doubt.
+    var quiet = LiveRoom.Opening()
+    quiet.begin(after: 0)
+    quiet.begin(after: 0)
+    #expect(quiet.ordinal == 1 && quiet.doubt == 0)
 }
 
 /// A room's transcript window, as its server lists it: `id role final`.

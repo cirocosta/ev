@@ -475,8 +475,8 @@ public extension Transcript {
     }
 
     /// See `LiveRoom.Recorded.records`.
-    func records(utterance id: String, order: Int, room: Int = 0) -> Bool {
-        recorded.records(utterance: id, order: order, room: room)
+    func records(utterance id: String, order: Int, room: Int = 0, doubt: Int = 0) -> Bool {
+        recorded.records(utterance: id, order: order, room: room, doubt: doubt)
     }
 
     private mutating func voice(_ e: Event, _ v: Voice) {
