@@ -42,69 +42,18 @@ final class AppModel {
         clients.map(\.endpoint)
     }
 
-    /// Checks that the server answers and speaks our API, then keeps it.
+    /// Checks that the server at this exact address answers and speaks
+    /// our API, then keeps it. The token goes to this address alone: a
+    /// bare name is searched for first, without it (see `Discovery`).
     @discardableResult
     func add(url: URL, token: String) async throws -> ServerInfo {
         let candidate = EvClient(endpoint: Endpoint(baseURL: url, token: token))
         let info = try await candidate.info()
         _ = try await candidate.sessions()
+        // the page that asked may have closed: a late answer adds nothing.
+        try Task.checkCancellation()
         try keep(candidate.endpoint)
         return info
-    }
-
-    /// Adds the first of `candidates` that answers as an ev server: a
-    /// machine's bare name is ten ports, tried at once (see `Address`).
-    /// When none answers, the error is the first candidate's, which is the
-    /// port a server takes unless it was taken.
-    func add(candidates: [URL], token: String, within limit: Duration = .seconds(6)) async throws -> URL {
-        guard let first = candidates.first else { throw URLError(.badURL) }
-        if candidates.count == 1 {
-            _ = try await add(url: first, token: token)
-            return first
-        }
-        // a port answers as ev, asks for a token, or says nothing.
-        enum Answer { case ev, wantsToken, none }
-        let found = await withTaskGroup(of: (URL?, Answer).self) { group -> URL? in
-            for url in candidates {
-                group.addTask {
-                    do {
-                        _ = try await EvClient(endpoint: Endpoint(baseURL: url, token: token)).info()
-                        return (url, .ev)
-                    } catch let e as EvError where e.status == 401 {
-                        return (url, .wantsToken)
-                    } catch {
-                        return (url, .none)
-                    }
-                }
-            }
-            // a port nothing listens on may never answer: not waited for.
-            group.addTask {
-                try? await Task.sleep(for: limit)
-                return (nil, .none)
-            }
-            // a server that wants a token is the machine too: adding it
-            // says so, where the first port would say nothing is there.
-            var locked: URL?
-            var answers = 0
-            for await (url, answer) in group {
-                answers += 1
-                if answer == .ev {
-                    group.cancelAll()
-                    return url
-                }
-                if answer == .wantsToken, locked == nil {
-                    locked = url
-                }
-                // the timer, or every port, has answered.
-                if url == nil || answers == candidates.count {
-                    break
-                }
-            }
-            group.cancelAll()
-            return locked
-        }
-        _ = try await add(url: found ?? first, token: token)
-        return found ?? first
     }
 
     /// Stores one pairing, then shows it. Only this endpoint's credential
