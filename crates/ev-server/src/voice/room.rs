@@ -115,6 +115,7 @@ struct Room {
     client: String,
     admitted: Instant,
     stop: CancellationToken,
+    released: CancellationToken,
     attached: tokio::sync::Notify,
     state: Mutex<State>,
     media: Arc<Media>,
@@ -122,7 +123,6 @@ struct Room {
 #[derive(Default)]
 struct State {
     owner: Option<Arc<VoiceOwner>>,
-    finished: bool,
     error: Option<String>,
     reserved: bool,
     online: bool,
@@ -130,7 +130,7 @@ struct State {
 }
 impl Room {
     fn running(&self) -> bool {
-        !self.state.lock().unwrap().finished
+        !self.released.is_cancelled()
     }
     fn check(&self, generation: u64) -> Result<(), ServerError> {
         if generation == self.generation {
@@ -141,7 +141,7 @@ impl Room {
     }
     fn fail(&self, error: impl Into<String>) {
         let mut state = self.state.lock().unwrap();
-        if !self.stop.is_cancelled() && !state.finished {
+        if !self.stop.is_cancelled() && self.running() {
             state.error = Some(error.into());
             self.stop.cancel();
         }
@@ -150,7 +150,7 @@ impl Room {
         let state = self.state.lock().unwrap();
         let media = self.media.state.lock().unwrap();
         let running = state.owner.as_ref().map(|owner| owner.state());
-        let status = if state.finished {
+        let status = if !self.running() {
             if state.error.is_some() {
                 "error"
             } else {
@@ -213,7 +213,7 @@ impl Room {
         if let Some(owner) = owner {
             owner.close().await;
         }
-        self.state.lock().unwrap().finished = true;
+        self.released.cancel();
     }
     async fn join(self: &Arc<Self>, service: &Service) -> Result<(), Error> {
         let deadline = tokio::time::Instant::from_std(self.admitted + JOIN);
@@ -479,6 +479,7 @@ pub(crate) fn create(call: Call) -> Pending {
             client: call.client,
             admitted: Instant::now(),
             stop: CancellationToken::new(),
+            released: CancellationToken::new(),
             attached: tokio::sync::Notify::new(),
             state: Mutex::new(State::default()),
             media: Arc::new(Media::new()),
@@ -513,6 +514,7 @@ pub(crate) fn end(call: Call) -> Pending {
     Box::pin(async move {
         let room = find_generation(&call)?;
         room.stop.cancel();
+        room.released.cancelled().await;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
 }

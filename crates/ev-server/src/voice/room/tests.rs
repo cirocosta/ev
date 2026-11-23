@@ -420,6 +420,35 @@ async fn transcript_updates_keep_first_seen_order() {
 }
 
 #[tokio::test]
+async fn delete_acknowledges_only_after_the_session_lease_is_free() {
+    let provider = Transport::start().await;
+    let (endpoint, room, generation, _socket) = joined(&provider).await;
+    let end = format!("{room}?generation={generation}");
+    assert_eq!(
+        call(&endpoint.app, "DELETE", &end, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, next) = call(
+        &endpoint.app,
+        "POST",
+        &endpoint.base(),
+        json!({
+            "attempt":"aeb5feec-9370-4b06-8c90-fae6d9838340","version":VERSION,"format":FORMAT
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert!(next["generation"].as_u64().unwrap() > generation);
+    assert_eq!(
+        call(&endpoint.app, "GET", &room, Value::Null).await.1["state"],
+        "ended"
+    );
+    assert_eq!(endpoint.events().last().unwrap()["voice"]["action"], "end");
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;
     let (mut config, revision) = endpoint.app.providers.config().unwrap();

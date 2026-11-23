@@ -34,7 +34,7 @@ are JSON snapshots (create/status/control), or EV JSON errors.
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
 | `GET /{room}` | Read the snapshot; does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
-| `DELETE /{room}?generation=1` | End or cancel this generation only. Success is `204`; an evicted room returns `404`. |
+| `DELETE /{room}?generation=1` | End or cancel this generation only. `204` means cleanup released the session's room lease; a new attempt need not wait or retry because of this room. An evicted room returns `404`. |
 | `GET /{room}/media?generation=1` | Binary WebSocket upgrade. Exactly one attachment; never reconnect it. |
 
 Snapshot fields: `room` (opaque server-generated string), `attempt` (echoed),
