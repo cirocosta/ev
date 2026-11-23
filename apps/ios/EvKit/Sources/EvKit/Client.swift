@@ -57,7 +57,7 @@ public final class EvClient: Sendable {
     public let clientName: String
     /// Scopes local caches to this connection and its credentials.
     public let cacheScope = UUID()
-    private let session: URLSession
+    let session: URLSession
     let streams: URLSession
     /// Where the records of sessions already read are kept, if anywhere.
     let log: EventLog?
