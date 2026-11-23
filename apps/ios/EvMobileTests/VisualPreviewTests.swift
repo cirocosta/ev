@@ -52,3 +52,18 @@ func onlyAPreviewThatMayStillComeOffersRetry() {
     #expect(Again.after(EvError(status: 422, code: "invalid_visual", message: "")) == nil)
     #expect(Again.after(EvError(status: 503, code: "visual_preview_dormant", message: "")) == nil)
 }
+
+/// A picture's card takes the color the picture is drawn on.
+@MainActor @Test
+func aPreviewCardTakesThePicturesGround() throws {
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+    let solid = try #require(renderer.image { context in
+        UIColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1).setFill()
+        context.cgContext.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    }.cgImage)
+    let ground = try #require(VisualPreviewResult.ground(of: solid)?.components)
+    #expect(abs(ground[0] - 0.2) < 0.02 && abs(ground[1] - 0.4) < 0.02 && abs(ground[2] - 0.6) < 0.02)
+    // a clear corner gives none: the card keeps the app's own fill.
+    let clear = try #require(renderer.image { _ in }.cgImage)
+    #expect(VisualPreviewResult.ground(of: clear) == nil)
+}
