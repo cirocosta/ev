@@ -339,6 +339,17 @@ public struct ServerInfo: Decodable, Sendable {
     enum CodingKeys: String, CodingKey { case api, build, name, defaults, host, capabilities }
 }
 
+public extension Sequence<SessionInfo> {
+    /// How many of the sessions each project has, by the name the project
+    /// shows under: one pass over the sessions, for a list that shows a
+    /// number beside each of many projects. Projects that share a name,
+    /// as one project on two machines does, are counted together; a name
+    /// with no session is not in the answer.
+    func countsByProject() -> [String: Int] {
+        reduce(into: [:]) { $0[$1.projectName, default: 0] += 1 }
+    }
+}
+
 /// One entry of `GET /v1/projects`.
 public struct Project: Decodable, Identifiable, Hashable, Sendable {
     public var id: String

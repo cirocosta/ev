@@ -49,6 +49,11 @@ extension SessionInfo {
 final class SessionsModel {
     private(set) var machines: [Machine]
     private(set) var sessions: [SessionInfo] = []
+    /// How many of `sessions` each project has, by its name; a project
+    /// with none is not in it. Counted once when the sessions change, not
+    /// by each row of the library each time it is drawn, and published
+    /// only when a count differs: a new order or title redraws no row.
+    private(set) var projectCounts: [String: Int] = [:]
     private(set) var loaded = false
     /// Which of the machines have answered, once the first has.
     private(set) var reach = Reach.waiting
@@ -195,6 +200,7 @@ final class SessionsModel {
                 FrameMeter.note("list")
                 sessions = next
             }
+            recount()
         }
         let failing = machines.filter { $0.error != nil }
         error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
@@ -370,6 +376,7 @@ final class SessionsModel {
     func archive(_ s: SessionInfo) async {
         guard let client = client(for: s.server) else { return }
         sessions.removeAll { $0.ref == s.ref }
+        recount()
         // and from its machine's snapshot, so another machine's answer
         // does not bring it back before the archive lands.
         if let server = s.server {
@@ -464,6 +471,15 @@ extension SessionsModel {
             machines[i].waiting = waiting
         }
         return mine
+    }
+
+    /// Counts the sessions shown by project, in one pass, after a change
+    /// of which sessions there are or of a name they wear.
+    private func recount() {
+        let counts = sessions.countsByProject()
+        if counts != projectCounts {
+            projectCounts = counts
+        }
     }
 
     fileprivate nonisolated static func fetch(

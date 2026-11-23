@@ -28,7 +28,8 @@ struct Library: View {
                 Section("Projects") {
                     ForEach(model.projectNamesAcross, id: \.self) { name in
                         NavigationLink(value: Route.sessions(.project(name))) {
-                            ProjectRow(name: name, sessions: model.sessions.count { $0.projectName == name })
+                            // a project the catalog knows and no session has: none.
+                            ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
                         }
                         .listRowBackground(Theme.raised)
                     }
