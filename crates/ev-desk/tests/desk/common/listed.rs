@@ -59,6 +59,7 @@ impl Listed {
             blobs: Arc::clone(&f.blobs),
             facts: Arc::clone(&f.facts),
             dirs: Arc::clone(&f.dirs),
+            dir_polled: Arc::clone(&f.dir_polled),
             files: Arc::clone(&f.files),
             git: Arc::clone(&f.git),
             uploaded: Arc::clone(&f.uploaded),

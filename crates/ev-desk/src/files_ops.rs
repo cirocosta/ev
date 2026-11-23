@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
+use ev_live::{DirectoryStatus, FolderRead, SessionKey};
 
 use crate::app::Desk;
-use crate::chrome::files::Out;
+use crate::chrome::files::{Listed, Out};
 use crate::wiring::{Asked, Mail};
 
 impl Desk {
@@ -44,7 +44,7 @@ impl Desk {
             paths = tree.visible();
         }
         for path in paths {
-            self.list_folder(key, &path);
+            self.ask_folder(key, &path, refresh);
         }
         if let Some(path) = out.file.take() {
             self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
@@ -53,8 +53,23 @@ impl Desk {
 
     /// Asks for one folder's listing.
     pub(crate) fn list_folder(&mut self, key: &SessionKey, path: &str) {
+        self.ask_folder(key, path, false);
+    }
+
+    pub(crate) fn refresh_folder(&mut self, key: &SessionKey, path: &str) {
+        self.ask_folder(key, path, true);
+    }
+
+    fn ask_folder(&mut self, key: &SessionKey, path: &str, refresh: bool) {
+        let Some((ticket, generation)) = self
+            .files
+            .entry(key.clone())
+            .or_default()
+            .ask(path, refresh)
+        else {
+            return;
+        };
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let ticket = self.files.entry(key.clone()).or_default().ask(path);
         let (reply, at) = (
             Asked {
                 key: key.clone(),
@@ -62,34 +77,45 @@ impl Desk {
             },
             path.to_owned(),
         );
-        self.wiring.hub().list_dir(key, path, move |answer| {
-            let answer = answer.map_err(|e| e.to_string());
-            inbox.push(Mail::Listing(reply, at, answer), &waker);
-        });
+        self.wiring
+            .hub()
+            .list_dir_routed(key, path, generation, move |answer| {
+                inbox.push(Mail::Listing(reply, at, answer), &waker);
+            });
     }
 
     /// A folder's listing came back.
-    pub(crate) fn listing(
-        &mut self,
-        asked: &Asked,
-        path: &str,
-        answer: Result<Arc<DirectoryListing>, String>,
-    ) {
+    pub(crate) fn listing(&mut self, asked: &Asked, path: &str, answer: FolderRead) {
         let key = &asked.key;
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
-        // a newer request of the folder is on its way: its answer counts
-        if !tree.listed(path, asked.ticket, answer) {
+        let dispatched_refresh = answer.dispatched_refresh();
+        let route = answer.route();
+        let Some(answer) = answer.take_current() else {
+            if tree.discard_request(path, asked.ticket) {
+                self.list_folder(key, path);
+            }
             return;
+        };
+        match tree.listed(
+            path,
+            asked.ticket,
+            dispatched_refresh,
+            answer.map_err(|error| error.to_string()),
+        ) {
+            Listed::Stale => return,
+            Listed::Refresh => return self.list_folder(key, path),
+            Listed::Applied => {}
         }
         if tree.wants_status(path) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
             let (reply, at) = (asked.clone(), path.to_owned());
-            self.wiring.hub().file_status(key, path, move |answer| {
-                let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Status(reply, at, answer), &waker);
-            });
+            self.wiring
+                .hub()
+                .file_status_for_listing(key, path, route, move |answer| {
+                    inbox.push(Mail::Status(reply, at, answer), &waker);
+                });
         }
         self.again = true;
     }
@@ -100,10 +126,12 @@ impl Desk {
         &mut self,
         asked: &Asked,
         path: &str,
-        answer: &Result<Arc<DirectoryStatus>, String>,
+        answer: FolderRead<Arc<DirectoryStatus>>,
     ) {
-        if let (Some(tree), Ok(status)) = (self.files.get_mut(&asked.key), answer) {
-            tree.statused(path, asked.ticket, status);
+        if let (Some(tree), Some(Ok(status))) =
+            (self.files.get_mut(&asked.key), answer.take_current())
+        {
+            tree.statused(path, asked.ticket, &status);
             self.again = true;
         }
     }

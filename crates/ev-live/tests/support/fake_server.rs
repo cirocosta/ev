@@ -149,6 +149,7 @@ struct State {
     blobs: HashMap<(String, String), Vec<u8>>,
     images: HashMap<(String, String), WorkspaceImage>,
     image_gates: HashMap<(String, String), ResponseGate>,
+    dir_gates: HashMap<(String, String), ResponseGate>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
     kill: u64,
@@ -236,6 +237,7 @@ impl FakeServer {
                 blobs: HashMap::new(),
                 images: HashMap::new(),
                 image_gates: HashMap::new(),
+                dir_gates: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
@@ -393,6 +395,24 @@ impl FakeServer {
         self.with(|s| {
             s.dirs.insert((id.into(), path.into()), listing);
         });
+    }
+
+    /// Holds the next workspace folder listing before sending its reply.
+    pub fn hold_next_dir(&self, id: &str, path: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().dir_gates.insert(
+            (id.into(), path.into()),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none(), "the folder is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// What the git status of the directory `path` of `id` answers.
@@ -1113,16 +1133,22 @@ async fn files_route(
         .find_map(|p| p.strip_prefix("path="))
         .map(percent_decoded)
         .unwrap_or_default();
-    let held = {
-        let state = shared.state.lock();
-        let table = if route == "files" {
-            &state.dirs
+    let (listing, gate) = {
+        let mut state = shared.state.lock();
+        let key = (id.to_owned(), wanted);
+        if route == "files" {
+            (state.dirs.get(&key).cloned(), state.dir_gates.remove(&key))
         } else {
-            &state.statuses
-        };
-        table.get(&(id.to_owned(), wanted)).cloned()
+            (state.statuses.get(&key).cloned(), None)
+        }
     };
-    match held {
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        if gate.release.await.is_err() {
+            return Ok(());
+        }
+    }
+    match listing {
         Some(body) => {
             let json_type = [("Content-Type", "application/json".to_owned())];
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await

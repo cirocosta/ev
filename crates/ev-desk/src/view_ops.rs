@@ -234,7 +234,7 @@ impl Desk {
             return;
         };
         for path in tree.visible_if_started() {
-            self.list_folder(session, &path);
+            self.refresh_folder(session, &path);
         }
     }
 
