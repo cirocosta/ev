@@ -93,7 +93,9 @@ struct GoalBar: View {
     static func tint(_ status: Goal.Status) -> Color {
         switch status {
         case .working: .accentColor
-        case .done: Theme.inkDim
+        // reached: the green of work going well, not the gray of
+        // something switched off.
+        case .done: Theme.running
         case .paused, .blocked, .spent: Theme.waiting
         }
     }
