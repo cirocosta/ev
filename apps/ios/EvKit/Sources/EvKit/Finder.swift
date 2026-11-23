@@ -116,6 +116,12 @@ public struct Seen<Key: Hashable> {
         defer { last = now }
         return now.subtracting(last)
     }
+
+    /// Takes `key` for not seen: it was not acted on, and is new again in
+    /// the next list that has it.
+    public mutating func forget(_ key: Key) {
+        last.remove(key)
+    }
 }
 
 extension Seen: Sendable where Key: Sendable {}

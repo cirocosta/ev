@@ -62,8 +62,16 @@ public final class FinderWork<Endpoint: Hashable>: @unchecked Sendable {
         }
     }
 
+    /// The services of `endpoints` to ask now: those the list before did
+    /// not have, and those it had that were let go of unasked.
     public func fresh(_ endpoints: Set<Endpoint>) -> Set<Endpoint> {
         lock.withLock { seen.fresh(endpoints) }
+    }
+
+    /// A service found had no room to be asked: it is asked again when
+    /// the network next lists it, changed or not.
+    public func forget(_ endpoint: Endpoint) {
+        lock.withLock { seen.forget(endpoint) }
     }
 
     public func cancel() {

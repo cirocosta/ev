@@ -64,6 +64,27 @@ private final class Flag: @unchecked Sendable {
     #expect(work.held == 0)
 }
 
+/// A service the network lists is asked once; one that found no room is
+/// asked again by the next list, though nothing in the list changed.
+@Test func aServiceRefusedForWantOfRoomIsAskedAgain() {
+    let work = Work()
+    let places = (0 ..< Work.limit).compactMap { _ in work.hold {} }
+    #expect(work.fresh(["a", "b"]) == ["a", "b"])
+    // b was asked earlier; a finds no room.
+    #expect(work.hold {} == nil)
+    work.forget("a")
+    // the same list, still with no room: asked for, and refused, again.
+    #expect(work.fresh(["a", "b"]) == ["a"])
+    #expect(work.hold {} == nil)
+    work.forget("a")
+
+    work.release(places[0])
+    #expect(work.fresh(["a", "b"]) == ["a"])
+    #expect(work.hold {} != nil)
+    // asked now: the same list brings nothing more.
+    #expect(work.fresh(["a", "b"]).isEmpty)
+}
+
 /// A check refused for want of room is not started at all: nothing runs
 /// that the page could not cancel.
 @Test func aCheckRefusedForWantOfRoomDoesNotRun() async {

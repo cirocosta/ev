@@ -142,14 +142,21 @@ final class MachineFinder {
                 }
                 // a service is a name until a connection says where it is.
                 let connection = NWConnection(to: result.endpoint, using: .tcp)
-                guard let id = work.hold({ connection.cancel() }) else { continue }
+                guard let id = work.hold({ connection.cancel() }) else {
+                    // no room to ask where it is: the next list asks again.
+                    work.forget(result.endpoint)
+                    continue
+                }
+                let endpoint = result.endpoint
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
                         let url = Self.url(of: connection.currentPath?.remoteEndpoint)
                         connection.cancel()
                         if work.release(id), let url {
-                            Task { @MainActor in self?.found(name, at: url, place: .network, generation) }
+                            Task { @MainActor in
+                                self?.found(name, at: url, place: .network, generation, listed: endpoint)
+                            }
                         }
                     case .failed, .cancelled:
                         connection.cancel()
@@ -185,7 +192,11 @@ final class MachineFinder {
     // MARK: a hint becomes an offer
 
     /// Asks the address what it is, and offers it if it is an ev server.
-    private func found(_ name: String, at url: URL, place: Offer.Place, _ generation: Int) {
+    /// `listed` is the service the address was found through, when the
+    /// network lists it.
+    private func found(
+        _ name: String, at url: URL, place: Offer.Place, _ generation: Int, listed: NWEndpoint? = nil
+    ) {
         guard let work, let ticket = ledger.begin(url, in: generation) else {
             if known.contains(url) {
                 note(generation, knock: "\(url.absoluteString) is already a machine here")
@@ -198,8 +209,10 @@ final class MachineFinder {
         }
         if !admitted {
             // no room for it: the address is not left marked as being
-            // asked, and is asked when it is found again.
+            // asked, and is asked when it is found again: a service the
+            // network lists, by the next list.
             ledger.finish(ticket, with: nil)
+            listed.map(work.forget)
         }
     }
 
