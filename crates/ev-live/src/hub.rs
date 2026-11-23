@@ -2040,7 +2040,7 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
 ) {
     run_file(inner, class, future, move |answer| {
-        done(answer.map(Arc::new))
+        done(answer.map(Arc::new));
     });
 }
 
