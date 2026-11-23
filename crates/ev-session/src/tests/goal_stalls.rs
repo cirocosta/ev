@@ -122,6 +122,124 @@ fn paused_goal_resumes_and_model_can_record_a_blocker() {
 }
 
 #[test]
+fn stopping_or_failing_a_turn_does_not_pause_its_replacement_goal() {
+    for interrupted in [true, false] {
+        let script = Script::new(vec![]);
+        let script = Script {
+            disable: Some(script.release.clone()),
+            ..script
+        };
+        script.release.store(false, Ordering::Release);
+        let (root, manager, session) = fixture(&script);
+        let first = new_id();
+        let second = new_id();
+        session
+            .goal(
+                "client",
+                json!({"id":first,"action":"set","objective":"Original goal"}),
+            )
+            .unwrap();
+        wait(|| script.requests().len() == 1);
+        let first_turn = session.info()["turn"].as_str().unwrap().to_owned();
+        session
+            .goal(
+                "client",
+                json!({"id":second,"action":"set","objective":"Replacement goal","budget":1}),
+            )
+            .unwrap();
+        if interrupted {
+            session.interrupt("client", &first_turn).unwrap();
+        } else {
+            *lock(&script.failure) = Some(Error::Protocol("fixture failure".into()));
+            script.release.store(true, Ordering::Release);
+        }
+        wait(|| script.requests().len() == 2);
+        let before = session.info();
+        let request = script.requests().pop().unwrap();
+        script.release.store(true, Ordering::Release);
+        wait(|| lock(&session.inner).cancel.is_none());
+        let after = session.info();
+        let ends: Vec<_> = session
+            .events()
+            .into_iter()
+            .filter_map(|event| event.get("turn_end").cloned())
+            .collect();
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(before["goal"]["status"], "working");
+        assert_eq!(before["goal"]["used"], 0);
+        assert!(
+            request
+                .instructions
+                .contains("Goal work is active for this turn")
+        );
+        assert_eq!(after["goal"]["status"], "budget_limited");
+        assert_eq!(after["goal"]["used"], 1);
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0]["id"], first_turn);
+        assert_eq!(
+            ends[0]["status"],
+            if interrupted { "interrupted" } else { "error" }
+        );
+        assert!(ends[0].get("goal").is_none());
+        assert_eq!(ends[1]["goal"], second);
+    }
+}
+
+#[test]
+fn pause_and_resume_during_a_running_goal_turn() {
+    let script = Script::new(vec![]);
+    let script = Script {
+        disable: Some(script.release.clone()),
+        ..script
+    };
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    let id = new_id();
+    session
+        .goal(
+            "client",
+            json!({"id":id,"action":"set","objective":"Continue work","budget":2}),
+        )
+        .unwrap();
+    wait(|| script.requests().len() == 1);
+    let turn = session.info()["turn"].clone();
+    session.goal("client", json!({"action":"pause"})).unwrap();
+    assert_eq!(session.info()["goal"]["status"], "paused");
+    assert_eq!(session.info()["turn"], turn);
+    session.goal("client", json!({"action":"resume"})).unwrap();
+    assert_eq!(session.info()["goal"]["status"], "working");
+    assert_eq!(session.info()["turn"], turn);
+    assert_eq!(session.info()["goal"]["used"], 0);
+    assert!(
+        !session
+            .events()
+            .iter()
+            .any(|e| e["input"]["from"] == "goal")
+    );
+
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 2);
+    assert_eq!(session.info()["goal"]["used"], 1);
+    assert_ne!(session.info()["turn"], turn);
+    script.release.store(true, Ordering::Release);
+    wait(|| lock(&session.inner).cancel.is_none());
+    assert_eq!(session.info()["goal"]["status"], "budget_limited");
+    assert_eq!(session.info()["goal"]["used"], 2);
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["input"]["from"] == "goal")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn goal_blocks_on_three_failed_commands_without_a_successful_tool() {
     let mut replies = Vec::new();
     for _ in 0..3 {

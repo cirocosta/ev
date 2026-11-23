@@ -245,10 +245,15 @@ impl Session {
         if end["human_shell"] == true {
             return Ok(());
         }
-        match text(end, "status") {
-            "interrupted" if end["error"] == "the server restarted during this turn" => {
-                return self.pause_goal_after_restart(owner);
-            }
+        let status = text(end, "status");
+        if status == "interrupted" && end["error"] == "the server restarted during this turn" {
+            return self.pause_goal_after_restart(owner);
+        }
+        // A replacement goal may have been queued while this turn was running.
+        if end["goal"].as_str().is_none() {
+            return Ok(());
+        }
+        match status {
             "interrupted" => return self.pause_goal(owner, "The turn was stopped"),
             "error" => {
                 return self.pause_goal(owner, &format!("The turn failed: {}", text(end, "error")));
