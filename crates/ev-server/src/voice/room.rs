@@ -45,6 +45,8 @@ const RECEIPTS: usize = 64;
 const MAX_AGE: Duration = Duration::from_millis(160);
 const WRITE: Duration = Duration::from_millis(250);
 const QUEUE: usize = 4;
+// floor indication is a level heuristic, not voice activity detection.
+const ACTIVE_LEVEL: f64 = 0.003;
 
 #[derive(Default)]
 pub(super) struct Rooms {
@@ -340,7 +342,9 @@ impl Media {
                     generation: state.generation,
                 })
                 .map_err(|_| "voice capture backed up")?;
-            state.captured = Some(Instant::now());
+            if ev_voice::audio::level(packet.pcm) >= ACTIVE_LEVEL {
+                state.captured = Some(Instant::now());
+            }
         }
         Ok(())
     }
@@ -374,7 +378,9 @@ impl Port for RemotePort {
                 bytes,
             })
             .map_err(|_| "voice playback backed up")?;
-        state.played = Some(queued);
+        if ev_voice::audio::level(&pcm) >= ACTIVE_LEVEL {
+            state.played = Some(queued);
+        }
         Ok(())
     }
     fn interrupt(&self, epoch: u64) {

@@ -63,8 +63,9 @@ outside this authority; do not use it concurrently with a native room.
   microphone packets and do not buffer pre-join speech.
 - `ready`: provider and target are ready and the client media upgrade is attached.
   The UI can show Joined only after its local audio path is also ready.
-- `listening` / `speaking`: joined with recent capture / reply media activity;
-  these are not word-level speech detection.
+- `listening` / `speaking`: joined with capture / reply PCM above the server's
+  activity threshold in the last 250 ms. Silent packets still flow but do not
+  keep either state active. This is a level heuristic, not speech detection.
 - `muted`: joined with capture gated. The `muted` flag remains authoritative
   even when the assistant is speaking.
 - `ending`: shutdown started. Stop capture and discard playback immediately.
