@@ -114,9 +114,16 @@ not promise an explicit cancellation of provider generation. The server also inc
 epoch when it flushes obsolete provider playback. Adopt a newer epoch from a
 packet or status, never a lower one. Ignore packets for a previous ownership
 key regardless of sequence/epoch. Do not retry audio or play accumulated audio
-after a stall. Bound buffering in milliseconds; the server bounds its app
-queues and terminates media whose socket write stalls. Ping, pong and close
-frames are allowed. Text and malformed media messages are not.
+after a stall. The server accepts bursts of capture messages in one TCP write.
+Its capture queue holds at most 100 ms (five packets), evicts the oldest on
+overflow, and discards packets that have waited 100 ms in the queue. It ends
+the room with `voice capture backlog persisted` only after at least one second
+of repeated capacity overflow with no gap of 250 ms or more between overflow
+events. Expiry alone does not count toward that limit.
+The server attempts a WebSocket Close with that reason (code `1011`); poll
+status if the transport cannot deliver it. A stalled media socket write can
+also end the room. Ping, pong and close frames are allowed. Text and malformed
+media messages are not.
 
 ## Regular session thread
 
