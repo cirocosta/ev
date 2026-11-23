@@ -328,11 +328,18 @@ struct MarkdownParser {
     /// or a pattern in code keeps its backslashes, and `\*` stays an
     /// escaped asterisk for whoever styles the cell.
     static func cells(_ line: String) -> [String] {
+        measuredCells(line).cells
+    }
+
+    /// The cells of a line, and how many of its characters were looked at.
+    static func measuredCells(_ line: String) -> (cells: [String], examined: Int) {
         let chars = Array(line)
         var out: [String] = []
         var cell = ""
         var i = 0
+        var runs = Runs()
         while i < chars.count {
+            runs.examined += 1
             let c = chars[i]
             if c == "\\", i + 1 < chars.count {
                 // an escape is a pair, so that of two backslashes before a
@@ -343,7 +350,7 @@ struct MarkdownParser {
                 cell.append(chars[i + 1])
                 i += 2
             } else if c == "`" {
-                i = code(chars, at: i, into: &cell)
+                i = code(chars, at: i, into: &cell, runs: &runs)
             } else if c == "|" {
                 out.append(cell.trimmingCharacters(in: .whitespaces))
                 cell = ""
@@ -361,7 +368,22 @@ struct MarkdownParser {
         if out.last == "" {
             out.removeLast()
         }
-        return out
+        return (out, runs.examined)
+    }
+
+    /// The runs of backticks a row's searches for a closing run have
+    /// passed, as CommonMark's reference parser keeps them: once one
+    /// search reached the end of the row, a run of a width not seen after
+    /// an opener has nothing to close it, and is not looked for again.
+    /// Unclosed runs of different widths otherwise each read the rest of
+    /// the row.
+    private struct Runs {
+        /// Where the last run of each width starts.
+        var last: [Int: Int] = [:]
+        /// A search went on to the end of the row: every run after where
+        /// it started is in `last`.
+        var ended = false
+        var examined = 0
     }
 
     /// Adds to `cell` what the run of backticks at `start` opens, and
@@ -369,24 +391,34 @@ struct MarkdownParser {
     /// Markdown has it, and what is between is code: its pipes are the
     /// cell's, and a backslash in it is a character, except the one that
     /// escapes a pipe. A run that nothing closes is its own characters.
-    private static func code(_ chars: [Character], at start: Int, into cell: inout String) -> Int {
+    private static func code(_ chars: [Character], at start: Int, into cell: inout String, runs: inout Runs) -> Int {
         var open = start
         while open < chars.count, chars[open] == "`" {
             open += 1
         }
         let width = open - start
         var close: Int?
-        var run = 0
-        for j in open ... chars.count {
-            if j < chars.count, chars[j] == "`" {
-                run += 1
-                continue
+        // searches go left to right, so a run of this width after the one
+        // that ended is after this opener too, or there is none.
+        if !runs.ended || runs.last[width, default: -1] >= open {
+            var run = 0
+            for j in open ... chars.count {
+                runs.examined += 1
+                if j < chars.count, chars[j] == "`" {
+                    run += 1
+                    continue
+                }
+                if run > 0 {
+                    // a later search passes runs an earlier one passed.
+                    runs.last[run] = max(runs.last[run, default: -1], j - run)
+                }
+                if run == width {
+                    close = j
+                    break
+                }
+                run = 0
             }
-            if run == width {
-                close = j
-                break
-            }
-            run = 0
+            runs.ended = runs.ended || close == nil
         }
         guard let close else {
             cell.append(contentsOf: chars[start ..< open])

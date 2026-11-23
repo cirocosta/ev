@@ -209,6 +209,86 @@ import Testing
     // a backtick that nothing closes is a character.
     #expect(cells("| it`s | b |") == ["it`s", "b"])
     #expect(cells("| ``a | b` |") == ["``a", "b`"])
+    // a run that nothing closes, before and after code that is closed.
+    #expect(cells("| ```a | `b|c` | ``d |") == ["```a", "`b|c`", "``d"])
+    #expect(cells("| `a | ``b | c` | d |") == ["`a | ``b | c`", "d"])
+    #expect(cells(#"| \``a | b` | ``c |"#) == [#"\``a | b`"#, "``c"])
+}
+
+/// A run of backticks that nothing closes is looked for once to the
+/// end of its row: another of the same width, or of a width already
+/// seen missing, is not looked for again. A row of 74 KiB with a few
+/// dozen of them is read a few times over, not once for each.
+@Test func unclosedBackticksAreLookedForOnce() {
+    let filler = String(repeating: "word | ", count: 180)
+    let row = "| " + (1 ... 60).map { String(repeating: "`", count: $0) + " " + filler }.joined() + " |"
+    #expect(row.utf8.count > 74 << 10)
+    let (cells, examined) = MarkdownParser.measuredCells(row)
+    let count = row.count
+    #expect(examined <= 3 * count, "\(examined) of \(count)")
+    // each run is its own characters, and every pipe separates.
+    #expect(cells.count == 1 + 60 * 180)
+    #expect(cells.joined().filter { $0 == "`" }.count == (1 ... 60).reduce(0, +))
+}
+
+/// The cells of a row as a search from every opener to the end of the
+/// row cuts them: what the parser skips must change none.
+private func searched(_ line: String) -> [String] {
+    let chars = Array(line)
+    var (out, cell, i) = ([String](), "", 0)
+    while i < chars.count {
+        if chars[i] == "\\", i + 1 < chars.count {
+            cell += chars[i + 1] == "|" ? "|" : String(chars[i ... i + 1])
+            i += 2
+        } else if chars[i] == "`" {
+            var open = i
+            while open < chars.count, chars[open] == "`" {
+                open += 1
+            }
+            var (close, run) = (Int?.none, 0)
+            for j in open ... chars.count {
+                if j < chars.count, chars[j] == "`" {
+                    run += 1
+                } else if run == open - i {
+                    close = j
+                    break
+                } else {
+                    run = 0
+                }
+            }
+            let end = close ?? open
+            cell += String(chars[i ..< end]).replacingOccurrences(of: "\\|", with: close == nil ? "\\|" : "|")
+            i = end
+        } else if chars[i] == "|" {
+            out.append(cell.trimmingCharacters(in: .whitespaces))
+            (cell, i) = ("", i + 1)
+        } else {
+            cell.append(chars[i])
+            i += 1
+        }
+    }
+    out.append(cell.trimmingCharacters(in: .whitespaces))
+    if out.first == "" {
+        out.removeFirst()
+    }
+    if out.last == "" {
+        out.removeLast()
+    }
+    return out
+}
+
+/// Rows of backticks, pipes and escapes are cut as by a search from
+/// every opener to the end: a run not looked for again changes no cell.
+@Test func skippedSearchesChangeNoCell() {
+    var seed: UInt64 = 1422
+    let alphabet: [Character] = ["`", "`", "`", "|", "\\", "a", " "]
+    for _ in 0 ..< 5000 {
+        let line = String((0 ..< 24).map { _ in
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return alphabet[Int(seed >> 33) % alphabet.count]
+        })
+        #expect(MarkdownParser.cells(line) == searched(line), "\(line)")
+    }
 }
 
 /// The issue's table, whole: as it streams and once it is settled.
