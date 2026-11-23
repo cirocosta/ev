@@ -61,6 +61,8 @@ public final class EvClient: Sendable {
     let streams: URLSession
     /// Where the records of sessions already read are kept, if anywhere.
     let log: EventLog?
+    /// Waits between two attempts at a stream; tests record it instead.
+    let pause: @Sendable (ClosedRange<Double>) async -> Void
 
     public convenience init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
         let config = URLSessionConfiguration.default
@@ -69,10 +71,17 @@ public final class EvClient: Sendable {
         self.init(endpoint: endpoint, clientName: clientName, configuration: config, log: .standard)
     }
 
-    init(endpoint: Endpoint, clientName: String, configuration: URLSessionConfiguration, log: EventLog? = nil) {
+    init(
+        endpoint: Endpoint,
+        clientName: String,
+        configuration: URLSessionConfiguration,
+        log: EventLog? = nil,
+        pause: @escaping @Sendable (ClosedRange<Double>) async -> Void = Backoff.sleep
+    ) {
         self.endpoint = endpoint
         self.clientName = clientName
         self.log = log
+        self.pause = pause
         session = URLSession(configuration: configuration)
         let streamConfig = URLSessionConfiguration.default
         // the server pings every 15 seconds; the official client treats 45
@@ -80,6 +89,8 @@ public final class EvClient: Sendable {
         streamConfig.timeoutIntervalForRequest = 45
         streamConfig.timeoutIntervalForResource = 7 * 24 * 3600
         streamConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // a test's stand-in for the server answers the streams too.
+        streamConfig.protocolClasses = configuration.protocolClasses
         streams = URLSession(configuration: streamConfig)
     }
 
@@ -305,18 +316,23 @@ public final class EvClient: Sendable {
                     }
                     position.cursor = kept.cursor
                 }
-                var wait = 0.2 ... 0.4
+                var backoff = Backoff()
                 var attempt = 0
                 while !Task.isCancelled {
                     if attempt > 0 {
                         continuation.yield(.disconnected)
-                        try? await Task.sleep(for: .seconds(Double.random(in: wait)))
-                        wait = min(wait.lowerBound * 2, 2.5) ... min(wait.upperBound * 2, 5)
+                        await pause(backoff.next())
                     }
                     attempt += 1
                     do {
                         try await stream(session, key: key, from: &position) {
-                            wait = 0.2 ... 0.4
+                            // an answer of 200 is not a stream that works: a
+                            // proxy can give one and close it, over and over.
+                            // only the end of the replay shows the server
+                            // was there and had the session.
+                            if case let .event(e) = $0, case .live = e.payload {
+                                backoff = Backoff()
+                            }
                             continuation.yield($0)
                         }
                     } catch let e as EvError where e.code == "undecodable" && position.undecodable >= 3 {
@@ -419,6 +435,24 @@ public final class EvClient: Sendable {
         case event(Event)
         /// A failure that a reconnect cannot fix, such as a bad token.
         case failed(EvError)
+    }
+}
+
+/// How long a follower waits before it asks for its stream again: a little
+/// at first, twice as long after each attempt that did not catch up, to a
+/// few seconds.
+struct Backoff {
+    private var wait = 0.2 ... 0.4
+
+    /// The range to wait within now; the one after it is twice as long.
+    mutating func next() -> ClosedRange<Double> {
+        defer { wait = min(wait.lowerBound * 2, 2.5) ... min(wait.upperBound * 2, 5) }
+        return wait
+    }
+
+    /// Jittered, so the followers of one server do not return together.
+    static let sleep: @Sendable (ClosedRange<Double>) async -> Void = {
+        try? await Task.sleep(for: .seconds(Double.random(in: $0)))
     }
 }
 
