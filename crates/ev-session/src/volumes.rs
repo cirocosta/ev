@@ -31,6 +31,10 @@ struct Request {
     settings: RequestSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pod: Option<ev_protocol::PodRequest>,
+    // The proof fixture keeps provenance separate without changing the public wire.
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    #[serde(default)]
+    devcontainer_image_hint: String,
 }
 
 /// What a volume session request asks for, hashed as its retry identity.
@@ -82,6 +86,20 @@ impl Manager {
             .filter(|pod| pod.on.is_empty())
             .map(|pod| self.request_pool(pod, listed_only))
             .transpose()?;
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        let request = {
+            let mut request = request;
+            if let Some(pod) = request.pod.as_mut()
+                && pod.image.is_empty()
+                && !named.as_ref().is_some_and(|pool| {
+                    pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
+                        && self.config.pods.microvm_spec(&pool.name).is_some()
+                })
+            {
+                pod.image = std::mem::take(&mut request.devcontainer_image_hint);
+            }
+            request
+        };
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
         let hash = request.identity_hash()?;

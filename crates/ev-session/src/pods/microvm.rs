@@ -17,7 +17,7 @@ pub(super) fn placement(
 ) -> Result<(SessionPod, Pod)> {
     if !image.is_empty() {
         return Err(SessionError::invalid(
-            "microVM uses its pinned image; image overrides are not supported",
+            "microVM image overrides are not supported; remove --image to boot the pool's pinned image",
         ));
     }
     if !spec.valid()
@@ -179,6 +179,7 @@ impl Microvm {
             .pool
             .launch_session_vm(name, &self.config, disk, &cancelled)
             .map_err(string)?;
+        let launched = Instant::now();
         progress("Waiting for the microVM supervisor");
         let ready = self.runtime.block_on(async {
             loop {
@@ -198,7 +199,11 @@ impl Microvm {
                 Err(cleanup) => Err(format!("{error}; cleanup: {cleanup}")),
             };
         }
-        eprintln!("microVM supervisor ready in {:?}", started.elapsed());
+        eprintln!(
+            "microVM supervisor ready: {:?} after launch submission; {:?} including reserve/prepare/launch",
+            launched.elapsed(),
+            started.elapsed()
+        );
         Ok(generation)
     }
 
