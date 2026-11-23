@@ -14,6 +14,8 @@ enum Route: Hashable {
     case sessions(Scope)
     /// The new session page, its defaults from where it was opened.
     case new(Scope)
+    /// The new session page on a machine, with a pull request as its input.
+    case pull(URL, String)
 }
 
 /// A session just started from the new session page, with the message
@@ -63,6 +65,19 @@ struct Board: View {
                         )
                         .onAppear { composing = true }
                         .onDisappear { composing = false }
+                    case let .pull(server, url):
+                        NewSessionView(
+                            speak: $speak,
+                            model: model, scope: .machine(server), hero: hero,
+                            open: { path.append($0) },
+                            showSessions: { path.removeLast() },
+                            preset: EvClient.Repository(pullRequest: url)
+                        )
+                    }
+                }
+                .navigationDestination(for: GitHubRoute.self) { route in
+                    GitHubDestination(route: route, model: model) { server, url in
+                        path.append(Route.pull(server, url))
                     }
                 }
                 .navigationDestination(for: Started.self) { started in

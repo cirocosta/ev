@@ -34,6 +34,7 @@ struct Library: View {
                     }
                 }
             }
+            GitHubSection(model: model)
             Section("Machines") {
                 ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
                     NavigationLink(value: Route.sessions(.machine(machine.id))) {
