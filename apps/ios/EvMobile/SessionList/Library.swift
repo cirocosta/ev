@@ -75,7 +75,9 @@ struct Library: View {
             presenting: removing
         ) { url in
             Button("Remove Machine", role: .destructive) {
-                do { try app.remove(url) } catch { removeError = error.localizedDescription }
+                Task {
+                    do { try await app.remove(url) } catch { removeError = error.localizedDescription }
+                }
             }
         } message: { _ in
             Text("Its sessions keep running there. To add it again you may need its token.")

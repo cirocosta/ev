@@ -36,12 +36,25 @@ struct RootView: View {
                 Board(clients: model.clients)
                     .id(model.endpoints)
                     .transition(.opacity)
+            } else if model.restoring {
+                // while the saved machines are read, the paper alone: the
+                // page to pair a first machine is not for someone who has
+                // some. a view all the same, for the links and the
+                // background below to hold on to.
+                Color.clear
             } else {
                 ConnectView()
                     .transition(.opacity)
             }
         }
         .animation(.smooth, value: model.clients.isEmpty)
+        .onChange(of: model.restoring) { _, restoring in
+            // a pairing link that came while the saved machines were
+            // read: they are here now, so it opens the sheet that adds one.
+            if !restoring, model.pairing != nil, !model.clients.isEmpty {
+                offered = true
+            }
+        }
         // a pairing link, as from the camera reading a server's QR code.
         .onOpenURL { link in
             if let pairing = Pairing(link: link) {

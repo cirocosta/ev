@@ -13,15 +13,20 @@ final class AppModel {
     /// A machine offered by a pairing link or code, until the connect
     /// page has taken it. Nothing is added without the person's tap.
     var pairing: Pairing?
-    private let store: CredentialStore
+    /// The saved machines' tokens are still being read: there are
+    /// machines, and they are not in `clients` yet. The first page waits
+    /// rather than offer to pair a first machine.
+    private(set) var restoring = false
+    private let vault: Vault
     private let defaults: UserDefaults
+    @ObservationIgnored private var restoration: Task<Void, Never>?
 
     init(
         store: CredentialStore = Keychain(service: "dev.cirocosta.ev.mobile"),
         defaults: UserDefaults = .standard,
         environment env: [String: String] = ProcessInfo.processInfo.environment
     ) {
-        self.store = store
+        vault = Vault(store: store)
         self.defaults = defaults
         // for development: `SIMCTL_CHILD_EV_URL=url[,url] SIMCTL_CHILD_EV_TOKEN=token[,token]`.
         if let urls = env["EV_URL"] {
@@ -34,7 +39,14 @@ final class AppModel {
                 )) }
             }
         } else {
-            clients = loadEndpoints().map { EvClient(endpoint: $0) }
+            // the app is built before its first page: the keychain is
+            // asked for each machine's token after this returns, so a slow
+            // answer holds up no frame.
+            let saved = savedAddresses()
+            if !saved.isEmpty {
+                restoring = true
+                restoration = Task { await restore(saved) }
+            }
         }
     }
 
@@ -52,7 +64,7 @@ final class AppModel {
         _ = try await candidate.sessions()
         // the page that asked may have closed: a late answer adds nothing.
         try Task.checkCancellation()
-        try keep(candidate.endpoint)
+        try await keep(candidate.endpoint)
         return info
     }
 
@@ -72,13 +84,16 @@ final class AppModel {
 
     /// Stores one pairing, then shows it. Only this endpoint's credential
     /// is touched, and a failed write leaves the list as it was.
-    func keep(_ endpoint: Endpoint) throws {
+    func keep(_ endpoint: Endpoint) async throws {
+        // the list this adds to is the saved one, once it is in.
+        await restoration?.value
         let raw = endpoint.baseURL.absoluteString
         if endpoint.token.isEmpty {
-            try store.delete(account: raw)
+            try await vault.delete(account: raw)
         } else {
-            try store.write(endpoint.token, account: raw)
+            try await vault.write(endpoint.token, account: raw)
         }
+        // read after the wait: another pairing may have landed meanwhile.
         let rest = clients.filter { $0.endpoint.baseURL != endpoint.baseURL }
         defaults.set((rest.map(\.endpoint) + [endpoint]).map(\.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest + [EvClient(endpoint: endpoint)]
@@ -86,8 +101,9 @@ final class AppModel {
 
     /// Forgets one pairing. Its credential goes first, so a failure
     /// leaves the machine listed rather than listed with no token.
-    func remove(_ url: URL) throws {
-        try store.delete(account: url.absoluteString)
+    func remove(_ url: URL) async throws {
+        await restoration?.value
+        try await vault.delete(account: url.absoluteString)
         let rest = clients.filter { $0.endpoint.baseURL != url }
         defaults.set(rest.map(\.endpoint.baseURL.absoluteString), forKey: Self.listKey)
         clients = rest
@@ -101,30 +117,65 @@ final class AppModel {
     /// The single server of versions before several were supported.
     private static let legacyKey = "server.url"
 
-    /// An unreadable credential loads as an empty token for this launch
-    /// only: nothing is written back, so the stored one survives.
-    private func loadEndpoints() -> [Endpoint] {
+    /// The saved machines' addresses, which say at once whether there are
+    /// any; their tokens are the keychain's to give.
+    private func savedAddresses() -> [String] {
         var raws = defaults.stringArray(forKey: Self.listKey) ?? []
         if raws.isEmpty, let legacy = defaults.string(forKey: Self.legacyKey) {
             raws = [legacy]
             defaults.set(raws, forKey: Self.listKey)
             defaults.removeObject(forKey: Self.legacyKey)
         }
-        return raws.compactMap { raw in
-            URL(string: raw).map { Endpoint(baseURL: $0, token: (try? store.read(account: raw)) ?? "") }
+        return raws
+    }
+
+    /// Reads the saved machines' tokens, off the main actor, and shows
+    /// the machines. An unreadable credential loads as an empty token for
+    /// this launch only: nothing is written back, so the stored one
+    /// survives.
+    private func restore(_ saved: [String]) async {
+        let tokens = await vault.tokens(of: saved)
+        clients = zip(saved, tokens).compactMap { raw, token in
+            URL(string: raw).map { EvClient(endpoint: Endpoint(baseURL: $0, token: token)) }
         }
+        restoring = false
     }
 }
 
 /// Where pairing tokens live, one item per endpoint; production uses the
-/// keychain, tests a dictionary.
-@MainActor
-protocol CredentialStore {
+/// keychain, tests a dictionary. Its calls may take long: they are made
+/// by the `Vault`, never on the main actor.
+protocol CredentialStore: Sendable {
     /// Nil when there is no item; throws when there is one it cannot read.
     func read(account: String) throws -> String?
     func write(_ token: String, account: String) throws
     /// Succeeds when there was no item to delete.
     func delete(account: String) throws
+}
+
+/// The one owner of the credential store: its calls run here, one at a
+/// time, and the main actor only waits for their answers. A keychain that is slow to answer, as it can be
+/// right after the device starts, then delays the machines and no frame.
+actor Vault {
+    private let store: CredentialStore
+
+    init(store: CredentialStore) {
+        self.store = store
+    }
+
+    /// The token of each account, empty for one that has none or cannot
+    /// be read.
+    func tokens(of accounts: [String]) -> [String] {
+        accounts.map { (try? store.read(account: $0)) ?? "" }
+    }
+
+    func write(_ token: String, account: String) throws {
+        try store.write(token, account: account)
+    }
+
+    func delete(account: String) throws {
+        try store.delete(account: account)
+    }
 }
 
 /// Generic passwords in the app's keychain.
