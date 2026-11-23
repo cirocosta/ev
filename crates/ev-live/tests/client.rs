@@ -227,6 +227,124 @@ fn a_queued_folder_completion_cannot_be_adopted_after_retarget() {
 }
 
 #[test]
+fn a_refresh_while_waiting_for_the_file_lane_is_covered_by_the_first_get() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let local = FakeServer::start("alpha");
+    let rig = rig(config(&local));
+    let session = id(1);
+    let key = key("alpha", &session);
+    let mut held = Vec::new();
+    // Fill the background lane without using the two interactive slots.
+    for n in 0..ev_live::FILE_REQUESTS - 2 {
+        let path = format!("held-{n}");
+        let mut gate = local.hold_next_dir(&session, &path);
+        rig.hub.list_dir(&key, &path, |_| {});
+        wait_for("background slot held", WAIT, || {
+            gate.entered.try_recv().is_ok()
+        });
+        held.push(gate);
+    }
+    local.set_dir(
+        &session,
+        "queued",
+        serde_json::json!({
+            "path": "queued", "entries": [], "truncated": false
+        }),
+    );
+    let generation = Arc::new(AtomicU64::new(0));
+    let (send, receive) = std::sync::mpsc::channel();
+    rig.hub
+        .list_dir_routed(&key, "queued", generation.clone(), move |answer| {
+            let _ = send.send(answer);
+        });
+    generation.fetch_add(1, Ordering::Relaxed);
+    held.pop().unwrap().release.send(()).unwrap();
+    let reply = receive.recv_timeout(WAIT).unwrap();
+    assert_eq!(reply.dispatched_refresh(), Some(1));
+    assert_eq!(reply.take_current().unwrap().unwrap().path, "queued");
+    let url = format!("/v1/sessions/{session}/files");
+    assert_eq!(local.seen_where("GET", &url).len(), held.len() + 2);
+    for gate in held {
+        gate.release.send(()).unwrap();
+    }
+    rig.hub.shutdown();
+}
+
+#[test]
+fn deferred_status_never_retargets_or_outlives_its_listing_route() {
+    let (local, addr) = FakeServer::start_loopback("alpha");
+    let (a, a_addr) = FakeServer::start_loopback("beta");
+    let (b, b_addr) = FakeServer::start_loopback("beta");
+    let advertise = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        local.set_machines(vec![machine("alpha", true, None), remote]);
+    };
+    let session = id(1);
+    a.set_dir(
+        &session,
+        "",
+        serde_json::json!({
+            "path": "", "entries": [{"name": "a.txt", "directory": false}],
+            "truncated": false, "git_deferred": true
+        }),
+    );
+    a.set_dir_status(
+        &session,
+        "",
+        serde_json::json!({"path": "", "entries": {"a.txt": "M"}}),
+    );
+    b.set_dir_status(
+        &session,
+        "",
+        serde_json::json!({"path": "", "entries": {"a.txt": "D"}}),
+    );
+    advertise(a_addr);
+    let mut config = config(&local);
+    config.local = ev_client::Endpoint::Tcp(addr.to_string());
+    let rig = rig(config);
+    let key = key("beta", &session);
+    let (send, receive) = std::sync::mpsc::channel();
+    rig.hub
+        .list_dir_routed(&key, "", Arc::default(), move |answer| {
+            let _ = send.send(answer);
+        });
+    let listing = receive.recv_timeout(WAIT).unwrap();
+    let route = listing.route().unwrap();
+    assert!(listing.take_current().unwrap().unwrap().git_deferred);
+    let status = || {
+        let (send, receive) = std::sync::mpsc::channel();
+        rig.hub
+            .file_status_for_listing(&key, "", Some(route.clone()), move |answer| {
+                let _ = send.send(answer);
+            });
+        receive.recv_timeout(WAIT).unwrap()
+    };
+    assert_eq!(
+        status().take_current().unwrap().unwrap().entries["a.txt"],
+        "M"
+    );
+    let queued = status();
+    advertise(b_addr);
+    local
+        .block_on(rig.source.refresh_machine("beta".into()))
+        .unwrap();
+    assert!(
+        queued.take_current().is_none(),
+        "obsolete status was already queued"
+    );
+    assert!(
+        status().take_current().is_none(),
+        "obsolete request must not reroute"
+    );
+    let url = format!("/v1/sessions/{session}/files/status");
+    assert_eq!(a.seen_where("GET", &url).len(), 2);
+    assert!(b.seen_where("GET", &url).is_empty());
+    rig.hub.shutdown();
+}
+
+#[test]
 fn phone_pairing_uses_only_the_selected_machines_route() {
     let local = FakeServer::start("alpha");
     let ssh = FakeServer::start("ssh:beta");

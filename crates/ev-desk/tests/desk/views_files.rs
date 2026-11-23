@@ -886,6 +886,77 @@ fn refresh_across_retarget(refresh_after_start: bool, replacement_succeeds: bool
 }
 
 #[test]
+fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
+    use std::sync::Arc;
+
+    use crate::fake_server::{FakeServer, machine};
+    use ev_desk::{app::Setup, staged_feed::ID};
+    use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source};
+
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (a, a_addr) = FakeServer::start_loopback("beta");
+    let (b, b_addr) = FakeServer::start_loopback("beta");
+    let (c, c_addr) = FakeServer::start_loopback("beta");
+    let mut config = ClientConfig::new("ev-desk-folder-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_secs(60);
+    let source = Arc::new(ClientSource::new(config));
+    let retarget = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        local.set_machines(vec![machine("alpha", true, None), remote]);
+        local
+            .block_on(source.refresh_machine("beta".into()))
+            .unwrap();
+    };
+    let dir = |name| {
+        serde_json::json!({
+            "path": "", "entries": [{"name": name, "directory": false}], "truncated": false
+        })
+    };
+    a.set_dir(ID, "", dir("shown.txt"));
+    b.set_dir(ID, "", dir("obsolete-b.txt"));
+    c.set_dir(ID, "", dir("current.txt"));
+    retarget(a_addr);
+    let mut setup = Setup::new(source.clone());
+    setup.open = vec![SessionKey::new("beta", ID)];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.settle("initial listing", |desk| desk.listings_consumed() == 1);
+    assert!(tree_node(&rig, "shown.txt").is_some());
+
+    a.set_dir(ID, "", dir("obsolete-a.txt"));
+    let mut held_a = a.hold_next_dir(ID, "");
+    let serial = rig.desk().views().shown.unwrap();
+    rig.desk().show_view(serial);
+    rig.nudge();
+    rig.settle("A has started", |_| held_a.entered.try_recv().is_ok());
+    let mut held_b = b.hold_next_dir(ID, "");
+    retarget(b_addr);
+    rig.settle("B has started", |_| held_b.entered.try_recv().is_ok());
+    let mut held_c = c.hold_next_dir(ID, "");
+    retarget(c_addr);
+    rig.settle("B's route loss consumed", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert!(tree_node(&rig, "shown.txt").is_some());
+    rig.settle("C starts before A and B are released", |_| {
+        held_c.entered.try_recv().is_ok()
+    });
+    held_c.release.send(()).unwrap();
+    rig.settle("C adopted", |desk| desk.listings_consumed() == 3);
+    assert!(tree_node(&rig, "current.txt").is_some());
+    held_a.release.send(()).unwrap();
+    held_b.release.send(()).unwrap();
+    rig.pump();
+    assert!(tree_node(&rig, "obsolete-a.txt").is_none());
+    assert!(tree_node(&rig, "obsolete-b.txt").is_none());
+    let url = format!("/v1/sessions/{ID}/files");
+    assert_eq!(c.seen_where("GET", &url).len(), 1);
+}
+
+#[test]
 fn the_same_folder_path_on_another_machine_does_not_join_a_held_refresh() {
     let (mut rig, bus) = listed(&["alpha.txt"]);
     let alpha = rig.desk().active_key().unwrap().clone();
