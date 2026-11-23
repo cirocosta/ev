@@ -274,6 +274,12 @@ fn duration(text: &str) -> Option<std::time::Duration> {
     (seconds > 0).then(|| std::time::Duration::from_secs(seconds))
 }
 
+enum Checkpoint {
+    Committed,
+    Unavailable,
+    Closing,
+}
+
 impl Manager {
     /// The server's settings.json, or `null` when it has none.
     fn server_settings(&self) -> Result<Value> {
@@ -712,9 +718,15 @@ impl Manager {
             return Ok(());
         }
         // what a command did after the turn's copy goes home first.
-        if session.pod_pending.swap(false, Ordering::AcqRel) {
-            self.checkpoint_once(session)
-                .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?;
+        if session.pod_pending.swap(false, Ordering::AcqRel)
+            && matches!(
+                self.checkpoint_once(session)
+                    .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?,
+                Checkpoint::Closing
+            )
+        {
+            // archive owns the final copy; its lock is still behind ours.
+            return Ok(());
         }
         self.config
             .pods
@@ -744,10 +756,10 @@ impl Manager {
         if copied.is_err() || running {
             session.pod_pending.store(true, Ordering::Release);
         }
-        copied
+        copied.map(|_| ())
     }
 
-    fn checkpoint_once(&self, session: &Session) -> Result<()> {
+    fn checkpoint_once(&self, session: &Session) -> Result<Checkpoint> {
         let (description, recorded, closed) = {
             let owner = lock(&session.inner);
             (
@@ -756,8 +768,11 @@ impl Manager {
                 owner.state.closed,
             )
         };
+        if closed {
+            return Ok(Checkpoint::Closing);
+        }
         let (Some(pod), Some(recorded)) = (session_pod(&description), recorded) else {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         };
         let pods = self.config.pods.clone();
         // a replaced pod's files are not the session's work.
@@ -766,9 +781,6 @@ impl Manager {
                 .map(|uid| uid.as_ref() == Some(&recorded))
                 .map_err(SessionError::unavailable)
         };
-        if closed {
-            return Ok(());
-        }
         let prepared = self
             .copy_back(&description, &pod, |consume| pods.snapshot(&pod, consume))
             // a pod that is gone or replaced has nothing to copy.
@@ -781,19 +793,20 @@ impl Manager {
         // a check that fails, as for a paused container, keeps the work
         // pending rather than dropping a finished copy.
         let Some(prepared) = prepared else {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         };
         if !ours()? {
-            return Ok(());
+            return Ok(Checkpoint::Unavailable);
         }
         // closing marks the session closed before its final copy; deciding
         // under the session's lock keeps a discarded close discarded.
         let owner = lock(&session.inner);
-        if !owner.state.closed {
-            prepared.commit().map_err(dirty_as_conflict)?;
+        if owner.state.closed {
+            return Ok(Checkpoint::Closing);
         }
+        prepared.commit().map_err(dirty_as_conflict)?;
         drop(owner);
-        Ok(())
+        Ok(Checkpoint::Committed)
     }
 
     /// Stream the pod's workspace, as `copy` reads it, into a replacement for
