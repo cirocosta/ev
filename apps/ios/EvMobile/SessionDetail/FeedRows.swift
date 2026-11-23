@@ -276,18 +276,24 @@ struct ToolDetails: View {
     let tool: ToolItem
     /// The output decoded from the result, and the result it is of.
     @State private var decoded: (of: String, output: String?)?
+    /// The input as indented JSON, and the call it is of.
+    @State private var encoded: (of: String, input: String)?
 
     var body: some View {
         // a result that is its own output is shown at once. one that is
         // json is decoded here, for the call that was opened, and not on
         // the main actor: a line of a run decodes nothing.
         let output = ToolOutcome.plainOutput(tool.result) ?? decoded.flatMap { $0.of == tool.result ? $0.output : nil }
+        // so is the input: a shell command at once, as the command itself;
+        // any other encoded off the main actor, once for the call. sorted
+        // and indented, an edit's arguments are as long as the edit.
+        let input = Self.command(of: tool.call) ?? encoded.flatMap { $0.of == tool.call.id ? $0.input : nil }
         VStack(alignment: .leading, spacing: 8) {
             if let effect = tool.approval?.effect, !effect.isEmpty {
                 Text(effect).font(.caption).foregroundStyle(Theme.inkDim)
             }
-            if tool.call.arguments != .null {
-                MonoBox(title: "Input", text: argumentsText)
+            if let input {
+                MonoBox(title: "Input", text: input)
             }
             if let output, !output.isEmpty {
                 MonoBox(title: "Output", text: output)
@@ -298,18 +304,26 @@ struct ToolDetails: View {
             guard let result = tool.result, ToolOutcome.plainOutput(result) == nil else { return }
             decoded = await (result, Self.output(of: result))
         }
+        .task(id: tool.call.id) {
+            let call = tool.call
+            guard call.arguments != .null, Self.command(of: call) == nil else { return }
+            encoded = await (call.id, Self.input(of: call.arguments))
+        }
     }
 
     @concurrent private nonisolated static func output(of result: String) async -> String? {
         ToolOutcome(result).output
     }
 
-    private var argumentsText: String {
-        // a shell command reads better as the command itself.
-        if tool.call.name == "shell", let command = tool.call.arguments["command"]?.string {
-            return "$ " + command
-        }
-        return tool.call.arguments.prettyText
+    @concurrent private nonisolated static func input(of arguments: JSONValue) async -> String {
+        arguments.prettyText
+    }
+
+    /// A shell command, which reads better as the command itself than as
+    /// its arguments: nil for any other call.
+    nonisolated static func command(of call: ToolCall) -> String? {
+        guard call.name == "shell", let command = call.arguments["command"]?.string else { return nil }
+        return "$ " + command
     }
 }
 
