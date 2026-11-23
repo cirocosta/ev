@@ -1,0 +1,149 @@
+//! GitHub routes: repository-scoped reads and writes for clients that
+//! browse and act without a checkout or a session. The server's own
+//! credential reaches GitHub; see `ev_session::github`.
+use crate::error::ServerError;
+use crate::routes::{Call, Pending, json_response};
+use ev_session::github::{Kind, OperationRequest};
+
+/// A positive number from a path parameter or query value.
+fn number(raw: &str, what: &str) -> Result<u64, ServerError> {
+    raw.parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| ServerError::invalid(format!("{what} must be a positive number")))
+}
+
+fn optional(call: &Call, key: &str) -> Result<Option<u64>, ServerError> {
+    match call.query.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| ServerError::invalid(format!("{key} must be a number"))),
+    }
+}
+
+pub(crate) fn connection(call: Call) -> Pending {
+    Box::pin(async move { Ok(json_response(call.app.github.connection().await?)) })
+}
+
+pub(crate) fn repository(call: Call) -> Pending {
+    Box::pin(async move {
+        let github = &call.app.github;
+        Ok(json_response(
+            github.repository(call.param(0), call.param(1)).await?,
+        ))
+    })
+}
+
+fn list(call: Call, kind: Kind) -> Pending {
+    Box::pin(async move {
+        let state = match call.query("state") {
+            "" => "open",
+            state => state,
+        };
+        let page = match call.query("page") {
+            "" => 1,
+            raw => u32::try_from(number(raw, "page")?)
+                .map_err(|_| ServerError::invalid("page is too large"))?,
+        };
+        let github = &call.app.github;
+        Ok(json_response(
+            github
+                .list(call.param(0), call.param(1), kind, state, page)
+                .await?,
+        ))
+    })
+}
+pub(crate) fn issues(call: Call) -> Pending {
+    list(call, Kind::Issue)
+}
+pub(crate) fn pulls(call: Call) -> Pending {
+    list(call, Kind::Pull)
+}
+
+pub(crate) fn issue(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "an issue number")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.issue(call.param(0), call.param(1), n).await?,
+        ))
+    })
+}
+
+pub(crate) fn pull(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "a pull request number")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.pull(call.param(0), call.param(1), n).await?,
+        ))
+    })
+}
+
+pub(crate) fn checks(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "a pull request number")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.checks(call.param(0), call.param(1), n).await?,
+        ))
+    })
+}
+
+pub(crate) fn job(call: Call) -> Pending {
+    Box::pin(async move {
+        let id = number(call.param(2), "a job id")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github.job(call.param(0), call.param(1), id).await?,
+        ))
+    })
+}
+
+pub(crate) fn job_log(call: Call) -> Pending {
+    Box::pin(async move {
+        let id = number(call.param(2), "a job id")?;
+        let (offset, limit) = (optional(&call, "offset")?, optional(&call, "limit")?);
+        let github = &call.app.github;
+        Ok(json_response(
+            github
+                .job_log(call.param(0), call.param(1), id, offset, limit)
+                .await?,
+        ))
+    })
+}
+
+pub(crate) fn attempt_jobs(call: Call) -> Pending {
+    Box::pin(async move {
+        let run = number(call.param(2), "a run id")?;
+        let attempt = number(call.query("attempt"), "attempt")?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github
+                .attempt_jobs(call.param(0), call.param(1), run, attempt)
+                .await?,
+        ))
+    })
+}
+
+pub(crate) fn submit(call: Call) -> Pending {
+    Box::pin(async move {
+        let request: OperationRequest = call.json()?;
+        let github = &call.app.github;
+        Ok(json_response(
+            github
+                .submit(call.param(0), call.param(1), &call.client, request)
+                .await?,
+        ))
+    })
+}
+
+pub(crate) fn operation(call: Call) -> Pending {
+    Box::pin(async move {
+        Ok(json_response(
+            call.app.github.operation(call.param(0)).await?,
+        ))
+    })
+}
