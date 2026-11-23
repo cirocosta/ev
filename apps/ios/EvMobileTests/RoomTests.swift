@@ -60,7 +60,9 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
         "t2 assistant: It's about",
         "t1 user final:what this is about",
     ]))
-    #expect(turn == LiveVoice.Turn(mine: "what this is about", voice: "It's about", settled: false))
+    #expect(turn == LiveVoice.Turn(
+        mine: "what this is about", voice: "It's about", settled: false, line: "t2"
+    ))
     turn = try LiveVoice.turn(window([
         "t1 user final:what this is about",
         "t2 assistant final: It's voice.",
@@ -76,6 +78,39 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     // a voice that speaks first, with nothing asked.
     #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
     #expect(LiveVoice.turn([]).isEmpty)
+}
+
+private func thread(_ voices: [String]) throws -> Transcript {
+    var t = Transcript()
+    for (i, voice) in voices.enumerated() {
+        let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(voice)}}"#
+        try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    }
+    return t
+}
+
+@Test func whatTheVoiceSaysIsInTheFeedUntilItsRecordIs() throws {
+    let start = #""action":"start""#
+    let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
+    let said = try LiveVoice.turn(window(["t1 user final:status?", "t2 assistant:All gre"]))
+    // as it is said, the feed shows it: the thread has only the question.
+    #expect(try LiveVoice.arriving(said, in: thread([start, asked])) == "All gre")
+    // recorded, the row is the line: it is not shown twice.
+    let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
+    #expect(try LiveVoice.arriving(said, in: thread([start, asked, answered])) == nil)
+    // the person alone has spoken: nothing of the voice's to show.
+    #expect(try LiveVoice.arriving(LiveVoice.turn(window(["t1 user:sta"])), in: thread([start])) == nil)
+}
+
+@Test func whereTheComposerWasOnlyThePersonsWordsShow() {
+    let exchange = [
+        LiveVoice.Line(id: 1, mine: true, text: "status?"),
+        LiveVoice.Line(id: 2, mine: false, text: "All green."),
+    ]
+    // the session answered last, and its answer is not what shows.
+    #expect(LiveVoice.mine(of: exchange, heard: "") == "status?")
+    #expect(LiveVoice.mine(of: exchange, heard: "and the") == "and the")
+    #expect(LiveVoice.mine(of: [exchange[1]], heard: "") == nil)
 }
 
 @Test func aGoalIsNamedByItsFirstWords() {

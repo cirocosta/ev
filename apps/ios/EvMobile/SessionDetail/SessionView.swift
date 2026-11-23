@@ -244,6 +244,9 @@ struct SessionView: View {
                         .padding(.top, first ? 0 : Space.passage)
                         .modifier(mark(item.id == pending))
                 }
+                // what a room's voice says now: here, not where the
+                // composer was.
+                VoiceTail(model: model, live: live)
                 LiveTail(model: model)
             }
             .modifier(DrawAside())
