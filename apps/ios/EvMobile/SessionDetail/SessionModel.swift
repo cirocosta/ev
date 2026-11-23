@@ -96,7 +96,7 @@ final class SessionModel {
     private(set) var caughtUp = false
     /// Counts the followers started: the view starts one each time it
     /// appears, and the one before may not have ended yet.
-    @ObservationIgnored private var follower = 0
+    @ObservationIgnored private(set) var follower = 0
     /// A replay changed rows that are not shown yet.
     @ObservationIgnored private var unpublished = false
     /// How often the rows were made anew, for tests.
@@ -191,7 +191,11 @@ final class SessionModel {
             // the view came back and follows anew: what this follower
             // still holds of its stream, the new one asked for too.
             guard mine == follower else { return }
-            receive(element)
+            guard case let .events(kept) = element else {
+                receive(element)
+                continue
+            }
+            guard await fold(kept: kept, as: mine) else { return }
         }
         endFollowing(mine)
     }

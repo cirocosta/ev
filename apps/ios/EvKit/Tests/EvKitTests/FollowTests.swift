@@ -197,29 +197,31 @@ private struct Reopened {
     #expect(reopened.cursor == 1)
 }
 
-/// What the kept log gives goes to the view a batch at a time, not one
-/// handoff per record: each is a suspension of the view's actor, and a
-/// long session's kept log is thousands of records (#1422).
-@Test func keptRecordsAreHandedOverInBatches() async throws {
+/// What the kept log gives goes to the view as one element, holding the
+/// records the log read: nothing of it is copied into a queue of batches
+/// that waits on a busy reader, so what sits in the stream is one handoff
+/// however long the log. The reader folds it in slices of its own, with
+/// its actor free between them (#1422).
+@Test func keptRecordsAreHandedOverOnce() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
     let kept = EventLog(directory: dir)
     let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
-    kept.keep(key, (1 ... 300).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation)
+    kept.keep(key, (1 ... 5000).map { ($0, Data(record($0).utf8)) }, in: kept.kept(key).generation)
     let client = ServerStub.client(log: EventLog(directory: dir)) { _, _ in .lines([live]) }
-    var batches: [[UInt64]] = []
+    var handoffs: [[UInt64]] = []
     var others = 0
     for await element in client.follow("s") {
         if case .connected = element {
             break
         }
         if case let .events(kept) = element {
-            batches.append(kept.map(\.seq))
+            handoffs.append(kept.map(\.seq))
         } else {
             others += 1
         }
     }
-    #expect(batches.map(\.count) == [128, 128, 44] && others == 0)
-    #expect(batches.flatMap(\.self) == Array(1 ... 300))
+    #expect(handoffs.count == 1 && others == 0)
+    #expect(handoffs.first == Array(1 ... 5000))
 }
 
 /// A server or proxy that answers 200 and closes at once, again and
