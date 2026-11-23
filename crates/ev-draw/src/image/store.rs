@@ -27,8 +27,8 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -49,13 +49,35 @@ pub trait TextureFactory: Send + Sync {
 
 /// What the loader of a key can tell the store while it works.
 pub struct LoadCtx<'a> {
-    shared: &'a Shared,
+    shared: &'a Arc<Shared>,
     job: Job,
 }
 
 impl LoadCtx<'_> {
     pub fn key(&self) -> ImageKey {
         self.job.key
+    }
+
+    /// Charges retained CPU pixels that the loader owns outside the image table.
+    /// Refuses stale jobs and reservations that would exceed the decoded budget.
+    pub fn reserve_decoded(&self, bytes: usize) -> Option<DecodedReservation> {
+        let mut table = self.shared.table.write();
+        if !table
+            .map
+            .get(&self.job.key)
+            .is_some_and(|entry| self.job.matches(entry))
+        {
+            return None;
+        }
+        let total = table.decoded_bytes.checked_add(bytes)?;
+        if total > self.shared.decoded_budget.load(Ordering::Relaxed) {
+            return None;
+        }
+        table.decoded_bytes = total;
+        Some(DecodedReservation {
+            shared: Arc::downgrade(self.shared),
+            bytes,
+        })
     }
 
     /// Tells the size of the final image as soon as it is known (after
@@ -89,6 +111,21 @@ impl LoadCtx<'_> {
     }
 }
 
+/// A charge against the decoded budget, held for the lifetime of the pixels.
+/// Not evictable; the owner releases it by dropping this handle.
+pub struct DecodedReservation {
+    shared: Weak<Shared>,
+    bytes: usize,
+}
+
+impl Drop for DecodedReservation {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.table.write().decoded_bytes -= self.bytes;
+        }
+    }
+}
+
 /// Runs off the UI thread and returns premultiplied pixels, or the reason
 /// the image cannot be shown. It may run again after an eviction, so it
 /// should hold a blob reference rather than megabytes of bytes.
@@ -97,7 +134,7 @@ pub type Loader = Arc<dyn Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sy
 /// How many bytes of images the store holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Budgets {
-    /// CPU copies of decoded images, kept to upload again.
+    /// CPU copies of decoded images, including externally retained backing.
     pub decoded: usize,
     /// Textures (and the pixels of the headless renderer).
     pub textures: usize,

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 use ev_draw::geom::Rect;
-use ev_draw::image::{ImageDraw, ImageKey, ImageStore, Pixels};
+use ev_draw::image::{DecodedReservation, ImageDraw, ImageKey, ImageStore, Pixels};
 use ev_live::{RequestError, SessionKey};
 use ev_raster::decode;
 use parking_lot::Mutex;
@@ -18,7 +18,7 @@ const GRID: u32 = 128;
 
 #[derive(Default)]
 struct Backing {
-    pixels: OnceLock<Pixels>,
+    pixels: OnceLock<(Pixels, DecodedReservation)>,
     requested: Mutex<[Option<Crop>; 2]>,
 }
 
@@ -80,21 +80,29 @@ impl PreviewRaster {
             if target.strong_count() == 0 {
                 return Err("Preview was dismissed".into());
             }
+            let mut reservation = None;
             let (overview, original) = decode::decode_with_detail(
                 &bytes,
                 &decode::Limits::default(),
                 |source, size| ctx.set_bounds(size, Some((source.width, source.height))),
                 |source| {
-                    target.strong_count() != 0
+                    let bytes = rgba_bytes(source.width, source.height);
+                    if target.strong_count() != 0
                         && source.width.max(source.height) <= MAX_BACKING_SIDE
-                        && rgba_bytes(source.width, source.height) <= MAX_BACKING_BYTES
+                        && bytes <= MAX_BACKING_BYTES
+                    {
+                        reservation = usize::try_from(bytes)
+                            .ok()
+                            .and_then(|n| ctx.reserve_decoded(n));
+                    }
+                    reservation.is_some()
                 },
             )?;
             let overview = pixels_of(overview)?;
-            if let Some(original) = original
+            if let (Some(original), Some(reservation)) = (original, reservation)
                 && let Some(target) = target.upgrade()
             {
-                let _ = target.pixels.set(pixels_of(original)?);
+                let _ = target.pixels.set((pixels_of(original)?, reservation));
             }
             Ok(overview)
         });
@@ -103,7 +111,7 @@ impl PreviewRaster {
             let _ = store.register_isolated(key, move |_| {
                 let backing = target.upgrade().ok_or("Preview was dismissed")?;
                 let crop = backing.requested.lock()[index].ok_or("No preview crop requested")?;
-                crop.copy(backing.pixels.get().ok_or("No preview backing pixels")?)
+                crop.copy(&backing.pixels.get().ok_or("No preview backing pixels")?.0)
             });
         }
         Self {
@@ -127,7 +135,7 @@ impl PreviewRaster {
         clip: Rect,
         scale: f32,
     ) -> Option<(ImageDraw, Rect)> {
-        let pixels = self.backing.pixels.get()?;
+        let (pixels, _) = self.backing.pixels.get()?;
         let source = (pixels.width(), pixels.height());
         let required = Crop::visible(draw.rect, clip, scale, source)?;
         let mut requested = self.backing.requested.try_lock()?;

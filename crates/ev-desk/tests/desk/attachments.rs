@@ -454,6 +454,49 @@ fn preview_hides_actual_size_without_source_pixels() {
     assert_eq!(rig.desk().preview_drawn().unwrap().1, fit);
 }
 
+#[test]
+fn preview_backing_is_charged_and_released_on_close() {
+    use ev_draw::image::Budgets;
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    bus.set_blob(SHOT1, png(3000, 1000));
+    for reference in [SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(64, 48));
+    }
+    let first = attachment_rows(&mut rig)[0];
+    rig.images.set_budgets(Budgets {
+        decoded: 0,
+        ..Budgets::default()
+    });
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
+    rig.nudge();
+    assert!(rig.rect_of("1:1").is_none(), "no budget for source pixels");
+    rig.click_label("Close");
+
+    rig.images.set_budgets(Budgets::default());
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
+    rig.nudge();
+    assert!(rig.rect_of("1:1").is_some());
+    rig.images.set_budgets(Budgets {
+        decoded: 0,
+        ..Budgets::default()
+    });
+    for _ in 0..3 {
+        rig.images.advance_frame();
+    }
+    assert_eq!(rig.images.stats().decoded_bytes, 3000 * 1000 * 4);
+    rig.desk().close_preview();
+    let start = std::time::Instant::now();
+    while rig.images.stats().decoded_bytes != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "backing charge survived close"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn shown_picture(rig: &Rig) -> (ev_draw::image::ImageDraw, ev_draw::image::ImageKey) {
     use ev_draw::render::Drawn;
     rig.script
