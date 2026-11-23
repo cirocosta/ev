@@ -21,6 +21,8 @@ pub const GOAL_AUDIT: &str = "audit";
 pub const GOAL_COMPLETE: &str = "complete";
 pub const GOAL_BLOCK: &str = "block";
 pub const GOAL_LIMIT: &str = "limit";
+/// A part of the objective is finished: the goal keeps working.
+pub const GOAL_MILESTONE: &str = "milestone";
 
 // `auditing` was a listing-only status on older servers.
 pub const GOAL_WORKING: &str = "working";
@@ -92,7 +94,7 @@ pub struct GoalChange {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     /// `set`, `edit`, `pause`, `resume`, `clear`, `complete`, `block`,
-    /// `limit`, or historical `audit`.
+    /// `limit`, `milestone`, or historical `audit`.
     pub action: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub objective: String,
@@ -127,6 +129,12 @@ pub struct Goal {
     pub token_budget: Option<u64>,
     #[serde(skip_serializing_if = "is_zero_tokens")]
     pub tokens_used: u64,
+    /// How many milestones the working model recorded.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub milestones: u32,
+    /// What the latest milestone achieved, in the model's words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub milestone: String,
 }
 
 impl Goal {
@@ -172,6 +180,14 @@ impl Goal {
             GOAL_COMPLETE => self.move_to(GOAL_COMPLETED, &change.reason),
             GOAL_BLOCK => self.move_to(GOAL_BLOCKED, &change.reason),
             GOAL_LIMIT => self.move_to(GOAL_BUDGET_LIMITED, &change.reason),
+            // progress, not an end: the status stays. the turn budget
+            // guards against work that gets nowhere, so a milestone
+            // starts its count again; the token budget is not touched.
+            GOAL_MILESTONE => {
+                self.milestones = self.milestones.saturating_add(1);
+                self.milestone.clone_from(&change.reason);
+                self.used = 0;
+            }
             GOAL_AUDIT => {
                 let v = change
                     .verdict
@@ -262,5 +278,37 @@ mod tests {
         assert_eq!(g.status, "verified");
         assert_eq!(g.last().unwrap().verdict, "verified");
         assert!(g.apply(&GoalChange::default()).is_err());
+    }
+
+    #[test]
+    fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
+        let set = GoalChange {
+            id: "g".into(),
+            action: "set".into(),
+            objective: "Triage until none is left".into(),
+            budget: 2,
+            ..GoalChange::default()
+        };
+        let mut g = Goal::set(&set, 3);
+        g.used = 1;
+        g.tokens_used = 500;
+        let batch = |text: &str| GoalChange {
+            id: "g".into(),
+            action: "milestone".into(),
+            origin: "model".into(),
+            reason: text.into(),
+            ..GoalChange::default()
+        };
+        g.apply(&batch("Triaged 12 issues")).unwrap();
+        assert_eq!((g.status.as_str(), g.used, g.milestones), ("working", 0, 1));
+        assert_eq!(
+            (g.milestone.as_str(), g.tokens_used),
+            ("Triaged 12 issues", 500)
+        );
+        g.apply(&batch("Triaged 9 more")).unwrap();
+        assert_eq!((g.milestones, g.milestone.as_str()), (2, "Triaged 9 more"));
+        // a goal without milestones serializes as it did before them.
+        let plain = serde_json::to_value(Goal::set(&set, 3)).unwrap();
+        assert!(plain.get("milestones").is_none() && plain.get("milestone").is_none());
     }
 }
