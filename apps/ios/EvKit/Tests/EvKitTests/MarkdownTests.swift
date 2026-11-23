@@ -90,6 +90,49 @@ import Testing
     #expect(stream.blocks(of: "other\n\ntext").blocks == MarkdownBlock.parse("other\n\ntext"))
 }
 
+/// A fence that stays open is never at rest, yet each line of it is
+/// parsed once as it grows, not again with every token after it: 1,024
+/// lines of code streamed a line at a time, or a few bytes at a time.
+@Test(arguments: [0, 7])
+func aGrowingFenceParsesEachLineOnce(step: Int) {
+    let fence = String(repeating: "`", count: 3)
+    var source = "Intro.\n\n\(fence)swift\n"
+    let code = (1 ... 1024).map { "let line\($0) = \($0) // a line of code\n" }.joined()
+    var stream = GrowingMarkdown()
+    var calls = 0
+    var at = code.startIndex
+    while at < code.endIndex {
+        let end = step == 0
+            ? code[at...].firstIndex(of: "\n").map(code.index(after:)) ?? code.endIndex
+            : code.index(at, offsetBy: step, limitedBy: code.endIndex) ?? code.endIndex
+        source += code[at ..< end]
+        at = end
+        _ = stream.blocks(of: source)
+        calls += 1
+    }
+    // a line once when it is whole, and the unfinished one once a call.
+    #expect(stream.parsed <= 1024 + 4 + calls, "\(stream.parsed) lines for \(calls) calls")
+    #expect(stream.blocks(of: source).blocks == MarkdownBlock.parse(source))
+}
+
+/// A source that is not the one the parse grew from is parsed anew, from
+/// where the two part, inside an open fence as well.
+@Test func aGrowingFenceStartsOverWhenTheSourceChanges() {
+    let fence = String(repeating: "`", count: 3)
+    var stream = GrowingMarkdown()
+    let first = "Intro.\n\n\(fence)\na\nb\nc\n"
+    _ = stream.blocks(of: first)
+    for other in [
+        "Intro.\n\n\(fence)\na\nX\nc\nd",
+        "Intro.\n\n\(fence)\na",
+        "Intro.",
+        "",
+        first + "d\n\(fence)\n\nafter",
+    ] {
+        #expect(stream.blocks(of: other).blocks == MarkdownBlock.parse(other), "\(other.debugDescription)")
+    }
+}
+
 /// Lines of pipes under a ruled header are a table, cell by cell; without
 /// the rule they stay the text they are.
 @Test func pipesUnderARuledHeaderAreATable() {

@@ -66,8 +66,10 @@ public enum MarkdownBlock: Equatable, Sendable {
 }
 
 /// Parses text that grows, as a streamed answer does, without parsing
-/// what is settled again: each call parses only the text after the last
-/// point where the parser was at rest, a blank line outside a fence.
+/// what it parsed before: each line is fed to the parser once, when it is
+/// whole, and only the line still being written is parsed with each call.
+/// What came before a blank line outside a fence is settled: its blocks
+/// no longer change.
 ///
 /// It has no grammar of its own. The settled prefix is found by the same
 /// parser that parses the rest, so the two cannot disagree about what a
@@ -75,43 +77,66 @@ public enum MarkdownBlock: Equatable, Sendable {
 public struct GrowingMarkdown: Sendable {
     /// The blocks of the settled text, parsed once.
     private var settled: [MarkdownBlock] = []
-    /// The settled text, as UTF-8: a prefix of every later source.
-    private var prefix: [UInt8] = []
+    /// The parser of what followed the settled text, fed its whole lines:
+    /// a fence that stays open is never settled, and parsing its lines
+    /// again with every token made a long one cost the square of its
+    /// length.
+    private var parser = MarkdownParser()
+    /// The last source, and how many of its bytes, all whole lines, were
+    /// fed: a later source that starts with them goes on from there.
+    private var source = ""
+    private var fed = 0
+    /// How many lines were fed to the parser, over all calls.
+    private(set) var parsed = 0
 
     public init() {}
 
     /// The blocks of `source`, and how many of them, from the start, are
     /// settled: later calls return those unchanged.
     public mutating func blocks(of source: String) -> (blocks: [MarkdownBlock], settled: Int) {
-        let utf8 = Array(source.utf8)
-        if !utf8.starts(with: prefix) {
+        if !Self.agree(source, self.source, first: fed) {
             // not the text it grew from: start over.
-            settled = []
-            prefix = []
+            (settled, parser, fed) = ([], MarkdownParser(), 0)
         }
-        var parser = MarkdownParser()
-        // where the parser was last at rest, and the blocks it had then.
-        var rest: (offset: Int, blocks: Int)?
-        var lineStart = prefix.count
-        while lineStart <= utf8.count {
-            let lineEnd = utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.count
-            // a slice of valid UTF-8 between newlines is valid UTF-8.
-            let line = String(bytes: utf8[lineStart ..< lineEnd], encoding: .utf8) ?? ""
-            parser.feed(line, at: lineStart)
-            // a blank line that another line follows: what came before it
-            // cannot change, unless a fence is open across it.
-            if lineEnd < utf8.count, parser.isAtRest, line.allSatisfy({ $0 == " " || $0 == "\t" }) {
-                rest = (lineEnd + 1, parser.finishedBlocks)
+        self.source = source
+        var source = source
+        return source.withUTF8 { utf8 in
+            while let end = utf8[fed...].firstIndex(of: UInt8(ascii: "\n")) {
+                let line = Self.line(utf8[fed ..< end])
+                parser.feed(line, at: fed)
+                parsed += 1
+                fed = end + 1
+                // a blank line that another line follows: what came before
+                // it cannot change, unless a fence is open across it. a
+                // parser at rest is a new one but for its blocks.
+                if parser.isAtRest, line.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    settled += parser.finish()
+                    parser = MarkdownParser()
+                }
             }
-            lineStart = lineEnd + 1
+            // the line still being written, on a copy: the next call will
+            // have more of it.
+            var rest = parser
+            rest.feed(Self.line(utf8[fed...]), at: fed)
+            parsed += 1
+            return (settled + rest.finish(), settled.count)
         }
-        let tail = parser.finish()
-        if let rest {
-            settled += tail[..<rest.blocks]
-            prefix = Array(utf8[..<rest.offset])
-            return (settled + tail[rest.blocks...], settled.count)
+    }
+
+    /// Whether `a` and `b` both have at least `count` bytes, and the same
+    /// first `count`.
+    private static func agree(_ a: String, _ b: String, first count: Int) -> Bool {
+        guard a.utf8.count >= count, b.utf8.count >= count else { return false }
+        guard count > 0 else { return true }
+        var (a, b) = (a, b)
+        return a.withUTF8 { a in
+            b.withUTF8 { b in memcmp(a.baseAddress, b.baseAddress, count) == 0 }
         }
-        return (settled + tail, settled.count)
+    }
+
+    /// A slice of valid UTF-8 between newlines, which is valid UTF-8.
+    private static func line(_ bytes: Slice<UnsafeBufferPointer<UInt8>>) -> String {
+        String(bytes: bytes, encoding: .utf8) ?? ""
     }
 }
 
@@ -197,7 +222,10 @@ struct MarkdownParser {
         let marker: Character
         let width: Int
         let offset: Int
-        var lines: [String] = []
+        /// Its lines so far, joined as they come: an open fence's block is
+        /// made again with each token, and joining them each time cost the
+        /// length of the code.
+        var text: String?
 
         init?(_ line: Substring, offset: Int) {
             guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
@@ -215,8 +243,17 @@ struct MarkdownParser {
             line.count >= width && line.allSatisfy { $0 == marker }
         }
 
+        mutating func append(_ line: String) {
+            if text == nil {
+                text = line
+            } else {
+                text?.append("\n")
+                text?.append(line)
+            }
+        }
+
         func block(closed: Bool) -> MarkdownBlock {
-            let text = lines.joined(separator: "\n")
+            let text = text ?? ""
             let format = language.lowercased()
             if closed, format == "mermaid" || format == "svg" {
                 return .visual(language: format, text: text, offset: offset)
@@ -228,11 +265,6 @@ struct MarkdownParser {
     /// Nothing is being built: no open fence, paragraph, list or quote.
     var isAtRest: Bool {
         fence == nil && paragraph.isEmpty && items.isEmpty && quote.isEmpty && table.isEmpty
-    }
-
-    /// The blocks finished so far.
-    var finishedBlocks: Int {
-        blocks.count
     }
 
     mutating func feed(_ raw: String, at offset: Int) {
@@ -304,8 +336,8 @@ struct MarkdownParser {
             blocks.append(open.block(closed: true))
             fence = nil
         } else {
-            // in place: a copy of the fence would copy its lines each time.
-            fence?.lines.append(raw)
+            // in place: a copy of the fence would copy its text each time.
+            fence?.append(raw)
         }
     }
 
