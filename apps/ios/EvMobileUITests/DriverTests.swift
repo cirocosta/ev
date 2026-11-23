@@ -16,6 +16,7 @@ import XCTest
 ///     back           go back in the navigation stack
 ///     option TITLE   tap a question option whose label contains TITLE
 ///     field TEXT     replace the text of the focused sheet's text field
+///     keys TEXT      type into whatever holds the keyboard now
 ///     swipe up|down  scroll the feed
 ///     pinch SCALE    pinch the first scroll view, as to zoom
 ///     wait STATES    wait until session-state starts with one of the
@@ -115,6 +116,9 @@ final class DriverTests: XCTestCase {
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
         case "field": type(app, arg)
+        // `keys TEXT`: types into whatever holds the keyboard now, as a
+        // sheet's field does when it opens focused.
+        case "keys": keys(app, arg)
         case "fill": fill(app, arg)
         case "swipe": swipe(app, arg)
         case "pinch": pinch(app, Double(arg) ?? 2)
@@ -162,6 +166,11 @@ final class DriverTests: XCTestCase {
         guard element.waitForExistence(timeout: 10) else { return "error: no \(name)\n" }
         element.tap()
         return "tapped\n"
+    }
+
+    private func keys(_ app: XCUIApplication, _ text: String) -> String {
+        app.typeText(text)
+        return "typed\n"
     }
 
     private func at(_ app: XCUIApplication, _ arg: String) -> String {
