@@ -201,6 +201,11 @@ public struct Transcript: Sendable {
         default: change.insert(.rows)
         }
         fold(e)
+        // and whichever of them touched an item after all, as a goal's
+        // milestone adds one: said, or its row waits for the next record.
+        if touched != nil {
+            change.insert(.rows)
+        }
         return change
     }
 

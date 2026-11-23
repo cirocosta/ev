@@ -173,9 +173,23 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
         #"{"seq":3,"time":"2026-11-23T10:05:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g"}}"#
     ))
     #expect(t.goal?.used == 1)
-    try t.apply(event(
+    let rows = t.items.count
+    let change = try t.apply(event(
         #"{"seq":4,"time":"2026-11-23T10:06:00Z","type":"goal","#
             + #""goal":{"id":"g","action":"milestone","origin":"model","reason":"Triaged 12 issues"}}"#
+    ))
+    // the row it adds is said, or the feed would show it only with the
+    // next record that changes one.
+    #expect(t.items.count == rows + 1)
+    #expect(change.contains(.rows))
+    #expect(t.touched == rows)
+    // any other change of the goal adds none, and says so.
+    let paused = try t.apply(event(
+        #"{"seq":5,"time":"2026-11-23T10:07:00Z","type":"goal","goal":{"id":"g","action":"pause"}}"#
+    ))
+    #expect(!paused.contains(.rows) && t.items.count == rows + 1)
+    try t.apply(event(
+        #"{"seq":6,"time":"2026-11-23T10:08:00Z","type":"goal","goal":{"id":"g","action":"resume"}}"#
     ))
     let goal = try #require(t.goal)
     #expect(goal.status == .working && goal.milestones == 1 && goal.milestone == "Triaged 12 issues")
@@ -188,7 +202,7 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(text == "Triaged 12 issues")
     // a new goal starts with none.
     try t.apply(event(
-        #"{"seq":5,"time":"2026-11-23T11:00:00Z","type":"goal","goal":{"id":"h","action":"set","objective":"Next"}}"#
+        #"{"seq":7,"time":"2026-11-23T11:00:00Z","type":"goal","goal":{"id":"h","action":"set","objective":"Next"}}"#
     ))
     #expect(t.milestones.isEmpty && t.goal?.milestones == 0)
 }
