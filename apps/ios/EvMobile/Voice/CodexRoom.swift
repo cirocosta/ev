@@ -128,15 +128,21 @@ final class CodexRoom {
                     $0.dropped += 1
                     return
                 }
-                if verdict == .flushThenPlay { audio.flush() }
+                if verdict == .flushThenPlay {
+                    audio.flush()
+                }
                 audio.play(packet.audio)
             }
         }
 
         func adopt(_ epoch: UInt64, audio: any RoomSound, confirmingCut: Bool = false) {
             state.withLock {
-                if $0.gate.adopt(epoch) { audio.flush() }
-                if confirmingCut { $0.cutPending = false }
+                if $0.gate.adopt(epoch) {
+                    audio.flush()
+                }
+                if confirmingCut {
+                    $0.cutPending = false
+                }
             }
         }
 
@@ -175,7 +181,8 @@ final class CodexRoom {
             }
             audio.captured = { [media, pacer] epoch, sound in
                 guard let sequence = media.next(epoch) else { return }
-                guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data else { return media.sent() }
+                guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
+                else { return media.sent() }
                 let paced = pacer.schedule {
                     guard media.captureEpoch == epoch else { return media.sent() }
                     out.send(data) { media.sent(failed: $0) }
@@ -295,19 +302,19 @@ final class CodexRoom {
             guard let self, !self.over else { return }
             do {
                 let snapshot = try await link.control(key, action)
-                guard !self.over else { return }
+                guard !over else { return }
                 if action == "interrupt" {
-                    self.media.adopt(snapshot.epoch, audio: self.audio, confirmingCut: true)
+                    media.adopt(snapshot.epoch, audio: audio, confirmingCut: true)
                 }
-                if action == "unmute", revision == self.muteRevision {
+                if action == "unmute", revision == muteRevision {
                     guard !snapshot.muted, let epoch = snapshot.captureEpoch else {
-                        return self.finish("The server did not confirm unmute.")
+                        return finish("The server did not confirm unmute.")
                     }
-                    self.confirmedCapture = epoch
+                    confirmedCapture = epoch
                 }
-                self.adopt(snapshot)
+                adopt(snapshot)
             } catch {
-                self.finish("Live voice control was not confirmed. Start a new room to continue.")
+                finish("Live voice control was not confirmed. Start a new room to continue.")
             }
         }
     }

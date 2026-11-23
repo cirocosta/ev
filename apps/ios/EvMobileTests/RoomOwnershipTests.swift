@@ -8,7 +8,12 @@ import Testing
 /// the test says, so an answer can arrive after what should have
 /// overtaken it, and they count what was really captured and played.
 private final class FakeSound: RoomSound, @unchecked Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: (epoch: UInt64?.none, played: 0, flushed: 0, stopped: false))
+    private let state = OSAllocatedUnfairLock(initialState: (
+        epoch: UInt64?.none,
+        played: 0,
+        flushed: 0,
+        stopped: false
+    ))
     var captured: (@Sendable (UInt64, Data) -> Void)?
     var failed: (@Sendable (String) -> Void)?
     var isSpeaking: Bool {
@@ -68,7 +73,9 @@ private final class FakeSocket: RoomSocket, @unchecked Sendable {
     }
 
     func send(_ packet: Data, done: @escaping @Sendable (Bool) -> Void) {
-        if let epoch = LiveRoom.Packet(packet)?.epoch { sent.withLock { $0.append(epoch) } }
+        if let epoch = LiveRoom.Packet(packet)?.epoch {
+            sent.withLock { $0.append(epoch) }
+        }
         done(false)
     }
 
@@ -93,7 +100,12 @@ private final class FakeSocket: RoomSocket, @unchecked Sendable {
 
 private final class FakeLink: RoomLink, @unchecked Sendable {
     let socket = FakeSocket()
-    private let state = OSAllocatedUnfairLock(initialState: (status: "ready", muted: false, epoch: UInt64(1), capture: UInt64(0)))
+    private let state = OSAllocatedUnfairLock(initialState: (
+        status: "ready",
+        muted: false,
+        epoch: UInt64(1),
+        capture: UInt64(0)
+    ))
     let reply = AsyncStream<Bool>.makeStream()
     var heldAction: String?
     private let controls = OSAllocatedUnfairLock(initialState: [String]())
@@ -109,7 +121,8 @@ private final class FakeLink: RoomLink, @unchecked Sendable {
 
     private func snapshot() throws -> LiveRoom.Snapshot {
         let now = state.withLock { $0 }
-        let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"epoch":\#(now.epoch),"capture_epoch":\#(now.capture)}"#
+        let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
+            + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture)}"#
         return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
     }
 
