@@ -77,7 +77,7 @@ struct SessionView: View {
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(ConnectionSubtitle(model: model))
+        .modifier(SessionHeader(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SessionMenu(model: model)
@@ -474,53 +474,5 @@ struct PendingBubble: View {
             // message does not change height when its record arrives.
             MessageBubble(text: text)
         }
-    }
-}
-
-/// The bar's subtitle: where the session runs and on what model, or how
-/// its connection fares. a modifier, so a status frame re-runs this body
-/// alone and not the session view's.
-private struct ConnectionSubtitle: ViewModifier {
-    let model: SessionModel
-
-    func body(content: Content) -> some View {
-        content
-            .navigationSubtitle(subtitle)
-            .background(alignment: .top) {
-                // the session's state for UI tests and VoiceOver: what it
-                // does now and how many turns ended, which lazy feed rows
-                // cannot tell. the bar draws the subtitle, so this is clear.
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityElement()
-                    .accessibilityLabel("Session state")
-                    .accessibilityIdentifier("session-state")
-                    .accessibilityValue("\(state) \(model.state.endedTurns)")
-            }
-    }
-
-    private var subtitle: String {
-        switch model.connection {
-        case .live: detail
-        case .connecting: "Connecting"
-        case .reconnecting: "Reconnecting"
-        case let .failed(message): message
-        }
-    }
-
-    private var state: String {
-        let t = model.state
-        if t.pendingApproval != nil {
-            return "approval"
-        }
-        if t.pendingQuestion != nil {
-            return "question"
-        }
-        return t.isRunning ? "running" : "idle"
-    }
-
-    private var detail: String {
-        guard let info = model.info else { return "" }
-        return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
