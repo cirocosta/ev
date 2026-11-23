@@ -409,6 +409,16 @@ final class SessionsModel {
         await run(s, .interrupt(turn: s.turn))
     }
 
+    /// A session was archived from its own page: it leaves the lists now,
+    /// and the next poll agrees. A problem the server reported after
+    /// closing it is said here, where the person lands.
+    func archived(_ ref: SessionRef, problem: String?) {
+        sessions.removeAll { $0.ref == ref }
+        snapshots[ref.server]?.removeAll { $0.id == ref.id }
+        failure = problem.map { "The session was archived, with a problem: \($0)" }
+        Task { await refresh() }
+    }
+
     func archive(_ s: SessionInfo) async {
         guard let client = client(for: s.server) else { return }
         sessions.removeAll { $0.ref == s.ref }
