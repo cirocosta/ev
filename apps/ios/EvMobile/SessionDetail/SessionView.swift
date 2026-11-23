@@ -524,24 +524,3 @@ private struct ConnectionSubtitle: ViewModifier {
         return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
-
-struct SessionMenu: View {
-    let model: SessionModel
-
-    var body: some View {
-        Menu {
-            if model.state.isRunning {
-                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                    Task { await model.interrupt() }
-                }
-            }
-            // one menu for the session: a second one beside it, under the
-            // title, was two places to look for one thing.
-            SessionDetails(model: model)
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        // found by tests, whatever the system calls the glyph.
-        .accessibilityIdentifier("session-menu")
-    }
-}
