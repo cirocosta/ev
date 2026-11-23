@@ -179,22 +179,56 @@ private func deleteFiles(in dir: URL) throws {
     #expect(EventLog(directory: dir).kept("k").cursor == 0)
 }
 
+/// Looks for room, held until the test runs them.
+private final class Looks: Sendable {
+    private let queued = OSAllocatedUnfairLock(initialState: [@Sendable () -> Void]())
+
+    var count: Int {
+        queued.withLock(\.count)
+    }
+
+    func add(_ work: @escaping @Sendable () -> Void) {
+        queued.withLock { $0.append(work) }
+    }
+
+    func run() {
+        let all = queued.withLock { queued in
+            defer { queued = [] }
+            return queued
+        }
+        all.forEach { $0() }
+    }
+}
+
 /// The limit holds within one launch: as logs grow past it, the one
-/// opened longest ago goes, without waiting for the next launch.
+/// opened longest ago goes, without waiting for the next launch. The
+/// write that makes a look for room due does not wait for it: it is a
+/// follower about to give its view `live`, and the look lists and sorts
+/// every log of every session (#1422).
 @Test func theLimitHoldsAsLogsGrow() {
     let dir = scratch()
     let size = line(1).line.count + 1
-    let log = EventLog(directory: dir, limit: 5 * size, pruneEvery: size)
+    let looks = Looks()
+    let log = EventLog(directory: dir, limit: 5 * size, pruneEvery: size, background: looks.add)
+    // the look at launch.
+    #expect(looks.count == 1)
+    looks.run()
     let old = log.kept("old").generation
     log.keep("old", [line(1), line(2)], in: old)
     let new = log.kept("new").generation
     log.keep("new", [line(1), line(2), line(3)], in: new)
+    // two writes each made a look due: one is waiting, for both.
+    #expect(looks.count == 1)
+    looks.run()
     // five records in all: within the limit, and both are whole.
     #expect(log.kept("old").cursor == 2)
     _ = log.kept("new")
     log.keep("new", [line(4)], in: new)
-    let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-    #expect(files.count == 1)
+    let files = { (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] }
+    // the write is done, the look not yet begun.
+    #expect(files().count == 2 && looks.count == 1)
+    looks.run()
+    #expect(files().count == 1)
     #expect(log.kept("new").events.map(\.seq) == [1, 2, 3, 4])
     // and the follower of the one that went adds no suffix to it.
     log.keep("old", [line(3)], in: old)

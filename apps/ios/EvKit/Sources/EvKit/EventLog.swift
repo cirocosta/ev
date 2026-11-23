@@ -36,21 +36,37 @@ public final class EventLog: Sendable {
     /// What is known of each file, by key. Each key has a lock of its own:
     /// reading one long log does not hold up the followers of another.
     private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
-    private let growth = OSAllocatedUnfairLock(initialState: Growth())
+    /// A look for room is due at launch.
+    private let growth = OSAllocatedUnfairLock(initialState: Growth(pruning: true))
+    /// Runs a look for room away from whoever is writing: on a utility
+    /// task, or when a test says.
+    private let background: @Sendable (@escaping @Sendable () -> Void) -> Void
 
     /// The bytes added since the logs were last looked over for room, and
-    /// whether someone is looking now.
+    /// whether a look is due or running.
     private struct Growth {
         var bytes = 0
         var pruning = false
     }
 
-    public init(directory: URL, limit: Int = 256 << 20, pruneEvery: Int = 8 << 20) {
+    public convenience init(directory: URL, limit: Int = 256 << 20, pruneEvery: Int = 8 << 20) {
+        self.init(directory: directory, limit: limit, pruneEvery: pruneEvery) { work in
+            Task.detached(priority: .utility) { work() }
+        }
+    }
+
+    init(
+        directory: URL,
+        limit: Int,
+        pruneEvery: Int,
+        background: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
         self.directory = directory
         self.limit = limit
         self.pruneEvery = pruneEvery
+        self.background = background
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        Task.detached(priority: .utility) { [self] in prune() }
+        pruneAway()
     }
 
     /// Names the log of `session` on the server at `base`: the server's
@@ -326,21 +342,36 @@ private extension EventLog {
 // MARK: room
 
 extension EventLog {
-    /// Counts what was added, and looks the logs over for room when it is
-    /// enough: a launch that reads many long sessions outgrows the limit
-    /// well before the next one. One follower looks at a time, on its own
-    /// thread, which is never the main one.
+    /// Counts what was added, and has the logs looked over for room when
+    /// it is enough: a launch that reads many long sessions outgrows the
+    /// limit well before the next one. The writer does not wait for it:
+    /// it is a follower about to give its view `live`.
     private func grew(by bytes: Int) {
         let due = growth.withLock { growth in
             growth.bytes += bytes
             guard growth.bytes >= pruneEvery, !growth.pruning else { return false }
-            growth.bytes = 0
             growth.pruning = true
             return true
         }
-        guard due else { return }
-        prune()
-        growth.withLock { $0.pruning = false }
+        if due {
+            pruneAway()
+        }
+    }
+
+    /// Looks the logs over for room in the background, one look at a
+    /// time, and again when enough was added while it looked.
+    private func pruneAway() {
+        background { [self] in
+            var again = true
+            while again {
+                growth.withLock { $0.bytes = 0 }
+                prune()
+                again = growth.withLock { growth in
+                    growth.pruning = growth.bytes >= pruneEvery
+                    return growth.pruning
+                }
+            }
+        }
     }
 
     /// Deletes the logs not opened for a long time, then those opened
