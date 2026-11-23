@@ -202,8 +202,16 @@ fn a_warm_svg_crop_pose_frame_allocates_nothing() {
 
     // Let the host's timer drive refinement; no synthetic redraw or new input.
     rig.script.advance(std::time::Duration::from_millis(250));
-    rig.pump();
-    assert!(rig.images.wait_idle(std::time::Duration::from_secs(5)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while uploads() == before_uploads {
+        rig.pump();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "settled crop never uploaded"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(rig.images.wait_idle(Duration::from_secs(5)));
     rig.pump();
     let settled = rig.images.stats();
     let settled_uploads = uploads();

@@ -88,8 +88,22 @@ impl PreviewSvg {
                 return None;
             }
         } else {
-            if !same_crop {
-                self.detail = None;
+            if !same_crop
+                && let Some(Detail {
+                    crop,
+                    registration,
+                    ready,
+                    retried,
+                }) = self.detail.take()
+                && let Err(registration) = registration.try_retire()
+            {
+                self.detail = Some(Detail {
+                    crop,
+                    registration,
+                    ready,
+                    retried,
+                });
+                return None;
             }
             if self.rejected != wanted {
                 self.rejected = None;
