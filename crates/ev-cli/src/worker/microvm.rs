@@ -245,46 +245,36 @@ mod tests {
         let config: ev_vm::Config =
             serde_json::from_reader(fs::File::open(config).unwrap()).unwrap();
         let temp = tempfile::tempdir().unwrap();
-        let pool = ev_vm::pool::Pool::open(&temp.path().join("pool"), NonZeroUsize::MIN).unwrap();
+        let pool = std::sync::Arc::new(
+            ev_vm::pool::Pool::open(&temp.path().join("pool"), NonZeroUsize::MIN).unwrap(),
+        );
         let then = Instant::now();
         let deadline = then + Duration::from_secs(90);
         let launch = pool.launch_vm(&config, 2 << 30, &|| Instant::now() >= deadline);
         let result = async {
             let generation = launch?;
-            let mut link = loop {
+            loop {
                 match pool.connect_supervisor(&generation).await {
-                    Ok(link) => break link,
+                    Ok(_) => break,
                     Err(e) if Instant::now() >= deadline => return Err(e.into()),
                     Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
                 }
-            };
+            }
             println!("generation handshake in {:?}", then.elapsed());
             let source = tempfile::tempdir()?;
             fs::write(source.path().join("sentinel"), b"guest input")?;
             let mut archive = Vec::new();
             ev_store::volume::export_dir(source.path(), &BTreeSet::new(), &mut archive)?;
             let started = Instant::now();
-            let receipt = tokio::time::timeout(Duration::from_secs(10), async {
-                link.write_u8(IMPORT).await?;
-                link.write_u64(archive.len() as u64).await?;
-                link.write_all(&archive).await?;
-                let mut receipt = [0; RECEIPT_BYTES];
-                link.read_exact(&mut receipt).await?;
-                Ok::<_, io::Error>(receipt)
-            }).await??;
+            let admission = pool.admit_workspace(&generation, &mut archive.as_slice(), archive.len() as u64, &tokio_util::sync::CancellationToken::new()).await?;
             println!(
                 "admitted {} bytes in {:?}",
                 archive.len(),
                 started.elapsed()
             );
-            let mut tools = pool.connect_supervisor(&generation).await?;
             let first = Instant::now();
+            let mut tools = pool.connect_tools(&admission).await?;
             let reply = tokio::time::timeout(Duration::from_secs(10), async {
-                tools.write_u8(TOOLS).await?;
-                tools.write_all(&receipt).await?;
-                if tools.read_u8().await? != ACCEPTED {
-                    return Err(io::Error::other("worker admission refused"));
-                }
                 tools.write_all(b"{\"type\":\"call\",\"id\":1,\"call\":{\"name\":\"shell\",\"arguments\":{\"command\":\"id -u; cat sentinel; echo guest-write > written; cat written\"}}}\n").await?;
                 let mut reply = String::new();
                 tokio::io::BufReader::new(&mut tools).read_line(&mut reply).await?;
