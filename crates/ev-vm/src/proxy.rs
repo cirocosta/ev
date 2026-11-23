@@ -86,37 +86,59 @@ pub async fn host(listener: UnixListener, vsock: &Path, stop: CancellationToken)
     result
 }
 
+/// A listener in the guest. The peer CID is supplied by the guest kernel.
+pub struct GuestListener(tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>);
+
+impl GuestListener {
+    pub fn bind(port: u32) -> Result<Self> {
+        use nix::sys::socket::{
+            AddressFamily, Backlog, SockFlag, SockType, VsockAddr, bind, listen, socket,
+        };
+        let fd = socket(
+            AddressFamily::Vsock,
+            SockType::Stream,
+            SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
+            None,
+        )?;
+        bind(fd.as_raw_fd(), &VsockAddr::new(u32::MAX, port))?;
+        listen(&fd, Backlog::new(i32::try_from(CONNECTIONS)?)?)?;
+        #[expect(deprecated, reason = "the AsyncFd owns an immutable OwnedFd")]
+        let listener = tokio::io::unix::AsyncFd::new(fd)?;
+        Ok(Self(listener))
+    }
+
+    pub async fn accept(&self) -> io::Result<(UnixStream, u32)> {
+        use nix::sys::socket::{VsockAddr, getpeername};
+        loop {
+            let mut ready = self.0.readable().await?;
+            let accepted = ready.try_io(|fd| {
+                rustix::net::accept_with(
+                    fd.get_ref(),
+                    rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC,
+                )
+                .map_err(io::Error::from)
+            });
+            let Ok(fd) = accepted else { continue };
+            let fd = fd?;
+            let peer = getpeername::<VsockAddr>(fd.as_raw_fd())
+                .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
+            // Read/write and shutdown are stream operations independent of address family.
+            let stream = UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))?;
+            return Ok((stream, peer.cid()));
+        }
+    }
+}
+
 /// Run only inside a guest. The host socket intentionally grants guest-local trust.
 pub async fn guest(socket: &Path) -> Result<()> {
-    use nix::sys::socket::{
-        AddressFamily, Backlog, SockFlag, SockType, VsockAddr, bind, listen, socket as create,
-    };
-    let fd = create(
-        AddressFamily::Vsock,
-        SockType::Stream,
-        SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
-        None,
-    )?;
-    bind(fd.as_raw_fd(), &VsockAddr::new(u32::MAX, PORT))?;
-    listen(&fd, Backlog::new(i32::try_from(CONNECTIONS)?)?)?;
-    #[expect(
-        deprecated,
-        reason = "the AsyncFd owns an immutable OwnedFd; its descriptor is never replaced"
-    )]
-    let listener = tokio::io::unix::AsyncFd::new(fd)?;
+    let listener = GuestListener::bind(PORT)?;
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-            ready = listener.readable() => {
-                let mut ready = ready?;
-                let accepted = ready.try_io(|fd| {
-                    rustix::net::accept_with(fd.get_ref(), rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC).map_err(io::Error::from)
-                });
-                let fd = match accepted { Ok(Ok(fd)) => fd, Ok(Err(error)) => return Err(error.into()), Err(_) => continue };
+            accepted = listener.accept() => {
+                let (incoming, _) = accepted?;
                 if tasks.len() >= CONNECTIONS { continue; }
-                // Read/write and shutdown are stream operations independent of address family.
-                let incoming = UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))?;
                 let path = socket.to_owned();
                 tasks.spawn(async move {
                     if let Ok(Ok(outgoing)) = tokio::time::timeout(SETUP, UnixStream::connect(path)).await {
