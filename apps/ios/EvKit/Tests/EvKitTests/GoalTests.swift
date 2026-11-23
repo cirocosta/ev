@@ -156,3 +156,48 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(object.count == 5 && plan.count == 3)
     #expect(PlanState.draft(of: "s1") == ".ev.local/plans/s1.md")
 }
+
+/// A milestone is progress: the goal keeps working, counts it, keeps its
+/// words, starts its turns again, and the feed shows it where it happened.
+@Test func aMilestoneKeepsTheGoalWorkingAndShowsInTheFeed() throws {
+    func event(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    try t.apply(event(
+        #"{"seq":1,"time":"2026-11-23T10:00:00Z","type":"goal","#
+            + #""goal":{"id":"g","action":"set","objective":"Triage until none is left","budget":4}}"#
+    ))
+    try t.apply(event(#"{"seq":2,"time":"2026-11-23T10:00:01Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    try t.apply(event(
+        #"{"seq":3,"time":"2026-11-23T10:05:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g"}}"#
+    ))
+    #expect(t.goal?.used == 1)
+    try t.apply(event(
+        #"{"seq":4,"time":"2026-11-23T10:06:00Z","type":"goal","#
+            + #""goal":{"id":"g","action":"milestone","origin":"model","reason":"Triaged 12 issues"}}"#
+    ))
+    let goal = try #require(t.goal)
+    #expect(goal.status == .working && goal.milestones == 1 && goal.milestone == "Triaged 12 issues")
+    #expect(goal.used == 0, "its turns are counted anew")
+    #expect(t.milestones.map(\.text) == ["Triaged 12 issues"])
+    guard case let .milestone(text)? = t.items.last?.kind else {
+        Issue.record("the feed has no milestone row")
+        return
+    }
+    #expect(text == "Triaged 12 issues")
+    // a new goal starts with none.
+    try t.apply(event(
+        #"{"seq":5,"time":"2026-11-23T11:00:00Z","type":"goal","goal":{"id":"h","action":"set","objective":"Next"}}"#
+    ))
+    #expect(t.milestones.isEmpty && t.goal?.milestones == 0)
+}
+
+@Test func aPlanCallBecomesTheSessionsSteps() throws {
+    let call = #"{"title":"Zoom","steps":[{"text":"Read the review","status":"done"},"#
+        + #"{"text":"Remove the minimap","status":"in_progress"},{"text":"Run the suite","status":"pending"}]}"#
+    let list = try #require(Checklist(JSONDecoder().decode(JSONValue.self, from: Data(call.utf8))))
+    #expect(list.steps.map(\.status) == [.done, .working, .pending])
+    #expect(list.current?.text == "Remove the minimap")
+    #expect(Checklist(.object(["steps": .array([])])) == nil)
+}
