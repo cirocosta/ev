@@ -52,6 +52,18 @@ struct NewSessionView: View {
             // a calm empty state: one line to say, one line of where.
             Text("What would you like to do?")
                 .font(.title3.weight(.semibold))
+                .padding(.horizontal, 32)
+            // where it will run, right under the question, and then the
+            // words: the page is one thing to answer, read top to bottom,
+            // held together in the middle of the screen. the session that
+            // starts grows out of the card and takes it down to its place.
+            chips
+                .padding(.top, Space.block)
+            composer
+                .matchedTransitionSource(id: Self.composerID, in: hero)
+                // the page centers its lines; what is typed starts at the edge.
+                .multilineTextAlignment(.leading)
+                .padding(.top, Space.close)
             if let progress {
                 // the slow part of starting from a repository, said as it
                 // happens: a fetch, or a copy from another machine.
@@ -62,6 +74,8 @@ struct NewSessionView: View {
                     .contentTransition(.opacity)
                     .transition(.opacity)
                     .accessibilityIdentifier("progress")
+                    .padding(.horizontal, 32)
+                    .padding(.top, Space.close)
             }
             if let waiting {
                 // it finished while this page was not in view: opening it
@@ -79,25 +93,13 @@ struct NewSessionView: View {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(Theme.failed)
+                    .padding(.horizontal, 32)
                     .padding(.bottom, 8)
             }
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 32)
         .frame(maxWidth: .infinity)
         .background(Theme.background)
-        .safeAreaBar(edge: .bottom) {
-            // the chips' touch region reaches 6pt past the capsule, so less
-            // spacing keeps the drawn gap at 10pt.
-            // the card first, and under it where the session will run:
-            // the words are the main thing, the rest their footnote.
-            VStack(spacing: Space.close) {
-                composer
-                    .matchedTransitionSource(id: Self.composerID, in: hero)
-                chips
-            }
-            .padding(.bottom, Space.close)
-        }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)
@@ -187,8 +189,18 @@ struct NewSessionView: View {
 
     /// Where it runs, as small neutral capsules above the composer: the
     /// machine, the project, and the folder, each a menu.
+    /// Centered under the question while they fit; a row to scroll when
+    /// long names do not.
     private var chips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ViewThatFits(in: .horizontal) {
+            chipRow
+            ScrollView(.horizontal, showsIndicators: false) { chipRow }
+                .scrollClipDisabled()
+        }
+    }
+
+    private var chipRow: some View {
+        Group {
             HStack(spacing: 8) {
                 Menu {
                     Picker("Machine", selection: $machine) {
