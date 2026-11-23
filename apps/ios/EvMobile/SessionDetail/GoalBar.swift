@@ -17,7 +17,7 @@ struct GoalBar: View {
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: Space.hair) {
-                Text(goal.objective)
+                Text(Self.title(of: goal.objective))
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -34,7 +34,7 @@ struct GoalBar: View {
                     Button("Pause Goal", systemImage: "pause") { act(.pauseGoal) }
                 case .paused, .blocked:
                     Button("Resume Goal", systemImage: "play") { act(.resumeGoal) }
-                case .done:
+                case .done, .spent:
                     EmptyView()
                 }
                 Button(goal.status == .done ? "Dismiss" : "Clear Goal", systemImage: "xmark", role: .destructive) {
@@ -53,7 +53,7 @@ struct GoalBar: View {
         .padding(.trailing, Space.tight)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Goal: \(goal.objective). \(Self.standing(goal))")
+        .accessibilityLabel("Goal: \(Self.title(of: goal.objective)). \(Self.standing(goal))")
         .animation(Motion.toggle(reduceMotion), value: goal.status)
     }
 
@@ -66,6 +66,7 @@ struct GoalBar: View {
         case .working: "flag"
         case .done: "flag.checkered"
         case .paused: "pause.circle"
+        case .spent: "hourglass"
         case .blocked: "exclamationmark.circle"
         }
     }
@@ -74,8 +75,17 @@ struct GoalBar: View {
         switch goal.status {
         case .working: .accentColor
         case .done: Theme.inkDim
-        case .paused, .blocked: Theme.waiting
+        case .paused, .blocked, .spent: Theme.waiting
         }
+    }
+
+    /// The objective in a line: its first line of words, without the
+    /// marks of a plan's heading.
+    nonisolated static func title(of objective: String) -> String {
+        let first = objective.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#*_` \t")) }
+            .first { !$0.isEmpty }
+        return first ?? objective
     }
 
     /// How the goal stands, in a line: the turn it is on while it works,
@@ -89,6 +99,7 @@ struct GoalBar: View {
         case .done: return why.isEmpty ? "Done" : "Done · \(why)"
         case .paused: return why.isEmpty ? "Paused" : "Paused · \(why)"
         case .blocked: return why.isEmpty ? "Blocked" : "Blocked · \(why)"
+        case .spent: return why.isEmpty ? "Out of budget" : "Out of budget · \(why)"
         }
     }
 }

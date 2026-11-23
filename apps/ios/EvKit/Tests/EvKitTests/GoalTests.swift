@@ -55,6 +55,13 @@ private func audit(_ verdict: String, _ reason: String) -> String {
     #expect(t.goal?.status == .done)
     t = try folded([set, goal(#""action":"block","reason":"needs a token""#)])
     #expect(t.goal?.status == .blocked && t.goal?.reason == "needs a token")
+    t = try folded([set, goal(#""action":"limit","origin":"server","reason":"Used its 20000-token budget""#)])
+    #expect(t.goal?.status == .spent)
+    // each turn of goal work uses one of its turns.
+    let worked = #""type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g1"}"#
+    let other = #""type":"turn.end","turn_end":{"id":"t2","status":"done"}"#
+    t = try folded([set, worked, other, worked])
+    #expect(t.goal?.used == 2)
     // an action from a later server leaves the goal as it is.
     t = try folded([set, goal(#""action":"mystery""#)])
     #expect(t.goal?.status == .working)

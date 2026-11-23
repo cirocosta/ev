@@ -320,6 +320,10 @@ public struct Transcript: Sendable {
         if t.status != "done" {
             plan.proposal = nil
         }
+        // a server without a judge says which turns were goal work.
+        if !t.goal.isEmpty {
+            goal = goal?.afterTurn()
+        }
         runningTurn = nil
         endedTurns += 1
         pendingApproval = nil

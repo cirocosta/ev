@@ -80,6 +80,20 @@ public struct ToolPresentation: Sendable, Equatable {
             case "plan":
                 words = Words("update plan", "Updating plan", "Updated plan")
                 (subject, symbol) = (arg("title"), "checklist")
+            case "get_goal":
+                words = Words("check the goal", "Checking the goal", "Checked the goal")
+                symbol = "flag"
+            case "update_goal":
+                // what the model says of the goal it works toward.
+                words = switch arg("status") {
+                case "complete": Words("finish the goal", "Finishing the goal", "Marked the goal done")
+                case "blocked": Words("stop the goal", "Stopping the goal", "Marked the goal blocked")
+                default: Words("update the goal", "Updating the goal", "Updated the goal")
+                }
+                (subject, symbol) = (arg("reason"), "flag")
+            case "present_plan":
+                words = Words("present the plan", "Presenting the plan", "Presented the plan")
+                symbol = "list.bullet.clipboard"
             case "subagent":
                 let waits = arg("task").isEmpty
                 words = waits
@@ -268,6 +282,8 @@ public enum ToolSummary {
             case "write_file", "edit_file": Tally(one: "edited a file", many: "edited %d files")
             case "grep_files", "glob_files": Tally(one: "searched once", many: "searched %d times")
             case "plan": Tally(one: "updated the plan", many: "updated the plan")
+            case "get_goal", "update_goal": Tally(one: "checked the goal", many: "checked the goal")
+            case "present_plan": Tally(one: "presented the plan", many: "presented the plan")
             case "subagent": Tally(one: "used an agent", many: "used %d agents")
             default: Tally(one: "used a tool", many: "used %d tools")
             }

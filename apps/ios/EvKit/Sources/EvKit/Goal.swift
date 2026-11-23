@@ -54,6 +54,8 @@ public struct Goal: Equatable, Sendable {
         case paused
         /// The work cannot go on without the person; `reason` says why.
         case blocked
+        /// It used the turns or tokens it was given.
+        case spent
     }
 
     public var objective: String
@@ -80,6 +82,7 @@ public struct Goal: Equatable, Sendable {
         case "clear": return nil
         case "complete": (next.status, next.reason) = (.done, change.reason)
         case "block": (next.status, next.reason) = (.blocked, change.reason)
+        case "limit": (next.status, next.reason) = (.spent, change.reason)
         case "audit":
             guard let verdict = change.verdict else { return next }
             next.used += 1
@@ -92,6 +95,13 @@ public struct Goal: Equatable, Sendable {
             }
         default: break
         }
+        return next
+    }
+
+    /// A turn of goal work ended: one more of its turns is used.
+    public func afterTurn() -> Goal {
+        var next = self
+        next.used += 1
         return next
     }
 
