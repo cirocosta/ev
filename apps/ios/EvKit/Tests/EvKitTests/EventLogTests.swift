@@ -83,3 +83,19 @@ private func line(_ seq: UInt64) -> (seq: UInt64, line: Data) {
     let b = try EventLog.key(base: #require(URL(string: "http://b:7448")), session: "s")
     #expect(a != b)
 }
+
+@Test func forgettingAServerDeletesItsLogsAndNoOthers() throws {
+    let log = EventLog(directory: scratch())
+    let (a, b) = try (#require(URL(string: "http://a:7448")), #require(URL(string: "http://b:7448")))
+    let keys = [
+        EventLog.key(base: a, session: "s"),
+        EventLog.key(base: a, session: "t"),
+        EventLog.key(base: b, session: "s"),
+    ]
+    for key in keys {
+        _ = log.kept(key)
+        log.keep(key, [line(1)])
+    }
+    log.forget(base: a)
+    #expect(keys.map { log.kept($0).cursor } == [0, 0, 1])
+}

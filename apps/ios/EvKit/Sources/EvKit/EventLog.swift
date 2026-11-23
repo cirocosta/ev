@@ -33,10 +33,14 @@ public final class EventLog: Sendable {
         Task.detached(priority: .utility) { [self] in prune() }
     }
 
-    /// Names the log of `session` on the server at `base`.
+    /// Names the log of `session` on the server at `base`: the server's
+    /// part first, so all the logs of one server can be told from it.
     public static func key(base: URL, session: String) -> String {
-        SHA256.hash(data: Data("\(base.absoluteString)\n\(session)".utf8))
-            .prefix(16).map { String(format: "%02x", $0) }.joined()
+        "\(digest(base.absoluteString)).\(digest(session))"
+    }
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     private func file(_ key: String) -> URL {
@@ -107,6 +111,20 @@ public final class EventLog: Sendable {
         held.withLock {
             try? FileManager.default.removeItem(at: file(key))
             $0[key] = 0
+        }
+    }
+
+    /// Deletes every log of the server at `base`: the app forgot it.
+    public func forget(base: URL) {
+        let prefix = Self.digest(base.absoluteString) + "."
+        held.withLock { held in
+            let found = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for url in found ?? [] where url.lastPathComponent.hasPrefix(prefix) {
+                try? FileManager.default.removeItem(at: url)
+            }
+            for key in held.keys where key.hasPrefix(prefix) {
+                held[key] = 0
+            }
         }
     }
 
