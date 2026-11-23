@@ -1,24 +1,31 @@
 import EvKit
 import SwiftUI
 
-/// The bar's title and subtitle as one control: the session's name, and
-/// under it where it runs and on what model, or how its connection fares.
-/// A tap opens the session's details, where a title the bar cuts short
-/// is read whole. a modifier, so a status frame re-runs this body alone
-/// and not the session view's.
+/// The session's bar. Its title and subtitle are one control: the
+/// session's name, and under it where it runs and on what model, or how
+/// its connection fares. A tap opens the session's details, where a title
+/// the bar cuts short is read whole. Beside it, the session's menu. a
+/// modifier, so a status frame re-runs this body alone and not the
+/// session view's.
 struct SessionHeader: ViewModifier {
     let model: SessionModel
     @State private var showing = false
+    @State private var renaming = false
 
     func body(content: Content) -> some View {
         content
             .toolbar {
                 ToolbarItem(placement: .principal) { title }
+                ToolbarItem(placement: .topBarTrailing) {
+                    SessionMenu(model: model) { renaming = true }
+                }
             }
             // a sheet, not a pushed page: the session's page stays where
             // it is beneath it, so its stream, a turn at work, a live
             // voice room, the draft and the feed's place are untouched.
             .sheet(isPresented: $showing) { SessionSheet(model: model) }
+            // on the page, not in the menu, which is gone once tapped.
+            .sheet(isPresented: $renaming) { RenameSheet(model: model) }
             .background(alignment: .top) {
                 // the session's state for UI tests and VoiceOver: what it
                 // does now and how many turns ended, which lazy feed rows
