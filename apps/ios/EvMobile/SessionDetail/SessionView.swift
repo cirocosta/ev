@@ -129,7 +129,7 @@ struct SessionView: View {
                 return
             }
             if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
-                live.start(room: model.client, session: model.id) { model.error = $0 }
+                live.start(room: model.client, session: model.id, after: model.transcript.rooms) { model.error = $0 }
             } else {
                 startLocalVoice()
             }

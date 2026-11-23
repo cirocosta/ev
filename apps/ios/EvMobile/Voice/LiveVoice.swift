@@ -94,6 +94,8 @@ final class LiveVoice {
     /// The room held with Codex through the session's server, when the
     /// server has one: then nothing below listens or speaks on the phone.
     @ObservationIgnored private var room: CodexRoom?
+    /// Which room of the session's journal that room is.
+    @ObservationIgnored private var opening = LiveRoom.Opening()
     @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
@@ -116,9 +118,11 @@ final class LiveVoice {
 
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
-    /// answered there, and the session's feed records it.
-    func start(room client: EvClient, session id: String, report: @escaping (String) -> Void) {
+    /// answered there, and the session's feed records it. `rooms` is how
+    /// many rooms that feed shows the start of: this one comes after them.
+    func start(room client: EvClient, session id: String, after rooms: Int, report: @escaping (String) -> Void) {
         guard phase == .off else { return }
+        opening.begin(after: rooms)
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
@@ -133,9 +137,14 @@ final class LiveVoice {
         repeats = false
         startedAt = .now
         phase = .connecting
-        room.changed = { [weak self] in self?.adopt($0, speaking: $1) }
-        // the room holds this closure: naming the room strongly here would
-        // have it hold itself, and never be let go.
+        // the room holds these closures: naming the room strongly here
+        // would have it hold itself, and never be let go. a snapshot of a
+        // room that is no longer the one held, come late, is not shown as
+        // the words of the room that is.
+        room.changed = { [weak self, weak room] snapshot, speaking in
+            guard let self, let room, self.room === room else { return }
+            adopt(snapshot, speaking: speaking)
+        }
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
             self.room = nil
@@ -183,7 +192,13 @@ final class LiveVoice {
         if phase != now {
             phase = now
         }
-        let turn = Self.turn(snapshot.transcripts)
+        if snapshot.state.isJoined {
+            opening.join()
+        }
+        var turn = Self.turn(snapshot.transcripts)
+        if !turn.line.isEmpty {
+            turn.room = opening.ordinal
+        }
         if turn != said {
             said = turn
             saidAt = .now
@@ -207,34 +222,13 @@ final class LiveVoice {
         /// The name the room gives the voice's line: the thread's record
         /// of it carries the same one.
         var line = ""
+        /// Which room of the session's journal said that line, as every
+        /// room names its lines from `t1`; 0 when it is not known.
+        var room = 0
 
         var isEmpty: Bool {
             mine.isEmpty && voice.isEmpty
         }
-    }
-
-    /// The current exchange in a server's transcript window. Lines are
-    /// numbered in the order they began (`t1`, `t2`, ...), whatever order
-    /// the window lists them in. The voice's line shows only while it is
-    /// the answer to the person's last words: once they speak again, their
-    /// new words stand alone.
-    nonisolated static func turn(_ window: [LiveRoom.Line]) -> Turn {
-        func order(_ line: LiveRoom.Line) -> Int {
-            Int(line.id.drop { !$0.isNumber }) ?? 0
-        }
-        let clean = { (line: LiveRoom.Line?) in line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let mine = window.filter(\.mine).max { order($0) < order($1) }
-        let voice = window.filter { !$0.mine }.max { order($0) < order($1) }
-        let answered = if let mine, let voice {
-            order(voice) > order(mine)
-        } else {
-            voice != nil
-        }
-        return Turn(
-            mine: clean(mine), voice: answered ? clean(voice) : "",
-            settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true)),
-            line: answered ? voice?.id ?? "" : ""
-        )
     }
 
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what

@@ -191,6 +191,35 @@ public extension LiveRoom {
             "polls=\(polls) unchanged=\(unchanged) bytes=\(bytes)"
         }
     }
+
+    /// Which room of the session's journal the phone's room is: the first
+    /// `start` record is room 1, the next room 2.
+    ///
+    /// The journal does not name a room, and a room's snapshot does not
+    /// say where in the journal it starts: the two share no identity, and
+    /// both number their lines from `t1`. What they do share is order: a
+    /// room is recorded after every room the thread already shows, and
+    /// after every room this phone joined before it. That places it, as
+    /// long as no room of another client started unseen in between.
+    struct Opening: Sendable {
+        /// The room the phone holds, or asked for last; 0 before any.
+        public private(set) var ordinal = 0
+        /// The last room the phone joined: its start is in the journal,
+        /// whether or not the thread shows it yet.
+        private var joined = 0
+
+        public init() {}
+
+        /// The phone asks for a room, with `rooms` starts in the thread.
+        public mutating func begin(after rooms: Int) {
+            ordinal = max(rooms, joined) + 1
+        }
+
+        /// The room was joined, which the server records before it says so.
+        public mutating func join() {
+            joined = max(joined, ordinal)
+        }
+    }
 }
 
 /// A room held on a server: what names it in every request about it.

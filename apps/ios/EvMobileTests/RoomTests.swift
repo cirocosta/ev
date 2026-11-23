@@ -65,6 +65,37 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(try LiveVoice.arriving(LiveVoice.turn(window(["t1 user:sta"])), in: thread([start])) == nil)
 }
 
+/// The journal is held back across the end of one room and the start of
+/// the next. The second room says its `t2` while the thread still stands
+/// in the first, whose own `t2` then arrives: the second room's words
+/// stay in the feed until its own record is there, and then show once.
+@Test func aRoomsWordsStayUntilItsOwnRecord() throws {
+    let start = #""action":"start""#
+    let end = #""action":"end""#
+    func line(_ id: String, _ role: String, _ text: String) -> String {
+        #""action":"utterance","role":"\#(role)","text":"\#(text)","utterance_id":"\#(id)""#
+    }
+    let journal = [
+        start, line("t1", "user", "first?"), line("t2", "assistant", "First answer."), end,
+        start, line("t1", "user", "second?"), line("t2", "assistant", "Second answer."),
+    ]
+    // the second room of the journal, as the phone numbers it on joining.
+    var said = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant:Second ans"]))
+    said.room = 2
+    for held in 2 ... 6 {
+        let shown = try LiveVoice.arriving(said, in: thread(Array(journal[..<held])))
+        #expect(shown == "Second ans", "\(held) records")
+    }
+    #expect(try LiveVoice.arriving(said, in: thread(journal)) == nil)
+    // a poll of the room that comes late, with the line whole.
+    var late = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant final:Second answer."]))
+    late.room = 2
+    #expect(try LiveVoice.arriving(late, in: thread(journal)) == nil)
+    // without the room, the first room's `t2` is taken for this line.
+    said.room = 0
+    #expect(try LiveVoice.arriving(said, in: thread(Array(journal[..<3]))) == nil)
+}
+
 @Test func whereTheComposerWasOnlyThePersonsWordsShow() {
     let exchange = [
         LiveVoice.Line(id: 1, mine: true, text: "status?"),
