@@ -714,7 +714,10 @@ impl Manager {
                 .copy_back(description, pod, |consume| consume(archive))
                 .map_err(SessionError::unavailable)?
                 .ok_or_else(|| SessionError::unavailable("no staged microVM workspace"))?;
-            prepared.commit().map(|_| ()).map_err(dirty_as_conflict)
+            prepared
+                .commit_generation(uid)
+                .map(|_| ())
+                .map_err(dirty_as_conflict)
         })
     }
 

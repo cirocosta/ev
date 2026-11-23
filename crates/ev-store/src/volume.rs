@@ -373,11 +373,46 @@ impl Replacement {
     /// Swap the files in with one exchange of directories: readers see the
     /// old files or the new.
     pub fn commit(self) -> Result<usize> {
+        self.exchange(None)
+    }
+
+    /// Publish a generation's final workspace once. The witness moves with
+    /// the directory, so replay after exchange does not overwrite later edits.
+    #[cfg(target_os = "linux")]
+    pub fn commit_generation(self, generation: &str) -> Result<usize> {
+        self.exchange(Some(generation))
+    }
+
+    fn exchange(self, generation: Option<&str>) -> Result<usize> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = generation;
         let Some(_lock) = self.store.try_lock(&self.handle)? else {
             return Err(Error::Conflict(
                 "the volume is being copied or exported; retry".into(),
             ));
         };
+        #[cfg(target_os = "linux")]
+        if let Some(generation) = generation {
+            const WITNESS: &str = "user.ev.final-generation";
+            let live = self.store.path(&self.handle);
+            let mut bytes = [0; 128];
+            match rustix::fs::getxattr(&live, WITNESS, &mut bytes[..]) {
+                Ok(n) if &bytes[..n] == generation.as_bytes() => {
+                    fs::sync(&self.store.root.join("live").join(&self.handle))?;
+                    return Ok(self.dropped);
+                }
+                Ok(_) | Err(rustix::io::Errno::NODATA) => {}
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+            rustix::fs::setxattr(
+                self.next.data(),
+                WITNESS,
+                generation.as_bytes(),
+                rustix::fs::XattrFlags::empty(),
+            )
+            .map_err(io::Error::from)?;
+            fs::sync(&self.next.data())?;
+        }
         rustix::fs::renameat_with(
             rustix::fs::CWD,
             self.next.data(),
