@@ -27,9 +27,9 @@ protocol RoomSocket: Sendable {
 
 /// What a live room needs of the phone's microphone and speaker.
 protocol RoomSound: AnyObject, Sendable {
-    var captured: (@Sendable (Data) -> Void)? { get set }
+    var captured: (@Sendable (UInt64, Data) -> Void)? { get set }
     var failed: (@Sendable (String) -> Void)? { get set }
-    var muted: Bool { get set }
+    var captureEpoch: UInt64? { get set }
     var isSpeaking: Bool { get }
     /// What each half of the sound did so far, for the record.
     var summary: String { get }

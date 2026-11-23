@@ -140,7 +140,7 @@ struct Shared {
     name: Arc<OnceLock<String>>,
     tailnet_address: OnceLock<SocketAddr>,
     targets: Arc<targets::Targets>,
-    voice: Arc<OnceLock<voice::Service>>,
+    voice: Arc<OnceLock<Arc<voice::Service>>>,
     terminals: Arc<terminal::Manager>,
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,

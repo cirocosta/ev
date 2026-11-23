@@ -43,11 +43,7 @@ final class CodexRoom {
     }
 
     /// Sends the microphone's packets one every 20 ms, however they come.
-    /// The system hands over sound in pieces of its own size, up to a
-    /// tenth of a second at once, and a server that takes sound at the
-    /// pace it was spoken ends a room that sends five packets in a breath
-    /// ("voice capture backed up"). What cannot keep that pace is late,
-    /// and is dropped rather than queued.
+    /// Smoothing a device callback burst keeps the sender's queue bounded.
     private final class Pacer: Sendable {
         private let queue = DispatchQueue(label: "ev.room.pace", qos: .userInteractive)
         private let next = OSAllocatedUnfairLock(initialState: DispatchTime.now())
@@ -77,7 +73,8 @@ final class CodexRoom {
         private struct State {
             var gate = LiveRoom.Gate()
             var sequence: UInt64 = 0
-            var open = false
+            var captureEpoch: UInt64?
+            var cutPending = false
             var unsent = 0
             var held = 0
             var failed = 0
@@ -98,16 +95,15 @@ final class CodexRoom {
         /// it the microphone's sound is dropped, not queued.
         static let most = 25
 
-        /// Whether the microphone's packets go out: joined, and not muted.
-        var open: Bool {
-            get { state.withLock { $0.open } }
-            set { state.withLock { $0.open = newValue } }
+        var captureEpoch: UInt64? {
+            get { state.withLock { $0.captureEpoch } }
+            set { state.withLock { $0.captureEpoch = newValue } }
         }
 
-        /// The sequence of the next packet to send; nil when none should be.
-        func next() -> UInt64? {
+        /// Reserve a sequence only for capture from the current tap epoch.
+        func next(_ epoch: UInt64) -> UInt64? {
             state.withLock { s in
-                guard s.open, s.unsent < Self.most else {
+                guard s.captureEpoch == epoch, s.unsent < Self.most else {
                     s.held += 1
                     return nil
                 }
@@ -124,21 +120,40 @@ final class CodexRoom {
             }
         }
 
-        func admit(_ packet: LiveRoom.Packet) -> LiveRoom.Gate.Verdict {
+        func play(_ packet: LiveRoom.Packet, into audio: any RoomSound) {
             state.withLock {
-                let verdict = $0.gate.admit(packet)
+                let verdict = $0.cutPending ? .drop : $0.gate.admit(packet)
                 $0.received += 1
-                $0.dropped += verdict == .drop ? 1 : 0
-                return verdict
+                if verdict == .drop {
+                    $0.dropped += 1
+                    return
+                }
+                if verdict == .flushThenPlay {
+                    audio.flush()
+                }
+                audio.play(packet.audio)
             }
         }
 
-        func adopt(_ epoch: UInt64) -> Bool {
-            state.withLock { $0.gate.adopt(epoch) }
+        func adopt(_ epoch: UInt64, audio: any RoomSound, confirmingCut: Bool = false) {
+            state.withLock {
+                if $0.gate.adopt(epoch) {
+                    audio.flush()
+                }
+                if confirmingCut {
+                    $0.cutPending = false
+                }
+            }
         }
 
-        func cut() {
-            state.withLock { $0.gate.cut() }
+        func cut(_ audio: any RoomSound) -> Bool {
+            state.withLock {
+                guard !$0.cutPending else { return false }
+                $0.cutPending = true
+                $0.gate.cut()
+                audio.flush()
+                return true
+            }
         }
     }
 
@@ -153,6 +168,10 @@ final class CodexRoom {
                 return
             }
             self.key = key
+            guard let epoch = first.captureEpoch else {
+                return finish("Update ev on this machine to use live voice.")
+            }
+            confirmedCapture = epoch
             HangWatch.note("room admitted state=\(first.state.rawValue) generation=\(first.generation)")
             changed(first, false)
             let out = link.socket(key)
@@ -160,10 +179,12 @@ final class CodexRoom {
             audio.failed = { [weak self] reason in
                 Task { @MainActor in self?.finish(reason) }
             }
-            audio.captured = { [media, pacer] sound in
-                guard let sequence = media.next() else { return }
-                guard let data = LiveRoom.Packet(sequence: sequence, audio: sound).data else { return media.sent() }
+            audio.captured = { [media, pacer] epoch, sound in
+                guard let sequence = media.next(epoch) else { return }
+                guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
+                else { return media.sent() }
                 let paced = pacer.schedule {
+                    guard media.captureEpoch == epoch else { return media.sent() }
                     out.send(data) { media.sent(failed: $0) }
                 }
                 if !paced {
@@ -201,13 +222,7 @@ final class CodexRoom {
                 return
             }
             guard let data, let packet = LiveRoom.Packet(data) else { continue }
-            switch media.admit(packet) {
-            case .drop: continue
-            case .flushThenPlay:
-                audio.flush()
-                audio.play(packet.audio)
-            case .play: audio.play(packet.audio)
-            }
+            media.play(packet, into: audio)
         }
     }
 
@@ -247,12 +262,8 @@ final class CodexRoom {
 
     private func adopt(_ snapshot: LiveRoom.Snapshot) {
         guard !over else { return }
-        if media.adopt(snapshot.epoch) {
-            audio.flush()
-        }
-        // the person's own mute is the truth here: a status that left the
-        // server before they tapped must not open the microphone again.
-        media.open = snapshot.state.isJoined && !muted
+        media.adopt(snapshot.epoch, audio: audio)
+        setCapture(snapshot.state.isJoined && !muted ? confirmedCapture : nil)
         changed(snapshot, audio.isSpeaking)
     }
 
@@ -260,34 +271,50 @@ final class CodexRoom {
     private(set) var muted = false
     /// The controls sent, one after another, in the order they were asked.
     private var controls: Task<Void, Never>?
+    private var confirmedCapture: UInt64?
+    private var muteRevision: UInt64 = 0
 
-    func mute(_ muted: Bool) {
-        // the microphone shuts here at once, at the tap and at the socket,
-        // whatever the server answers and whenever.
-        self.muted = muted
-        audio.muted = muted
-        if muted {
-            media.open = false
-        }
-        control(muted ? "mute" : "unmute")
+    private func setCapture(_ epoch: UInt64?) {
+        media.captureEpoch = epoch
+        audio.captureEpoch = epoch
     }
 
-    /// Cuts what is being said short: the person has something to say.
-    /// Nothing more of it plays, whatever still arrives, until the server
-    /// speaks again under a newer epoch.
+    func mute(_ muted: Bool) {
+        guard self.muted != muted else { return }
+        self.muted = muted
+        muteRevision += 1
+        confirmedCapture = nil
+        setCapture(nil)
+        control(muted ? "mute" : "unmute", revision: muteRevision)
+    }
+
+    /// The tap gates the sink before flushing; only the control reply opens it.
     func interrupt() {
-        media.cut()
-        audio.flush()
+        guard key != nil, !over, media.cut(audio) else { return }
         control("interrupt")
     }
 
-    private func control(_ action: String) {
+    private func control(_ action: String, revision: UInt64? = nil) {
         guard let key, !over else { return }
         let before = controls
         controls = Task { [weak self, link] in
             await before?.value
-            if let snapshot = try? await link.control(key, action) {
-                self?.adopt(snapshot)
+            guard let self, !self.over else { return }
+            do {
+                let snapshot = try await link.control(key, action)
+                guard !over else { return }
+                if action == "interrupt" {
+                    media.adopt(snapshot.epoch, audio: audio, confirmingCut: true)
+                }
+                if action == "unmute", revision == muteRevision {
+                    guard !snapshot.muted, let epoch = snapshot.captureEpoch else {
+                        return finish("The server did not confirm unmute.")
+                    }
+                    confirmedCapture = epoch
+                }
+                adopt(snapshot)
+            } catch {
+                finish("Live voice control was not confirmed. Start a new room to continue.")
             }
         }
     }
@@ -303,7 +330,7 @@ final class CodexRoom {
         // a room that ends by itself is as hard to catch as a hang.
         HangWatch.note("room over: \(reason ?? "ended by the person or the server, no reason") | \(media.counted)")
         HangWatch.dump("live room ended")
-        media.open = false
+        setCapture(nil)
         audio.stop()
         tasks.forEach { $0.cancel() }
         socket?.close()

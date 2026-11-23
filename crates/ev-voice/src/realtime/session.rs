@@ -238,6 +238,9 @@ impl Session {
     pub fn audio_epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
+    pub(crate) fn advance_audio_epoch(&self) -> u64 {
+        self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
     pub(crate) fn cancellation(&self) -> CancellationToken {
         self.cancel.clone()
     }
@@ -571,7 +574,7 @@ async fn read_sideband(weak: Weak<Session>, mut reader: futures_util::stream::Sp
                 return;
             }
             "input_audio_buffer.speech_started" => {
-                event.audio_epoch = session.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+                event.audio_epoch = session.advance_audio_epoch();
             }
             "error" => session
                 .ready
@@ -581,7 +584,11 @@ async fn read_sideband(weak: Weak<Session>, mut reader: futures_util::stream::Sp
         if !event.role.is_empty()
             || matches!(
                 event.kind.as_str(),
-                "delegation.created" | "error" | "input_audio_buffer.speech_started"
+                "delegation.created"
+                    | "error"
+                    | "input_audio_buffer.speech_started"
+                    | "input_audio_buffer.speech_stopped"
+                    | "response.created"
             )
         {
             session.emit(event).await;

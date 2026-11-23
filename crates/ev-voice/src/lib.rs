@@ -7,6 +7,7 @@ pub mod transcription;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 mod context;
 pub mod controller;
+pub mod media;
 pub mod owner;
 pub mod realtime;
 mod tracker;
@@ -38,5 +39,6 @@ mod scratch_permissions_test {
     }
 }
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;

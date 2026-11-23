@@ -21,6 +21,7 @@ public enum LiveRoom {
         public var state: State
         public var muted: Bool
         public var epoch: UInt64
+        public var captureEpoch: UInt64?
         public var error: String?
         public var transcripts: [Line]
 
@@ -31,11 +32,15 @@ public enum LiveRoom {
             state = State(rawValue: c.lenient(.state, "")) ?? .connecting
             muted = c.lenient(.muted, false)
             epoch = c.lenient(.epoch, 0)
+            captureEpoch = c.lenient(.captureEpoch, nil)
             error = c.lenient(.error, nil)
             transcripts = c.lenient(.transcripts, [])
         }
 
-        enum CodingKeys: String, CodingKey { case room, generation, state, muted, epoch, error, transcripts }
+        enum CodingKeys: String, CodingKey {
+            case room, generation, state, muted, epoch, error, transcripts
+            case captureEpoch = "capture_epoch"
+        }
     }
 
     public enum State: String, Sendable {
@@ -74,7 +79,7 @@ public enum LiveRoom {
     /// One 20 ms of sound on the wire, either way.
     public struct Packet: Equatable, Sendable {
         public var sequence: UInt64
-        /// Which stretch of playback it belongs to; zero from a microphone.
+        /// Capture or playback epoch, according to the direction.
         public var epoch: UInt64
         /// 480 samples, signed 16-bit, little-endian.
         public var audio: Data
@@ -210,7 +215,8 @@ public extension EvClient {
     @discardableResult
     func controlRoom(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
         let body = try JSONSerialization.data(withJSONObject: ["generation": key.generation, "action": action])
-        let r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
+        var r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
+        r.timeoutInterval = 5
         return try await JSONDecoder().decode(LiveRoom.Snapshot.self, from: roomData(r))
     }
 
