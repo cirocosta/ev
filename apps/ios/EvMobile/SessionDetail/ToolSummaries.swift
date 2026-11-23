@@ -26,7 +26,6 @@ final class ToolSummaries {
     static let shared = ToolSummaries(engine: ToolSummaries.engine(), file: ToolSummaries.file)
 
     private let engine: any PhraseEngine
-    private let file: URL?
     private var known: [String: PhraseFile.Entry] = [:]
     /// The keys whose phrase is known to be of the run's prompt.
     private var checked: Set<String> = []
@@ -41,13 +40,21 @@ final class ToolSummaries {
     private let turns = TurnQueue()
     private var saving: Task<Void, Never>?
     private var loading: Task<Void, Never>?
+    /// How long after the last phrase they are written.
+    private let debounce: Duration
+    private let writer: PhraseFile.Writer?
 
     /// The phrases kept on disk.
     static let kept = 2000
 
-    init(engine: any PhraseEngine, file: URL? = nil) {
+    /// `write` stands in for writing `file`, for tests.
+    init(
+        engine: any PhraseEngine, file: URL? = nil, debounce: Duration = .seconds(2),
+        write: PhraseFile.Writer.Write? = nil
+    ) {
         self.engine = engine
-        self.file = file
+        self.debounce = debounce
+        writer = file.map { file in write.map(PhraseFile.Writer.init(write:)) ?? PhraseFile.Writer(file: file) }
         guard let file else { return }
         // read off the main actor: the file is not worth a frame of the
         // first feed. a phrase made meanwhile is the newer one and stays.
@@ -146,20 +153,23 @@ final class ToolSummaries {
 
     /// Writes the phrases a little after the last one arrived.
     private func save() {
-        guard let file else { return }
+        guard let writer else { return }
         saving?.cancel()
-        saving = Task {
-            try? await Task.sleep(for: .seconds(2))
+        saving = Task { [debounce] in
+            try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
             if known.count > Self.kept {
                 // which half goes does not matter: a phrase can be made again.
                 known = Dictionary(uniqueKeysWithValues: known.prefix(Self.kept / 2).map { ($0.key, $0.value) })
             }
-            let all = known
-            Task.detached(priority: .utility) {
-                try? PhraseFile.data(all)?.write(to: file, options: .atomic)
-            }
+            writer.commit(known)
         }
+    }
+
+    /// Returns once the phrases made so far are on disk, for tests.
+    func saved() async {
+        await saving?.value
+        await writer?.written()
     }
 
     private static var file: URL? {

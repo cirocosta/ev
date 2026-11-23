@@ -50,6 +50,56 @@ func phrasesOfThisPromptAreNotMadeAgain() async throws {
     #expect(await engine.asked == 0)
 }
 
+/// Holds the first write of the phrase file until the test lets it go.
+private final class HeldDisk: @unchecked Sendable {
+    let file = scratch()
+    private let lock = NSLock()
+    private var calls = 0
+    private var held: CheckedContinuation<Void, Never>?
+
+    func write(_ phrases: [String: PhraseFile.Entry]) async {
+        let first = lock.withLock {
+            calls += 1
+            return calls == 1
+        }
+        if first {
+            await withCheckedContinuation { gate in lock.withLock { held = gate } }
+        }
+        try? PhraseFile.data(phrases)?.write(to: file, options: .atomic)
+    }
+
+    var holding: Bool {
+        lock.withLock { held != nil }
+    }
+
+    func release() {
+        lock.withLock { held }?.resume()
+    }
+}
+
+/// The first save is held past the second's debounce, then let go: the
+/// file reopened holds both phrases, not the older snapshot (#1422).
+@Test @MainActor
+func aHeldSaveDoesNotOverwriteANewerOne() async throws {
+    let disk = HeldDisk()
+    defer { try? FileManager.default.removeItem(at: disk.file) }
+    let phrases = ToolSummaries(engine: Counting(), file: disk.file, debounce: .milliseconds(10), write: disk.write)
+    let a = ToolDigest(key: "a", lines: run.lines)
+    let b = ToolDigest(key: "b", lines: run.lines)
+    #expect(await phrases.phrase(for: a) != nil)
+    while !disk.holding {
+        await Task.yield()
+    }
+    #expect(await phrases.phrase(for: b) != nil)
+    try await Task.sleep(for: .milliseconds(50))
+    disk.release()
+    await phrases.saved()
+
+    let reopened = ToolSummaries(engine: Counting(), file: disk.file)
+    await reopened.loaded()
+    #expect(reopened.holds("a") && reopened.holds("b"))
+}
+
 /// A fork's run has its source's call ids, and other results: the two
 /// keys differ by session, so neither shows the other's phrase, whichever
 /// is opened first. A log that started over under the same session can
