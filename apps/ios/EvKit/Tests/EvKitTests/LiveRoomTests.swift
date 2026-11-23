@@ -57,3 +57,27 @@ import Testing
     let fresh = gate.admit(packet(4, 2))
     #expect(fresh == .flushThenPlay)
 }
+
+@Test func aPollThatSaysNothingNewIsCounted() throws {
+    func answer(_ state: String, _ text: String, epoch: Int = 1) throws -> LiveRoom.Snapshot {
+        let json = #"{"room":"r","generation":1,"state":"\#(state)","muted":false,"epoch":\#(epoch),"capture_epoch":0,"#
+            + #""transcripts":[{"id":"t1","role":"user","text":"\#(text)","final":false}]}"#
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        // as the client notes it when the answer comes off the wire.
+        snapshot.bytes = json.utf8.count
+        return snapshot
+    }
+    var traffic = LiveRoom.Traffic()
+    // the first answer is news; the same again is not, twice.
+    for _ in 0 ..< 3 {
+        try traffic.note(answer("listening", "hel"))
+    }
+    let size = try answer("listening", "hel").bytes
+    #expect(traffic.polls == 3 && traffic.unchanged == 2 && traffic.bytes == 3 * size)
+    // a word more, another state, a cut-in's epoch: each is a change.
+    try traffic.note(answer("listening", "hello"))
+    try traffic.note(answer("speaking", "hello"))
+    try traffic.note(answer("speaking", "hello", epoch: 2))
+    #expect(traffic.polls == 6 && traffic.unchanged == 2)
+    #expect(traffic.summary == "polls=6 unchanged=2 bytes=\(traffic.bytes)")
+}
