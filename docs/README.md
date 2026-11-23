@@ -26,7 +26,7 @@ flowchart LR
 | [Context](context.md) | What the model receives: instruction files such as `AGENTS.md`, compaction, and token usage. |
 | [Prompt cache](prompt-cache.md) | What each model call records about the provider's prompt cache. |
 | [Session tools](tools.md) | Every tool the model can call, approvals, shell processes, skills, code mode, and the browser. |
-| [Goals](goals.md) | An objective a session works toward across turns until an independent judge verifies it. |
+| [Goals](goals.md) | An objective a session works toward across turns until the working model verifies completion or continuation stops. |
 | [Subagents](subagents.md) | Child sessions, their shared budget, and how sessions read and message each other. |
 | [MCP servers](mcp.md) | External tools through the Model Context Protocol: definitions, trust, and sign-in. |
 | [Memory](memory.md) | The short facts ev keeps between sessions, and how to inspect and remove them. |

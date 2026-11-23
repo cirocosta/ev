@@ -411,6 +411,9 @@ pub enum ModeTransition {
     GoalPaused,
     GoalResumed,
     GoalVerified,
+    GoalCompleted,
+    GoalBlocked,
+    GoalBudgetLimited,
     GoalCleared,
 }
 

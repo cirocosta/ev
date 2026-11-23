@@ -238,3 +238,16 @@ fn in_turn_boundary_appends_without_changing_existing_item_identity() {
     ));
     assert_eq!(after.items.len(), 3);
 }
+
+#[test]
+fn model_and_server_terminal_goal_changes_replay_once() {
+    for (action, origin, expected) in [
+        ("complete", "model", Mode::GoalCompleted),
+        ("block", "model", Mode::GoalBlocked),
+        ("limit", "server", Mode::GoalBudgetLimited),
+    ] {
+        let change = json!({"type":"goal","goal":{"id":"g","action":action,"origin":origin,"reason":"Evidence"}});
+        let transcript = replay(&history([goal("set"), change.clone(), change]));
+        assert_eq!(transitions(&transcript), [Mode::GoalStarted, expected]);
+    }
+}

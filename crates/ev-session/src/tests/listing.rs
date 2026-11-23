@@ -11,7 +11,6 @@ fn fresh(session: &Session) -> Value {
         &owner.controller,
         owner.subscribers.len(),
         &owner.activity,
-        owner.auditing,
     );
     drop(owner);
     info["shells"] = json!(shells);

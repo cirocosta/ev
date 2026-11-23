@@ -1,17 +1,16 @@
 use ev_protocol::{
-    Goal, Input, Settings, Verdict,
+    Input, Settings,
     model::{Message, ToolCall},
 };
 use ev_provider::{Error, Progress, Provider, Request, Response};
-use ev_session::{Config, GoalAuditor, Manager, RuntimeFactory, Session};
-use serde_json::{Value, json};
+use ev_session::{Config, Manager, RuntimeFactory, Session};
+use serde_json::json;
 use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -135,42 +134,6 @@ fn closing_loaded_session_reaps_retained_shell_owners() {
         "closed session retained a running process group"
     );
 }
-struct PanicAudit(Arc<AtomicBool>);
-impl GoalAuditor for PanicAudit {
-    fn audit(&self, _: &[Value], _: &Goal, _: &AtomicBool) -> ev_session::Result<Verdict> {
-        self.0.store(true, Ordering::Release);
-        panic!("injected auditor panic")
-    }
-}
-#[test]
-fn auditor_panic_cannot_leave_worker_liveness_claimed() {
-    let root = root();
-    let entered = Arc::new(AtomicBool::new(false));
-    let mut config = config(&root, Script(Arc::default()));
-    config.auditor = Some(Arc::new(PanicAudit(entered.clone())));
-    let manager = Manager::open(config).unwrap();
-    let session = create(&manager, &root);
-    session
-        .goal(
-            "review",
-            json!({"id":ev_session::new_id(),"action":"set","objective":"complete fixture"}),
-        )
-        .unwrap();
-    wait(|| entered.load(Ordering::Acquire));
-    let closing = session.clone();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let result = closing.close("review");
-        let _ = sender.send(result);
-    });
-    receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("auditor panic stranded the runtime cancellation owner")
-        .unwrap();
-    manager.shutdown().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 struct ReadGate {
     started: std::sync::atomic::AtomicUsize,
     active: std::sync::atomic::AtomicUsize,

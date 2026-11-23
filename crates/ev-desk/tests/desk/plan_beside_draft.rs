@@ -42,13 +42,13 @@ fn open_draft(rig: &mut Rig) {
 fn the_line_sits_between_the_split_and_the_box_and_the_footer_names_the_mode() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     rig.plan_is_ready(&bus, "# Plan", "v1");
-    let before = top(&rig, "Implement until verified");
+    let before = top(&rig, "Implement until complete");
     open_draft(&mut rig);
     rig.until_shown("Save and Close");
-    rig.until_shown("Implement until verified");
+    rig.until_shown("Implement until complete");
     // the split is above the line, the line above the footer
     let header = top(&rig, "Save and Close");
-    let line = top(&rig, "Implement until verified");
+    let line = top(&rig, "Implement until complete");
     let modes = tops(&rig, "Plan ready");
     assert_eq!(modes.len(), 1, "the line's state: {modes:?}");
     assert!(
@@ -81,7 +81,7 @@ fn a_draft_with_unsaved_text_keeps_the_plan_from_being_implemented() {
     };
     press(&mut rig, 'i');
     rig.type_text("half a thought");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     let notice = rig
         .desk()
         .feed()

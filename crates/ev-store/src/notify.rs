@@ -5,7 +5,9 @@ use chrono::{Duration, Utc};
 use ev_protocol::{Time, authority::text};
 use flume::{Receiver, Sender as SyncSender};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -886,25 +888,30 @@ fn goal_notification(
 ) -> Option<Notification> {
     let status = text(goal, "status");
     notification.kind = "goal".into();
-    notification.state = format!(
-        "goal:{}:{}:{}",
-        text(goal, "id"),
-        status,
-        goal.get("used").and_then(Value::as_u64).unwrap_or(0)
-    );
-    if status == "verified" {
+    notification.state = format!("goal:{}:{status}", text(goal, "id"));
+    if matches!(status, "complete" | "verified") {
         notification.level = "normal".into();
-        notification.title = "Goal verified".into();
+        notification.title = if status == "verified" {
+            "Goal verified"
+        } else {
+            "Goal complete"
+        }
+        .into();
         notification.detail = format!(
-            "{}: Jev verified it after {} turns",
+            "{}: {}",
             line(text(goal, "objective"), 120),
-            goal.get("used").unwrap_or(&json!(0))
+            text(goal, "reason")
         );
         return Some(notification);
     }
-    if status == "paused" {
+    if matches!(status, "paused" | "blocked" | "budget_limited") {
         notification.level = "important".into();
-        notification.title = "Goal paused".into();
+        notification.title = match status {
+            "blocked" => "Goal blocked",
+            "budget_limited" => "Goal budget reached",
+            _ => "Goal paused",
+        }
+        .into();
         notification.detail = format!(
             "{}: {}",
             line(text(goal, "objective"), 120),

@@ -284,6 +284,8 @@ pub struct GoalSet {
     pub objective: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub budget: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
 }
 /// Changes the objective, the budget, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +295,8 @@ pub struct GoalEdit {
     pub objective: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub budget: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

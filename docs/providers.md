@@ -80,7 +80,7 @@ model ID, such as claude-sonnet-5-5`.
 | --- | --- | --- |
 | `work` | The model that runs session turns. It must stay enabled. | `codex`, `gpt-6.1-terra`, effort `low` |
 | `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour |
-| `decisions` | Jev, the judge behind [goals](goals.md) and [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
+| `decisions` | Jev, the judge behind [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
 | `realtime` | Voice conversation with a session | `codex`, `gpt-live-1.1-codex`, voice `maple` |
 | `dictation` | Speech transcription | `codex`, no model |
 
@@ -141,9 +141,9 @@ Defaults**, set `defaults.background.enabled` to `false` with `PUT
 which also disables `decisions`. To raise the budget, change
 `defaults.background.budget`.
 
-The same server thread also asks Jev about finished turns. Those audits
-belong to the `decisions` role and its budget, not to this one; see
-[Goals](goals.md).
+The same thread can ask Jev about ordinary finished turns using the
+Decisions budget. [Goals](goals.md) instead use the working model and
+require an adapter with `goals-v2`, not Decisions credentials.
 
 ## Where credentials come from
 
@@ -492,8 +492,7 @@ example.
 
 - [Getting started](getting-started.md): the server and a first session
 - [Prompt cache](prompt-cache.md): what a model call records about the cache
-- [ev decide](decide.md) and [Goals](goals.md): the `decisions` role in
-  use
+- [ev decide](decide.md): the `decisions` role in use
 - Source: [config.rs](../crates/ev-provider/src/config.rs),
   [auth.rs](../crates/ev-provider/src/auth.rs),
   [providers.rs](../crates/ev-protocol/src/providers.rs),

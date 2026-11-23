@@ -280,7 +280,7 @@ impl Host<'_> {
             self.fatal.get_or_insert(error);
             return Err(message);
         }
-        if codemode::FORBIDDEN.contains(&name) {
+        if codemode::FORBIDDEN.contains(&name) || matches!(name, "get_goal" | "update_goal") {
             return Err(format!(
                 "code mode cannot call {name}; call {name} directly instead, outside code mode"
             ));

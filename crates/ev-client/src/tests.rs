@@ -1251,6 +1251,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),
         budget: 3,
+        token_budget: None,
     });
     let s = "a/b c";
 
