@@ -198,6 +198,41 @@ func aSlowKeychainDoesNotHoldTheMainActor() async throws {
     #expect(model.pairing == offer)
 }
 
+/// A pairing whose page closed while it waited for the saved machines
+/// adds nothing: no credential is written or deleted, and no machine is
+/// listed or saved. Dismissing Connect cancels its task; the vault checks
+/// that just before it touches the keychain.
+@MainActor
+@Test
+func aPairingCanceledWhileItWaitsAddsNothing() async throws {
+    let a = "http://a.test:7448"
+    let locked = try #require(URL(string: "http://c.test:7448"))
+    let open = try #require(URL(string: "http://d.test:7448"))
+    let defaults = try #require(UserDefaults(suiteName: "pairing-\(UUID())"))
+    defaults.set([a], forKey: "servers")
+    let store = Credentials()
+    store.items = [a: "token-a"]
+    store.hold()
+
+    let model = AppModel(store: store, defaults: defaults, environment: [:])
+    let withToken = Task { try await model.keep(Endpoint(baseURL: locked, token: "token-c")) }
+    let withoutToken = Task { try await model.keep(Endpoint(baseURL: open, token: "")) }
+    for _ in 0 ..< 100 {
+        await Task.yield()
+    }
+    withToken.cancel()
+    withoutToken.cancel()
+
+    store.release()
+    await restored(model)
+    await #expect(throws: CancellationError.self) { try await withToken.value }
+    await #expect(throws: CancellationError.self) { try await withoutToken.value }
+    #expect(store.changes.isEmpty)
+    #expect(store.items == [a: "token-a"])
+    #expect(model.endpoints.map(\.baseURL.absoluteString) == [a])
+    #expect(defaults.stringArray(forKey: "servers") == [a])
+}
+
 /// With no machine saved there is nothing to wait for: the page that
 /// pairs the first one shows at once, and the keychain is not asked.
 @MainActor
