@@ -113,6 +113,19 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(LiveVoice.mine(of: [exchange[1]], heard: "") == nil)
 }
 
+@Test func theRoomSaysOnlyWhatTheRoomDoes() {
+    // in a room with codex the session may work while the room listens:
+    // the word is the room's, whatever the session does, and the feed
+    // says the rest.
+    #expect(VoiceRoom.status(.listening, muted: false, room: true, quiet: true) == "Say something")
+    #expect(VoiceRoom.status(.listening, muted: false, room: true, quiet: false) == "Listening")
+    #expect(VoiceRoom.status(.speaking, muted: false, room: true, quiet: false) == "Speaking")
+    #expect(VoiceRoom.status(.speaking, muted: true, room: true, quiet: false) == "Muted")
+    // on the phone the conversation itself waits on the turn, and says so.
+    #expect(VoiceRoom.status(.working, muted: false, room: false, quiet: false) == "Working")
+    #expect(VoiceRoom.status(.listening, muted: false, room: false, quiet: true, repeats: true) == "Say that again")
+}
+
 @Test func aGoalIsNamedByItsFirstWords() {
     #expect(GoalBar.title(of: "# Moon note plan\n\n## Objective\nCreate a file") == "Moon note plan")
     #expect(GoalBar.title(of: "\n  ship the flag  ") == "ship the flag")
