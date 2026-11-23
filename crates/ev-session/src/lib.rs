@@ -38,7 +38,6 @@ mod voice;
 mod volumes;
 pub(crate) use background::AuditBudget;
 pub use background::{Background, BackgroundConfig, MemoryPeer, MemoryPeers};
-pub use goals::GoalAuditor;
 pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
@@ -95,7 +94,8 @@ pub struct Config {
     pub(crate) claude_executable: Option<PathBuf>,
     pub(crate) bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
-    pub auditor: Option<Arc<dyn GoalAuditor>>,
+    #[cfg(test)]
+    pub(crate) background_auditor: Option<Arc<background::TestAuditor>>,
     pub changed: Option<Changed>,
     pub(crate) audit_budget: Arc<AuditBudget>,
     pub(crate) read_budget: Arc<ReadBudget>,
@@ -125,7 +125,8 @@ impl Config {
             }),
             runtime: None,
             memory: None,
-            auditor: None,
+            #[cfg(test)]
+            background_auditor: None,
             changed: None,
             audit_budget: Arc::new(AuditBudget::default()),
             read_budget: Arc::new(ReadBudget::default()),
@@ -656,6 +657,17 @@ impl Manager {
     /// waits for, such as that session's lock during a sync.
     pub(crate) fn loaded(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
+    }
+    /// Read a durable event without loading a dormant session or folding its journal.
+    pub fn loaded_event(&self, id: &str, seq: u64) -> Result<Option<Value>> {
+        validate_id(id)?;
+        if let Some(session) = self.loaded(id) {
+            return Ok(session.event(seq));
+        }
+        if self.path(id).try_exists()? {
+            return Err(SessionError::unavailable("the session is not loaded"));
+        }
+        Err(SessionError::not_found())
     }
     /// The copy of `environment` that sessions with an equal one hold, or
     /// `environment` as the first of them.
@@ -1334,7 +1346,7 @@ struct OpenThinking {
 
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent transient gates for shutdown, saves, audit and delegated replies"
+    reason = "independent transient gates for shutdown, saves and delegated replies"
 )]
 struct Inner {
     state: AuthoritativeState,
@@ -1345,7 +1357,8 @@ struct Inner {
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
-    auditing: bool,
+    turn_goal: Option<String>,
+    observed_goal: Option<(String, u64)>,
     forwarding: bool,
     stopping: bool,
     closing: bool,
@@ -1616,7 +1629,8 @@ impl Session {
                 subscribers: HashMap::new(),
                 next_subscriber: 0,
                 cancel: None,
-                auditing: false,
+                turn_goal: None,
+                observed_goal: None,
                 forwarding: false,
                 stopping: false,
                 closing: false,
@@ -1667,6 +1681,12 @@ impl Session {
     }
     pub fn cwd(&self) -> String {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
+    }
+    /// One durable record, decoded outside the session's lock.
+    pub fn event(&self, seq: u64) -> Option<Value> {
+        let index = usize::try_from(seq.checked_sub(1)?).ok()?;
+        let line = lock(&self.inner).journal.lines().get(index)?.clone();
+        Some(journal::decode(&line))
     }
     /// The durable records, decoded outside the session's lock.
     pub fn events(&self) -> Vec<Value> {
@@ -1738,7 +1758,6 @@ impl Session {
             &owner.controller,
             owner.subscribers.len(),
             &owner.activity,
-            owner.auditing,
         );
         drop(owner);
         let answer = read(&summary);
@@ -1771,7 +1790,6 @@ impl Session {
             &owner.controller,
             owner.subscribers.len(),
             &owner.activity,
-            owner.auditing,
         );
         *lock(&self.summary) = Some((version, summary));
     }
@@ -2528,7 +2546,7 @@ impl Session {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        if owner.cancel.is_some() || owner.auditing || owner.saving {
+        if owner.cancel.is_some() || owner.saving {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));
@@ -3307,7 +3325,7 @@ mod session_perf;
 
 /// The summary from durable state alone, without a live owner's fields.
 fn summarize_durable(state: &AuthoritativeState) -> Value {
-    summarize(state, "", 0, "", false)
+    summarize(state, "", 0, "")
 }
 
 fn summarize(
@@ -3315,7 +3333,6 @@ fn summarize(
     controller: &str,
     watchers: usize,
     activity: &str,
-    auditing: bool,
 ) -> Value {
     let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
         "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
@@ -3402,13 +3419,7 @@ fn summarize(
         object.insert("archive".into(), archive.clone());
     }
     if let Some(goal) = &state.view.goal {
-        object.insert("goal".into(), {
-            let mut goal = json!(goal);
-            if auditing && text(&goal, "status") == "working" {
-                goal["status"] = json!("auditing");
-            }
-            goal
-        });
+        object.insert("goal".into(), json!(goal));
     }
     if let Some(label) = &state.view.label {
         object.insert("label".into(), json!(label));

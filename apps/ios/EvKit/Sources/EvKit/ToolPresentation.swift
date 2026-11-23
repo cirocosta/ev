@@ -1,0 +1,299 @@
+import Foundation
+
+/// How a tool row reads: a verb for its state, what it acted on, and an
+/// SF Symbol. The wording follows crates/ev-live/src/row/tools.rs.
+public struct ToolPresentation: Sendable, Equatable {
+    public var verb: String
+    public var subject: String
+    public var symbol: String
+    /// The result, decoded once for the row that shows it.
+    public var outcome: ToolOutcome
+
+    public init(_ tool: ToolItem) {
+        let kind = Kind(tool.call)
+        symbol = kind.symbol
+        subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        outcome = ToolOutcome(tool.result)
+        verb = Self.verb(tool, kind.words, outcome)
+    }
+
+    /// A call in a few words, without reading its result: for a glance,
+    /// where the row that opens says exactly how it went.
+    public static func headline(_ tool: ToolItem) -> String {
+        let kind = Kind(tool.call)
+        let verb = tool.isRunning ? kind.words.active : kind.words.done
+        let subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first ?? ""
+        return subject.isEmpty ? verb : "\(verb) \(subject)"
+    }
+
+    /// The infinitive, active, and completed wording of a call.
+    struct Words {
+        var attempt: String
+        var active: String
+        var done: String
+
+        init(_ attempt: String, _ active: String, _ done: String) {
+            self.attempt = attempt
+            self.active = active
+            self.done = done
+        }
+    }
+
+    /// What a call is, from its tool name and arguments.
+    struct Kind {
+        var words: Words
+        var subject = ""
+        var symbol = "wrench.and.screwdriver"
+
+        // one case per tool reads as a table; splitting it would scatter it.
+        // swiftlint:disable:next function_body_length
+        init(_ call: ToolCall) {
+            let arg = { (key: String) in call.arguments[key]?.string ?? "" }
+            switch call.name {
+            case "shell":
+                words = switch arg("action") {
+                case "poll": Words("check command", "Checking command", "Checked command")
+                case "stop": Words("stop command", "Stopping command", "Stopped command")
+                case "list": Words("list commands", "Listing commands", "Listed commands")
+                default: Words("run", "Running", "Ran")
+                }
+                subject = arg("command")
+                symbol = "terminal"
+            case "read_file":
+                words = Words("read", "Reading", "Read")
+                (subject, symbol) = (arg("path"), "doc.text")
+            case "write_file":
+                words = Words("write", "Writing", "Wrote")
+                (subject, symbol) = (arg("path"), "square.and.pencil")
+            case "edit_file":
+                words = Words("edit", "Editing", "Edited")
+                (subject, symbol) = (arg("path"), "pencil.line")
+            case "glob_files":
+                words = Words("list files", "Listing files", "Listed files")
+                (subject, symbol) = (arg("pattern"), "folder")
+            case "grep_files":
+                words = Words("search", "Searching", "Searched")
+                (subject, symbol) = (arg("query").isEmpty ? arg("pattern") : arg("query"), "magnifyingglass")
+            case "codemode":
+                words = Words("run program", "Running program", "Ran program")
+                symbol = "curlybraces"
+            case "plan":
+                words = Words("update plan", "Updating plan", "Updated plan")
+                (subject, symbol) = (arg("title"), "checklist")
+            case "get_goal":
+                words = Words("check the goal", "Checking the goal", "Checked the goal")
+                symbol = "flag"
+            case "update_goal":
+                // what the model says of the goal it works toward.
+                words = switch arg("status") {
+                case "complete": Words("finish the goal", "Finishing the goal", "Marked the goal done")
+                case "blocked": Words("stop the goal", "Stopping the goal", "Marked the goal blocked")
+                default: Words("update the goal", "Updating the goal", "Updated the goal")
+                }
+                (subject, symbol) = (arg("reason"), "flag")
+            case "present_plan":
+                words = Words("present the plan", "Presenting the plan", "Presented the plan")
+                symbol = "list.bullet.clipboard"
+            case "subagent":
+                let waits = arg("task").isEmpty
+                words = waits
+                    ? Words("wait for", "Waiting for", "Waited for")
+                    : Words("schedule agent", "Scheduling agent", "Scheduled agent")
+                (subject, symbol) = (waits ? arg("machine") : arg("task"), "person.2")
+            case "memory":
+                words = switch arg("action") {
+                case "add": Words("remember", "Remembering", "Remembered")
+                case "search": Words("search memory", "Searching memory", "Searched memory")
+                default: Words("use memory", "Using memory", "Used memory")
+                }
+                (subject, symbol) = (arg("text").isEmpty ? arg("query") : arg("text"), "brain")
+            case "browser":
+                words = Words("browse", "Browsing", "Browsed")
+                (subject, symbol) = (arg("url"), "globe")
+            case "skill":
+                words = Words("load skill", "Loading skill", "Loaded skill")
+                (subject, symbol) = (arg("name"), "book")
+            case let name where name.hasPrefix("session_"):
+                words = Words("use sessions", "Using sessions", "Used sessions")
+                symbol = "rectangle.stack"
+            case let name where name.hasPrefix("mcp__"):
+                words = Words("call", "Calling", "Called")
+                (subject, symbol) = (name.split(separator: "_").last.map(String.init) ?? name, "puzzlepiece.extension")
+            default:
+                words = Words("use \(call.name)", "Using \(call.name)", "Used \(call.name)")
+            }
+        }
+    }
+
+    /// The verb for the call's state, claiming no more than it shows.
+    private static func verb(_ tool: ToolItem, _ words: Words, _ outcome: ToolOutcome) -> String {
+        if tool.awaitsDecision {
+            return "Wants to \(words.attempt)"
+        }
+        if tool.approved == false {
+            return "Denied: \(words.attempt)"
+        }
+        if tool.skipped {
+            return "Skipped \(words.active.lowercased())"
+        }
+        if tool.failed || tool.interrupted {
+            return "Attempted to \(words.attempt)"
+        }
+        guard tool.result != nil else { return words.active }
+        // a shell run proves it ran only with an exit code; a command still
+        // running when the tool returned went to the background.
+        let action = tool.call.arguments["action"]?.string ?? ""
+        if tool.call.name == "shell", ["", "run"].contains(action) {
+            if outcome.isBackground {
+                return "Started"
+            }
+            if outcome.exitCode == nil {
+                return "Requested command"
+            }
+        }
+        return words.done
+    }
+}
+
+/// What a tool's result says, from one decode: a shell result is a JSON
+/// observation that can run to hundreds of kilobytes, and a row asks it
+/// several questions per body.
+public struct ToolOutcome: Sendable, Equatable {
+    /// The output a person reads: a shell result's `output` when the
+    /// result is the shell tool's JSON observation, else the text.
+    public var output: String?
+    /// The exit code of a finished shell command, when the result says.
+    public var exitCode: Int?
+    /// A shell command that still ran when the tool returned, so the
+    /// turn went on without its exit code.
+    public var isBackground = false
+
+    public init(_ result: String?) {
+        output = result
+        guard let result, result.hasPrefix("{"),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: Data(result.utf8))
+        else { return }
+        if let id = value["id"]?.string, !id.isEmpty {
+            output = value["output"]?.string ?? ""
+        }
+        if case let .number(n)? = value["exit_code"] {
+            exitCode = Int(n)
+        }
+        isBackground = value["running"] == .bool(true)
+    }
+}
+
+public extension ToolItem {
+    /// The result decoded; take it once to ask it several things.
+    var outcome: ToolOutcome {
+        ToolOutcome(result)
+    }
+
+    var output: String? {
+        outcome.output
+    }
+
+    var exitCode: Int? {
+        outcome.exitCode
+    }
+
+    var isBackground: Bool {
+        outcome.isBackground
+    }
+
+    /// Waits for a person's decision.
+    var awaitsDecision: Bool {
+        approval != nil && approved == nil
+    }
+}
+
+/// What the feed shows: messages as they are, and each run of
+/// consecutive tool calls folded into one group. A call that waits for a
+/// decision stands alone so it is never hidden.
+public enum FeedBlock: Identifiable, Sendable {
+    case item(FeedItem)
+    case tools(id: String, [ToolItem])
+
+    public var id: String {
+        switch self {
+        case let .item(i): i.id
+        case let .tools(id, _): id
+        }
+    }
+}
+
+public extension Transcript {
+    var blocks: [FeedBlock] {
+        var out: [FeedBlock] = []
+        var run: [ToolItem] = []
+        var runID = ""
+        func flush() {
+            if !run.isEmpty {
+                out.append(.tools(id: runID, run))
+            }
+            run = []
+        }
+        for item in items {
+            if case let .tool(t) = item.kind, !t.awaitsDecision {
+                if run.isEmpty {
+                    runID = "tools-" + item.id
+                }
+                run.append(t)
+            } else {
+                flush()
+                out.append(.item(item))
+            }
+        }
+        flush()
+        return out
+    }
+}
+
+/// One line for a run of tool calls, such as "Ran 3 commands, read 2
+/// files".
+public enum ToolSummary {
+    public static func describe(_ tools: [ToolItem]) -> String {
+        var tallies: [Tally] = []
+        for tool in tools {
+            let phrase = Tally.phrase(for: tool.call.name)
+            if let i = tallies.firstIndex(where: { $0.one == phrase.one }) {
+                tallies[i].count += 1
+            } else {
+                tallies.append(phrase)
+            }
+        }
+        return tallies.map(\.text).joined(separator: ", ").sentenceCased
+    }
+
+    /// How many calls of one kind ran, and how to say it.
+    struct Tally {
+        var one: String
+        var many: String
+        var count = 1
+
+        var text: String {
+            count == 1 ? one : String(format: many, count)
+        }
+
+        static func phrase(for tool: String) -> Tally {
+            switch tool {
+            case "shell": Tally(one: "ran a command", many: "ran %d commands")
+            case "read_file": Tally(one: "read a file", many: "read %d files")
+            case "write_file", "edit_file": Tally(one: "edited a file", many: "edited %d files")
+            case "grep_files", "glob_files": Tally(one: "searched once", many: "searched %d times")
+            case "plan": Tally(one: "updated the plan", many: "updated the plan")
+            case "get_goal", "update_goal": Tally(one: "checked the goal", many: "checked the goal")
+            case "present_plan": Tally(one: "presented the plan", many: "presented the plan")
+            case "subagent": Tally(one: "used an agent", many: "used %d agents")
+            default: Tally(one: "used a tool", many: "used %d tools")
+            }
+        }
+    }
+}
+
+public extension String {
+    /// The first letter in upper case, the rest as written.
+    var sentenceCased: String {
+        prefix(1).uppercased() + dropFirst()
+    }
+}

@@ -1,13 +1,13 @@
 //! Compare-and-append changes made from a bounded consolidation snapshot.
 use super::{Edit, Fact, FactSource, Inner, MAX_LINE, Store, Version, apply, reject_similar};
-use crate::{Result, fs, invalid};
+use crate::{Result, invalid};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 pub(super) const MAX_BATCH_LINE: usize = 1 << 20;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BatchRecord {
+pub(super) struct BatchRecord {
     consolidation: Vec<Version>,
 }
 #[derive(Deserialize)]
@@ -16,9 +16,19 @@ struct BatchRecord {
     clippy::large_enum_variant,
     reason = "decoded records are consumed immediately, so boxing each ordinary fact only adds allocation"
 )]
-enum StoredRecord {
+pub(super) enum StoredRecord {
     Batch(BatchRecord),
     Single(Version),
+}
+
+impl StoredRecord {
+    pub(super) fn take_version(&mut self, member: usize) -> Option<Version> {
+        match self {
+            Self::Single(version) if member == 0 => Some(std::mem::take(version)),
+            Self::Single(_) => None,
+            Self::Batch(batch) => batch.consolidation.get_mut(member).map(std::mem::take),
+        }
+    }
 }
 
 impl Store {
@@ -52,20 +62,23 @@ impl Store {
             version.by.machine.clone_from(&self.machine);
         }
         let mut inner = self.lock()?;
-        let existing = inner
-            .latest
-            .get(&version.fact.id)
-            .map(|index| &inner.versions[*index]);
-        if let Some(existing) = existing
-            && !super::newer(&version, existing)
-        {
-            return Ok(existing.clone());
-        }
-        let occupies_slot = existing.is_some_and(|existing| {
-            !existing.fact.forgotten
-                && existing.fact.level == version.fact.level
-                && existing.fact.scope == version.fact.scope
-        });
+        let occupies_slot = {
+            let versions = inner.versions();
+            let existing = inner
+                .latest
+                .get(&version.fact.id)
+                .map(|index| &versions[*index]);
+            if let Some(existing) = existing
+                && !super::newer(&version, existing)
+            {
+                return Ok(existing.clone());
+            }
+            existing.is_some_and(|existing| {
+                !existing.fact.forgotten
+                    && existing.fact.level == version.fact.level
+                    && existing.fact.scope == version.fact.scope
+            })
+        };
         let facts = inner.facts(&version.fact.level, &version.fact.scope, false);
         if !occupies_slot && facts.len() >= super::MAX_FACTS {
             return Err(invalid(
@@ -180,12 +193,10 @@ impl Store {
         if bytes.len() > MAX_BATCH_LINE {
             return Err(invalid("memory consolidation batch exceeds 1 MiB"));
         }
-        if let Err(error) = fs::append(&path, &bytes) {
-            inner.failed = true;
-            return Err(error);
-        }
-        for version in versions {
-            inner.index(version);
+        let (journal, line) = inner.append_replay(path, &bytes)?;
+        for (member, version) in versions.into_iter().enumerate() {
+            let location = super::Locator::new(&journal, line, member, &version);
+            inner.index(version, location);
         }
         Ok(())
     }
@@ -217,7 +228,7 @@ fn current(inner: &Inner, expected: &Fact) -> bool {
         && inner
             .latest
             .get(&expected.id)
-            .is_some_and(|index| inner.versions[*index].fact == *expected)
+            .is_some_and(|index| inner.versions()[*index].fact == *expected)
 }
 fn merge_candidates(inner: &Inner, expected: &[Fact]) -> Option<Vec<Fact>> {
     let first = expected.first()?;
@@ -286,14 +297,27 @@ mod tests {
         let survivor = store.get(&facts[0].id).unwrap().unwrap();
         assert!(survivor.text.contains("every commit"));
         assert!(store.get(&facts[1].id).unwrap().unwrap().forgotten);
-        let changed = store.history(&facts[0].id).unwrap();
-        assert_eq!(changed.last().unwrap().by.routine, "consolidate");
+        let history = store.history(&facts[0].id).unwrap();
+        assert_eq!(history.last().unwrap().by.routine, "consolidate");
         assert_eq!(
             store.replaced(&[facts[1].id.clone()]).unwrap()[&facts[1].id],
             facts[0].id
         );
+        let changes = store.watch(3).unwrap().next_replay_page().unwrap();
+        assert_eq!(changes.iter().map(|v| v.seq).collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(changes[0].fact.id, facts[0].id);
+        assert_eq!(changes[1].fact.id, facts[1].id);
         drop(store);
         let restored = Store::open(root.path().join("memory"), "mac").unwrap();
+        assert_eq!(
+            restored
+                .watch(4)
+                .unwrap()
+                .next_replay_page()
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&changes[1])
+        );
         assert_eq!(restored.facts("project", "repo", false).unwrap().len(), 2);
         restored
             .revert(

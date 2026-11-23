@@ -28,6 +28,13 @@ fn bench_server_requests() {
     network.trusted = false;
     let session = format!("/v1/sessions/{id}");
     let commands = format!("{session}/commands");
+    // a directory at the row cap, as the files pane lists it.
+    let rows = root.join("rows");
+    std::fs::create_dir(&rows).unwrap();
+    for i in 0..2000 {
+        std::fs::write(rows.join(format!("f{i:04}")), "").unwrap();
+    }
+    let files = format!("{session}/files?path=rows");
     let listed = rt.block_on(send(&local, "GET", "/v1/sessions", "", &[]));
     let tag = listed.1;
     let claim = r#"{"type":"control.claim"}"#;
@@ -42,6 +49,7 @@ fn bench_server_requests() {
         Case { name: "command, claim", app: &local, method: "POST", path: &commands, body: claim, headers: &[], status: StatusCode::OK },
         Case { name: "command, unknown type", app: &local, method: "POST", path: &commands, body: r#"{"type":"x"}"#, headers: &[], status: StatusCode::BAD_REQUEST },
         Case { name: "info", app: &local, method: "GET", path: "/v1/info", body: "", headers: &[], status: StatusCode::OK },
+        Case { name: "files, 2000 rows", app: &local, method: "GET", path: &files, body: "", headers: &[], status: StatusCode::OK },
     ];
     for case in cases {
         let samples = perf::repeat(50, 2000, Duration::from_secs(1), || {

@@ -30,6 +30,8 @@ use super::page_shell::{self, Shell};
 use crate::icons::Mark;
 use crate::theme::{Styles, Type, bleed, role, space};
 
+pub(crate) mod pairing;
+
 /// The width of the host rows' label column.
 const LABEL: f32 = 96.0;
 /// A chart's box.
@@ -74,6 +76,8 @@ pub struct MachinePage {
     /// The completed check's endpoint, while the old watch resolves its
     /// actual binding for comparison. None is not an endpoint identity.
     pub memory_check: Option<Arc<ev_live::MemoryConnection>>,
+    pub(crate) pairing: Option<pairing::Lookup>,
+    pub(crate) pairing_node: Option<Id>,
 }
 
 impl MachinePage {
@@ -90,6 +94,8 @@ impl MachinePage {
             clip: None,
             refreshing: None,
             memory_check: None,
+            pairing: None,
+            pairing_node: None,
         }
     }
 }
@@ -109,6 +115,8 @@ pub struct Out {
     pub back: bool,
     /// "Refresh".
     pub refresh: bool,
+    pub(crate) toggle_pairing: bool,
+    pub(crate) reveal_pairing: bool,
     /// A change of the machine's memory to send.
     pub memory: Option<Send>,
     /// The first palette mark the page declared and the node that clips
@@ -151,6 +159,13 @@ pub fn declare(
         } else {
             (REFRESH, true)
         }),
+        secondary_action: Some(
+            if page.pairing.as_ref().is_some_and(|lookup| lookup.visible) {
+                "Hide code"
+            } else {
+                "Pair Phone"
+            },
+        ),
         // the last report stays under it
         notice: health.error.as_deref(),
     };
@@ -162,6 +177,14 @@ pub fn declare(
         (
             |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
             |ui: &mut Ui, (marks, page, out): &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {
+                if let Some(lookup) = page.pairing.as_ref().filter(|lookup| lookup.visible) {
+                    (page.pairing_node, out.reveal_pairing) =
+                        lookup
+                            .shown
+                            .declare(ui, styles, lookup.reveal_until.is_some());
+                } else {
+                    page.pairing_node = None;
+                }
                 host(ui, styles, page);
                 memory(ui, styles, marks, page, out);
             },
@@ -170,6 +193,7 @@ pub fn declare(
     );
     out.back = shown.back;
     out.refresh = shown.action;
+    out.toggle_pairing = shown.secondary_action;
     out.scrolled = shown.scrolled;
     out.marks = shown.scroll.map(|clip| (first, clip));
     out.clip = shown.scroll;

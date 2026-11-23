@@ -193,13 +193,9 @@ pub(crate) fn events(call: Call) -> Pending {
 }
 async fn follow(app: App) -> Result<Response, ServerError> {
     let center = app.notifications.clone();
-    let mut subscription = tokio::task::spawn_blocking(move || center.subscribe()).await??;
-    let initial = std::mem::take(&mut subscription.snapshot);
-    let snapshot =
-        json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
+    let subscription = tokio::task::spawn_blocking(move || center.subscribe()).await??;
     Ok(crate::stream::values(
-        app,
-        vec![snapshot],
+        &app,
         crate::stream::Source::Notifications(subscription),
     ))
 }

@@ -137,7 +137,7 @@ pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> O
         implement: match attempt {
             Some(a) if a.request.is_some() || a.accepted => Some("Implementing\u{2026}"),
             Some(_) => Some("Retry implementation"),
-            None if state == PlanState::Ready => Some("Implement until verified"),
+            None if state == PlanState::Ready => Some("Implement until complete"),
             None => None,
         },
     })
@@ -311,7 +311,7 @@ impl Desk {
             && !composer.armed_for(Command::Plan, Some("implement"))
         {
             let hint = if from_line {
-                "Click Implement until verified again".to_owned()
+                "Click Implement until complete again".to_owned()
             } else {
                 composer.set_box("/plan implement");
                 send_key.map_or_else(|| "Click Send".to_owned(), |k| format!("Press {k} again"))

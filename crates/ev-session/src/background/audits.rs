@@ -61,12 +61,18 @@ impl Background {
                 since,
                 ..Default::default()
             };
-            let result = if let Some(auditor) = &self.manager.config.auditor {
-                auditor.audit(&events, &goal, cancel)
-            } else {
+            #[cfg(test)]
+            let result = self.manager.config.background_auditor.as_ref().map_or_else(
+                || {
+                    ev_provider::audit::audit(&self.manager.config.provider, &events, &goal, cancel)
+                        .map_err(provider_error)
+                },
+                |audit| audit(&events, &goal, cancel),
+            );
+            #[cfg(not(test))]
+            let result =
                 ev_provider::audit::audit(&self.manager.config.provider, &events, &goal, cancel)
-                    .map_err(provider_error)
-            };
+                    .map_err(provider_error);
             if self.cancelled(cancel) {
                 return self.check_cancel(cancel);
             }
@@ -116,14 +122,15 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
             .view
             .goal
             .as_ref()
-            .is_some_and(|g| matches!(g.status.as_str(), "working" | "auditing"))
+            .is_some_and(|g| g.status == "working")
     {
         return None;
     }
     let Some(ended) = &state.ended else {
         return None;
     };
-    if text(ended, "status") != "done" || ended["human_shell"] == true {
+    if text(ended, "status") != "done" || ended["human_shell"] == true || ended["goal"].is_string()
+    {
         return None;
     }
     let marker = text(ended, "id").to_owned();

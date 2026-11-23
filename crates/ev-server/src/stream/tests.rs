@@ -3,6 +3,8 @@ use axum::body::Body;
 use ev_protocol::{MetaChange, Settings};
 use http_body_util::BodyExt as _;
 
+mod compact;
+pub(crate) mod memory;
 mod text_recovery;
 
 fn test_app(root: &tempfile::TempDir) -> App {
@@ -88,7 +90,9 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     title(&session, "first");
     let journaled = journal(&root);
 
-    let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let response = events(app.clone(), session_id(), 0, EventView::Full)
+        .await
+        .unwrap();
     let mut body = response.into_body();
     // a second subscriber sees the same frames as the stream's.
     let witness = session.subscribe(2).unwrap();
@@ -139,7 +143,9 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     assert_eq!(&now[journaled.len()..], durable);
     let third = published.iter().rfind(|frame| frame["seq"] == 4).unwrap();
     drop(body);
-    let response = events(app.clone(), session_id(), 3).await.unwrap();
+    let response = events(app.clone(), session_id(), 3, EventView::Full)
+        .await
+        .unwrap();
     let mut body = response.into_body();
     let mut resumed = Vec::new();
     read(&mut body, &mut resumed, third.line.len() + 1).await;
@@ -159,7 +165,9 @@ fn session_id() -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_live_frames_leave_in_fewer_writes() {
     let (root, app, session) = fixture();
-    let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let response = events(app.clone(), session_id(), 0, EventView::Full)
+        .await
+        .unwrap();
     let mut body = response.into_body();
     let journaled = journal(&root);
     let mut received = Vec::new();
@@ -253,7 +261,9 @@ async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() 
     let id = session_id();
     drop(session);
     unload(&app);
-    let response = events(app.clone(), id.clone(), 0).await.unwrap();
+    let response = events(app.clone(), id.clone(), 0, EventView::Full)
+        .await
+        .unwrap();
     let mut body = response.into_body();
     let mut received = Vec::new();
     let count = records(&journal(&root)).len();
@@ -277,7 +287,9 @@ async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
     let (root, app, session) = fixture();
-    let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let response = events(app.clone(), session_id(), 0, EventView::Full)
+        .await
+        .unwrap();
     let mut body = response.into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, records(&journal(&root)).len()).await;
@@ -317,7 +329,7 @@ async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<
     session.set_meta("client", change).unwrap();
     let mut journaled = records(&journal(root));
     assert_eq!(journaled.len() as u64, after + 1);
-    let mut body = follow(app.clone(), session_id(), attached).into_body();
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, 1).await;
     (received, after, journaled.pop().unwrap(), body)
@@ -439,7 +451,12 @@ async fn forwarding_stops_at_a_record_out_of_order() {
     // a gap and a repeat.
     for (first, next) in [(3, 1), (1, 1)] {
         let mut cursor = next;
-        let (bytes, in_order) = forward(&subscription, published(first), &mut cursor);
+        let (bytes, in_order) = forward(
+            &subscription,
+            published(first),
+            &mut cursor,
+            EventView::Full,
+        );
         assert!(bytes.is_empty() && !in_order, "seq {first} after {next}");
         assert_eq!(cursor, next);
     }
@@ -450,7 +467,7 @@ async fn forwarding_stops_at_a_record_out_of_order() {
     };
     session.set_meta("client", change).unwrap();
     let mut cursor = 5;
-    let (bytes, in_order) = forward(&subscription, published(6), &mut cursor);
+    let (bytes, in_order) = forward(&subscription, published(6), &mut cursor, EventView::Full);
     assert_eq!(&bytes[..], b"{\"seq\":6}\n");
     assert!(!in_order);
     assert_eq!(cursor, 6);
@@ -483,7 +500,9 @@ async fn deleting_a_followed_session_ends_its_streams() {
             .unwrap()
         };
         assert_eq!(app.sessions.loaded_infos().len(), usize::from(loaded));
-        let response = events(app.clone(), id.clone(), 0).await.unwrap();
+        let response = events(app.clone(), id.clone(), 0, EventView::Full)
+            .await
+            .unwrap();
         let mut body = response.into_body();
         let mut received = Vec::new();
         read_records(&mut body, &mut received, 2).await;
@@ -503,7 +522,9 @@ async fn a_dormant_stream_ends_at_shutdown_and_leaves_no_watch() {
     drop(session);
     unload(&app);
     for shutdown in [false, true] {
-        let response = events(app.clone(), id.clone(), 0).await.unwrap();
+        let response = events(app.clone(), id.clone(), 0, EventView::Full)
+            .await
+            .unwrap();
         let mut body = response.into_body();
         let mut received = Vec::new();
         read_records(&mut body, &mut received, 1).await;
@@ -559,7 +580,9 @@ async fn streams_attached_together_ping_apart() {
 async fn heartbeats_carry_the_time_each_is_sent() {
     let (_root, app, session) = fixture();
     drop(session);
-    let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let response = events(app.clone(), session_id(), 0, EventView::Full)
+        .await
+        .unwrap();
     let opened = tokio::time::Instant::now();
     let mut body = response.into_body();
     let (mut received, mut pings, mut at) = (Vec::new(), Vec::new(), Vec::new());

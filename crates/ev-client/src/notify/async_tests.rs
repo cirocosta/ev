@@ -162,3 +162,80 @@ async fn acting_posts_to_the_notifications_route_and_reports_a_refusal() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn the_stream_decodes_whole_lines_however_the_reads_split_them() {
+    let snapshot = serde_json::json!({"type": "snapshot", "notifications": [notification("a")]});
+    let snapshot = format!("{snapshot}\n");
+    let (head, tail) = snapshot.split_at(snapshot.len() / 2);
+    let upsert = |id| {
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "upsert", "notification": notification(id)})
+        )
+    };
+    let several = format!("{}\r\n{}", upsert("b"), upsert("c"));
+    let partial = upsert("d");
+    let parts = [
+        // the snapshot over two reads
+        head,
+        tail,
+        // several lines, one blank, in one read
+        &several,
+        // a partial line the stream ends on
+        &partial[..partial.len() - 1],
+    ];
+    let (transport, _seen, server) = serve(vec![crate::scripted::chunked(&parts)]).await;
+    let mut got = Vec::new();
+    let ended = transport
+        .follow_notifications(|signal| {
+            got.push(match signal {
+                NotifySignal::Snapshot(all) => format!("snapshot {}", all[0].id),
+                NotifySignal::Upsert(n) => format!("upsert {}", n.id),
+                other => format!("{other:?}"),
+            });
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(got, ["snapshot a", "upsert b", "upsert c"]);
+    assert!(ended.to_string().contains("ended"), "{ended}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_frame_that_is_not_json_or_a_line_over_the_cap_fails_the_stream() {
+    let snapshot = format!(
+        "{}\n",
+        serde_json::json!({"type": "snapshot", "notifications": [notification("a")]})
+    );
+    let (transport, _seen, server) =
+        serve(vec![crate::scripted::chunked(&[&snapshot, "not json\n"])]).await;
+    let mut got = 0;
+    let error = transport
+        .follow_notifications(|_| {
+            got += 1;
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Decode(_)), "{error}");
+    assert_eq!(got, 1);
+    server.await.unwrap();
+
+    // 16 MiB and one byte with no newline, in 1 MiB chunks.
+    let piece = "x".repeat(1 << 20);
+    let mut parts = vec![piece.as_str(); 16];
+    parts.push("x");
+    let (transport, _seen, server) = serve(vec![crate::scripted::chunked(&parts)]).await;
+    let error = transport
+        .follow_notifications(|_| ControlFlow::Continue(()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::Decode(m) if m == "notification line too large"),
+        "{error}"
+    );
+    // the client hangs up mid-body, which the server may see as an error.
+    server.abort();
+}

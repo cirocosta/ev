@@ -1,0 +1,137 @@
+import SwiftUI
+
+/// The composer, as one card on both the home page and a session. The
+/// words are on top, where they have the card's whole width; under them is
+/// a row of what else can be done: attach on the left, speak and send on
+/// the right. While the person types, the ways to speak step aside, so the
+/// card is about the words and the one button that sends them.
+struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
+    let placeholder: String
+    @Binding var text: String
+    let focused: FocusState<Bool>.Binding
+    var lines: ClosedRange<Int> = 1 ... 8
+    /// At rest the card is one line: the controls with the field between
+    /// them. It opens into the field over a row of controls when it is
+    /// tapped or holds something. False keeps it open always.
+    var compact = false
+    @ViewBuilder let leading: Leading
+    /// Dictation, which stays beside typed text: a message can be typed,
+    /// then spoken, then typed some more. And whatever a page adds to it.
+    @ViewBuilder let speaking: Speaking
+    @ViewBuilder let action: Action
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ComposerLayout(compact: compact) {
+            TextField(placeholder, text: $text, axis: .vertical)
+                .lineLimit(compact ? 1 ... 1 : lines)
+                .focused(focused)
+                .accessibilityIdentifier("composer")
+            HStack(spacing: 0) { leading }
+            HStack(spacing: 0) {
+                speaking
+                action
+            }
+        }
+        // a tap anywhere on the card is a tap on the field.
+        .contentShape(.rect)
+        .onTapGesture { focused.wrappedValue = true }
+        .glassEffect(.regular, in: .rect(cornerRadius: compact ? ComposerLayout.row / 2 + Space.item : Radius.panel))
+        .animation(Motion.toggle(reduceMotion), value: text.isEmpty)
+        // one spring for the whole card: the field rises, the controls
+        // part, and the corners follow, as one movement.
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: compact)
+    }
+}
+
+/// Places a composer's field and its two groups of controls. Open: the
+/// field across the top, the controls in a row under it, one group at
+/// each end. Compact: one row, the field between the groups. The same
+/// three views either way, so a change of one into the other moves them
+/// rather than replacing them, and the field keeps its focus.
+struct ComposerLayout: Layout {
+    var compact: Bool
+    /// The height of a row of controls: what a finger needs.
+    static let row: CGFloat = 44
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        guard subviews.count == 3 else { return CGSize(width: width, height: Self.row) }
+        if compact {
+            return CGSize(width: width, height: Self.row + Space.item * 2)
+        }
+        let field = subviews[0].sizeThatFits(ProposedViewSize(width: width - Space.card * 2, height: nil))
+        return CGSize(width: width, height: Space.block + field.height + Space.tight + Self.row + Space.item)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        guard subviews.count == 3 else { return }
+        let leading = subviews[1].sizeThatFits(.unspecified)
+        let trailing = subviews[2].sizeThatFits(.unspecified)
+        let rowY = compact ? bounds.midY : bounds.maxY - Space.item - Self.row / 2
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + Space.item, y: rowY), anchor: .leading, proposal: ProposedViewSize(leading)
+        )
+        subviews[2].place(
+            at: CGPoint(x: bounds.maxX - Space.item, y: rowY), anchor: .trailing, proposal: ProposedViewSize(trailing)
+        )
+        if compact {
+            let x = bounds.minX + Space.item + leading.width + Space.tight
+            let width = max(0, bounds.maxX - Space.item - trailing.width - Space.tight - x)
+            subviews[0].place(
+                at: CGPoint(x: x, y: rowY), anchor: .leading, proposal: ProposedViewSize(width: width, height: nil)
+            )
+        } else {
+            let width = bounds.width - Space.card * 2
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX + Space.card, y: bounds.minY + Space.block), anchor: .topLeading,
+                proposal: ProposedViewSize(width: width, height: nil)
+            )
+        }
+    }
+}
+
+/// The card's one filled button: send, start, stop. A circle inside the
+/// 44 points a finger needs, since it sits in a row with other controls.
+struct ComposerAction: View {
+    enum Look {
+        /// Nothing to send yet: present, and plainly not ready.
+        case idle
+        case ready
+        case stop
+        case busy
+    }
+
+    let title: String
+    let symbol: String
+    let look: Look
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(fill).frame(width: 34, height: 34)
+                if look == .busy {
+                    ProgressView().tint(Theme.onAccent)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(look == .idle ? Theme.faint : Theme.onAccent)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(look == .idle || look == .busy)
+        .accessibilityLabel(title)
+    }
+
+    private var fill: Color {
+        switch look {
+        case .idle: Theme.fill
+        case .ready, .busy: .accentColor
+        case .stop: Theme.failed
+        }
+    }
+}

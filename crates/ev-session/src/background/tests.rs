@@ -452,7 +452,7 @@ struct CaptureAudit {
     requests: Arc<Mutex<Vec<AuditRecord>>>,
     blocking: bool,
 }
-impl crate::GoalAuditor for CaptureAudit {
+impl CaptureAudit {
     fn audit(
         &self,
         events: &[Value],
@@ -484,7 +484,10 @@ fn audit_fixture(blocking: bool) -> (PathBuf, Arc<Manager>, Arc<Background>, Cap
     let mut config = Config::new(root.join("sessions"));
     config.config_directory = root.join("home");
     config.user_home = root.clone();
-    config.auditor = Some(Arc::new(auditor.clone()));
+    let capture = auditor.clone();
+    config.background_auditor = Some(Arc::new(move |events, goal, cancel| {
+        capture.audit(events, goal, cancel)
+    }));
     let manager = Arc::new(Manager::open(config).unwrap());
     let results = Arc::new(Store::new(root.join("results")));
     let background = Background::with_config(

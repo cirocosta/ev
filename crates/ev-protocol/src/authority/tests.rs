@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn microvm_history_requires_exact_pins_and_v1_worker() {
+    let sha = "a".repeat(64);
+    let mut session = json!({"id":"abc","volume":{},"pod":{
+        "provider":"microvm","pool":"proof","context":"proof","namespace":"","name":"ev-abc",
+        "image":format!("sha256:{sha}"),"cpu":"1","memory":"512Mi","disk":"1024",
+        "workspace":crate::MICROVM_WORKSPACE,"spec":{
+            "version":1,"worker_version":1,"firecracker_sha256":sha,"kernel_sha256":sha,
+            "rootfs_sha256":sha,"boot_args":"quiet","cpus":1,"memory_mib":512,"disk_bytes":1024
+        }
+    }});
+    check_pod(&session).unwrap();
+    for (key, value) in [
+        ("workspace", json!("/host")),
+        ("image", json!("latest")),
+        ("cpu", json!("2")),
+        ("env", json!({"SECRET":"value"})),
+    ] {
+        let mut other = session.clone();
+        other["pod"][key] = value;
+        assert!(check_pod(&other).is_err(), "accepted {key}");
+    }
+    session["pod"]["spec"]["worker_version"] = json!(2);
+    check_pod(&session).unwrap();
+    session["pod"]["spec"]["worker_version"] = json!(3);
+    assert!(check_pod(&session).is_err());
+}
+
 fn event(state: &AuthoritativeState, kind: &str, payload_key: &str, payload: Value) -> Value {
     let mut raw = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":kind});
     raw[payload_key] = payload;

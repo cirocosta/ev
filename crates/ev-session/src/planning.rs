@@ -106,7 +106,7 @@ impl Session {
             let mut owner = lock(&self.inner);
             let result = match Self::presentation_ready(&owner, &turn, cancel) {
                 Ok(()) => ev_tools::ToolResult {
-                    text: "The saved plan was presented for review. Plan mode remains on; the user can choose Implement until verified.".into(),
+                    text: "The saved plan was presented for review. Plan mode remains on; the user can choose Implement until complete.".into(),
                     facts: Some(ev_protocol::Facts {
                         proposal: Some(ev_protocol::PlanProposal { version: file.version }),
                         ..Default::default()
@@ -207,18 +207,8 @@ impl Session {
                     self.start_turn();
                     return Ok(());
                 }
-                if !input.implementation.as_ref().unwrap().goal {
-                    return Err(SessionError::conflict(
-                        "plan implementation must continue until verified; retry with goal enabled",
-                    ));
-                }
                 self.implementation_ready(&owner, client, input)?
             };
-            if input.implementation.as_ref().unwrap().goal && !self.goals_available() {
-                return Err(SessionError::conflict(
-                    "plan implementation needs a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md",
-                ));
-            }
             self.with_plan_file(&cwd, &path, |file| {
                 #[cfg(test)]
                 after_read();
@@ -228,6 +218,9 @@ impl Session {
                 }
                 self.implementation_ready(&owner, client, input)?;
                 let intent = input.implementation.as_ref().unwrap();
+                if intent.goal && !self.supports_goals(&owner) {
+                    return Err(SessionError::conflict(crate::goals::UNSUPPORTED));
+                }
                 if file.version != intent.version || file.content != intent.content {
                     return Err(SessionError::conflict(
                         "saved plan changed; reload, review and present it again",
@@ -286,21 +279,6 @@ mod tests {
     use super::*;
     use crate::{Config, Manager, new_id};
 
-    struct Auditor;
-    impl crate::GoalAuditor for Auditor {
-        fn audit(
-            &self,
-            _: &[serde_json::Value],
-            _: &ev_protocol::Goal,
-            _: &AtomicBool,
-        ) -> Result<ev_protocol::Verdict> {
-            Ok(ev_protocol::Verdict {
-                verdict: "verified".into(),
-                ..Default::default()
-            })
-        }
-    }
-
     struct Fixture {
         root: std::path::PathBuf,
         manager: Manager,
@@ -309,9 +287,6 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            Self::with_goal(true)
-        }
-        fn with_goal(goal: bool) -> Self {
             let root = std::env::temp_dir().join(format!("ev-planning-{}", new_id()));
             std::fs::create_dir_all(root.join(".ev.local/plans")).unwrap();
             let mut config = Config::new(root.join("sessions"));
@@ -323,9 +298,6 @@ mod tests {
                 environment: std::collections::BTreeMap::new(),
                 version: "test".into(),
             });
-            if goal {
-                config.auditor = Some(Arc::new(Auditor));
-            }
             let manager = Manager::open(config).unwrap();
             let id = new_id();
             let session = manager
@@ -412,9 +384,9 @@ mod tests {
     }
 
     #[test]
-    fn planning_new_handoff_requires_goal_but_legacy_retries_remain_valid() {
+    fn planning_handoff_without_goal_is_retryable() {
         for omitted in [false, true] {
-            let f = Fixture::with_goal(false);
+            let f = Fixture::new();
             f.present();
             f.hold_dispatch();
             let mut value = json!(f.input());
@@ -427,12 +399,8 @@ mod tests {
             }
             let input: Input = serde_json::from_value(value).unwrap();
             let before = lock(&f.session.inner).state.last_seq;
-            assert_eq!(
-                f.session.submit("human", input.clone()).unwrap_err().code,
-                crate::ErrorCode::Conflict
-            );
-            assert_eq!(lock(&f.session.inner).state.last_seq, before);
-            f.append("input", "input", json!(input));
+            f.session.submit("human", input.clone()).unwrap();
+            assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
             std::fs::remove_file(f.root.join(&f.path)).unwrap();
             f.session.submit("other-controller", input).unwrap();
             assert!(lock(&f.session.inner).state.view.goal.is_none());
@@ -442,7 +410,7 @@ mod tests {
     #[test]
     fn planning_pending_legacy_input_repairs_before_new_admission_policy() {
         for omitted in [false, true] {
-            let f = Fixture::with_goal(false);
+            let f = Fixture::new();
             f.present();
             let mut value = json!(f.input());
             value["implementation"]["goal"] = json!(false);
@@ -526,7 +494,7 @@ mod tests {
 
     #[test]
     fn planning_goal_handoff_is_atomic_and_retry_preserves_choice_and_snapshot() {
-        let f = Fixture::with_goal(true);
+        let f = Fixture::new();
         f.present();
         f.hold_dispatch();
         let mut input = f.input();
@@ -556,28 +524,30 @@ mod tests {
     }
 
     #[test]
-    fn planning_goal_handoff_refuses_unavailable_auditor_and_paused_goal_without_mutation() {
-        for auditor in [false, true] {
-            let f = Fixture::with_goal(auditor);
+    fn planning_goal_handoff_refuses_unsupported_provider_and_paused_goal_without_mutation() {
+        for paused in [false, true] {
+            let f = Fixture::new();
             f.present();
             f.hold_dispatch();
-            if auditor {
+            if paused {
                 f.append(
                     "goal",
                     "goal",
                     json!({"id":"existing","action":"set","objective":"keep this"}),
                 );
                 f.append("goal", "goal", json!({"id":"existing","action":"pause"}));
+            } else {
+                f.append("settings", "settings", json!({"provider":"claude"}));
             }
             let mut input = f.input();
             input.implementation.as_mut().unwrap().goal = true;
             let before = lock(&f.session.inner).state.last_seq;
             let error = f.session.submit("human", input.clone()).unwrap_err();
             assert_eq!(error.code, crate::ErrorCode::Conflict);
-            assert!(error.to_string().contains(if auditor {
+            assert!(error.to_string().contains(if paused {
                 "clear the paused goal"
             } else {
-                "completion auditor"
+                "does not carry ev goal tools"
             }));
             assert_eq!(lock(&f.session.inner).state.last_seq, before);
             assert!(
@@ -590,11 +560,8 @@ mod tests {
                     .enabled
             );
             input.implementation.as_mut().unwrap().goal = false;
-            assert_eq!(
-                f.session.submit("human", input).unwrap_err().code,
-                crate::ErrorCode::Conflict
-            );
-            assert_eq!(lock(&f.session.inner).state.last_seq, before);
+            f.session.submit("human", input).unwrap();
+            assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
         }
     }
 
@@ -912,7 +879,7 @@ mod tests {
 
     #[test]
     fn planning_restart_discards_undispatched_implementation_and_exact_retry_does_not_run_it() {
-        let f = Fixture::with_goal(true);
+        let f = Fixture::new();
         f.present();
         f.hold_dispatch();
         let input = f.input();
@@ -945,7 +912,7 @@ mod tests {
 
     #[test]
     fn planning_fork_after_implementation_keeps_snapshot_but_not_live_readiness() {
-        let f = Fixture::with_goal(true);
+        let f = Fixture::new();
         f.present();
         f.hold_dispatch();
         let input = f.input();
@@ -981,7 +948,7 @@ mod tests {
 
     #[test]
     fn planning_handoff_read_race_keeps_uncertain_append_retryable() {
-        let f = Fixture::with_goal(true);
+        let f = Fixture::new();
         f.present();
         f.hold_dispatch();
         let input = f.input();

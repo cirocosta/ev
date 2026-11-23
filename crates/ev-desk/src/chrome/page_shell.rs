@@ -60,6 +60,8 @@ pub struct Shell<'a> {
     /// A ghost button on the title's row before "Back to app" (the
     /// machine page's Refresh), and whether it takes a click now.
     pub action: Option<(&'a str, bool)>,
+    /// An optional quiet action before the primary page action.
+    pub secondary_action: Option<&'a str>,
     /// A line under the description, in `label` and `text_2`: what went
     /// wrong while the page keeps what it had.
     pub notice: Option<&'a str>,
@@ -92,6 +94,8 @@ pub struct Out {
     pub back: bool,
     /// The title row's other button ([`Shell::action`]).
     pub action: bool,
+    /// The title row's secondary button.
+    pub secondary_action: bool,
     /// What the footer's hairline was decided from (see [`Edge`]).
     pub edge: Option<Edge>,
     /// The column is scrolled: content lies under the strip, which shows
@@ -254,6 +258,11 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
                 &typed(styles, Type::DISPLAY, role::TEXT),
                 (shell.bleed, true),
             );
+            if let Some(label) = shell.secondary_action {
+                let action = Button::new(Kind::Ghost, label);
+                out.secondary_action =
+                    button(ui, styles, None, Id::new("secondary-action"), action);
+            }
             if let Some((label, enabled)) = shell.action {
                 let action = Button::new(Kind::Ghost, label).enabled(enabled);
                 out.action = button(ui, styles, None, Id::new("action"), action);

@@ -27,6 +27,10 @@ pub(crate) const LONG_WORKERS: usize = 64;
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct HandlerQueueTime(pub(crate) std::time::Duration);
+
 pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
     // timed from the request head to the handler's response, before
     // compression and any write, so a stream counts once. only the
@@ -87,6 +91,8 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     // future keeps across them is what each request allocates.
     let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
+            #[cfg(test)]
+            let queued = Instant::now();
             // waiting here holds no thread, and a caller that leaves
             // while waiting never starts its work. listings take their
             // turn first, so a burst of polls holds one worker, not all.
@@ -98,6 +104,15 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
             let histogram = call.app.requests.histogram(Some(route));
             let reply = blocking(call.app.handlers.clone(), move || {
                 let _turn = turn;
+                #[cfg(test)]
+                {
+                    let queue_time = HandlerQueueTime(queued.elapsed());
+                    handler(&call).map(|mut response| {
+                        response.extensions_mut().insert(queue_time);
+                        response
+                    })
+                }
+                #[cfg(not(test))]
                 handler(&call)
             })
             .await;
@@ -151,28 +166,77 @@ fn client(headers: &axum::http::HeaderMap) -> Result<String, ServerError> {
 }
 
 pub(crate) fn info(call: &Call) -> Reply {
-    let app = &call.app;
-    let defaults = app.providers.defaults()?;
-    let snapshot = app.providers.read()?;
-    // every server serves every route; only goals depend on a
-    // configured decisions provider.
-    let mut capabilities = Vec::new();
-    if app
-        .providers
-        .resolve("decisions")
-        .is_ok_and(|(connection, _)| app.providers.key_for(&connection).is_ok())
-    {
-        capabilities.push("goals");
+    #[derive(serde::Serialize)]
+    struct Info<'a> {
+        api: u32,
+        build: &'a str,
+        name: &'a str,
+        defaults: ev_protocol::Settings,
+        capabilities: &'a [&'a str],
+        sessions_directory: std::path::PathBuf,
+        owner_domain: &'a ev_protocol::OwnerDomain,
+        service_providers: Vec<ev_provider::config::Row>,
+        service_defaults: ev_provider::config::Defaults,
+        host: serde_json::Value,
     }
-    Ok(json_response(json!({
-        "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
-        "capabilities":capabilities,
-        "sessions_directory":app.config.state_dir.join("sessions"),
-        "owner_domain":app.owner_domain,
-        "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-        "host":app.host.report(&app.config.cwd,&app.config.state_dir,app.sessions.loaded_counts()),
-    })))
+    let app = &call.app;
+    let providers = app.providers.info()?;
+    Ok(json_response(Info {
+        api: ev_protocol::API,
+        build: &app.config.build,
+        name: app.targets.local_name(),
+        defaults: providers.defaults,
+        // every server serves every route; only goals depend on a
+        // configured decisions provider.
+        capabilities: if providers.goals {
+            &["goals", "goals-v2", ev_protocol::voice_room::CAPABILITY]
+        } else {
+            &[ev_protocol::voice_room::CAPABILITY]
+        },
+        sessions_directory: app.config.state_dir.join("sessions"),
+        owner_domain: &app.owner_domain,
+        service_providers: providers.providers,
+        service_defaults: providers.effective,
+        host: app.host.report(
+            &app.config.cwd,
+            &app.config.state_dir,
+            app.sessions.loaded_counts(),
+        ),
+    }))
 }
+/// The phone's route, available only over the trusted Unix socket.
+pub(crate) fn pairing(call: Call) -> Pending {
+    Box::pin(async move {
+        let app = &call.app;
+        // an explicit phone destination can use the TCP credential even when
+        // the bind itself is not a usable destination.
+        let for_override = call.query("override") == "true";
+        let tailnet = app
+            .tailnet_address
+            .get()
+            .filter(|_| !for_override || app.config.listen.is_none());
+        let target = if let Some(address) = tailnet {
+            json!({"address": format!("http://{address}")})
+        } else if let Some(address) = app.config.listen {
+            let token = if !for_override && ev_client::pairing::unusable_ip(address.ip()).is_some()
+            {
+                ""
+            } else {
+                app.bearer.strip_prefix("Bearer ").unwrap_or_default()
+            };
+            json!({"address": format!("http://{address}"), "token": token})
+        } else {
+            serde_json::Value::Null
+        };
+        let mut response = json_response(target);
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        Ok(response)
+    })
+}
+
 /// Stops the server. It runs on the runtime, so a server whose blocking
 /// workers are all busy can still be told to stop.
 pub(crate) fn shutdown(call: Call) -> Pending {

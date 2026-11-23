@@ -1,0 +1,32 @@
+#!/bin/sh
+# shows a pairing code for the ev server on this machine: a QR that the ev
+# iOS app, or the phone's camera, reads to add this machine without typing.
+#
+# usage: apps/ios/pair [ADDRESS]
+#   ADDRESS  how the phone reaches this machine, such as mac.tailnet:7448.
+#            default: this machine's address on the local network, port 7448.
+#
+# the code holds the address and, off a tailnet, the server's token: anyone
+# who can see it can reach the server, as with the token itself. the
+# connection is plain HTTP unless the address is on a tailnet.
+set -eu
+address=${1:-}
+token=
+if [ -z "$address" ]; then
+  ip=$(ipconfig getifaddr en0 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$ip" ] || { echo "pair: could not find this machine's address; pass one" >&2; exit 1; }
+  address="$ip:7448"
+  state=${EV_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ev}
+  token=$(cat "$state/server-token" 2>/dev/null || true)
+fi
+case $address in *://*) url=$address ;; *) url="http://$address" ;; esac
+exec uv run --quiet --with segno python3 - "$url" "$token" <<'PY'
+import sys, urllib.parse
+import segno
+url, token = sys.argv[1], sys.argv[2]
+query = {"url": url} | ({"token": token} if token else {})
+link = "ev://connect?" + urllib.parse.urlencode(query)
+segno.make(link, error="m").terminal(compact=True, border=2)
+print(f"\n  {url}" + ("  (with this server's token)" if token else ""))
+print("  Scan with the ev app (Add Machine > Scan a Pairing Code) or the Camera.\n")
+PY

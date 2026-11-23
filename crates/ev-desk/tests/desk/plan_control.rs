@@ -1,4 +1,4 @@
-//! Clicking "Implement until verified" while another client controls the
+//! Clicking "Implement until complete" while another client controls the
 //! session (`docs/ev-view/planning.md`, "Implement the plan"): the first
 //! click asks and leaves the box alone, the second takes control and
 //! sends. What the reader typed is never replaced.
@@ -27,7 +27,7 @@ fn a_click_with_text_in_the_box_keeps_the_text_and_sends_nothing() {
     controlled_elsewhere(&mut rig);
     rig.cmd('l', ev_host::code::L);
     rig.type_text("half a prompt");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     assert_eq!(composer(&mut rig).field.text(), "half a prompt");
     assert!(
         composer(&mut rig)
@@ -37,7 +37,7 @@ fn a_click_with_text_in_the_box_keeps_the_text_and_sends_nothing() {
         composer(&mut rig).notice()
     );
     // a second click must not implement either
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     assert_eq!(composer(&mut rig).field.text(), "half a prompt");
     // the marker is the first command the source gets: the click sent
     // nothing, not even the claim
@@ -62,7 +62,7 @@ fn with_an_empty_box_the_first_click_asks_and_the_second_takes_control_and_imple
     let (mut rig, bus) = Rig::with_control(&planning(Some("v1")), "terminal-1");
     rig.plan_is_ready(&bus, "# Plan\nDo it.", "v1");
     controlled_elsewhere(&mut rig);
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     let notice = composer(&mut rig).notice().map(str::to_owned);
     assert!(
         notice
@@ -72,7 +72,7 @@ fn with_an_empty_box_the_first_click_asks_and_the_second_takes_control_and_imple
         "{notice:?}"
     );
     assert_eq!(composer(&mut rig).field.text(), "", "the box is untouched");
-    rig.click_label("Implement until verified");
+    rig.click_label("Implement until complete");
     rig.settle("claim and implementation sent", |_| bus.sent().len() >= 2);
     assert_eq!(bus.sent()[0], Command::Claim);
     assert!(matches!(bus.sent()[1], Command::ImplementPlan { .. }));

@@ -88,8 +88,13 @@ pub(crate) fn create(call: &Call) -> Reply {
 pub(crate) fn events(call: Call) -> Pending {
     Box::pin(async move {
         let after = call.after()?;
+        let view = if call.query("view") == "compact" {
+            crate::stream::EventView::Compact
+        } else {
+            crate::stream::EventView::Full
+        };
         let id = call.params.into_iter().next().unwrap_or_default();
-        crate::stream::events(call.app, id, after).await
+        crate::stream::events(call.app, id, after, view).await
     })
 }
 

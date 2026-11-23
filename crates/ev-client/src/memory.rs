@@ -1,14 +1,17 @@
 //! Memory: the facts a server keeps for sessions, a machine, and
 //! projects, and the proposals of its consolidation.
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
 
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::raw_follow::{network_error, timeout_error};
-use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, decode, ended, escape, refusal};
+use crate::{
+    Client, Error, HEAD_TIMEOUT, MAX_STREAM_LINE, SILENCE, Transport, decode, ended, escape,
+    refusal, split_lines,
+};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -171,23 +174,90 @@ impl Client {
     /// writes after `after`, until `handle` breaks or the connection
     /// ends. The `ready` frame that ends the replay and the `ping`
     /// keep-alives carry no version and arrive as one with `seq` 0.
+    /// An unreadable complete line ends the watch with a decode error,
+    /// before any later version or control can be delivered. A line
+    /// over 16 MiB fails the watch; an unfinished line at EOF is dropped.
     pub fn watch_memory(
         &self,
         after: u64,
         mut handle: impl FnMut(Version) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let body = self.stream(&format!("/v1/memory/watch?after={after}"), None)?;
-        for line in body.lines() {
-            let line = line?;
-            let Ok(version) = serde_json::from_str::<Version>(&line) else {
-                continue;
+        let mut body = self.stream(&format!("/v1/memory/watch?after={after}"), None)?;
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            (&mut body)
+                .take((MAX_STREAM_LINE + 1) as u64)
+                .read_until(b'\n', &mut line)?;
+            let Some(content) = line.strip_suffix(b"\n") else {
+                if line.len() > MAX_STREAM_LINE {
+                    return Err(Error::Decode("memory line too large".into()));
+                }
+                return Err(ended("memory watch"));
             };
-            if handle(version).is_break() {
+            if let Some(version) = memory_watch_frame(content)?
+                && handle(version).is_break()
+            {
                 return Ok(());
             }
         }
-        Err(ended("memory watch"))
     }
+}
+
+/// Only the watch requires an explicit sequence; other uses of `Version`
+/// still accept the protocol's defaults. Zero is reserved for controls.
+fn memory_watch_frame(line: &[u8]) -> Result<Option<Version>, Error> {
+    #[derive(Deserialize)]
+    struct Head {
+        #[serde(rename = "type")]
+        kind: Option<serde::de::IgnoredAny>,
+        seq: Option<u64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+    enum Control {
+        Ready {},
+        Ping {
+            #[serde(rename = "time")]
+            _time: Option<Time>,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyControl {
+        seq: u64,
+    }
+
+    if line.strip_suffix(b"\n").unwrap_or(line) == b"\"memory_replay_failed\"" {
+        return Err(Error::Decode("memory replay failed on the server".into()));
+    }
+    let unreadable = || Error::Decode("unreadable memory watch record".into());
+    match line
+        .iter()
+        .find(|&&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        None => return Ok(None),
+        Some(b'{') => {}
+        Some(_) => return Err(unreadable()),
+    }
+    let head: Head = serde_json::from_slice(line).map_err(|_| unreadable())?;
+    if head.kind.is_some() {
+        serde_json::from_slice::<Control>(line).map_err(|_| unreadable())?;
+    } else if head.seq == Some(0) {
+        let control: LegacyControl = serde_json::from_slice(line).map_err(|_| unreadable())?;
+        debug_assert_eq!(control.seq, 0);
+    } else if head.seq.is_some() {
+        let version: Version = serde_json::from_slice(line).map_err(|_| unreadable())?;
+        if version.fact.id.is_empty() {
+            return Err(unreadable());
+        }
+        return Ok(Some(version));
+    } else {
+        return Err(unreadable());
+    }
+    Ok(Some(Version::default()))
 }
 
 impl Transport {
@@ -195,8 +265,10 @@ impl Transport {
     /// writes after `after`, until `handle` breaks or the connection
     /// ends, as [`Client::watch_memory`] does: the same route, and a
     /// version with `seq` 0 for the `ready` frame that ends the replay
-    /// and for the keep-alives. The head must come within the usual
-    /// timeout and a line within the stream's silence limit (45 s).
+    /// and for the keep-alives. Unreadable records end the watch as in
+    /// the blocking client. The head must come within the usual
+    /// timeout and a line within the stream's silence limit (45 s); a
+    /// line over 16 MiB fails the watch.
     pub async fn watch_memory(
         &self,
         after: u64,
@@ -222,15 +294,18 @@ impl Transport {
             let Some(chunk) = chunk else {
                 return Err(ended("memory watch"));
             };
-            pending.extend_from_slice(&chunk);
-            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = pending.drain(..=end).collect();
-                let Ok(version) = serde_json::from_slice::<Version>(&line) else {
-                    continue;
-                };
-                if handle(version).is_break() {
-                    return Ok(());
-                }
+            let flow = split_lines(
+                &mut pending,
+                &chunk,
+                "memory",
+                |line| match memory_watch_frame(line) {
+                    Ok(Some(version)) => handle(version).map_break(Ok),
+                    Ok(None) => ControlFlow::Continue(()),
+                    Err(error) => ControlFlow::Break(Err(error)),
+                },
+            )?;
+            if let ControlFlow::Break(result) = flow {
+                return result;
             }
         }
     }
@@ -338,5 +413,54 @@ mod tests {
             serde_json::to_string(&change).unwrap(),
             r#"{"pinned":true,"session":"s"}"#
         );
+    }
+
+    #[tokio::test]
+    async fn the_watch_decodes_whole_lines_however_the_reads_split_them() {
+        use crate::scripted::{chunked, serve};
+        let parts = [
+            // several lines, including a blank, in one read
+            "{\"id\":\"m1\",\"seq\":1}\n \t\r\n{\"id\":\"m2\",\"seq\":2}\n",
+            // one version over three reads, the middle without a newline
+            "{\"id\":\"m3\",",
+            "\"seq\":3",
+            "}\n{\"seq\":0}\n{\"id\":\"m4\",",
+            // a partial line the stream ends on
+            "\"seq\":4}",
+        ];
+        let (transport, _seen, server) = serve(vec![chunked(&parts)]).await;
+        let mut got = Vec::new();
+        let ended = transport
+            .watch_memory(0, |v| {
+                got.push((v.seq, v.fact.id));
+                ControlFlow::Continue(())
+            })
+            .await
+            .unwrap_err();
+        // the partial m4 at the end is not delivered
+        let want = [(1, "m1"), (2, "m2"), (3, "m3"), (0, "")];
+        assert_eq!(got, want.map(|(seq, id)| (seq, id.to_string())));
+        assert_eq!(ended.to_string(), "the memory watch ended");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_cap_fails_the_watch() {
+        use crate::scripted::{chunked, serve};
+        // 16 MiB and one byte with no newline, in 1 MiB chunks.
+        let piece = "x".repeat(1 << 20);
+        let mut parts = vec![piece.as_str(); 16];
+        parts.push("x");
+        let (transport, _seen, server) = serve(vec![chunked(&parts)]).await;
+        let error = transport
+            .watch_memory(0, |_| ControlFlow::Continue(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Decode(m) if m == "memory line too large"),
+            "{error}"
+        );
+        // the client hangs up mid-body, which the server may see as an error.
+        server.abort();
     }
 }
