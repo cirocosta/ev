@@ -15,6 +15,9 @@ public struct FeedItem: Identifiable, Sendable {
         case question(QuestionItem)
         case turnEnd(TurnSummary)
         case notice(String)
+        /// A part of the session's goal was finished: what, in the
+        /// working model's words.
+        case milestone(String)
         /// A line said in a live voice room.
         case spoken(SpokenItem)
     }
@@ -92,6 +95,10 @@ public struct Transcript: Sendable {
     public private(set) var cwd = ""
     /// The goal the session works toward, when it has one.
     public private(set) var goal: Goal?
+    /// The plan the session keeps of its work, as it last wrote it.
+    public private(set) var checklist: Checklist?
+    /// What the goal has achieved so far, oldest first.
+    public private(set) var milestones: [Milestone] = []
     /// Plan mode: whether it is on, and the plan presented for review.
     public private(set) var plan = PlanState()
     /// Plan mode is on: the model drafts a plan instead of changing code.
@@ -206,7 +213,22 @@ public struct Transcript: Sendable {
         case let .status(s): activity = s.activity
         case let .control(c): controller = c.client
         case let .voice(v): voice(e, v)
-        case let .goal(change): goal = Goal(set: change) ?? goal?.applying(change)
+        case let .goal(change):
+            // a new goal starts without the steps of what came before.
+            if change.action == "set" {
+                checklist = nil
+                milestones = []
+            }
+            goal = Goal(set: change) ?? goal?.applying(change)
+            if change.action == "milestone", !change.reason.isEmpty {
+                milestones.append(Milestone(seq: e.seq, text: change.reason, time: e.time))
+                // a goal that never ends keeps the recent ones at hand; the
+                // goal itself counts them all.
+                if milestones.count > Milestone.kept {
+                    milestones.removeFirst(milestones.count - Milestone.kept)
+                }
+                append(e, id: "milestone-\(e.seq)", .milestone(change.reason))
+            }
         case let .planning(p):
             // a change of the mode takes back whatever was presented.
             plan = PlanState()
@@ -375,6 +397,9 @@ public struct Transcript: Sendable {
             }
             if plan.enabled {
                 plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
+            }
+            if let written = m.toolCalls.last(where: { $0.name == "plan" }).flatMap({ Checklist($0.arguments) }) {
+                checklist = written
             }
             // a question record shows an `ask` call better than its arguments.
             for call in m.toolCalls where call.name != "ask" {

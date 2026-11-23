@@ -193,6 +193,7 @@ pub(crate) fn info(call: &Call) -> Reply {
             &[
                 "goals",
                 "goals-v2",
+                "goal-milestones-v1",
                 ev_protocol::voice_room::CAPABILITY,
                 ev_protocol::POD_IMAGE_HINT,
             ]
