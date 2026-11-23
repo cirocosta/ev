@@ -6,6 +6,28 @@ import SwiftUI
 /// the composer was, the room keeps only the person's own words and its
 /// controls.
 extension LiveVoice {
+    /// What the room shows of a conversation: the person's last words and,
+    /// once it answers, the voice's. Both grow a word at a time.
+    struct Turn: Equatable {
+        var mine = ""
+        var voice = ""
+        /// Nothing in it is still being said.
+        var settled = true
+        /// The name the room gives the voice's line: the thread's record
+        /// of it carries the same one.
+        var line = ""
+        /// Which room of the session's journal said that line, as every
+        /// room names its lines from `t1`; 0 when it is not known.
+        var room = 0
+        /// Where the voice's line stands among the room's finished ones
+        /// (see `LiveRoom.Finals`); 0 when it is not known.
+        var order = 0
+
+        var isEmpty: Bool {
+            mine.isEmpty && voice.isEmpty
+        }
+    }
+
     /// The current exchange in a server's transcript window. Lines are
     /// numbered in the order they began (`t1`, `t2`, ...), whatever order
     /// the window lists them in. The voice's line shows only while it is
@@ -42,6 +64,20 @@ extension LiveVoice {
         return said.voice
     }
 
+    /// Everything of the room's voice the feed shows at its end, oldest
+    /// first, by line: each finished line held for its record, then the
+    /// line being said, once. A line the thread has is its own row.
+    nonisolated static func arriving(
+        _ said: Turn, held: [LiveRoom.Finals.Said], in thread: Transcript
+    ) -> [(id: String, text: String)] {
+        var lines = held.filter { !thread.records(utterance: $0.id, order: $0.order, room: $0.room) }
+            .map { (id: $0.id, text: $0.text) }
+        if !held.contains(where: { $0.id == said.line }), let now = arriving(said, in: thread) {
+            lines.append((id: said.line, text: now))
+        }
+        return lines
+    }
+
     /// The person's own words that the room shows, where the composer
     /// was: what is heard now, else their last line of this conversation.
     /// Never the session's: its answer is a message in the feed.
@@ -50,8 +86,9 @@ extension LiveVoice {
     }
 }
 
-/// What the voice of a room says now, at the end of the feed: a spoken
-/// line like those the thread records, growing as it is said.
+/// What the voice of a room says that the thread does not have yet, at
+/// the end of the feed: spoken lines like those the thread records, the
+/// last growing as it is said.
 struct VoiceTail: View {
     let model: SessionModel
     let live: LiveVoice
@@ -60,10 +97,13 @@ struct VoiceTail: View {
         // read with the feed's lines: a line's record changes them, and
         // the thread itself is not observed.
         let before = model.lines.last.map(Space.kind(of:))
-        if live.isRoom, let words = LiveVoice.arriving(live.said, in: model.transcript) {
-            SpokenRow(line: SpokenItem(mine: false, text: words))
-                .padding(.top, Space.between(before, .prose))
-                .transition(.opacity)
+        if live.isRoom {
+            let lines = LiveVoice.arriving(live.said, held: live.held, in: model.transcript)
+            ForEach(lines, id: \.id) { line in
+                SpokenRow(line: SpokenItem(mine: false, text: line.text))
+                    .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))
+                    .transition(.opacity)
+            }
         }
     }
 }

@@ -216,11 +216,11 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     ]
     // the room's window names its lines its own way.
     var finals = LiveRoom.Finals()
-    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant"]))
+    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant"]), room: 1)
     #expect(finals.place(of: "i2") == 1)
     // still being said: it would be the next.
     #expect(finals.place(of: "i4") == 2)
-    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant final"]))
+    try finals.note(window(["i1 user final", "i2 assistant final", "i3 user final", "i4 assistant final"]), room: 1)
     #expect(finals.place(of: "i4") == 2)
 
     let held = try folded(Array(journal[..<4]))
@@ -228,6 +228,36 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     #expect(!held.records(utterance: "i4", order: finals.place(of: "i4"), room: 1))
     let whole = try folded(journal)
     #expect(whole.records(utterance: "i4", order: finals.place(of: "i4"), room: 1))
+}
+
+/// The voice finishes `t2` and the person starts `t3` while `t2`'s record
+/// is held: the line stays held until its record arrives, then goes.
+@Test func aFinishedLineIsHeldUntilItsRecord() throws {
+    func named(_ lines: [String]) throws -> [LiveRoom.Line] {
+        try window(lines).enumerated().map { i, line in
+            var line = line
+            line.text = ["first?", "Okay.", "and then"][i]
+            return line
+        }
+    }
+    let journal = [voice("start"), line("t1", "user", "first?"), line("t2", "assistant", "Okay.")]
+    var finals = LiveRoom.Finals()
+    var changed = try finals.note(named(["t1 user final", "t2 assistant"]), room: 1)
+    #expect(!changed && finals.pending.isEmpty, "still being said")
+    changed = try finals.note(named(["t1 user final", "t2 assistant final"]), room: 1)
+    #expect(changed)
+    // the person speaks again: the room's turn moves on, the line stays.
+    changed = try finals.note(named(["t1 user final", "t2 assistant final", "t3 user"]), room: 1)
+    #expect(!changed)
+    changed = try finals.retire(in: folded(Array(journal[..<2])))
+    #expect(!changed)
+    #expect(finals.pending == [LiveRoom.Finals.Said(id: "t2", text: "Okay.", order: 1, room: 1)])
+    // its record arrives: the row is the line, and nothing is held.
+    changed = try finals.retire(in: folded(journal))
+    #expect(changed && finals.pending.isEmpty)
+    // the same line seen again later is not held again.
+    changed = try finals.note(named(["t1 user final", "t2 assistant final", "t3 user final"]), room: 1)
+    #expect(!changed && finals.pending.isEmpty)
 }
 
 @Test func aServerThatNamesNoLinesIsMatchedByOrder() throws {

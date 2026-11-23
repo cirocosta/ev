@@ -231,17 +231,48 @@ public extension LiveRoom {
     /// order they began, so the n-th the phone sees finish is the n-th
     /// the thread records: what places a line for a server that names
     /// none, without guessing by its words.
+    ///
+    /// A finished line is also held until the thread has its record:
+    /// the room's window soon moves on to the person's next words, and
+    /// the journal can be slower than both.
     struct Finals: Sendable {
+        /// A finished line of the voice, and where it stands.
+        public struct Said: Sendable, Equatable {
+            public var id: String
+            public var text: String
+            public var order: Int
+            /// Which room of the journal said it (see `Opening`).
+            public var room: Int
+        }
+
         private var places: [String: Int] = [:]
+        /// The finished lines the thread did not have when last asked,
+        /// oldest first.
+        public private(set) var pending: [Said] = []
 
         public init() {}
 
         /// Takes the voice's lines the window shows finished for the
-        /// first time.
-        public mutating func note(_ window: [Line]) {
+        /// first time, said in `room`; true when there were any.
+        @discardableResult
+        public mutating func note(_ window: [Line], room: Int) -> Bool {
+            let before = places.count
             for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
+                let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                // as the thread, which records no line without words.
+                guard !text.isEmpty else { continue }
                 places[line.id] = places.count + 1
+                pending.append(Said(id: line.id, text: text, order: places.count, room: room))
             }
+            return places.count != before
+        }
+
+        /// Lets go of the held lines the thread has now; true when any.
+        @discardableResult
+        public mutating func retire(in thread: Transcript) -> Bool {
+            let before = pending.count
+            pending.removeAll { thread.records(utterance: $0.id, order: $0.order, room: $0.room) }
+            return pending.count != before
         }
 
         /// A line's place: its own once it finished, else the next.
