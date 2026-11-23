@@ -222,6 +222,30 @@ public extension LiveRoom {
     }
 }
 
+public extension LiveRoom {
+    /// How the page that starts a session offers a room, where there is
+    /// no session yet to hold one.
+    enum Offer: Equatable, Sendable {
+        /// No way in is drawn.
+        case absent
+        /// Drawn, and not to be tapped now.
+        case held
+        case ready
+    }
+
+    /// The offer for a machine that lists `capabilities`; nil is one that
+    /// has not answered yet. Only a server that holds rooms is offered
+    /// one: a session made for a conversation that cannot start would be
+    /// an empty session. A conversation starts from an empty field, as in
+    /// a session: once words are typed the way in steps aside, and the
+    /// card is about them. `busy` is another microphone listening, or a
+    /// session already on its way.
+    static func offer(capabilities: [String]?, draft: String, busy: Bool) -> Offer {
+        guard capabilities?.contains(capability) == true, draft.isEmpty else { return .absent }
+        return busy ? .held : .ready
+    }
+}
+
 /// A room held on a server: what names it in every request about it.
 public struct RoomKey: Sendable, Equatable {
     public var session: String

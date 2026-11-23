@@ -288,9 +288,12 @@ struct NewSessionView: View {
             .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
     }
 
-    private func start() async {
-        guard let target else { return }
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// `live` starts a session to talk to: it has no first message, and
+    /// what is typed stays here. either way the session is made by
+    /// `create`, with the choice checked where it goes.
+    private func start(live: Bool = false) async {
+        guard let target, !starting else { return }
+        let message = live ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
         starting = true
         error = nil
         defer {
@@ -304,16 +307,19 @@ struct NewSessionView: View {
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
-            let started = Started(ref: SessionRef(server: machine, id: session.id), message: message)
+            let ref = SessionRef(server: machine, id: session.id)
             guard visible else {
                 // this page no longer owns the screen; it offers the
-                // session when it is next in view.
-                waiting = started
+                // session when it is next in view. without its room: a
+                // microphone opens for a tap made in front of it.
+                waiting = Started(ref: ref, message: message)
                 return
             }
-            self.started += 1
-            open(started)
-            text = ""
+            started += 1
+            open(Started(ref: ref, message: message, live: live))
+            if !live {
+                text = ""
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -328,6 +334,14 @@ private extension NewSessionView {
         ) {
             EmptyView()
         } speaking: {
+            // first of the group, so that nothing else moves when it
+            // steps aside for typed words.
+            if liveOffer != .absent {
+                LiveVoiceButton(enabled: liveOffer == .ready) {
+                    Task { await start(live: true) }
+                }
+                .transition(.opacity)
+            }
             DictationButton(text: $text, begin: $speak) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
@@ -341,6 +355,19 @@ private extension NewSessionView {
         .submitLabel(.send)
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
+    }
+
+    /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
+    var liveOffer: LiveRoom.Offer {
+        LiveRoom.offer(
+            capabilities: roomCapabilities, draft: text, busy: starting || Dictation.shared.owner != nil
+        )
+    }
+
+    /// What the machine the session would run on can do; nil until it
+    /// has said.
+    var roomCapabilities: [String]? {
+        SessionView.demoRoom ? [LiveRoom.capability] : target?.info?.capabilities
     }
 
     /// Creates the session and says which machine it is on.
