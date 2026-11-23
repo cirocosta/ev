@@ -95,3 +95,66 @@ private func read(_ id: String, running: Bool = false) throws -> ToolItem {
     #expect(ToolDigest.fingerprint("") == "cbf29ce484222325")
     #expect(ToolDigest.fingerprint("a") == "af63dc4c8601ec8c")
 }
+
+/// The phrase file on disk; the first write is held until the test lets
+/// it go, as a slow disk or a busy device may hold it.
+private final class Disk: @unchecked Sendable {
+    let file = FileManager.default.temporaryDirectory.appending(path: "phrases-\(UUID().uuidString).json")
+    private let lock = NSLock()
+    private var calls = 0
+    private var done = 0
+    private var held: CheckedContinuation<Void, Never>?
+
+    func write(_ phrases: [String: PhraseFile.Entry]) async {
+        let first = lock.withLock {
+            calls += 1
+            return calls == 1
+        }
+        if first {
+            await withCheckedContinuation { gate in lock.withLock { held = gate } }
+        }
+        try? PhraseFile.data(phrases)?.write(to: file, options: .atomic)
+        lock.withLock { done += 1 }
+    }
+
+    var holding: Bool {
+        lock.withLock { held != nil }
+    }
+
+    var idle: Bool {
+        lock.withLock { done == calls }
+    }
+
+    func release() {
+        lock.withLock { held }?.resume()
+    }
+
+    var kept: [String: PhraseFile.Entry] {
+        (try? Data(contentsOf: file)).map { PhraseFile.phrases(in: $0) } ?? [:]
+    }
+}
+
+/// Snapshot A is being written and held there; A and B is committed
+/// meanwhile. Once A's write lets go, the file holds both: the newer
+/// snapshot is never overwritten by the older one (#1422).
+@MainActor
+@Test func theNewestPhrasesAreTheLastWritten() async throws {
+    let disk = Disk()
+    defer { try? FileManager.default.removeItem(at: disk.file) }
+    let writer = PhraseFile.Writer(write: disk.write)
+    let a = ["a": PhraseFile.Entry(text: "Read the first files", prompt: "1")]
+    let both = a.merging(["b": PhraseFile.Entry(text: "Fixed the pairing test", prompt: "2")]) { $1 }
+    writer.commit(a)
+    while !disk.holding {
+        await Task.yield()
+    }
+    writer.commit(both)
+    // time for a second writer, were there one, to finish first.
+    try await Task.sleep(for: .milliseconds(50))
+    disk.release()
+    await writer.written()
+    while !disk.idle {
+        await Task.yield()
+    }
+    #expect(disk.kept == both)
+}

@@ -62,4 +62,47 @@ public enum PhraseFile {
     public static func data(_ phrases: [String: Entry], revision: Int = revision) -> Data? {
         try? JSONEncoder().encode(Kept(revision: revision, phrases: phrases))
     }
+
+    /// Writes the phrases to their file, one snapshot at a time. Replacing
+    /// the file whole is not enough: two writes at once can finish in
+    /// either order, and the older snapshot win. So one task owns the
+    /// writes: a snapshot that comes while it writes waits, in place of
+    /// any that waited before it, and the newest is written last.
+    @MainActor
+    public final class Writer {
+        public typealias Write = @Sendable ([String: Entry]) async -> Void
+        private let write: Write
+        private var next: [String: Entry]?
+        private var writing: Task<Void, Never>?
+
+        public init(write: @escaping Write) {
+            self.write = write
+        }
+
+        /// Writes to `file`, whole or not at all, off the main actor.
+        public convenience init(file: URL) {
+            self.init { phrases in
+                await Task.detached(priority: .utility) {
+                    try? PhraseFile.data(phrases)?.write(to: file, options: .atomic)
+                }.value
+            }
+        }
+
+        public func commit(_ phrases: [String: Entry]) {
+            next = phrases
+            guard writing == nil else { return }
+            writing = Task {
+                while let phrases = next {
+                    next = nil
+                    await write(phrases)
+                }
+                writing = nil
+            }
+        }
+
+        /// Returns once every snapshot committed so far is on disk.
+        public func written() async {
+            await writing?.value
+        }
+    }
 }
