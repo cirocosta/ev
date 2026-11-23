@@ -15,13 +15,13 @@ struct VisualPreviewRow: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var visible = false
-    @State private var result: PreviewResult?
+    @State private var result: VisualPreviewResult?
     @State private var showingPreview = false
     @State private var showingSource = false
 
     var body: some View {
-        let feed = locator(.feed)
-        let current = result?.locator == feed ? result : nil
+        let feed = identity(.feed)
+        let current = result?.matching(feed)
         VStack(alignment: .leading, spacing: Space.close) {
             Group {
                 if let image = current?.image {
@@ -52,54 +52,71 @@ struct VisualPreviewRow: View {
         .task(id: visible ? feed : nil) {
             guard visible, current?.image == nil else { return }
             do {
-                let image = try await PreviewImages.shared.image(feed, from: client)
+                let image = try await PreviewImages.shared.image(feed.locator, from: client)
                 try Task.checkCancellation()
-                result = PreviewResult(locator: feed, image: image)
+                result = VisualPreviewResult(identity: feed, image: image)
             } catch {
                 guard !Task.isCancelled else { return }
-                result = PreviewResult(locator: feed, image: nil)
+                result = VisualPreviewResult(identity: feed, image: nil)
             }
         }
         .sheet(isPresented: $showingSource) {
             FullText(title: language, text: source)
         }
+        .onChange(of: feed) { showingPreview = false }
         .fullScreenCover(isPresented: $showingPreview) {
             if let image = current?.image {
                 VisualPreviewDetail(
-                    client: client, locator: locator(.detail), thumbnail: image,
+                    client: client, identity: identity(.detail), thumbnail: image,
                     language: language, source: source
                 )
             }
         }
     }
 
-    private func locator(_ size: VisualPreviewLocator.Size) -> VisualPreviewLocator {
-        VisualPreviewLocator(
+    private func identity(_ size: VisualPreviewLocator.Size) -> VisualPreviewIdentity {
+        let locator = VisualPreviewLocator(
             session: session, sequence: sequence, offset: offset,
             size: size, theme: colorScheme == .dark ? .dark : .light
         )
+        return VisualPreviewIdentity(client: client, locator: locator)
     }
+}
 
-    private struct PreviewResult {
-        let locator: VisualPreviewLocator
-        let image: CGImage?
+/// A locator is only immutable within the connection that resolved it.
+struct VisualPreviewIdentity: Hashable, Sendable {
+    let scope: UUID
+    let locator: VisualPreviewLocator
+
+    init(client: EvClient, locator: VisualPreviewLocator) {
+        scope = client.cacheScope
+        self.locator = locator
+    }
+}
+
+struct VisualPreviewResult: Sendable {
+    let identity: VisualPreviewIdentity
+    let image: CGImage?
+
+    func matching(_ requested: VisualPreviewIdentity) -> Self? {
+        identity == requested ? self : nil
     }
 }
 
 private struct VisualPreviewDetail: View {
     let client: EvClient
-    let locator: VisualPreviewLocator
+    let identity: VisualPreviewIdentity
     let thumbnail: CGImage
     let language: String
     let source: String
 
     @Environment(\.dismiss) private var dismiss
-    @State private var detail: CGImage?
+    @State private var detail: VisualPreviewResult?
     @State private var showingSource = false
 
     var body: some View {
         NavigationStack {
-            ZoomPreview(image: detail ?? thumbnail)
+            ZoomPreview(image: detail?.matching(identity)?.image ?? thumbnail)
                 .accessibilityLabel("\(language) preview")
                 .navigationTitle(language)
                 .navigationBarTitleDisplayMode(.inline)
@@ -112,10 +129,11 @@ private struct VisualPreviewDetail: View {
                     }
                 }
         }
-        .task(id: locator) {
+        .task(id: identity) {
             // A failed or slow detail request does not replace the thumbnail.
-            if let image = try? await PreviewImages.shared.image(locator, from: client), !Task.isCancelled {
-                detail = image
+            let image = try? await PreviewImages.shared.image(identity.locator, from: client)
+            if let image, !Task.isCancelled {
+                detail = VisualPreviewResult(identity: identity, image: image)
             }
         }
         .sheet(isPresented: $showingSource) {
@@ -176,7 +194,7 @@ private actor PreviewImages {
     }()
 
     func image(_ locator: VisualPreviewLocator, from client: EvClient) async throws -> CGImage {
-        let key = Key(scope: client.cacheScope, locator: locator)
+        let key = Key(VisualPreviewIdentity(client: client, locator: locator))
         if let image = cache.object(forKey: key) { return image }
         let png = try await client.visualPreview(locator)
         try Task.checkCancellation()
@@ -190,24 +208,17 @@ private actor PreviewImages {
     }
 
     private final class Key: NSObject {
-        let scope: UUID
-        let locator: VisualPreviewLocator
+        let identity: VisualPreviewIdentity
 
-        init(scope: UUID, locator: VisualPreviewLocator) {
-            self.scope = scope
-            self.locator = locator
+        init(_ identity: VisualPreviewIdentity) {
+            self.identity = identity
         }
 
-        override var hash: Int {
-            var hasher = Hasher()
-            hasher.combine(scope)
-            hasher.combine(locator)
-            return hasher.finalize()
-        }
+        override var hash: Int { identity.hashValue }
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }
-            return scope == other.scope && locator == other.locator
+            return identity == other.identity
         }
     }
 }
