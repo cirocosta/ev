@@ -1,0 +1,250 @@
+import Foundation
+
+/// The live voice room a session's server holds with Codex for a phone:
+/// the phone has the microphone and the speaker, the server has the
+/// provider. See docs/voice-room-protocol.md.
+public enum LiveRoom {
+    /// What `GET /v1/info` lists when the server speaks this protocol.
+    public static let capability = "voice-room-v1"
+    public static let version = 1
+    public static let format = "pcm_s16le_24000_mono_20ms"
+    public static let sampleRate = 24000.0
+    /// The samples of one packet: 20 ms.
+    public static let samples = 480
+    static let header = 16
+    public static let packetBytes = header + samples * 2
+
+    /// A room as the server last described it.
+    public struct Snapshot: Decodable, Sendable {
+        public var room: String
+        public var generation: UInt64
+        public var state: State
+        public var muted: Bool
+        public var epoch: UInt64
+        public var error: String?
+        public var transcripts: [Line]
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            room = c.lenient(.room, "")
+            generation = c.lenient(.generation, 0)
+            state = State(rawValue: c.lenient(.state, "")) ?? .connecting
+            muted = c.lenient(.muted, false)
+            epoch = c.lenient(.epoch, 0)
+            error = c.lenient(.error, nil)
+            transcripts = c.lenient(.transcripts, [])
+        }
+
+        enum CodingKeys: String, CodingKey { case room, generation, state, muted, epoch, error, transcripts }
+    }
+
+    public enum State: String, Sendable {
+        case connecting, ready, listening, speaking, muted, ending, ended, error
+
+        /// Over for good: another room takes a new act of the person's.
+        public var isOver: Bool {
+            self == .ended || self == .error || self == .ending
+        }
+
+        /// The provider, the session and the media are all there.
+        public var isJoined: Bool {
+            self == .ready || self == .listening || self == .speaking || self == .muted
+        }
+    }
+
+    /// What is being said, for display while the room lasts. The session's
+    /// feed is the record.
+    public struct Line: Decodable, Sendable, Identifiable, Equatable {
+        public var id: String
+        public var mine: Bool
+        public var text: String
+        public var final: Bool
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.lenient(.id, "")
+            mine = c.lenient(.role, "") == "user"
+            text = c.lenient(.text, "")
+            final = c.lenient(.final, false)
+        }
+
+        enum CodingKeys: String, CodingKey { case id, role, text, final }
+    }
+
+    /// One 20 ms of sound on the wire, either way.
+    public struct Packet: Equatable, Sendable {
+        public var sequence: UInt64
+        /// Which stretch of playback it belongs to; zero from a microphone.
+        public var epoch: UInt64
+        /// 480 samples, signed 16-bit, little-endian.
+        public var audio: Data
+
+        public init(sequence: UInt64, epoch: UInt64 = 0, audio: Data) {
+            self.sequence = sequence
+            self.epoch = epoch
+            self.audio = audio
+        }
+
+        public init?(_ data: Data) {
+            guard data.count == LiveRoom.packetBytes else { return nil }
+            let bytes = [UInt8](data)
+            sequence = Self.number(bytes[0 ..< 8])
+            epoch = Self.number(bytes[8 ..< 16])
+            audio = Data(bytes[LiveRoom.header...])
+        }
+
+        /// Nil when the audio is not exactly one packet's worth.
+        public var data: Data? {
+            guard audio.count == LiveRoom.samples * 2 else { return nil }
+            var out = Data(capacity: LiveRoom.packetBytes)
+            for value in [sequence, epoch] {
+                for shift in 0 ..< 8 {
+                    out.append(UInt8(truncatingIfNeeded: value >> UInt64(shift * 8)))
+                }
+            }
+            out.append(audio)
+            return out
+        }
+
+        private static func number(_ bytes: ArraySlice<UInt8>) -> UInt64 {
+            bytes.reversed().reduce(0) { $0 << 8 | UInt64($1) }
+        }
+    }
+
+    /// Which playback packets are played. A cut-in opens a new epoch:
+    /// what was queued of the old one is dropped, and what still arrives
+    /// of it is not played. A packet is never played twice or out of turn.
+    public struct Gate: Sendable {
+        public private(set) var epoch: UInt64 = 0
+        private var last: UInt64 = 0
+        private var floor: UInt64 = 0
+
+        public init() {}
+
+        public enum Verdict: Equatable, Sendable {
+            case play
+            /// Play it, after dropping what is queued: it opens an epoch.
+            case flushThenPlay
+            case drop
+        }
+
+        /// The person cut in: nothing of this stretch is played any
+        /// more, whatever still arrives of it. Only what the server sends
+        /// after it has heard of the cut, under a newer epoch, is.
+        public mutating func cut() {
+            floor = epoch + 1
+        }
+
+        public mutating func admit(_ packet: Packet) -> Verdict {
+            guard packet.sequence > last, packet.epoch >= max(epoch, floor) else { return .drop }
+            last = packet.sequence
+            if packet.epoch > epoch {
+                epoch = packet.epoch
+                return .flushThenPlay
+            }
+            return .play
+        }
+
+        /// Takes an epoch the server reported; true when it is newer, and
+        /// what is queued must be dropped.
+        public mutating func adopt(_ reported: UInt64) -> Bool {
+            guard reported > epoch else { return false }
+            epoch = reported
+            return true
+        }
+    }
+}
+
+/// A room held on a server: what names it in every request about it.
+public struct RoomKey: Sendable, Equatable {
+    public var session: String
+    public var room: String
+    public var generation: UInt64
+    /// The attachment's secret: never logged, never kept.
+    public var attempt: String
+
+    public init(session: String, room: String, generation: UInt64, attempt: String) {
+        self.session = session
+        self.room = room
+        self.generation = generation
+        self.attempt = attempt
+    }
+}
+
+public extension EvClient {
+    private func roomRequest(
+        _ session: String, _ suffix: String, attempt: String, method: String = "GET",
+        query: [URLQueryItem] = [], body: Data? = nil
+    ) -> URLRequest {
+        var r = request("/v1/sessions/\(session)/voice/rooms\(suffix)", method: method, query: query, body: body)
+        r.setValue(attempt, forHTTPHeaderField: "X-Ev-Voice-Attempt")
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        return r
+    }
+
+    private func roomData(_ r: URLRequest) async throws -> Data {
+        // a room is on the session's own server: a redirect is refused.
+        let (data, response) = try await URLSession.shared.data(for: r, delegate: NoRedirect())
+        try Self.check(response, data)
+        return data
+    }
+
+    /// Asks for a room for `session`. `attempt` is a fresh lowercase UUID
+    /// for each time the person starts one.
+    func openRoom(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "attempt": attempt, "version": LiveRoom.version, "format": LiveRoom.format,
+        ])
+        let data = try await roomData(roomRequest(session, "", attempt: attempt, method: "POST", body: body))
+        let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        let key = RoomKey(session: session, room: snapshot.room, generation: snapshot.generation, attempt: attempt)
+        return (key, snapshot)
+    }
+
+    func room(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
+        let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt))
+        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+    }
+
+    /// `mute`, `unmute` or `interrupt`.
+    @discardableResult
+    func controlRoom(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
+        let body = try JSONSerialization.data(withJSONObject: ["generation": key.generation, "action": action])
+        let r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
+        return try await JSONDecoder().decode(LiveRoom.Snapshot.self, from: roomData(r))
+    }
+
+    func endRoom(_ key: RoomKey) async throws {
+        let query = [URLQueryItem(name: "generation", value: String(key.generation))]
+        _ = try await roomData(roomRequest(
+            key.session,
+            "/\(key.room)",
+            attempt: key.attempt,
+            method: "DELETE",
+            query: query
+        ))
+    }
+
+    /// The request that upgrades to the room's media socket.
+    func roomMedia(_ key: RoomKey) -> URLRequest {
+        let query = [URLQueryItem(name: "generation", value: String(key.generation))]
+        var r = roomRequest(key.session, "/\(key.room)/media", attempt: key.attempt, query: query)
+        if let url = r.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+            r.url = parts.url
+        }
+        return r
+    }
+}
+
+/// Refuses to follow a redirect.
+public final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    override public init() {}
+
+    public func urlSession(
+        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+}

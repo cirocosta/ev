@@ -11,8 +11,8 @@ if [ -n "${1:-}" ]; then
 else
   cp "$(xcrun simctl get_app_container booted "$bundle" data)/tmp/hang.txt" "$out"
 fi
-if ! grep -q '^HANG' "$out"; then
-  echo "no hang recorded ($(head -1 "$out"))"
+if ! grep -qE '^(HANG|NOTED)' "$out"; then
+  echo "nothing recorded ($(head -1 "$out"))"
   exit 0
 fi
 # swift's names, as written in the source.

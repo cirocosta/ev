@@ -124,7 +124,7 @@ struct ConnectView: View {
                 .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
                 .padding(.horizontal, Space.card)
                 .padding(.vertical, Space.close)
-                .background(Theme.background)
+                .background { Theme.background.ignoresSafeArea() }
             }
             .onAppear {
                 // a refused token is the reason to show its field again.

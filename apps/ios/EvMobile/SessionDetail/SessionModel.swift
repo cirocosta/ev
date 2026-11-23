@@ -48,6 +48,12 @@ final class SessionModel {
         /// Inputs withdrawn before a turn took them.
         var discards = 0
         var itemCount = 0
+        /// The goal the session works toward, when it has one.
+        var goal: Goal?
+        /// Plan mode is on.
+        var planning = false
+        /// The revision of the plan presented for review, while it stands.
+        var proposal: String?
 
         var isRunning: Bool {
             runningTurn != nil
@@ -261,6 +267,9 @@ final class SessionModel {
         )
         // the newest tool call, even when a queued message came after it.
         next.runningTool = runningTool
+        next.goal = transcript.goal
+        next.planning = transcript.planning
+        next.proposal = transcript.plan.proposal
         if next != state {
             FrameMeter.note("state")
             state = next
@@ -373,14 +382,6 @@ final class SessionModel {
         }
     }
 
-    func interrupt() async {
-        await run(.interrupt(turn: transcript.runningTurn))
-    }
-
-    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
-        await run(.decide(approval: approval.id, approved: approved, reason: reason))
-    }
-
     /// Answers a question. Nil when the server took it; otherwise why not,
     /// for the sheet that asked to show: the failure is the sheet's alone
     /// and is not left in the session's bar after it closes.
@@ -421,7 +422,7 @@ final class SessionModel {
     }
 
     @discardableResult
-    private func run(_ command: Command) async -> Bool {
+    func run(_ command: Command) async -> Bool {
         do {
             try await client.commandClaiming(id, command)
             error = nil
@@ -529,5 +530,43 @@ extension SessionModel {
             id = next
         }
         return id
+    }
+}
+
+/// What is asked of the session beyond a message.
+extension SessionModel {
+    func interrupt() async {
+        await run(.interrupt(turn: transcript.runningTurn))
+    }
+
+    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
+        await run(.decide(approval: approval.id, approved: approved, reason: reason))
+    }
+
+    /// Sets, pauses, resumes or clears the goal; the server's refusal,
+    /// such as a machine with no way to check a goal, shows as the error.
+    @discardableResult
+    func goal(_ command: Command) async -> Bool {
+        await run(command)
+    }
+
+    /// Turns Plan mode on or off.
+    func plan(_ on: Bool) async {
+        await run(.setPlanning(on))
+    }
+
+    /// Accepts the plan as read: the session leaves Plan mode and works on
+    /// it as its goal. Nil when the server took it; otherwise why not, for
+    /// the sheet that asked.
+    func accept(plan file: FileContent) async -> String? {
+        do {
+            try await client.commandClaiming(
+                id,
+                .implementPlan(id: EvID.make(), version: file.version, content: file.content)
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 }

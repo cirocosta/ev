@@ -77,6 +77,19 @@ final class FeedTests: XCTestCase {
         XCTAssertTrue(shows(end, within: 5), "the feed did not return to the end of its last turn")
     }
 
+    /// Waits for the session to be at rest. A message sent while a turn
+    /// runs steers it or waits behind it, which is another matter; a run
+    /// right after another finds the last one's turn still going, and
+    /// failed for it.
+    @MainActor
+    private func waitForRest(_ app: XCUIApplication) {
+        let state = app.descendants(matching: .any)["session-state"].firstMatch
+        for _ in 0 ..< 90 where (state.value as? String ?? "").hasPrefix("running") {
+            sleep(1)
+        }
+        XCTAssertFalse((state.value as? String ?? "").hasPrefix("running"), "the session never came to rest")
+    }
+
     /// A sent message is held near the top of the screen and stands still
     /// while its reply is written under it: nothing a session says moves
     /// what the person is reading. `EV_OPEN` names any session at rest;
@@ -94,6 +107,8 @@ final class FeedTests: XCTestCase {
         }
         app.launch()
         XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "the session did not open")
+
+        waitForRest(app)
 
         // the turns that had ended before this message.
         let was = (app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? "")

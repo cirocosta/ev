@@ -39,9 +39,6 @@ struct NewSessionView: View {
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
-    /// The repository the last session started from, as `url#branch`;
-    /// empty when it started somewhere else.
-    @AppStorage("repository.last") private var lastRepository = ""
     @State private var started = 0
     static let composerID = "composer"
     @FocusState private var focused: Bool
@@ -52,6 +49,18 @@ struct NewSessionView: View {
             // a calm empty state: one line to say, one line of where.
             Text("What would you like to do?")
                 .font(.title3.weight(.semibold))
+                .padding(.horizontal, 32)
+            // where it will run, right under the question, and then the
+            // words: the page is one thing to answer, read top to bottom,
+            // held together in the middle of the screen. the session that
+            // starts grows out of the card and takes it down to its place.
+            chips
+                .padding(.top, Space.block)
+            composer
+                .matchedTransitionSource(id: Self.composerID, in: hero)
+                // the page centers its lines; what is typed starts at the edge.
+                .multilineTextAlignment(.leading)
+                .padding(.top, Space.close)
             if let progress {
                 // the slow part of starting from a repository, said as it
                 // happens: a fetch, or a copy from another machine.
@@ -62,6 +71,8 @@ struct NewSessionView: View {
                     .contentTransition(.opacity)
                     .transition(.opacity)
                     .accessibilityIdentifier("progress")
+                    .padding(.horizontal, 32)
+                    .padding(.top, Space.close)
             }
             if let waiting {
                 // it finished while this page was not in view: opening it
@@ -79,29 +90,17 @@ struct NewSessionView: View {
                 Text(error)
                     .font(.footnote)
                     .foregroundStyle(Theme.failed)
+                    .padding(.horizontal, 32)
                     .padding(.bottom, 8)
             }
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 32)
         .frame(maxWidth: .infinity)
-        .background(Theme.background)
-        .safeAreaBar(edge: .bottom) {
-            // the chips' touch region reaches 6pt past the capsule, so less
-            // spacing keeps the drawn gap at 10pt.
-            // the card first, and under it where the session will run:
-            // the words are the main thing, the rest their footnote.
-            VStack(spacing: Space.close) {
-                composer
-                    .matchedTransitionSource(id: Self.composerID, in: hero)
-                chips
-            }
-            .padding(.bottom, Space.close)
-        }
+        .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)
-                place = .repository(repository)
+                place = .repositories(chosen + [repository])
             }
         }
         .animation(.smooth, value: progress)
@@ -142,13 +141,6 @@ struct NewSessionView: View {
             case let .project(name): project = project ?? name
             case .all: break
             }
-            // where the person last worked, if that repository is still
-            // kept: someone on one repository all day picks it once.
-            if place == .ownFolder,
-               let last = repositories.first(where: { lastRepository == "\($0.url)#\($0.branch)" })
-            {
-                place = .repository(last)
-            }
             focused = true
         }
     }
@@ -187,51 +179,60 @@ struct NewSessionView: View {
 
     /// Where it runs, as small neutral capsules above the composer: the
     /// machine, the project, and the folder, each a menu.
+    /// Centered under the question; a second line when they do not fit
+    /// on one, so every choice is in view. Nothing is chosen for the
+    /// person: each starts at its neutral answer.
     private var chips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Menu {
-                    Picker("Machine", selection: $machine) {
-                        Text("Least busy").tag(URL?.none)
-                        ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
-                            Text(model.label(i)).tag(Optional(m.id))
-                        }
+        // each pill's touch region stands 6pt past its capsule: the lines
+        // are drawn 8pt apart, close to what separates two pills in a line.
+        Flow(spacing: 6, lineSpacing: -4) {
+            Menu {
+                Picker("Machine", selection: $machine) {
+                    Text("Least busy").tag(URL?.none)
+                    ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
+                        Text(model.label(i)).tag(Optional(m.id))
                     }
-                } label: {
-                    chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
                 }
-                Menu {
-                    Picker("Project", selection: $project) {
-                        Text("No project").tag(String?.none)
-                        ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
-                    }
-                } label: {
-                    chip(project ?? "No project", symbol: Library.projectSymbol)
+            } label: {
+                chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
+            }
+            Menu {
+                Picker("Project", selection: $project) {
+                    Text("No project").tag(String?.none)
+                    ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
                 }
+            } label: {
+                chip(project ?? "No project", symbol: Library.projectSymbol)
+            }
+            // a folder on the machine and a repository are two ways to
+            // say where: a pill each. a repository gives the session a
+            // checkout of its own, so with one chosen there is no folder
+            // to pick.
+            if chosen.isEmpty {
                 Menu {
                     Picker("Folder", selection: $place) {
                         Text("Own folder").tag(Workplace.ownFolder)
                         ForEach(shortcuts, id: \.path) { d in
-                            Text(d.name).tag(Workplace.directory(d.path))
+                            Text(folderLabel(d)).tag(Workplace.directory(d.path))
                         }
-                    }
-                    // a repository gives the session a checkout of its own,
-                    // on any machine: nothing has to be there beforehand.
-                    Section("Repository") {
-                        Picker("Repository", selection: $place) {
-                            ForEach(repositories, id: \.self) { r in
-                                Text("\(r.name) · \(r.branch)").tag(Workplace.repository(r))
-                            }
-                        }
-                        Button("Add Repository…", systemImage: "plus") { addingRepository = true }
                     }
                 } label: {
-                    chip(placeName, symbol: placeSymbol)
+                    chip(placeName, symbol: "folder")
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
-            .padding(.horizontal, 16)
+            Menu {
+                // several can be chosen: each is a checkout of its own.
+                ForEach(repositories, id: \.self) { r in
+                    Toggle("\(r.name) · \(r.branch)", isOn: picked(r))
+                }
+                Button("Add Repository…", systemImage: "plus") { addingRepository = true }
+            } label: {
+                chip(repositoryTitle, symbol: "arrow.triangle.branch")
+            }
+            .menuActionDismissBehavior(.disabled)
         }
-        .scrollClipDisabled()
+        .padding(.horizontal, 16)
         // menus take the accent; context stays neutral, the accent is send's.
         .tint(.primary)
     }
@@ -287,21 +288,6 @@ struct NewSessionView: View {
         model.recentDirectories.filter { $0.server == target?.id }
     }
 
-    private var placeName: String {
-        switch place {
-        case .ownFolder: "Own folder"
-        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
-        case let .repository(r): r.name
-        }
-    }
-
-    private var placeSymbol: String {
-        if case .repository = place {
-            return "arrow.triangle.branch"
-        }
-        return "folder"
-    }
-
     private var repositories: [EvClient.Repository] {
         savedRepositories.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "#", maxSplits: 1).map(String.init)
@@ -343,11 +329,6 @@ struct NewSessionView: View {
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
-            if case let .repository(repository) = place {
-                lastRepository = "\(repository.url)#\(repository.branch)"
-            } else {
-                lastRepository = ""
-            }
             let started = Started(ref: SessionRef(server: machine, id: session.id), message: message)
             guard visible else {
                 // this page no longer owns the screen; it offers the
@@ -393,8 +374,8 @@ private extension NewSessionView {
         switch self.place {
         case .ownFolder: place = .ownFolder
         case let .directory(path): place = .directory(path)
-        case let .repository(repository):
-            return try await create(from: repository, on: target, project: project)
+        case let .repositories(repositories):
+            return try await create(from: repositories, on: target, project: project)
         }
         let session = try await target.client.createSession(
             place: place, project: project, permissions: permissions, model: modelName, effort: effort
@@ -408,10 +389,10 @@ private extension NewSessionView {
     /// id, which the server resumes, even if another machine is now the
     /// least busy; only a different request starts another session.
     func create(
-        from repository: EvClient.Repository, on target: Machine, project: String?
+        from repositories: [EvClient.Repository], on target: Machine, project: String?
     ) async throws -> (SessionInfo, URL) {
         let attempt = Attempt.next(
-            after: attempt, repository: repository, project: project, chosen: machine, target: target.id
+            after: attempt, repositories: repositories, project: project, chosen: machine, target: target.id
         )
         guard let client = model.client(for: attempt.machine) else {
             throw URLError(.cannotFindHost)
@@ -419,7 +400,7 @@ private extension NewSessionView {
         self.attempt = attempt
         // the server tells each slow step; the last frame is the session.
         let steps = client.createSession(
-            id: attempt.id, from: repository, project: project,
+            id: attempt.id, from: repositories, project: project,
             permissions: permissions, model: modelName, effort: effort
         )
         for try await step in steps {
@@ -439,7 +420,7 @@ private extension NewSessionView {
 struct Attempt: Equatable {
     var machine: URL
     var id: String
-    var repository: EvClient.Repository
+    var repositories: [EvClient.Repository]
     var project: String?
 
     /// The attempt a start makes: the last one again when it asks for the
@@ -448,12 +429,14 @@ struct Attempt: Equatable {
     /// `target` is the machine a new attempt would go to, which for "any
     /// machine" changes as machines get busy.
     static func next(
-        after last: Attempt?, repository: EvClient.Repository, project: String?, chosen: URL?, target: URL
+        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.repository == repository, last.project == project, chosen == nil || chosen == last.machine {
+        if let last, last.repositories == repositories, last.project == project,
+           chosen == nil || chosen == last.machine
+        {
             return last
         }
-        return Attempt(machine: target, id: EvID.make(), repository: repository, project: project)
+        return Attempt(machine: target, id: EvID.make(), repositories: repositories, project: project)
     }
 }
 
@@ -463,6 +446,48 @@ enum Workplace: Hashable {
     case ownFolder
     /// A directory already on the machine.
     case directory(String)
-    /// A checkout of a repository, in a volume of the session's own.
-    case repository(EvClient.Repository)
+    /// Checkouts of repositories, side by side in a volume of the
+    /// session's own; never empty.
+    case repositories([EvClient.Repository])
+}
+
+/// How the place a session starts in is named and chosen.
+private extension NewSessionView {
+    var placeName: String {
+        switch place {
+        case .ownFolder, .repositories: "Own folder"
+        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
+        }
+    }
+
+    /// The repositories the session starts from; none for a folder.
+    var chosen: [EvClient.Repository] {
+        if case let .repositories(all) = place {
+            return all
+        }
+        return []
+    }
+
+    /// Whether `repository` is one of them: a session can start from several.
+    func picked(_ repository: EvClient.Repository) -> Binding<Bool> {
+        Binding {
+            chosen.contains(repository)
+        } set: { on in
+            let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
+            withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
+        }
+    }
+
+    /// The repository pill's words: what is chosen, or what it is for.
+    var repositoryTitle: String {
+        guard let first = chosen.first else { return "Repository" }
+        return chosen.count == 1 ? "\(first.name) · \(first.branch)" : "\(first.name) + \(chosen.count - 1)"
+    }
+
+    /// A folder by its name; with the folder it is in when two share one.
+    func folderLabel(_ directory: Directory) -> String {
+        guard shortcuts.count(where: { $0.name == directory.name }) > 1 else { return directory.name }
+        let parent = URL(fileURLWithPath: directory.path).deletingLastPathComponent().lastPathComponent
+        return parent.isEmpty ? directory.name : "\(parent)/\(directory.name)"
+    }
 }
