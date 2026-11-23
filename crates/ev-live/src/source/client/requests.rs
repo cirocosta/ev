@@ -28,7 +28,9 @@ use crate::request::{
     Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
     Refreshed, RequestError, UploadError, client_error_text,
 };
-use crate::source::{DocumentImageRequest, FolderRead, FolderRoute};
+use crate::source::{
+    DirectoryError, DirectoryFailure, DocumentImageRequest, FolderRead, FolderRoute,
+};
 
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -650,6 +652,49 @@ pub(super) async fn journal_path(
         info.sessions_directory.trim_end_matches('/'),
         session.id
     ))
+}
+
+fn directory_error(error: &Error) -> DirectoryError {
+    let kind = match error {
+        Error::Refused { code, .. } if code == ev_protocol::DIRECTORY_BUSY => {
+            DirectoryFailure::Busy
+        }
+        error if error.transient() => DirectoryFailure::Transient,
+        _ => DirectoryFailure::Refused,
+    };
+    DirectoryError::new(kind, RequestError::new(&client_error_text(error)))
+}
+
+pub(super) async fn host_directories(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    path: String,
+) -> Result<crate::HostDirectoryReply, RequestError> {
+    transport_of(&inner, &machine).await?;
+    let changed = || RequestError::new("The machine connection changed. Retry the folder listing.");
+    let transient = |error| DirectoryError::new(DirectoryFailure::Transient, error);
+    let mut registry = inner.registry.subscribe();
+    let route = inner.registry.routed(&machine).ok_or_else(changed)?;
+    let route_lost = async {
+        while inner.registry.holds_route(&machine, &route) {
+            if registry.changed().await.is_err() {
+                break;
+            }
+        }
+    };
+    let answer = tokio::select! {
+        biased;
+        () = route_lost => None,
+        answer = route.transport.host_directories(&path) => Some(answer),
+    };
+    let listing = answer
+        .filter(|_| inner.registry.holds_route(&machine, &route))
+        .ok_or_else(|| transient(changed()))
+        .and_then(|answer| answer.map_err(|error| directory_error(&error)));
+    Ok(crate::HostDirectoryReply {
+        listing,
+        route: Some(crate::DirectoryRoute::new(route.current, registry)),
+    })
 }
 
 /// One directory of the session's workspace.

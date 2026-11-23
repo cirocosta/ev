@@ -395,6 +395,22 @@ impl Source for ClientSource {
         ))
     }
 
+    fn directory_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        Some(self.inner.registry.directory_route(machine))
+    }
+
+    fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+    ) -> BoxFuture<'static, Result<crate::HostDirectoryReply, RequestError>> {
+        Box::pin(requests::host_directories(
+            Arc::clone(&self.inner),
+            machine,
+            path,
+        ))
+    }
+
     fn list_dir(
         &self,
         session: SessionKey,

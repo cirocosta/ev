@@ -91,7 +91,9 @@ pub use mac::{MetalPresenter, run, run_with_fonts};
 pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
 pub use style::{Align, Anchor, Direction, Edges, Role, Shadow, Side, Sizing, Style, Truncate};
-pub use text_field::{ClipboardRequest, Submit, TextFieldResponse, TextFieldState, TextFieldStyle};
+pub use text_field::{
+    ClipboardRequest, Submit, TextFieldHook, TextFieldResponse, TextFieldState, TextFieldStyle,
+};
 pub use theme::{FocusRing, Theme, slot};
 pub use ui::Ui;
 pub use view::{Click, FrameRequest, SurfaceView, ViewResponse, inline_budget};

@@ -144,7 +144,7 @@ impl Catalog<'_> {
 
     /// Why a mention of `kind` cannot be taken: a short reason for the
     /// row and the sentence for a take.
-    fn refusal(&self, kind: Kind) -> Option<(&'static str, &'static str)> {
+    pub(crate) fn refusal(&self, kind: Kind) -> Option<(&'static str, &'static str)> {
         match kind {
             Kind::Project if self.holds(Kind::Project) => {
                 Some(("A project is already selected", ONE_PROJECT))

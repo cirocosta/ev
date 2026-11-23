@@ -99,6 +99,105 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Reserve a dedicated slot before a cancellable HTTP request starts
+/// blocking work. A disconnected caller cannot free a hung read's slot.
+pub(crate) fn host_directories(call: crate::routes::Call) -> crate::routes::Pending {
+    Box::pin(async move {
+        let permit = call
+            .app
+            .config
+            .directory_readers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                ServerError::new(
+                    hyper::StatusCode::SERVICE_UNAVAILABLE,
+                    ev_protocol::DIRECTORY_BUSY,
+                    "directory browsing is busy",
+                )
+            })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            scan_host_directories(&call)
+        })
+        .await
+        .map_err(ServerError::from)?
+    })
+}
+
+/// Whether an entry whose type the directory did not say is a folder, when
+/// its lookup tells. One that is gone is none.
+fn folder_by_stat(mode: Result<rustix::fs::RawMode, rustix::io::Errno>) -> Option<bool> {
+    match mode {
+        Ok(mode) => Some(FileType::from_raw_mode(mode) == FileType::Directory),
+        Err(rustix::io::Errno::NOENT) => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
+    let path = crate::sessions::expand_home(call.query("path"))?;
+    if !Path::new(&path).is_absolute() || path.len() > 4096 || path.contains('\0') {
+        return Err(ServerError::invalid("use an absolute directory path or ~/"));
+    }
+    let file = rustix::fs::open(
+        path.as_str(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(ServerError::path)?;
+    let entries = Dir::read_from(&file).map_err(std::io::Error::from)?;
+    let mut names = Vec::new();
+    let mut truncated = false;
+    for (at, entry) in entries.enumerate() {
+        if at == MAX_PATHS {
+            truncated = true;
+            break;
+        }
+        let entry = entry.map_err(std::io::Error::from)?;
+        let kind = entry.file_type();
+        if kind != FileType::Directory && kind != FileType::Unknown {
+            continue;
+        }
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name == "."
+            || name == ".."
+            || name.eq_ignore_ascii_case(".git")
+            || name.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if kind == FileType::Unknown {
+            let stat = rustix::fs::statat(
+                &file,
+                entry.file_name(),
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            );
+            match folder_by_stat(stat.map(|stat| stat.st_mode)) {
+                Some(true) => {}
+                Some(false) => continue,
+                // it may be a folder: the list is not the whole of them
+                None => {
+                    truncated = true;
+                    continue;
+                }
+            }
+        }
+        if names.len() == MAX_ENTRIES {
+            truncated = true;
+            break;
+        }
+        names.push(name.to_owned());
+    }
+    names.sort_unstable();
+    Ok(crate::routes::json_response(ev_protocol::HostDirectories {
+        names,
+        truncated,
+    }))
+}
+
 pub(crate) fn list(root: &str, path: &str) -> Result<DirectoryListing, ServerError> {
     let file = open(root, path, true)?;
     let mut entries = directory(&file)?;
@@ -633,5 +732,15 @@ mod tests {
             directory(&open(root.path().to_str().unwrap(), "", true).unwrap()).unwrap(),
             vec![("file".into(), false)]
         );
+    }
+
+    #[test]
+    fn an_entry_of_unknown_type_is_left_out_only_when_its_lookup_tells() {
+        use rustix::io::Errno;
+        let mode = |kind: FileType| Ok(kind.as_raw_mode());
+        assert_eq!(folder_by_stat(mode(FileType::Directory)), Some(true));
+        assert_eq!(folder_by_stat(mode(FileType::RegularFile)), Some(false));
+        assert_eq!(folder_by_stat(Err(Errno::NOENT)), Some(false));
+        assert_eq!(folder_by_stat(Err(Errno::IO)), None);
     }
 }

@@ -45,6 +45,7 @@ pub struct Staged {
     approval_requests: bool,
     /// a dedicated missing-session world returns this on every attempt.
     missing_reason: Option<Arc<str>>,
+    home_folders: usize,
     #[cfg(all(test, target_os = "macos"))]
     fork: Option<CaptureFork>,
 }
@@ -73,6 +74,7 @@ impl Staged {
             machine_refresh: None,
             approval_requests: false,
             missing_reason: None,
+            home_folders: 0,
             #[cfg(all(test, target_os = "macos"))]
             fork: None,
         }
@@ -147,7 +149,57 @@ impl Staged {
     }
 }
 
+/// A names-only Home fixture for the native capture and window timing.
+#[cfg(any(test, feature = "perf"))]
+pub(crate) fn home_folders(folders: usize) -> Staged {
+    let mut world = Staged::new(
+        vec![DirectoryUpdate::Listing {
+            machine: "local".into(),
+            sessions: Vec::new(),
+        }],
+        HashMap::new(),
+    );
+    world.home_folders = folders;
+    world
+}
+
 impl Source for Staged {
+    fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_live::HostDirectoryReply, ev_live::RequestError>> {
+        let count = self.home_folders;
+        Box::pin(async move {
+            if count == 0 || &*machine != "local" {
+                return Err(ev_live::RequestError::new("folder listing unavailable"));
+            }
+            let names = match path.as_str() {
+                "~/workspace/" if count == 2_000 => {
+                    (0..count).map(|i| format!("project-{i:04}")).collect()
+                }
+                "~/workspace/" => ["docs", "ev", "ev-website", "notes", "scratch", "tools"]
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                "~/workspace/ev/" => ["crates", "docs", "scripts"]
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                "~/" => ["Documents", "workspace"]
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Ok(ev_protocol::HostDirectories {
+                names,
+                truncated: false,
+            }
+            .into())
+        })
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     fn fork(
         &self,

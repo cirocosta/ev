@@ -1047,3 +1047,89 @@ async fn composer_shell_reaches_the_selected_worker_with_a_duplicate_local_id() 
     server.stop().await;
     check.expect("completed composer and worker assertions");
 }
+
+/// Both of the server's native readers are held while the last path is
+/// typed. Releasing one settles that path with no further input, and the
+/// window never shows an older one's rows.
+#[test]
+fn the_last_typed_folder_settles_when_the_server_frees_a_reader() {
+    use crate::common::{Rig, calm};
+    use ev_desk::app::Setup;
+    use ev_live::{Firehose, Params};
+
+    // a failed assertion must not wait for the server's threads
+    struct Background(Option<tokio::runtime::Runtime>);
+    impl Drop for Background {
+        fn drop(&mut self) {
+            if let Some(runtime) = self.0.take() {
+                runtime.shutdown_background();
+            }
+        }
+    }
+
+    let scratch = Scratch::new();
+    let (state, home, work) = (
+        scratch.path("state"),
+        scratch.path("home"),
+        scratch.path("work"),
+    );
+    std::fs::create_dir_all(&home).expect("home");
+    for folder in ["one/older", "two/older", "last/newest"] {
+        std::fs::create_dir_all(work.join(folder)).expect("folder");
+    }
+    let mut config = ev_server::Config::new(state.clone(), home, work.clone());
+    config.tailscale = Some(false);
+    let readers = Arc::clone(&config.directory_readers);
+    let background = Background(Some(tokio::runtime::Runtime::new().expect("runtime")));
+    let runtime = background.0.as_ref().expect("runtime");
+    let server = runtime.spawn(ev_server::run(config));
+    let socket = state.join("ev.sock");
+    let client = Client::new(Endpoint::Socket(socket.clone()), "probe");
+    let started = Instant::now();
+    while client.info().is_err() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the server");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut source = ClientConfig::new("folders");
+    source.local = Endpoint::Socket(socket);
+    let setup = Setup::new(Arc::new(ClientSource::new(source)));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the machine is known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 1
+    });
+    assert_eq!(rig.desk().start_page(), Some("home"));
+
+    let held = runtime
+        .block_on(Arc::clone(&readers).acquire_many_owned(2))
+        .expect("both readers");
+    let work = work.display();
+    rig.type_text(&format!("@dir:{work}/one/"));
+    rig.type_text(" ");
+    rig.type_text(&format!("@dir:{work}/two/"));
+    rig.type_text(" ");
+    rig.type_text(&format!("@dir:{work}/last/"));
+    let rows = |rig: &mut Rig| rig.desk().start_picker().map(|(rows, _)| rows);
+    let typed = vec![format!("{work}/last/")];
+    // longer than the first refusals: each is a refusal, not a result
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(400) {
+        rig.pump();
+        assert_eq!(rows(&mut rig), Some(typed.clone()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(held);
+    rig.settle("the last path, with no further input", |desk| {
+        desk.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "newest"))
+    });
+    assert_eq!(readers.available_permits(), 2, "no reader is left held");
+    client.shutdown().expect("shutdown");
+    runtime
+        .block_on(server)
+        .expect("the server task")
+        .expect("the server ended well");
+}

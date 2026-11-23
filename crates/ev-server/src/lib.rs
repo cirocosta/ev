@@ -60,6 +60,10 @@ pub struct Config {
     pub tailscale_announce: Option<bool>,
     pub mdns: Option<bool>,
     pub build: String,
+    /// Admits the reads of host folders, which keep their permit until the
+    /// file system answers. A caller's copy can hold them.
+    #[doc(hidden)]
+    pub directory_readers: Arc<tokio::sync::Semaphore>,
 }
 
 impl Config {
@@ -74,6 +78,7 @@ impl Config {
             tailscale_announce: None,
             mdns: None,
             build: env!("CARGO_PKG_VERSION").into(),
+            directory_readers: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }

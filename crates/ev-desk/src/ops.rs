@@ -724,6 +724,8 @@ impl Desk {
                     self.bring_forward();
                 }
                 Mail::Created(id, answer) => self.created(&id, answer),
+                Mail::HomeDirectories(ticket, answer) => self.home_directories(ticket, answer),
+                Mail::HomeRouteMoved => self.again = true,
                 Mail::Models(machine, models) => {
                     for tab in self.tabs.iter_mut() {
                         if *tab.key.machine == *machine {

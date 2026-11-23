@@ -32,6 +32,7 @@ pub mod chrome;
 pub mod cli;
 mod details_ops;
 pub mod dictation;
+mod directory_picker;
 pub mod document;
 pub mod draft_doc;
 pub mod draft_editor;

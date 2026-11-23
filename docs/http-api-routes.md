@@ -47,6 +47,7 @@ requests wait.
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
 | `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](#timing-metrics) lists them. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
+| `GET /v1/directories` | local | Names of the immediate folders at `?path=`, an absolute path or one under `~/`: `names` (at most 2,000, no symbolic links) and `truncated`. Two reads run at once; the next gets `503` with code `directory_busy` and may be sent again. |
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
 

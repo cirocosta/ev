@@ -75,7 +75,8 @@ pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{
-    Batch, BoxFuture, DocumentImageRequest, FolderRead, FolderRoute, Relisted, Signal, Source,
+    Batch, BoxFuture, DirectoryError, DirectoryFailure, DirectoryRoute, DocumentImageRequest,
+    FolderRead, FolderRoute, HostDirectoryReply, Relisted, Signal, Source,
 };
 pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};

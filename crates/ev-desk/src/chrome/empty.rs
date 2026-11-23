@@ -13,13 +13,15 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
+use ev_host::{Event, Key, TextEvent};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldHook, TextFieldState, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button};
 use super::picker::{self, Which};
 use super::{composer, mentions, metrics};
+use crate::directory_picker::{self, Browser, Query, RowKey, Rows, Shown, View};
 use crate::icons::{self, Icon, Mark};
-use crate::mention::{Kind, Mention};
+use crate::mention::{self, Kind, Mention};
 use crate::theme::{Styles, Type, height, scale, slots, space};
 
 /// What the page needs to know.
@@ -80,6 +82,7 @@ pub(crate) struct HomeFacts<'a> {
     pub line: &'a mentions::Line,
     /// The picker, while the box holds an `@` query.
     pub picker: Option<mentions::PickerView<'a>>,
+    pub(crate) directories: Option<Directories<'a>>,
     /// Why a mention or a start was refused.
     pub notice: Option<&'a str>,
     /// A timed notice belonging to this page.
@@ -118,6 +121,12 @@ const LINE_IN_ROW: bool = true;
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub(crate) struct HomeOut {
+    pub(crate) ranked: Option<Rows>,
+    pub(crate) accepted_directory: Option<String>,
+    /// The folder picker's row after the keys, and whether they chose it.
+    pub(crate) cursor: Option<(usize, bool)>,
+    /// The endpoint revision the painted folder rows belong to.
+    pub(crate) painted_route: Option<u64>,
     /// A message was sent from the box.
     pub submitted: bool,
     /// Escape in the box, not taken by the picker.
@@ -150,7 +159,7 @@ pub const PLACEHOLDER: &str = "Send a message. Type @ to add context";
 /// The message field is the last row of Home. The session context, controls
 /// and feedback share the space above it, scrolling if they exceed its height.
 // the parts of one page, in order
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn home(
     ui: &mut Ui,
     styles: &Styles,
@@ -214,7 +223,8 @@ pub(crate) fn home(
                 });
                 let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
                 if facts.show_line && !in_row {
-                    out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+                    (out.change, out.remove) =
+                        mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
                 }
                 if let Some(prep) = &facts.prep {
                     prep_line(ui, styles, prep);
@@ -233,17 +243,43 @@ pub(crate) fn home(
                     }
                 }
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
-                if !facts.mentions.is_empty() {
-                    let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S4);
-                    ui.scroll(Id::new("mentions"), &chips, |ui| {
-                        out.remove = mentions::chips(ui, styles, facts.mentions, marks);
-                    });
-                }
             });
             message_box(ui, facts, message, focus, &mut out);
-            if let Some(view) = &facts.picker {
-                let picked = mentions::picker(ui, styles, Id::new("message"), view);
-                out.clicked = picked.clicked;
+            let painted = if out.changed
+                && !out.keys.dismiss
+                && message.composition().is_none()
+                && out.accepted_directory.is_none()
+                && let Some(Directories {
+                    browser,
+                    machine,
+                    target,
+                    ..
+                }) = facts.directories
+                && let (Some(query), Some(rows)) = (directory_query(message), &out.ranked)
+            {
+                Some(mentions::PickerView {
+                    directory: Some(browser.view(machine, query, rows)),
+                    target,
+                    route: browser.route_revision(),
+                    entries: &[],
+                    at: out.cursor.map_or(0, |(at, _)| at),
+                    loading: false,
+                    failed: &[],
+                    listed: false,
+                })
+            } else {
+                facts.picker.filter(|view| {
+                    view.directory.is_none() || (!out.changed && message.composition().is_none())
+                })
+            };
+            if let Some(view) = painted {
+                out.painted_route = view.directory.map(|_| view.route);
+                let picked = mentions::picker(ui, styles, Id::new("message"), &view);
+                // clicks are interpreted against the rows that preceded this
+                // frame's field edits.
+                out.clicked = picked
+                    .clicked
+                    .filter(|_| !out.changed || view.directory.is_none());
                 out.dismissed = picked.dismissed;
                 out.retry = picked.retry;
             }
@@ -359,7 +395,7 @@ fn control_row(
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(metrics::CONTROLS_GAP);
-    let mut change = None;
+    let mut context = (None, None);
     ui.container(Id::new("controls"), &column, |ui| {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -374,7 +410,7 @@ fn control_row(
             .align(Align::Start, Align::Center);
         ui.container(Id::new("row"), &row, |ui| {
             if in_row {
-                change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
             let fit = if matches!(layout, Fit::Stacked { pickers: true }) {
@@ -414,14 +450,14 @@ fn control_row(
                     })
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("second"), &second, |ui| {
-                    change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                    context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                     out.start = start(ui, styles, marks, spec, &mut measured);
                 });
             }
             Fit::Stacked { .. } => {
                 if facts.show_line {
-                    change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+                    context = mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
                 }
                 let last = Style::row()
                     .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
@@ -432,9 +468,7 @@ fn control_row(
             }
         }
     });
-    if change.is_some() {
-        out.change = change;
-    }
+    (out.change, out.remove) = context;
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
     let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
     (kept.pickers, kept.start) = (measured.pickers, measured.start);
@@ -459,7 +493,240 @@ fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) {
     });
 }
 
+fn directory_query(message: &TextFieldState) -> Option<Query<'_>> {
+    let (range, typed) = mention::query(message.text(), message.selection())?;
+    if message.text()[range.end..]
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        return None;
+    }
+    Query::new(typed.strip_prefix("dir:")?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Navigate {
+    Move(isize),
+    Take,
+    Complete,
+    Open,
+    Parent,
+    Dismiss,
+}
+
+impl Navigate {
+    fn of(event: &Event) -> Option<Self> {
+        match event {
+            Event::Key(k) if k.modifiers == ev_host::Modifiers::NONE => match k.key {
+                Key::Up => Some(Self::Move(-1)),
+                Key::Down => Some(Self::Move(1)),
+                Key::Enter => Some(Self::Take),
+                Key::Tab => Some(Self::Complete),
+                Key::Right => Some(Self::Open),
+                Key::Left => Some(Self::Parent),
+                Key::Escape => Some(Self::Dismiss),
+                _ if k.text.as_deref() == Some("/") => Some(Self::Open),
+                _ => None,
+            },
+            Event::Text(TextEvent::Commit(text), _) if text == "/" => Some(Self::Open),
+            _ => None,
+        }
+    }
+}
+
+/// What the folder picker's keys need from the window.
+#[derive(Clone, Copy)]
+pub(crate) struct Directories<'a> {
+    pub browser: &'a Browser,
+    pub machine: &'a str,
+    pub target: u64,
+    /// The rows last on screen.
+    pub shown: &'a Shown,
+    /// Escape closed the picker at this revision of the text.
+    pub dismissed: Option<u64>,
+}
+
+/// The folder picker's keys, each against the text as the events before it
+/// left it. While the text is the one on screen a key means the row on
+/// screen, even if a reply arrived since. After an edit it means the row the
+/// edit's own frame would have shown: a ranked one only from listings that
+/// were already there when the last frame was drawn, else the typed path.
+struct DirectoryKeys<'a> {
+    with: Directories<'a>,
+    /// The text the cursor `at` belongs to.
+    place: (u64, (usize, usize)),
+    at: usize,
+    chosen: bool,
+    /// Tab was the picker's when the events came.
+    claimed: bool,
+    dismissed: Option<u64>,
+    accepted: Option<String>,
+    /// Enter with a modifier on a directory query, which must not send it.
+    held_send: bool,
+    start_revision: u64,
+    ranked: Option<Rows>,
+}
+
+impl<'a> DirectoryKeys<'a> {
+    fn new(with: Directories<'a>, message: &TextFieldState, claimed: bool) -> Self {
+        Self {
+            place: with.shown.place,
+            at: with.shown.at,
+            chosen: with.shown.chosen,
+            claimed,
+            dismissed: with.dismissed,
+            accepted: None,
+            held_send: false,
+            start_revision: message.revision(),
+            ranked: None,
+            with,
+        }
+    }
+
+    /// Moves the cursor to the first row when the text is another one.
+    fn follow(&mut self, message: &TextFieldState) {
+        let place = (message.revision(), message.selection());
+        if self.place != place {
+            self.place = place;
+            self.at = 0;
+            self.chosen = false;
+        }
+    }
+
+    fn navigate(&mut self, message: &mut TextFieldState, command: Navigate, slash: bool) -> bool {
+        let Directories {
+            browser,
+            machine,
+            target,
+            shown,
+            ..
+        } = self.with;
+        let Some(query) = directory_query(message) else {
+            return false;
+        };
+        let none = Rows::default();
+        let ranked;
+        let same = shown.is_of(query);
+        // the machine or its endpoint is not the one on screen: the row the
+        // reader means is gone, and no other stands in for it
+        if shown.open
+            && (shown.target != target
+                || shown.route != browser.route_revision()
+                || !browser.is_current(machine, query.parent))
+        {
+            return !slash && command != Navigate::Dismiss;
+        }
+        let view = if same {
+            shown.view(query)
+        } else if shown.version == browser.version() && browser.is_current(machine, query.parent) {
+            ranked = browser.rank(machine, query);
+            browser.view(machine, query, &ranked)
+        } else {
+            View::typed_only(query, &none)
+        };
+        let at = self.at.min(view.len() - 1);
+        let gone = same
+            && matches!(view.key(at), RowKey::Folder(name) if shown
+                .list()
+                .is_some_and(|list| !browser.offers(machine, query.parent, list, name)));
+        let path = match command {
+            Navigate::Dismiss => {
+                self.dismissed = Some(message.revision());
+                return true;
+            }
+            Navigate::Move(by) => {
+                let rows = view.len().cast_signed();
+                self.at = (at.cast_signed() + by).rem_euclid(rows).cast_unsigned();
+                self.chosen = true;
+                return true;
+            }
+            Navigate::Take if gone => return true,
+            Navigate::Take => {
+                let path = view.path(at);
+                let Some((range, _)) = mention::query(message.text(), message.selection()) else {
+                    return false;
+                };
+                crate::start::cut_query(message, range);
+                self.accepted = Some(path);
+                return true;
+            }
+            // a Tab that was the picker's never inserts a tab
+            Navigate::Complete => match view.completion() {
+                Some(name) => format!("@dir:{}{name}", query.parent),
+                None => return self.claimed,
+            },
+            Navigate::Open => match view.name(at) {
+                Some(name)
+                    if !gone
+                        && directory_picker::token_name(name)
+                        && !(slash && query.prefix.is_empty()) =>
+                {
+                    format!("@dir:{}{name}/", query.parent)
+                }
+                _ => return false,
+            },
+            Navigate::Parent => match query.up().filter(|_| query.prefix.is_empty()) {
+                Some(parent) => format!("@dir:{parent}"),
+                None => return false,
+            },
+        };
+        let Some((range, _)) = mention::query(message.text(), message.selection()) else {
+            return false;
+        };
+        message.select(range.start, range.end);
+        message.insert(&path);
+        true
+    }
+}
+
+impl TextFieldHook for DirectoryKeys<'_> {
+    fn event(&mut self, _: usize, event: &Event, message: &mut TextFieldState) -> bool {
+        self.follow(message);
+        let command = Navigate::of(event);
+        let reading = message.composition().is_none()
+            && self.dismissed != Some(message.revision())
+            && directory_query(message).is_some();
+        if reading && self.accepted.is_some() {
+            // one directory was taken by an earlier key: no second, no send
+            return matches!(command, Some(Navigate::Take | Navigate::Complete));
+        }
+        if !reading {
+            return self.claimed && command == Some(Navigate::Complete);
+        }
+        let Some(command) = command else {
+            self.held_send |= matches!(event, Event::Key(k) if k.key == Key::Enter);
+            return false;
+        };
+        let slash =
+            command == Navigate::Open && !matches!(event, Event::Key(k) if k.key == Key::Right);
+        self.navigate(message, command, slash)
+    }
+
+    fn wants_tabs(&mut self, message: &TextFieldState, style: bool) -> bool {
+        self.follow(message);
+        if message.revision() == self.start_revision {
+            return style;
+        }
+        if self.accepted.is_some()
+            || message.composition().is_some()
+            || self.dismissed == Some(message.revision())
+        {
+            return false;
+        }
+        let Some(query) = directory_query(message) else {
+            return style;
+        };
+        let Directories {
+            browser, machine, ..
+        } = self.with;
+        let rows = self.ranked.insert(browser.rank(machine, query));
+        browser.view(machine, query, rows).completion().is_some()
+    }
+}
+
 /// The first message, with the same field styling as an open conversation.
+#[allow(clippy::too_many_lines)] // one declaration, top to bottom
 fn message_box(
     ui: &mut Ui,
     facts: &HomeFacts,
@@ -494,7 +761,7 @@ fn message_box(
         out.keys = mentions::keys(
             ui,
             full,
-            facts.picker.is_some(),
+            facts.picker.as_ref(),
             at_start,
             !facts.mentions.is_empty(),
         );
@@ -508,14 +775,82 @@ fn message_box(
         inner.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
         // while the picker shows a row, Tab takes it instead of moving
         // focus; with none, Tab moves on (to a failed catalog's Retry)
-        inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| !p.entries.is_empty());
+        inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| {
+            p.directory.is_some_and(|dir| dir.completion().is_some()) || !p.entries.is_empty()
+        });
         if !facts.locked {
             ui.accept_pasted_image(full);
         }
-        let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
+        let id = Id::new("message-field");
+        let mut held_send = false;
+        let response = if let Some(with) = facts.directories {
+            let claimed = inner.wants_tabs;
+            let mut keys = DirectoryKeys::new(with, message, claimed);
+            let response = ui.text_field_with_hook(id, message, PLACEHOLDER, &inner, &mut keys);
+            keys.follow(message);
+            let dismissed =
+                keys.dismissed != with.dismissed && keys.dismissed == Some(message.revision());
+            out.keys.dismiss |= dismissed;
+            out.accepted_directory = keys.accepted;
+            out.ranked = keys.ranked;
+            out.cursor = Some((keys.at, keys.chosen));
+            held_send = keys.held_send;
+            response
+        } else {
+            ui.text_field(id, message, PLACEHOLDER, &inner)
+        };
+        let directory = if out.accepted_directory.is_some() {
+            None
+        } else if response.changed {
+            facts.directories.and_then(|with| {
+                let query = directory_query(message)?;
+                let rows = out.ranked.as_ref()?;
+                Some(with.browser.view(with.machine, query, rows))
+            })
+        } else {
+            facts.picker.and_then(|p| p.directory)
+        };
+        if response.focused
+            && message.selection().1 == message.text().len()
+            && let Some(dir) = directory
+            && let Some(suffix) = dir
+                .completion()
+                .and_then(|name| name.strip_prefix(dir.query.prefix))
+            && let Some(caret) = message.multiline_caret()
+            && let Some(viewport) = ui.rect(Id::new("message-field"))
+            && caret.x < viewport.w
+            && caret.y >= 0.0
+            && caret.y + caret.h <= viewport.h + 0.5
+        {
+            let ink = TextStyle {
+                paint: Paint::indexed(slots::FAINT),
+                ..inner.text
+            };
+            let from = Anchor::Inside {
+                id: Id::new("message-field"),
+                x: Align::Start,
+                y: Align::Start,
+                offset: ev_draw::geom::Point::new(caret.x + 1.0, caret.y),
+            };
+            let region = Style::row()
+                .size(
+                    Sizing::Fixed((viewport.w - caret.x - 1.0).max(0.0)),
+                    Sizing::Fixed(caret.h),
+                )
+                .clip();
+            ui.floating_decoration(Id::new("directory-completion"), from, &region, |ui| {
+                ui.label(Id::new("suffix"), suffix, &ink, false);
+            });
+        }
         out.pasted = ui.take_pasted_image();
-        out.submitted =
-            response.submitted && (!message.text().trim().is_empty() || !facts.images.is_empty());
+        // a send in order with the text: an Enter on a query is the picker's
+        let using_directory = held_send
+            || message.composition().is_some()
+                && facts.picker.is_some_and(|view| view.directory.is_some())
+            || response.changed && directory_query(message).is_some();
+        out.submitted = response.submitted
+            && (facts.locked || !using_directory)
+            && (!message.text().trim().is_empty() || !facts.images.is_empty());
         // Escape that closed the picker does not close the page
         out.escaped = response.escaped && !out.keys.dismiss;
         out.changed = response.changed;

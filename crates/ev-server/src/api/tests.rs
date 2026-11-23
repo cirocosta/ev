@@ -2802,7 +2802,10 @@ async fn info_keeps_the_provider_row_schema() {
         info["defaults"],
         json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
     );
-    assert_eq!(info["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(
+        info["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
         "adapter",
@@ -2846,7 +2849,10 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"tokens":{"access_token":INFO_TOKEN}}),
     );
     let signed_in = info_now(&app).await;
-    assert_eq!(signed_in["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(
+        signed_in["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
         (
@@ -2863,7 +2869,10 @@ async fn info_reads_credentials_on_every_request() {
 
     audit_key("logged-out", "");
     let logged_out = info_now(&app).await;
-    assert_eq!(logged_out["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(
+        logged_out["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
 
     // a record saved for another connection stays refused.
@@ -2872,7 +2881,10 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
     );
     let mismatched = info_now(&app).await;
-    assert_eq!(mismatched["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(
+        mismatched["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
     assert!(
         problem.as_str().unwrap().contains("another connection"),
@@ -2894,7 +2906,10 @@ async fn info_applies_overrides_to_defaults_and_goals() {
         .set_auth(&revision, "audit", "key", INFO_KEY)
         .unwrap();
     let info = info_now(&app).await;
-    assert_eq!(info["capabilities"], json!(["goals", "goals-v2", "voice-room-v1"]));
+    assert_eq!(
+        info["capabilities"],
+        json!(["goals", "goals-v2", "voice-room-v1"])
+    );
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");
     assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
@@ -3958,4 +3973,53 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
         assert_eq!(response.status(), status);
     }
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
+}
+
+#[tokio::test]
+async fn host_directories_lists_folders_without_a_session() {
+    let (root, app) = fixture(true);
+    let folder = root.path().join("browse");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["beta", "alpha", ".hidden", ".git"] {
+        std::fs::create_dir(folder.join(name)).unwrap();
+    }
+    std::fs::write(folder.join("file"), "file").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder.join("alpha"), folder.join("link")).unwrap();
+    let path = format!("/v1/directories?path={}", folder.display());
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        value(response).await,
+        json!({"names":[".hidden","alpha","beta"],"truncated":false}),
+    );
+    let response = request(app.clone(), "GET", "/v1/directories?path=relative", "").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn host_directories_reports_a_partial_list_and_has_its_own_slots() {
+    let (root, app) = fixture(true);
+    for n in 0..=2_000 {
+        std::fs::create_dir(root.path().join(format!("folder-{n:04}"))).unwrap();
+    }
+    let path = format!("/v1/directories?path={}", root.path().display());
+    let permits = app.config.directory_readers.acquire_many(2).await.unwrap();
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        value(response).await["code"],
+        ev_protocol::DIRECTORY_BUSY,
+        "a viewer tells a full server from a failed one by the code"
+    );
+    assert_eq!(app.handlers.available_permits(), super::BLOCKING_HANDLERS);
+    drop(permits);
+
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listing = value(response).await;
+    assert_eq!(listing["truncated"], true);
+    assert_eq!(listing["names"].as_array().unwrap().len(), 2_000);
+    app.sessions.shutdown().unwrap();
 }

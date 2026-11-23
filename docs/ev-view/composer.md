@@ -226,8 +226,19 @@ the affected field; Esc closes setup and retains its typed values.
 The picker offers **Copy a folder...** (only for the local server),
 **Use existing directory...**, and **Add repository...** when they match
 the query. Repository setup asks for a repository and branch. Expand
-**Pin to commit** to enter a full 40-character commit hash. You can also
-type a directory path directly, as in `@dir:~/src/app`.
+**Pin to commit** to enter a full 40-character commit hash.
+
+In Desk, `@dir:` offers recent working directories on the selected machine
+and starts browsing in its home folder. Type an absolute path or a path
+under `~/` to filter the folders there. Start the current segment with `.`
+to see hidden folders. Tab accepts the suggested completion when the
+server listed the whole folder. Right or `/` opens the highlighted folder.
+Left after a trailing slash moves up, and Enter uses the highlighted path:
+the row on screen, even if a listing arrives as you press it. A folder
+spelled exactly as typed comes before one that differs in case. Up and Down
+list the folder they rest on in the background, so opening it is immediate.
+Choose **Use this path** to use exactly what you typed, even while the
+listing is pending or the server does not offer browsing.
 
 Repositories used on the selected machine appear in the picker and as
 suggestions in the Repository field. The suggestions use recent session
@@ -237,10 +248,10 @@ previous session's pinned commit. SSH and HTTPS endpoints remain separate.
 Previous sessions are not searched here; use the session's fork action or
 an archive's **Start from context** for conversation context.
 
-Selected context appears below the composer. Its pencil edits a repository
-or directory; the X removes only that selection. Incompatible choices
-explain what must be removed first. Opening setup preserves the prompt's
-position, and setup can scroll in a short window.
+Desk shows the machine, project, and directory above the input. Choose a
+segment to change it. For an explicit selection, hover or focus the segment
+to find its remove control. Accepting a selection leaves the prompt text
+in the input. Incompatible choices explain what must be removed first.
 
 Tab and Shift-Tab traverse visible controls. Model and effort menus use
 Up and Down to browse, Enter to select, and Esc to dismiss. In the
