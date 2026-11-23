@@ -40,14 +40,40 @@ private func played(_ playout: Playout, _ count: Int) -> [Int16] {
     #expect(played(playout, 2) == [0, 0])
 }
 
-@Test func theRoomShowsWhatIsSaidAndWhatIsBeingSaid() throws {
-    let json = #"[{"id":"t1","role":"user","text":"run the tests","final":true},"#
-        + #"{"id":"t2","role":"assistant","text":"Running them","final":false},"#
-        + #"{"id":"t3","role":"user","text":"and the li","final":false}]"#
-    let window = try JSONDecoder().decode([LiveRoom.Line].self, from: Data(json.utf8))
-    let lines = LiveVoice.lines(window)
-    // the voice's line shows as it comes; the person's only once whole.
-    #expect(lines.said.map(\.text) == ["run the tests", "Running them"])
-    #expect(lines.said.map(\.mine) == [true, false])
-    #expect(lines.hearing == "and the li")
+/// A transcript window from lines written as `t1 user final: words`.
+private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
+    let rows = lines.map { line -> [String: Any] in
+        let head = line.prefix { $0 != ":" }.split(separator: " ")
+        let text = String(line.drop { $0 != ":" }.dropFirst())
+        return ["id": String(head[0]), "role": String(head[1]), "text": text, "final": head.count > 2]
+    }
+    return try JSONDecoder().decode([LiveRoom.Line].self, from: JSONSerialization.data(withJSONObject: rows))
+}
+
+@Test func theRoomShowsTheExchangeUnderWay() throws {
+    // as recorded from a real room: the person speaks, a word at a time.
+    var turn = try LiveVoice.turn(window(["t1 user:Hey there! Can you"]))
+    #expect(turn == LiveVoice.Turn(mine: "Hey there! Can you", voice: "", settled: false))
+    // the voice answers before the person's line is final, and the window
+    // lists it first.
+    turn = try LiveVoice.turn(window([
+        "t2 assistant: It's about",
+        "t1 user final:what this is about",
+    ]))
+    #expect(turn == LiveVoice.Turn(mine: "what this is about", voice: "It's about", settled: false))
+    turn = try LiveVoice.turn(window([
+        "t1 user final:what this is about",
+        "t2 assistant final: It's voice.",
+    ]))
+    #expect(turn.settled)
+}
+
+@Test func speakingAgainLeavesTheOldAnswerBehind() throws {
+    let turn = try LiveVoice.turn(window([
+        "t1 user final:first", "t2 assistant final:an answer", "t3 user:and anoth",
+    ]))
+    #expect(turn == LiveVoice.Turn(mine: "and anoth", voice: "", settled: false))
+    // a voice that speaks first, with nothing asked.
+    #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
+    #expect(LiveVoice.turn([]).isEmpty)
 }
