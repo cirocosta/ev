@@ -34,3 +34,58 @@ fn firecracker_boots_and_exits_a_supplied_guest() {
     );
     assert_eq!(ev_vm::Manager::read(&root).unwrap().exit_code, Some(0));
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[ignore = "requires systemd, bubblewrap, KVM and an offline image serving vsock port 8000"]
+fn pool_launches_a_sandboxed_firecracker_guest() {
+    use ev_vm::pool::Pool;
+    use std::io::{Read as _, Write as _};
+    use std::num::NonZeroUsize;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+
+    let config_path =
+        PathBuf::from(std::env::var_os("EV_VM_SMOKE_CONFIG").expect("set EV_VM_SMOKE_CONFIG"));
+    let config: ev_vm::Config =
+        serde_json::from_reader(fs::File::open(config_path).unwrap()).unwrap();
+    let scratch = tempfile::Builder::new()
+        .prefix("ev-kvm-")
+        .tempdir()
+        .unwrap();
+    let pool = Pool::open(&scratch.path().join("pool"), NonZeroUsize::MIN).unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(90);
+    let launch = pool.launch_vm(&config, 2 << 30, &|| Instant::now() >= deadline);
+    let owned = pool.generations().unwrap();
+    let result = launch.and_then(|generation| {
+        println!("launch submitted in {:?}", start.elapsed());
+        let socket = pool.vsock_path(&generation);
+        loop {
+            let attempt = (|| -> ev_vm::Result<()> {
+                let mut stream = UnixStream::connect(&socket)?;
+                stream.set_read_timeout(Some(Duration::from_millis(300)))?;
+                stream.set_write_timeout(Some(Duration::from_millis(300)))?;
+                stream.write_all(b"CONNECT 8000\n")?;
+                let mut reply = [0; 3];
+                stream.read_exact(&mut reply)?;
+                if &reply != b"OK " {
+                    return Err("unexpected Firecracker vsock reply".into());
+                }
+                Ok(())
+            })();
+            match attempt {
+                Ok(()) => break Ok(()),
+                Err(error) if Instant::now() >= deadline => break Err(error),
+                Err(_) => std::thread::sleep(Duration::from_millis(30)),
+            }
+        }
+    });
+    let ready = start.elapsed();
+    for generation in owned {
+        pool.reap(&generation).unwrap();
+    }
+    result.unwrap();
+    println!("guest vsock ready in {ready:?}");
+    assert_eq!(pool.generations().unwrap(), []);
+}

@@ -211,6 +211,7 @@ fn reap(root: &Path, supervisor: &impl Supervisor, generation: &Generation) -> R
     Ok(())
 }
 
+mod firecracker;
 #[cfg(test)]
 mod tests;
 
