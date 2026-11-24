@@ -1,6 +1,6 @@
 //! The Home folder picker. The UI only walks in-memory names.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -160,9 +160,9 @@ pub(crate) struct Browser {
     flight: Option<Flight>,
     child: Option<Flight>,
     dwell: Option<Dwell>,
-    /// A guess failed: the server may still hold a reader for it. No more
-    /// guesses until a demanded listing shows that folders can be read.
-    guess_failed: bool,
+    /// A guess went unanswered: its machine may still hold a reader for it.
+    /// A successful demand on that machine lifts the pause.
+    paused_guesses: HashSet<Arc<str>>,
     route_rev: u64,
     version: u64,
 }
@@ -307,7 +307,10 @@ impl Browser {
         }
         // One guess at a time. Cancelling one does not free its reader on
         // the server; its reply brings the frame that sends the next.
-        if dwell.until == Time::default() || self.child.is_some() || self.guess_failed {
+        if dwell.until == Time::default()
+            || self.child.is_some()
+            || self.paused_guesses.contains(machine)
+        {
             return (None, None);
         }
         dwell.until = Time::default();
@@ -340,8 +343,11 @@ impl Browser {
         }
         .expect("matching flight");
         let failure = reply.answer.as_ref().err().map(|error| error.kind);
-        if flight.speculative && failure.is_some() && reply.is_current() {
-            self.guess_failed = true;
+        if flight.speculative
+            && failure == Some(ev_live::DirectoryFailure::Transient)
+            && reply.is_current()
+        {
+            self.paused_guesses.insert(Arc::clone(&flight.machine));
         }
         if machine != Some(flight.machine.as_ref())
             || query.is_none_or(|q| selected && q.parent != &*flight.parent)
@@ -354,7 +360,7 @@ impl Browser {
             return None;
         }
         if selected && reply.answer.is_ok() {
-            self.guess_failed = false;
+            self.paused_guesses.remove(flight.machine.as_ref());
         }
         // A fast reply from the replacement endpoint may arrive before
         // the next declaration. Retire old hit identities first.
@@ -1048,6 +1054,76 @@ mod tests {
             guess(&mut browser, 1).is_none(),
             "the server may still read"
         );
+    }
+
+    fn guess_after_dwell(
+        browser: &mut Browser,
+        machine: &str,
+        query: Query<'_>,
+        target: u64,
+        row: usize,
+    ) -> Option<Request> {
+        let rows = browser.rank(machine, query);
+        let key = (browser.version(), target, 1, row);
+        let (until, _) = browser.prefetch(machine, query, &rows, key, Time::default());
+        browser
+            .prefetch(machine, query, &rows, key, until.unwrap())
+            .1
+    }
+
+    #[test]
+    fn a_refused_or_busy_guess_does_not_block_the_next_folder() {
+        use ev_live::DirectoryFailure::{Busy, Refused};
+        for kind in [Refused, Busy] {
+            let mut browser = Browser::default();
+            let query = Query::new("~/").unwrap();
+            let demand = browser.request("alpha", query).unwrap();
+            browser.receive(
+                demand.ticket,
+                Some("alpha"),
+                Some(query),
+                listed(&["a", "b"]),
+            );
+            let first = guess_after_dwell(&mut browser, "alpha", query, 1, 0).unwrap();
+            browser.receive(first.ticket, Some("alpha"), Some(query), failed(kind));
+            let next = guess_after_dwell(&mut browser, "alpha", query, 1, 1);
+            assert_eq!(next.as_ref().map(|r| &*r.parent), Some("~/b/"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_transient_guess_failure_does_not_block_another_machine() {
+        let mut browser = Browser::default();
+        let query = Query::new("~/").unwrap();
+        for machine in ["beta", "alpha"] {
+            let demand = browser.request(machine, query).unwrap();
+            browser.receive(demand.ticket, Some(machine), Some(query), listed(&["a"]));
+        }
+        let first = guess_after_dwell(&mut browser, "alpha", query, 1, 0).unwrap();
+        browser.receive(
+            first.ticket,
+            Some("alpha"),
+            Some(query),
+            failed(ev_live::DirectoryFailure::Transient),
+        );
+        assert!(browser.request("beta", query).is_none(), "beta is warm");
+        let second = guess_after_dwell(&mut browser, "beta", query, 2, 0).unwrap();
+        browser.receive(
+            second.ticket,
+            Some("beta"),
+            Some(query),
+            failed(ev_live::DirectoryFailure::Transient),
+        );
+        assert!(
+            browser.request("alpha", query).is_none(),
+            "alpha is still warm"
+        );
+        assert!(guess_after_dwell(&mut browser, "alpha", query, 3, 0).is_none());
+        let other = Query::new("~/other/").unwrap();
+        let demand = browser.request("alpha", other).unwrap();
+        browser.receive(demand.ticket, Some("alpha"), Some(other), listed(&[]));
+        assert!(guess_after_dwell(&mut browser, "beta", query, 4, 0).is_none());
+        assert!(guess_after_dwell(&mut browser, "alpha", query, 5, 0).is_some());
     }
 
     #[test]

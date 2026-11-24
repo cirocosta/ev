@@ -35,6 +35,24 @@ update cannot complete the new objective. The model may report `blocked`
 when the same blocker persists across three goal turns despite trying
 alternatives, or `paused` at the user's explicit request.
 
+## Milestones
+
+A goal can be open-ended: "triage issues until none is left" has no end
+the model can plan toward while issues keep arriving. For such work the
+model records a milestone when a broad part of the objective is finished
+and verified, by calling `update_goal` with `milestone` and one sentence
+on the outcome. Milestones are rare: a step, a batch of a few items or a
+finished turn is not one, and most goals reach none before they are
+complete. The goal stays `working`. The journal keeps each
+milestone as a `goal` record with action `milestone`, and the goal carries
+their count (`milestones`) and the latest one's words (`milestone`).
+
+A milestone is evidence of progress, so it starts the turn count again:
+the turn budget limits the turns a goal may take without reaching one. The
+token budget is not affected. The same words twice in a row are refused.
+Servers that record milestones list `goal-milestones-v1` in
+`capabilities`.
+
 If a turn finishes normally without changing the goal, ev queues a
 continuation only when no input or delegation result is pending. That
 prompt repeats the full objective as data, not extra authorization, and
@@ -52,7 +70,8 @@ turn; interrupt the turn separately to stop it.
 ## Budgets
 
 The turn budget defaults to 8 and cannot exceed 100. A goal counts turns
-that opened while it was working; the first turn counts. The optional
+that opened while it was working since it was set or since its last
+milestone; the first turn counts. The optional
 `token_budget` counts reported input plus output tokens from those turns.
 Cached input and reasoning are not added again. Missing usage counts as
 zero. Tokens are reported after provider calls, so this is not a hard

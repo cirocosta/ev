@@ -83,8 +83,15 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     #expect(GoalBar.title(of: "\n  ship the flag  ") == "ship the flag")
     #expect(GoalBar.title(of: "**Fix** the test") == "Fix** the test")
     let working = Goal(plan: "x")
-    #expect(GoalBar.standing(working) == "Working toward it · turn 1 of 8")
-    #expect(GoalBar.standing(working.afterTurn().afterTurn()) == "Working toward it · turn 3 of 8")
+    // the step it is on, when the session keeps a plan; never a count
+    // of turns, which says how many it may take and not how far it is.
+    #expect(GoalBar.standing(working) == "Working toward it")
+    #expect(GoalBar.standing(working.afterTurn(), step: "Run the tests") == "Working · Run the tests")
+    // once it reached one, the latest milestone says most.
+    var reached = working
+    (reached.milestones, reached.milestone) = (3, "Triaged 12 issues")
+    #expect(GoalBar.standing(reached, step: "Run the tests") == "3 milestones · Triaged 12 issues")
+    #expect(GoalSheet.reached(1) == "1 milestone")
 }
 
 @Test func theListSaysWhichSessionsStillHaveAGoal() throws {

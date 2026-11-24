@@ -9,6 +9,7 @@ import XCTest
 ///     send TEXT      type into the composer and tap Send
 ///     type TEXT      type into the composer without sending
 ///     approve, deny  decide the waiting call
+///     at X Y         tap that point of the screen, as fractions of it
 ///     tap LABEL      tap the first button whose label contains LABEL
 ///     press LABEL    long-press the first element whose label contains
 ///                    LABEL, as for a context menu
@@ -98,6 +99,9 @@ final class DriverTests: XCTestCase {
                 arg
             )
         case "button": button(app, arg)
+        // `at X Y`: a tap at that point of the screen, as fractions of its
+        // width and height: a finger, which knows nothing of elements.
+        case "at": at(app, arg)
         // the accessibility value of the element with this identifier, such
         // as the frame meter's totals.
         case "value": (app.descendants(matching: .any)[arg].firstMatch.value as? String ?? "") + "\n"
@@ -157,6 +161,13 @@ final class DriverTests: XCTestCase {
     private func tap(_ element: XCUIElement, _ name: String) -> String {
         guard element.waitForExistence(timeout: 10) else { return "error: no \(name)\n" }
         element.tap()
+        return "tapped\n"
+    }
+
+    private func at(_ app: XCUIApplication, _ arg: String) -> String {
+        let parts = arg.split(separator: " ").compactMap { Double($0) }
+        guard parts.count == 2 else { return "error: at X Y\n" }
+        app.coordinate(withNormalizedOffset: CGVector(dx: parts[0], dy: parts[1])).tap()
         return "tapped\n"
     }
 

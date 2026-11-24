@@ -57,6 +57,10 @@ final class SessionModel {
         /// The turn that failed, when the session stopped at it: nothing
         /// came after, and nothing runs. It can be tried again.
         var failedLast: String?
+        /// The steps the session keeps of its work: a goal's milestones.
+        var checklist: Checklist?
+        /// What the goal has achieved so far.
+        var milestones: [Milestone] = []
 
         var isRunning: Bool {
             runningTurn != nil
@@ -136,11 +140,6 @@ final class SessionModel {
             outgoing = [item]
             sent = Sent(id: item.id)
         }
-    }
-
-    /// A new session holds nothing to replay: its feed can show at once.
-    var isNew: Bool {
-        first != nil
     }
 
     /// Follows the stream until the task is cancelled.
@@ -273,6 +272,7 @@ final class SessionModel {
         next.goal = transcript.goal
         next.planning = transcript.planning
         next.proposal = transcript.plan.proposal
+        (next.checklist, next.milestones) = (transcript.checklist, transcript.milestones)
         if next != state {
             FrameMeter.note("state")
             state = next
@@ -449,6 +449,11 @@ private extension SessionModel {
 }
 
 extension SessionModel {
+    /// A new session holds nothing to replay: its feed can show at once.
+    var isNew: Bool {
+        first != nil
+    }
+
     /// Styles the replayed messages before their rows exist, in the
     /// background, so the first scroll back through history builds rows
     /// without parsing Markdown on the main actor.

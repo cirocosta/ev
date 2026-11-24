@@ -8,30 +8,43 @@ struct GoalBar: View {
     let goal: Goal
     let model: SessionModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showing = false
 
     var body: some View {
         HStack(spacing: Space.close) {
-            Image(systemName: symbol)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(tint)
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: Space.hair) {
-                Text(Self.title(of: goal.objective))
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(Self.standing(goal))
-                    .font(.meta)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(2)
-                    .contentTransition(.opacity)
+            // the words open the goal whole: a bar has room for a line of
+            // it, and for the turn it is on, but not for what a turn is.
+            Button {
+                showing = true
+            } label: {
+                HStack(spacing: Space.close) {
+                    Image(systemName: Self.symbol(goal.status))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Self.tint(goal.status))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: Space.hair) {
+                        Text(Self.title(of: goal.objective))
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(Self.standing(goal, step: step))
+                            .font(.meta)
+                            .foregroundStyle(Theme.inkDim)
+                            .lineLimit(2)
+                            .contentTransition(.opacity)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // room above and below the words: with a reason of two lines
+                    // they are taller than the menu beside them, and without this
+                    // they ran to the bar's edges.
+                    .padding(.vertical, Space.block)
+                }
+                .contentShape(.rect)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // room above and below the words: with a reason of two lines
-            // they are taller than the menu beside them, and without this
-            // they ran to the bar's edges.
-            .padding(.vertical, Space.block)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Goal: \(Self.title(of: goal.objective)). \(Self.standing(goal, step: step))")
+            .accessibilityHint("Shows the goal")
             Menu {
                 switch goal.status {
                 case .working:
@@ -57,7 +70,9 @@ struct GoalBar: View {
         .padding(.trailing, Space.tight)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Goal: \(Self.title(of: goal.objective)). \(Self.standing(goal))")
+        .sheet(isPresented: $showing) { GoalSheet(goal: goal, model: model) }
+        // a soft tap as the work reaches a milestone.
+        .sensoryFeedback(.success, trigger: goal.milestones)
         .animation(Motion.toggle(reduceMotion), value: goal.status)
     }
 
@@ -65,8 +80,8 @@ struct GoalBar: View {
         Task { await model.goal(command) }
     }
 
-    private var symbol: String {
-        switch goal.status {
+    nonisolated static func symbol(_ status: Goal.Status) -> String {
+        switch status {
         case .working: "flag"
         case .done: "flag.checkered"
         case .paused: "pause.circle"
@@ -75,10 +90,12 @@ struct GoalBar: View {
         }
     }
 
-    private var tint: Color {
-        switch goal.status {
+    static func tint(_ status: Goal.Status) -> Color {
+        switch status {
         case .working: .accentColor
-        case .done: Theme.inkDim
+        // reached: the green of work going well, not the gray of
+        // something switched off.
+        case .done: Theme.running
         case .paused, .blocked, .spent: Theme.waiting
         }
     }
@@ -92,18 +109,56 @@ struct GoalBar: View {
         return first ?? objective
     }
 
-    /// How the goal stands, in a line: the turn it is on while it works,
-    /// and why it stopped when it did.
-    nonisolated static func standing(_ goal: Goal) -> String {
+    /// The step of the session's plan that is being worked on.
+    private var step: String? {
+        model.state.checklist?.current?.text
+    }
+
+    /// How the goal stands, in a line: the step it is on while it works,
+    /// and why it stopped when it did. Not the turn it is on: the turns a
+    /// goal may take are a limit, not a distance to its end.
+    nonisolated static func standing(_ goal: Goal, step: String? = nil) -> String {
         let why = goal.reason.trimmingCharacters(in: .whitespacesAndNewlines)
         switch goal.status {
         case .working:
-            let turn = "Working toward it · turn \(min(goal.used + 1, goal.budget)) of \(goal.budget)"
-            return why.isEmpty ? turn : "\(turn) · \(why)"
+            // what it last reached says most; then the step it is on.
+            if goal.milestones > 0 {
+                return "\(GoalSheet.reached(goal.milestones)) · \(goal.milestone)"
+            }
+            if let step, !step.isEmpty {
+                return "Working · \(step)"
+            }
+            return why.isEmpty ? "Working toward it" : "Working toward it · \(why)"
         case .done: return why.isEmpty ? "Done" : "Done · \(why)"
         case .paused: return why.isEmpty ? "Paused" : "Paused · \(why)"
         case .blocked: return why.isEmpty ? "Blocked" : "Blocked · \(why)"
         case .spent: return why.isEmpty ? "Out of budget" : "Out of budget · \(why)"
         }
+    }
+}
+
+/// A milestone where it was reached, in the feed: the flag of the goal,
+/// and what the working model said it achieved.
+struct MilestoneRow: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+            Image(systemName: "flag.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.hair) {
+                Text("Milestone")
+                    .font(.eyebrow)
+                    .foregroundStyle(Theme.inkDim)
+                Text(inlineMarkdown(text))
+                    .font(.aside)
+                    .foregroundStyle(Theme.ink)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

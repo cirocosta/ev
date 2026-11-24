@@ -2830,6 +2830,82 @@ fn goal_call(name: &str, arguments: Value) -> Message {
 }
 
 #[test]
+fn a_milestone_keeps_the_goal_working_and_renews_its_turns() {
+    let script = Script::new(vec![]);
+    let script = Script {
+        disable: Some(script.release.clone()),
+        ..script
+    };
+    let (root, manager, session) = fixture(&script);
+    let id = new_id();
+    let update = |revision: u64, status: &str, reason: &str| {
+        goal_call(
+            "update_goal",
+            json!({"id":id,"revision":revision,"status":status,"reason":reason}),
+        )
+    };
+    session
+        .goal(
+            "client",
+            json!({"id":id,"action":"set","objective":"Triage every batch","budget":2}),
+        )
+        .unwrap();
+    let since = session.info()["goal"]["since"].as_u64().unwrap();
+    // the first turn ends without a word on the goal: one turn used.
+    wait(|| script.requests().len() == 2);
+    script.reply(goal_call("get_goal", json!({})));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 3);
+    script.reply(update(since, "milestone", "Triaged the first batch"));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 4);
+    let goal = session.info()["goal"].clone();
+    assert_eq!(goal["status"], "working");
+    assert_eq!(goal["milestones"], 1);
+    assert_eq!(goal["milestone"], "Triaged the first batch");
+    assert_eq!(goal["used"], 0, "a milestone starts the turn count again");
+    let answer = script.requests()[3]
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "tool")
+        .map(|m| serde_json::from_str::<Value>(&m.text).unwrap())
+        .unwrap();
+    assert_eq!(answer["goal"]["milestones"], 1);
+    let revision = answer["revision"].as_u64().unwrap();
+    assert!(revision > since);
+    // the same words again are not another milestone.
+    script.reply(update(revision, "milestone", "Triaged the first batch"));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 5);
+    assert!(
+        script.requests()[4]
+            .messages
+            .iter()
+            .any(|m| m.role == "tool" && m.text.contains("already recorded"))
+    );
+    // the work goes on under the new revision without another get_goal.
+    script.reply(update(revision, "complete", "Nothing is left to triage"));
+    script.release.store(true, Ordering::Release);
+    wait(|| script.requests().len() == 6);
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    wait(|| session.info()["goal"]["status"] == "complete");
+    let goal = session.info()["goal"].clone();
+    assert_eq!(goal["milestones"], 1);
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["goal"]["action"] == "milestone" && e["goal"]["origin"] == "model")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn working_model_completes_only_the_goal_revision_it_observed() {
     let script = Script::new(vec![]);
     let script = Script {
