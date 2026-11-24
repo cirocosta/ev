@@ -1098,3 +1098,60 @@ fn a_queued_write_is_sent_after_a_restart_at_the_same_address() {
     assert_eq!(status["phase"], "applied", "{status}");
     assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 1);
 }
+
+/// A stand-in GitHub CLI: a script that prints `token` for `auth token`
+/// and counts its runs in `runs`.
+fn fake_gh(home: &std::path::Path, token: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = home.join("gh");
+    let runs = home.join("runs");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho run >> '{}'\n[ \"$1 $2 $3 $4\" = 'auth token --hostname github.com' ] || exit 1\nprintf '%s\\n' '{token}'\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    program
+}
+
+fn gh_runs(home: &std::path::Path) -> usize {
+    std::fs::read_to_string(home.join("runs")).map_or(0, |s| s.lines().count())
+}
+
+/// A file without a token uses the GitHub CLI's login, asked once and
+/// reused; a token in the file is used as it is, and the CLI not asked.
+#[test]
+fn a_file_without_a_token_uses_the_github_cli() {
+    let home = home();
+    ev_store::fs::replace(
+        &home.path().join(SETTINGS_FILE),
+        json!({"repositories": ["o/r"]}).to_string().as_bytes(),
+    )
+    .unwrap();
+    let mut service = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
+    service.gh_programs = vec![
+        home.path().join("missing-gh"),
+        fake_gh(home.path(), "gho_cli"),
+    ];
+    assert_eq!(service.settings().unwrap().token, "gho_cli");
+    assert_eq!(service.settings().unwrap().token, "gho_cli");
+    assert_eq!(gh_runs(home.path()), 1, "reused, not run per request");
+
+    configure(home.path(), "https://api.github.com", "t-file", &["o/r"]);
+    assert_eq!(service.settings().unwrap().token, "t-file");
+    assert_eq!(gh_runs(home.path()), 1);
+}
+
+/// No token and no CLI login: the answer says how to give one.
+#[test]
+fn no_token_and_no_cli_login_says_how_to_log_in() {
+    let home = home();
+    configure(home.path(), "https://api.github.com", "", &["o/r"]);
+    let mut service = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
+    service.gh_programs = vec![home.path().join("missing-gh"), fake_gh(home.path(), "")];
+    let error = service.settings().err().expect("no credential");
+    assert!(error.to_string().contains("gh auth login"), "{error}");
+}

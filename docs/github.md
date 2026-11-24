@@ -11,7 +11,18 @@ and how writes survive lost replies.
 ## Configure the server
 
 Create `$EV_HOME/github.json` (`EV_HOME` defaults to `~/.ev`) with mode
-`0600`:
+`0600`. On a machine where the GitHub CLI is logged in, the repositories
+are enough:
+
+```json
+{
+  "repositories": ["cirocosta/ev"]
+}
+```
+
+ev then uses the token that `gh auth token` prints for the `web_url` host.
+It asks again after five minutes, so a new `gh auth login` applies within
+that. To use another credential, give it as `token`:
 
 ```json
 {
@@ -22,7 +33,7 @@ Create `$EV_HOME/github.json` (`EV_HOME` defaults to `~/.ev`) with mode
 
 | Field | Meaning |
 | --- | --- |
-| `token` | A GitHub token. Reads need repository read access; writes need issue and pull request write access; logs need Actions read access. |
+| `token` | Optional. A GitHub token; without it, the GitHub CLI's login. Reads need repository read access; writes need issue and pull request write access; logs need Actions read access. |
 | `repositories` | The `owner/name` repositories the server may act on. A request for any other repository answers `403` before GitHub is asked. |
 | `api_url` | Optional; `https://api.github.com` by default. For GitHub Enterprise, its `/api/v3` address. |
 | `web_url` | Optional; `https://github.com` by default. Pull request addresses must be on its host. |
@@ -30,7 +41,9 @@ Create `$EV_HOME/github.json` (`EV_HOME` defaults to `~/.ev`) with mode
 Both addresses must be HTTPS, or HTTP on a loopback address for a test
 double. The server reads the file on every request, so a replaced token or
 a removed repository applies to the next request. It never returns the
-token, and nothing it reads from GitHub is cached.
+token, and nothing it reads from GitHub is cached. The server looks for
+`gh` on its own path, then in `/opt/homebrew/bin`, `/usr/local/bin` and
+`/usr/bin`.
 
 **The token acts as you on GitHub.** Any client admitted by the server
 can comment and edit through it in the listed repositories.

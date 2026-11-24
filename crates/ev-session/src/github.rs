@@ -5,6 +5,8 @@
 //! The server owns the credential. It reads `github.json` in its
 //! configuration directory on every request, so a replaced token or a
 //! removed repository takes effect at once, and it never returns the token.
+//! A file without a token uses the machine's GitHub CLI login, from
+//! `gh auth token`.
 //! Every request names a repository the file authorizes; nothing is cached,
 //! so a denial applies to the next read.
 use crate::{ErrorCode, Result, SessionError};
@@ -31,6 +33,17 @@ pub const SETTINGS_FILE: &str = "github.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a credential's login is reused before it is asked again.
 const LOGIN_TTL: Duration = Duration::from_secs(600);
+/// How long the GitHub CLI's token is reused before it is asked again: a
+/// `gh auth login` or logout applies within this.
+const GH_TTL: Duration = Duration::from_secs(300);
+/// Where the GitHub CLI is looked for: on the server's path, then where
+/// installers put it, as a service's path may be short.
+const GH_PROGRAMS: [&str; 4] = [
+    "gh",
+    "/opt/homebrew/bin/gh",
+    "/usr/local/bin/gh",
+    "/usr/bin/gh",
+];
 /// Pages a detail read follows for one kind of discussion.
 const DISCUSSION_PAGES: u32 = 10;
 
@@ -39,6 +52,8 @@ const DISCUSSION_PAGES: u32 = 10;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    /// Empty: the GitHub CLI's login for `web_url`'s host.
+    #[serde(default)]
     token: String,
     repositories: Vec<String>,
     #[serde(default = "default_api")]
@@ -121,6 +136,9 @@ pub struct Service {
     /// no redirects of its own.
     downloads: reqwest::Client,
     logins: Mutex<HashMap<String, (String, Instant)>>,
+    /// The GitHub CLI's last token, by host, and when it was read.
+    gh_token: Mutex<Option<(String, String, Instant)>>,
+    gh_programs: Vec<PathBuf>,
     /// One dispatcher per operation id in this process; the recorded phase
     /// covers a restart.
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -152,6 +170,8 @@ impl Service {
             client: build(false),
             downloads: build(false),
             logins: Mutex::default(),
+            gh_token: Mutex::default(),
+            gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
             claims: Mutex::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
@@ -171,19 +191,22 @@ impl Service {
                 )));
             }
         };
-        let settings: Settings = serde_json::from_slice(&bytes)
+        let mut settings: Settings = serde_json::from_slice(&bytes)
             .map_err(|error| SessionError::unavailable(format!("{SETTINGS_FILE}: {error}")))?;
-        if settings.token.trim().is_empty() || settings.token.chars().any(char::is_control) {
-            return Err(SessionError::unavailable(format!(
-                "{SETTINGS_FILE} needs a token"
-            )));
-        }
         for url in [&settings.api_url, &settings.web_url] {
             if !secure_url(url) {
                 return Err(SessionError::unavailable(format!(
                     "{SETTINGS_FILE}: {url} must be HTTPS, or HTTP on a loopback address"
                 )));
             }
+        }
+        if settings.token.trim().is_empty() {
+            settings.token = self.gh_token(&settings.web_url)?;
+        }
+        if settings.token.chars().any(char::is_control) {
+            return Err(SessionError::unavailable(format!(
+                "{SETTINGS_FILE}: the token has control characters"
+            )));
         }
         if settings
             .repositories
@@ -195,6 +218,47 @@ impl Service {
             )));
         }
         Ok(settings)
+    }
+
+    /// The GitHub CLI's token for the host of `web_url`, as `gh auth token`
+    /// prints it; reused for a few minutes rather than run per request.
+    fn gh_token(&self, web_url: &str) -> Result<String> {
+        let host = web_url
+            .split_once("://")
+            .map_or(web_url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let mut cached = self
+            .gh_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, token, read)) = cached.as_ref()
+            && *at == host
+            && read.elapsed() < GH_TTL
+        {
+            return Ok(token.clone());
+        }
+        for program in &self.gh_programs {
+            let Ok(out) = std::process::Command::new(program)
+                .args(["auth", "token", "--hostname", &host])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+            else {
+                continue;
+            };
+            let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if out.status.success() && !token.is_empty() && !token.chars().any(char::is_control) {
+                *cached = Some((host, token.clone(), Instant::now()));
+                return Ok(token);
+            }
+        }
+        Err(SessionError::unavailable(format!(
+            "{SETTINGS_FILE} has no token and the GitHub CLI has no login for {host}; \
+             run `gh auth login` on this machine, or add a token"
+        )))
     }
 
     /// The scope of a request on `owner/name`: the repository must be one
