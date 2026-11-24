@@ -56,7 +56,9 @@ public enum Diff {
                 new += 1
             case nil:
                 // the patch's final newline leaves an empty last piece.
-                if id > 0, raw.endIndex == patch.endIndex { continue }
+                if id > 0, raw.endIndex == patch.endIndex {
+                    continue
+                }
                 rows.append(Row(id: id, kind: .context, text: "", old: old, new: new))
                 old += 1
                 new += 1
