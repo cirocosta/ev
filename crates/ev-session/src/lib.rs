@@ -1262,8 +1262,9 @@ impl Manager {
             .filter_map(|(id, session)| {
                 let turn = session.timing.read();
                 let fanout = session.fanout.read();
-                let subscribers: Vec<_> = lock(&session.subscribed)
-                    .iter()
+                let subscribers: Vec<_> = lock(&session.subscribers)
+                    .diagnostics
+                    .values()
                     .map(|lag| lag.read())
                     .collect();
                 (turn != ev_protocol::timing::Regimes::default()
@@ -1369,7 +1370,6 @@ struct Inner {
     /// A live pin is invalid after loading the journal or changing model.
     reasoning_pin: Option<ReasoningPin>,
     controller: String,
-    subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
     turn_goal: Option<String>,
@@ -1399,9 +1399,6 @@ struct Inner {
     answer: Option<Value>,
     environment: Arc<Environment>,
     requests: context::TurnRequests,
-    /// When a record was last appended or a client last claimed,
-    /// subscribed, or left: an idle session unloads after a while.
-    active: std::time::Instant,
     /// The manager dropped this session, so a load may own its journal
     /// again; it appends, publishes, and subscribes nothing.
     unloaded: bool,
@@ -1435,8 +1432,9 @@ pub struct Session {
     fanout: Arc<timing::Fanout>,
     /// Keeps them in the process total; each subscription holds it too.
     counted: Arc<timing::Counted>,
-    /// Each subscription's own counts, listed without `inner`.
-    subscribed: Mutex<Vec<Arc<Lag>>>,
+    /// Take `inner` first when both locks are needed. Never hold this across
+    /// journal I/O: stream teardown takes only this lock.
+    subscribers: Mutex<SubscriberRegistry>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1456,8 +1454,10 @@ pub struct Session {
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
-    /// Bumped, under `inner`, after a change `summarize` shows.
+    /// Listing row version, including watcher membership changes.
     summary_version: AtomicU64,
+    /// Version of the cached state, independent of watcher membership.
+    state_version: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
     /// a listing need not take `inner` while nothing it shows changed.
     summary: Mutex<Option<(u64, Value)>>,
@@ -1467,6 +1467,13 @@ pub struct Session {
     generation: Arc<AtomicU64>,
     /// This session, for work a repair starts on a borrowed one.
     me: std::sync::Weak<Session>,
+}
+struct SubscriberRegistry {
+    senders: HashMap<u64, Subscriber>,
+    /// Keep reporting lag while a stream drains after sender removal.
+    diagnostics: HashMap<u64, Arc<Lag>>,
+    /// Last append, claim, active subscribe or active disconnect.
+    active: std::time::Instant,
 }
 /// Count a full queue's loss and decide whether the subscriber stays. A
 /// follower needs a fresh snapshot after a missed text delta, live reset,
@@ -1604,20 +1611,14 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
-            {
-                let mut owner = lock(&session.inner);
-                owner.subscribers.remove(&self.id);
-                if !self.passive {
-                    owner.active = std::time::Instant::now();
-                }
-                session.summary_changed();
+            let mut subscribers = lock(&session.subscribers);
+            subscribers.diagnostics.remove(&self.id);
+            if !self.passive {
+                subscribers.active = std::time::Instant::now();
             }
-            let mut subscribed = lock(&session.subscribed);
-            if let Some(at) = subscribed
-                .iter()
-                .position(|lag| Arc::ptr_eq(lag, &self.lag))
-            {
-                subscribed.swap_remove(at);
+            // Fanout or unload may have removed the sender already.
+            if subscribers.senders.remove(&self.id).is_some() {
+                session.listing_changed();
             }
         }
     }
@@ -1645,7 +1646,6 @@ impl Session {
                 journal,
                 reasoning_pin: None,
                 controller: String::new(),
-                subscribers: HashMap::new(),
                 next_subscriber: 0,
                 cancel: None,
                 turn_goal: None,
@@ -1669,7 +1669,6 @@ impl Session {
                 answer: None,
                 environment,
                 requests: context::TurnRequests::default(),
-                active: std::time::Instant::now(),
                 unloaded: false,
             }),
             changed: Condvar::new(),
@@ -1677,7 +1676,11 @@ impl Session {
             worst_sync,
             fanout: fanout.clone(),
             counted: Arc::new(timing::Counted::new(fanout)),
-            subscribed: Mutex::default(),
+            subscribers: Mutex::new(SubscriberRegistry {
+                senders: HashMap::new(),
+                diagnostics: HashMap::new(),
+                active: std::time::Instant::now(),
+            }),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -1691,6 +1694,7 @@ impl Session {
             follower: Mutex::default(),
             observer_cancel: Arc::default(),
             summary_version: AtomicU64::new(0),
+            state_version: AtomicU64::new(0),
             summary: Mutex::new(None),
             summaries_read: manager.summaries_read.clone(),
             generation: manager.generation.clone(),
@@ -1700,6 +1704,11 @@ impl Session {
     #[cfg(feature = "test-support")]
     pub fn fail_next_journal_sync(&self) {
         lock(&self.inner).journal.fail_next_sync();
+    }
+    /// Run a one-shot test hook after the next journal write and before its sync.
+    #[cfg(feature = "test-support")]
+    pub fn before_next_journal_sync(&self, hook: impl FnOnce() + Send + 'static) {
+        lock(&self.inner).journal.before_next_sync(hook);
     }
     /// The log's length, which only grows.
     pub fn last_seq(&self) -> u64 {
@@ -1767,12 +1776,23 @@ impl Session {
     }
     /// The summary of `info` without its running `shells`.
     fn summary(&self) -> Value {
-        self.with_summary(Value::clone)
+        loop {
+            let version = self.state_version.load(Ordering::Acquire);
+            let mut summary = self.with_summary(Value::clone);
+            // Sample watchers separately so membership changes do not send
+            // readers back to `inner` during journal sync. Retry only if
+            // the underlying state changed while building the row.
+            let watchers = lock(&self.subscribers).senders.len();
+            if self.state_version.load(Ordering::Acquire) == version {
+                summary["watchers"] = json!(watchers);
+                return summary;
+            }
+        }
     }
     /// Reads the summary, which is reused while its version stands, so a
     /// reader that needs one field copies none of it.
     fn with_summary<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
-        let current = self.summary_version.load(Ordering::Acquire);
+        let current = self.state_version.load(Ordering::Acquire);
         {
             let kept = lock(&self.summary);
             if let Some((version, summary)) = &*kept
@@ -1783,13 +1803,8 @@ impl Session {
         }
         let owner = lock(&self.inner);
         // changes bump the version under `inner`, so this one is exact.
-        let version = self.summary_version.load(Ordering::Acquire);
-        let summary = summarize(
-            &owner.state,
-            &owner.controller,
-            owner.subscribers.len(),
-            &owner.activity,
-        );
+        let version = self.state_version.load(Ordering::Acquire);
+        let summary = summarize(&owner.state, &owner.controller, 0, &owner.activity);
         drop(owner);
         let answer = read(&summary);
         let mut kept = lock(&self.summary);
@@ -1809,24 +1824,29 @@ impl Session {
         if read == 0 || uptime() - read > SUMMARY_READERS {
             return;
         }
-        let version = self.summary_version.load(Ordering::Acquire);
+        let version = self.state_version.load(Ordering::Acquire);
         if lock(&self.summary)
             .as_ref()
             .is_some_and(|(kept, _)| *kept == version)
         {
             return;
         }
-        let summary = summarize(
-            &owner.state,
-            &owner.controller,
-            owner.subscribers.len(),
-            &owner.activity,
-        );
+        let summary = summarize(&owner.state, &owner.controller, 0, &owner.activity);
         *lock(&self.summary) = Some((version, summary));
     }
-    /// Note a change `summarize` shows; call it under `inner`, after the
-    /// change.
+    /// End delivery; the draining streams remove their diagnostics on drop.
+    fn end_subscriptions(&self, _owner: &Inner) {
+        let mut subscribers = lock(&self.subscribers);
+        subscribers.senders.clear();
+        self.listing_changed();
+    }
+    /// Note a state change under `inner`, after the change.
     fn summary_changed(&self) {
+        self.state_version.fetch_add(1, Ordering::Release);
+        self.listing_changed();
+    }
+    /// Invalidate listing rows for state or watcher membership changes.
+    fn listing_changed(&self) {
         self.summary_version.fetch_add(1, Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
@@ -1847,7 +1867,7 @@ impl Session {
     fn claim_locked(&self, owner: &mut Inner, client: &str) {
         let changed = owner.controller != client;
         client.clone_into(&mut owner.controller);
-        owner.active = std::time::Instant::now();
+        lock(&self.subscribers).active = std::time::Instant::now();
         self.summary_changed();
         self.broadcast_live(
             owner,
@@ -1871,7 +1891,7 @@ impl Session {
             return Err(SessionError::closed());
         }
         if !passive {
-            owner.active = std::time::Instant::now();
+            lock(&self.subscribers).active = std::time::Instant::now();
         }
         if after > owner.journal.len() as u64 {
             return Err(SessionError::new(
@@ -1891,15 +1911,20 @@ impl Session {
             passive,
             ..Lag::default()
         });
-        lock(&self.subscribed).push(lag.clone());
-        owner.subscribers.insert(
-            id,
-            Subscriber {
-                sender,
-                lag: lag.clone(),
-            },
-        );
-        self.summary_changed();
+        // Keep `inner` from the replay snapshot through registration so no
+        // publish can slip between them.
+        {
+            let mut subscribers = lock(&self.subscribers);
+            subscribers.diagnostics.insert(id, lag.clone());
+            subscribers.senders.insert(
+                id,
+                Subscriber {
+                    sender,
+                    lag: lag.clone(),
+                },
+            );
+            self.listing_changed();
+        }
         let live = frame(
             "live",
             "live",
@@ -2342,8 +2367,7 @@ impl Session {
         self.observer_cancel.set();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
-        owner.subscribers.clear();
-        self.summary_changed();
+        self.end_subscriptions(&owner);
         // cleanup joins autonomous lifecycle publishers, which need the inner lock
         // and a writable journal even after logical close.
         let cleanup = self.close_resources(owner);
@@ -2378,9 +2402,9 @@ impl Session {
         Ok(())
     }
     /// Refuse a write to a broken or unloaded session, and mark it active.
-    fn admit_append(owner: &mut Inner) -> Result<()> {
+    fn admit_append(&self, owner: &mut Inner) -> Result<()> {
         check_loaded(owner)?;
-        owner.active = std::time::Instant::now();
+        lock(&self.subscribers).active = std::time::Instant::now();
         Ok(())
     }
     /// The record after the state's last: a `kind` event carrying `value`
@@ -2400,7 +2424,7 @@ impl Session {
         value: Value,
         class: AppendClass,
     ) -> Result<()> {
-        Self::admit_append(owner)?;
+        self.admit_append(owner)?;
         self.keep_summary(owner);
         // the journal, the retained messages, and subscribers share one value.
         let event = Self::next_event(owner, kind, payload, value);
@@ -2451,7 +2475,7 @@ impl Session {
             }
             return Ok(());
         }
-        Self::admit_append(owner)?;
+        self.admit_append(owner)?;
         // before the group applies: the state stays hidden until it is
         // durable.
         self.keep_summary(owner);
@@ -2580,7 +2604,7 @@ impl Session {
         self.broadcast_live(owner, frame, false);
     }
     fn broadcast_live(&self, owner: &mut Inner, frame: Value, control_changed: bool) {
-        if owner.subscribers.is_empty() {
+        if lock(&self.subscribers).senders.is_empty() {
             return;
         }
         // a JSON value always encodes: its keys are strings and its numbers
@@ -2597,18 +2621,19 @@ impl Session {
     }
     fn publish_frame(
         &self,
-        owner: &mut Inner,
+        _owner: &Inner,
         event: Arc<Value>,
         line: bytes::Bytes,
         control_changed: bool,
     ) {
-        if owner.subscribers.is_empty() {
+        let mut registry = lock(&self.subscribers);
+        if registry.senders.is_empty() {
             return;
         }
         let published = Published { event, line };
-        let subscribers = owner.subscribers.len();
+        let subscribers = registry.senders.len();
         let fanout = &*self.fanout;
-        owner.subscribers.retain(|_, subscriber| {
+        registry.senders.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
                 Err(flume::TrySendError::Full(frame)) => {
@@ -2617,8 +2642,8 @@ impl Session {
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
-        if owner.subscribers.len() != subscribers {
-            self.summary_changed();
+        if registry.senders.len() != subscribers {
+            self.listing_changed();
         }
     }
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {

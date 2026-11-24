@@ -311,7 +311,13 @@ fn each_idle_gate_keeps_a_session_loaded() {
         ),
         (
             "subscriber",
-            Box::new(|_, o| drop(o.subscribers.insert(0, crate::Subscriber::active()))),
+            Box::new(|s, _| {
+                drop(
+                    lock(&s.subscribers)
+                        .senders
+                        .insert(0, crate::Subscriber::active()),
+                );
+            }),
         ),
         ("turn", Box::new(|_, o| o.state.turn = Some("t".into()))),
         (

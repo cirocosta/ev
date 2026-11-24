@@ -1712,7 +1712,7 @@ impl Session {
                 }
                 let offset = owner.partial.len();
                 owner.partial.push_str(&delta);
-                if owner.subscribers.is_empty() {
+                if lock(&self.subscribers).senders.is_empty() {
                     return;
                 }
                 // moved in: `json!` would copy both strings.
@@ -1738,7 +1738,7 @@ impl Session {
         }
     }
     fn capture_thinking(&self, owner: &mut Inner, delta: &str, now: Instant) -> Result<()> {
-        Self::admit_append(owner)?;
+        self.admit_append(owner)?;
         if delta.is_empty() || owner.state.turn.is_none() {
             return Ok(());
         }
@@ -1831,7 +1831,7 @@ impl Session {
         owner: &mut Inner,
         interrupted: bool,
     ) -> Result<()> {
-        Self::admit_append(owner)?;
+        self.admit_append(owner)?;
         let Some(open) = owner.state.view.thinking.as_ref() else {
             owner.thinking = None;
             return Ok(());
@@ -2515,7 +2515,7 @@ mod compaction_tests {
             delay: std::time::Duration::from_secs(4),
             error: "overloaded".into(),
         });
-        assert!(lock(&session.inner).subscribers.is_empty());
+        assert!(lock(&session.subscribers).senders.is_empty());
         let reattached = session.subscribe(0).unwrap();
         assert_eq!(reattached.live["live"]["text"], "");
         manager.shutdown().unwrap();

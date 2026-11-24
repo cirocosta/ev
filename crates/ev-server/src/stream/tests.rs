@@ -5,6 +5,7 @@ use http_body_util::BodyExt as _;
 
 mod compact;
 pub(crate) use compact::replay;
+mod disconnect;
 pub(crate) mod memory;
 mod text_recovery;
 

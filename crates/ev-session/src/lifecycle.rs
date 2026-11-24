@@ -832,9 +832,7 @@ impl Manager {
                 )?;
             }
             owner.stopping = true;
-            owner.subscribers.clear();
-            // the summary kept with the delete still counts them.
-            session.summary_changed();
+            session.end_subscriptions(&owner);
         }
         if let Some(service) = &self.config.bugs {
             service.cancel_session(id)?;
@@ -1398,9 +1396,8 @@ impl Session {
         self.release_closed(owner)
     }
 
-    fn release_closed(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
-        owner.subscribers.clear();
-        self.summary_changed();
+    fn release_closed(&self, owner: MutexGuard<'_, Inner>) -> Result<()> {
+        self.end_subscriptions(&owner);
         self.close_resources(owner)
     }
 
