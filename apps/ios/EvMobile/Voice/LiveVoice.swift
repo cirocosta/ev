@@ -119,6 +119,9 @@ final class LiveVoice {
         listen()
     }
 
+    // the room's server, session, place among the feed's rooms, identity
+    // rule and two callbacks: one call, with nothing to group them by.
+    // swiftlint:disable function_parameter_count
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
     /// answered there, and the session's feed records it. This room comes
@@ -129,6 +132,7 @@ final class LiveVoice {
         room client: EvClient, session id: String, after rooms: Int, journalIdentity: Bool,
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
+        // swiftlint:enable function_parameter_count
         guard phase == .off else { return }
         self.journalIdentity = journalIdentity
         if !journalIdentity {
@@ -217,7 +221,12 @@ final class LiveVoice {
         let identity = journalIdentity ? snapshot.identity : nil
         // a line that finished is held by the session before the turn
         // that shows it moves on: one update.
-        let finished = finals.note(snapshot.transcripts, room: opening.ordinal, doubt: opening.doubt, identity: identity)
+        let finished = finals.note(
+            snapshot.transcripts,
+            room: opening.ordinal,
+            doubt: opening.doubt,
+            identity: identity
+        )
         if !finished.isEmpty {
             hold(finished)
         }

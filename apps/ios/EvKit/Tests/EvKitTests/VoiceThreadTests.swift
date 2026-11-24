@@ -91,7 +91,8 @@ private func spoken(_ t: Transcript) -> [String] {
 
 @Test func namedVoiceLinesAreCorrectedByRoomGenerationAndID() throws {
     func named(_ room: String, _ generation: Int, _ text: String) -> String {
-        #""type":"voice","voice":{"action":"utterance","role":"assistant","text":"\#(text)","room":"\#(room)","generation":\#(generation),"utterance_id":"t1"}"#
+        #""type":"voice","voice":{"action":"utterance","role":"assistant","text":"\#(text)","# +
+            #""room":"\#(room)","generation":\#(generation),"utterance_id":"t1"}"#
     }
     let t = try folded([
         line("t1", "assistant", "legacy"),

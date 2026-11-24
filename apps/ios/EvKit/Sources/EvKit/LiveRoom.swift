@@ -291,7 +291,7 @@ public extension LiveRoom {
             /// many rooms later it may be (see `Opening`).
             public var room: Int
             public var doubt = 0
-            public var identity: Identity? = nil
+            public var identity: Identity?
         }
 
         private var places: [String: Int] = [:]
@@ -308,7 +308,14 @@ public extension LiveRoom {
                 // as the thread, which records no line without words.
                 guard !text.isEmpty else { continue }
                 places[line.id] = places.count + 1
-                said.append(Said(id: line.id, text: text, order: places.count, room: room, doubt: doubt, identity: identity))
+                said.append(Said(
+                    id: line.id,
+                    text: text,
+                    order: places.count,
+                    room: room,
+                    doubt: doubt,
+                    identity: identity
+                ))
             }
             return said
         }

@@ -172,7 +172,8 @@ private func thread(_ voices: [String]) throws -> Transcript {
     let model = SessionModel(client: client, id: "s", info: nil)
     func event(_ seq: Int, _ room: String, _ action: String) throws -> EvClient.StreamElement {
         let line = action == "utterance" ? #", "utterance_id":"t1","role":"assistant","text":"Okay""# : ""
-        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{"action":"\#(action)","room":"\#(room)","generation":1\#(line)}}"#
+        let voice = #"{"action":"\#(action)","room":"\#(room)","generation":1\#(line)}"#
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":\#(voice)}"#
         return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
     }
     let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(#"""

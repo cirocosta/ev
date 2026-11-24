@@ -500,11 +500,10 @@ public extension Transcript {
             let line = SpokenItem(mine: v.role == "user", text: text)
             // the same line again is a correction of it, where it stands.
             let key = v.lineKey
-            let prior: Int?
-            if let key {
-                prior = roomUtterances[key]
+            let prior: Int? = if let key {
+                roomUtterances[key]
             } else {
-                prior = v.room == nil ? utterances[v.utterance] : nil
+                v.room == nil ? utterances[v.utterance] : nil
             }
             if let i = prior, case .spoken = items[i].kind {
                 touch(i)
