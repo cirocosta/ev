@@ -148,7 +148,7 @@ impl Pods for Compute {
     fn admit_microvm(&self, pool: &str, definition: &Value) -> Result<ev_protocol::MicrovmSpec> {
         self.microvm.admitted(pool, definition).ok_or_else(|| {
             SessionError::unavailable(
-                "MicroVM pool has no startup owner with matching pins; check server logs and restart",
+                "MicroVM pool has no startup owner with matching pins; check server logs and restart, or name a new pool to change pins",
             )
         })
     }

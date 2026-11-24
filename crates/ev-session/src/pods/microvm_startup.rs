@@ -121,10 +121,26 @@ fn recoverable(
     }
 }
 
+/// The pins new sessions may use: only settings startup accepted, and only
+/// if they match the ledger. Recovery alone never reopens admission, even
+/// when the settings now equal the recorded pins.
+fn admission(
+    current: Option<&Result<Definition, String>>,
+    durable: Option<&Definition>,
+) -> Option<Definition> {
+    let Some(Ok(current)) = current else {
+        return None;
+    };
+    durable
+        .is_none_or(|durable| durable == current)
+        .then(|| current.clone())
+}
+
 /// Holds all recovery leases, including pools no longer open to admission.
 #[derive(Default)]
 pub(super) struct MicrovmPools {
-    pools: BTreeMap<String, (Definition, Arc<Microvm>)>,
+    // per pool: the pins startup admits new sessions with, and the backend.
+    pools: BTreeMap<String, (Option<Definition>, Arc<Microvm>)>,
 }
 
 impl MicrovmPools {
@@ -168,6 +184,7 @@ impl MicrovmPools {
             } else {
                 None
             };
+            let admits = admission(requested.as_ref(), durable.as_ref());
             let (definition, warning) = recoverable(requested, durable);
             if let Some(warning) = warning {
                 eprintln!("ev: microVM pool {name:?}: {warning}");
@@ -191,7 +208,7 @@ impl MicrovmPools {
             })();
             match result {
                 Ok(backend) => {
-                    pools.insert(name, (definition, Arc::new(backend)));
+                    pools.insert(name, (admits, Arc::new(backend)));
                 }
                 Err(error) => eprintln!("ev: microVM pool {name:?}: {error}"),
             }
@@ -203,8 +220,8 @@ impl MicrovmPools {
 impl MicrovmPools {
     pub(super) fn admitted(&self, name: &str, current: &Value) -> Option<ev_protocol::MicrovmSpec> {
         let incoming = serde_json::from_value::<Definition>(current.clone()).ok()?;
-        let (recorded, backend) = self.pools.get(name)?;
-        if &incoming == recorded {
+        let (admits, backend) = self.pools.get(name)?;
+        if admits.as_ref() == Some(&incoming) {
             backend.microvm_spec(name)
         } else {
             None
@@ -269,6 +286,34 @@ mod tests {
         let (chosen, warning) = recoverable(Some(Err("invalid".into())), Some(original.clone()));
         assert_eq!(chosen.as_ref(), Some(&original));
         assert_eq!(warning.as_deref(), Some("invalid"));
+    }
+
+    #[test]
+    fn startup_admits_only_settings_it_accepted() {
+        let original = configured(Some(&json!({"test":configured_pool()})))
+            .remove("test")
+            .unwrap()
+            .unwrap();
+        let mut changed = original.clone();
+        changed.slots = std::num::NonZeroUsize::new(1).unwrap();
+        // settings startup accepted, fresh or matching the ledger, admit.
+        assert_eq!(
+            admission(Some(&Ok(original.clone())), None),
+            Some(original.clone())
+        );
+        assert_eq!(
+            admission(Some(&Ok(original.clone())), Some(&original)),
+            Some(original.clone())
+        );
+        // recovery alone never admits, even if the recorded pins equal what
+        // the settings hold now: startup rejected the entry, or it was absent.
+        let mut rejected = configured_pool();
+        rejected["labels"] = json!({});
+        let rejected = configured(Some(&json!({"test":rejected}))).remove("test");
+        assert!(matches!(rejected, Some(Err(_))));
+        assert_eq!(admission(rejected.as_ref(), Some(&original)), None);
+        assert_eq!(admission(None, Some(&original)), None);
+        assert_eq!(admission(Some(&Ok(changed)), Some(&original)), None);
     }
 
     #[test]
