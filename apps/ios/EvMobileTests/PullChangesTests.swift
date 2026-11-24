@@ -30,9 +30,9 @@ private func files(_ paths: [String], head: String, base: String = "b1", next: I
 
 /// A discussion the server checked at `head` and `base`; `checked: false`
 /// is an older server's, which says only the pull request's own pair.
-private func detail(head: String, base: String = "b1", thread line: Int = 1, checked: Bool = true) throws -> GitHub
-    .Detail
-{
+private func detail(
+    head: String, base: String = "b1", thread line: Int = 1, more: [Int] = [], checked: Bool = true
+) throws -> GitHub.Detail {
     var json: [String: Any] = [
         "repository": "o/r", "viewer": ["login": "me", "permission": "write"], "complete": true, "comments": [],
         "item": [
@@ -44,7 +44,9 @@ private func detail(head: String, base: String = "b1", thread line: Int = 1, che
             "head": ["sha": head],
             "base": ["sha": base],
         ],
-        "threads": [["id": 9, "path": "a.swift", "side": "RIGHT", "line": line, "outdated": false, "comments": []]],
+        "threads": ([line] + more).enumerated().map { i, line in
+            ["id": 9 + i, "path": "a.swift", "side": "RIGHT", "line": line, "outdated": false, "comments": []]
+        },
     ]
     if checked {
         json["head_sha"] = head
@@ -156,6 +158,60 @@ private final class Server: Sendable {
 }
 
 /// True once `done` holds, false after five seconds.
+/// Discussion reads by the order they are asked: each answer is fixed
+/// when its read starts, then held until released, so a late answer is
+/// the one that was read early.
+private final class Discussions: Sendable {
+    private struct State {
+        var answers: [Int: Result<GitHub.Detail, EvError>] = [:]
+        var calls = 0
+        var held: Set<Int> = []
+        var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func answer(_ n: Int, _ r: Result<GitHub.Detail, EvError>, held: Bool = false) {
+        state.withLock {
+            $0.answers[n] = r
+            if held {
+                $0.held.insert(n)
+            }
+        }
+    }
+
+    func waits(_ n: Int) -> Bool {
+        state.withLock { $0.waiting[n] != nil }
+    }
+
+    /// Lets read `n` answer; again, or before it waits, does nothing more.
+    func release(_ n: Int) {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.held.remove(n)
+            return s.waiting.removeValue(forKey: n)
+        }?.resume()
+    }
+
+    func read() async throws -> GitHub.Detail {
+        let (n, answer) = state.withLock { s in
+            defer { s.calls += 1 }
+            return (s.calls, s.answers[s.calls])
+        }
+        await withCheckedContinuation { c in
+            let now = state.withLock { s -> Bool in
+                guard s.held.contains(n) else { return true }
+                s.waiting[n] = c
+                return false
+            }
+            if now {
+                c.resume()
+            }
+        }
+        guard let answer else { throw EvError(status: 404, code: "", message: "") }
+        return try answer.get()
+    }
+}
+
 @MainActor
 private func eventually(_ done: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(5)
@@ -305,5 +361,67 @@ struct PullChangesTests {
         try server.discussion(detail(head: "h1"))
         await model.load()
         #expect(model.threads["a.swift"]?.isEmpty == false && model.threadsHidden == nil)
+    }
+
+    /// A read after a comment wins over a refresh's read sent earlier at
+    /// the same pair that answers later: the new comment stays (#1482).
+    @Test func anOlderDiscussionDoesNotHideANewerOne() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let reads = Discussions()
+        try reads.answer(0, .success(detail(head: "h1", thread: 1)), held: true)
+        try reads.answer(1, .success(detail(head: "h1", thread: 1, more: [2])))
+        let model = PullChangesModel(page: { try await server.page($0) }, detail: { try await reads.read() })
+        let load = Task { await model.load() }
+        defer { reads.release(0) }
+        #expect(await eventually { reads.waits(0) && model.first?.headSha == "h1" })
+        await model.reloadThreads()
+        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 2)] != nil, "the new comment is placed")
+        reads.release(0)
+        await load.value
+        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 2)] != nil, "the older read did not replace it")
+    }
+
+    /// An older read's conflict does not hide threads a newer read placed;
+    /// a newer transient failure leaves them too.
+    @Test func anOlderConflictDoesNotHideANewerIndex() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let reads = Discussions()
+        reads.answer(0, .failure(EvError(status: 409, code: "conflict", message: "moved")), held: true)
+        try reads.answer(1, .success(detail(head: "h1", thread: 1)))
+        reads.answer(2, .failure(EvError(status: 502, code: "", message: "")))
+        let model = PullChangesModel(page: { try await server.page($0) }, detail: { try await reads.read() })
+        let load = Task { await model.load() }
+        defer { reads.release(0) }
+        #expect(await eventually { reads.waits(0) && model.first?.headSha == "h1" })
+        await model.reloadThreads()
+        reads.release(0)
+        await load.value
+        #expect(!model.threads.isEmpty && model.threadsHidden == nil)
+        await model.reloadThreads()
+        #expect(!model.threads.isEmpty && model.threadsHidden == nil)
+    }
+
+    /// A refresh that shows another pair while a read after a comment is
+    /// on its way: that read was for the old pair and changes nothing.
+    @Test func aReloadForAnOldPairChangesNothing() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let reads = Discussions()
+        try reads.answer(0, .success(detail(head: "h1", thread: 1)))
+        try reads.answer(1, .success(detail(head: "h1", thread: 1, more: [2])), held: true)
+        try reads.answer(2, .success(detail(head: "h2", thread: 3)))
+        let model = PullChangesModel(page: { try await server.page($0) }, detail: { try await reads.read() })
+        await model.load()
+        let reload = Task { await model.reloadThreads() }
+        defer { reads.release(1) }
+        #expect(await eventually { reads.waits(1) })
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        await model.load()
+        reads.release(1)
+        await reload.value
+        #expect(model.first?.headSha == "h2")
+        #expect(model.threads["a.swift"].map { Array($0.keys) } == [.init(side: "RIGHT", line: 3)])
     }
 }
