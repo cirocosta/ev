@@ -26,8 +26,9 @@ public extension EvClient {
     /// `stoppingTurn` is false, nothing is sent, and the turn is named for
     /// the person to agree to. Agreed, `turn` is that turn.
     ///
-    /// On a server that `guards` the archive with the turn, the turn seen
-    /// is sent with it (none, for a session seen idle), so one that starts
+    /// On a server that `guards` the archive with the turn (nil: not known
+    /// yet, so the server is asked first), the turn seen is sent with it (none, for a session seen idle), so one that
+    /// starts
     /// or takes the agreed one's place meanwhile is not stopped: the
     /// server refuses, and the answer is `turnMoved`. Elsewhere such a turn
     /// is still stopped. Nothing is forced past a conflict or a workspace
@@ -36,8 +37,15 @@ public extension EvClient {
     /// Throws when the server refused for another reason and the session
     /// is still open.
     func archive(
-        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards: Bool = false
+        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false
     ) async throws -> Archived {
+        // not known whether the server checks the turn: it is asked, so a
+        // missing answer never turns the check off unseen.
+        let guards = if let known {
+            known
+        } else {
+            try await info().capabilities.contains(Self.archiveTurnGuard)
+        }
         var expected = agreed
         if !stoppingTurn {
             let now = try await self.session(session)
