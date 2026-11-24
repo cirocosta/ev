@@ -110,6 +110,7 @@ struct FeedLine: Identifiable {
     /// lines are made again with every record, and parsing and formatting
     /// a date for each message and turn each time adds up on a long one.
     private static func clock(of time: String) -> String? {
+        _ = forgetsOnChange
         if let hit = clocks.object(forKey: time as NSString) {
             return hit as String
         }
@@ -118,11 +119,22 @@ struct FeedLine: Identifiable {
         return clock
     }
 
-    private nonisolated(unsafe) static let clocks: NSCache<NSString, NSString> = {
+    nonisolated(unsafe) static let clocks: NSCache<NSString, NSString> = {
         let cache = NSCache<NSString, NSString>()
         cache.countLimit = 4096
         return cache
     }()
+
+    /// A clock read in another language, hour cycle or time zone is not
+    /// the one kept: a change of any empties the cache, and the next lines
+    /// read the clock afresh. Watched from the first clock read.
+    nonisolated(unsafe) static let forgetsOnChange: [NSObjectProtocol] = [
+        NSLocale.currentLocaleDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange,
+    ].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+            clocks.removeAllObjects()
+        }
+    }
 
     /// Whether a paragraph's source could weigh more than a row may,
     /// counted as its styled text is: its bytes, which are at least its
