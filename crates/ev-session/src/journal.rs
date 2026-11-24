@@ -121,7 +121,7 @@ pub(crate) struct Journal {
     /// The longest sync of written records, in nanoseconds, shared so the
     /// timing route reads it without the session's lock.
     worst_sync: Arc<AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_sync: bool,
     /// Write only this many bytes of the next write, then fail.
     #[cfg(test)]
@@ -151,7 +151,7 @@ impl Journal {
             ends,
             pending: None,
             worst_sync: Arc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_sync: false,
             #[cfg(test)]
             fail_write_after: None,
@@ -392,7 +392,7 @@ impl Journal {
         let journal = crate::timing::enter(crate::timing::Regime::Journal);
         write_lines(self.storage.as_mut(), records)?;
         // every admitted command is durable before execution or publication.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.fail_sync) {
             return Err(std::io::Error::other("injected sync failure").into());
         }
@@ -412,7 +412,7 @@ impl Journal {
         }
         Ok(records)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_next_sync(&mut self) {
         self.fail_sync = true;
     }
@@ -423,6 +423,9 @@ impl Journal {
     }
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+    pub(crate) fn pending_first(&self) -> Option<Value> {
+        self.pending.as_ref()?.first().map(|line| decode(line))
     }
     /// The longest sync of written records so far, in nanoseconds.
     pub(crate) fn worst_sync(&self) -> Arc<AtomicU64> {

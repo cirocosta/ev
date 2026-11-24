@@ -18,7 +18,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ev_client::Create;
+use ev_client::{Create, VolumeSessionCreate};
 use ev_live::{Models, SessionKey};
 use ev_ui::{TextFieldState, Ui};
 
@@ -68,9 +68,24 @@ pub(crate) struct Prep {
     pub machine: String,
     /// Where it is being made: "Starting a General session on alpha…".
     pub status: String,
-    pub create: Create,
+    create: StartRequest,
     /// Why the server did not start it, or that its answer was lost.
     pub failed: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum StartRequest {
+    Plain(Create),
+    Volume(VolumeSessionCreate),
+}
+
+impl StartRequest {
+    fn id_mut(&mut self) -> &mut String {
+        match self {
+            Self::Plain(request) => &mut request.id,
+            Self::Volume(request) => &mut request.id,
+        }
+    }
 }
 
 /// The page that replaces the conversation.
@@ -460,7 +475,7 @@ impl Desk {
                 id: ev_client::new_input_id(),
                 status: format!("Starting a General session on {machine}\u{2026}"),
                 machine,
-                create: Create::default(),
+                create: StartRequest::Plain(Create::default()),
                 failed: failed.map(str::to_owned),
             });
             // as a refusal leaves it: nothing changed since
@@ -586,6 +601,7 @@ impl Desk {
                 Mention::Machine(name) => context.machine = Some(name.clone()),
                 Mention::Project { id, .. } => context.project = Some(id.clone()),
                 Mention::Directory(path) => context.directory = Some(path.clone()),
+                Mention::Repository(_) => {}
             }
         }
         if context.machine.is_none() {
@@ -618,7 +634,7 @@ impl Desk {
             None => format!("Starting a General session on {machine}\u{2026}"),
         };
         let staged = &start.staged;
-        let mut create = Create {
+        let create = Create {
             id: ev_client::new_input_id(),
             general: context.directory.is_none(),
             cwd: context.directory.unwrap_or_default(),
@@ -629,14 +645,45 @@ impl Desk {
             permissions: start.permission.clone(),
             ..Create::default()
         };
+        let repository = start.mentions.iter().find_map(|mention| match mention {
+            Mention::Repository(spec) => Some(spec.as_str()),
+            _ => None,
+        });
+        let (mut create, status) = if let Some(spec) = repository {
+            if !create.general {
+                self.notify(mention::REPO_OR_DIRECTORY.to_owned());
+                return;
+            }
+            let Some(input) = mention::repository_input(spec) else {
+                self.notify("Invalid GitHub repository mention".to_owned());
+                return;
+            };
+            let request = VolumeSessionCreate {
+                id: create.id,
+                project_id: create.project_id,
+                inputs: vec![input],
+                settings: ev_protocol::Settings {
+                    provider: create.provider,
+                    model: create.model,
+                    effort: create.effort,
+                    permissions: create.permissions,
+                },
+                pod: None,
+            };
+            (
+                StartRequest::Volume(request),
+                format!("Preparing {spec} on {machine}\u{2026}"),
+            )
+        } else {
+            (StartRequest::Plain(create), status)
+        };
         if let Some(old) = &start.prep
             && old.machine == machine
-            && (Create {
-                id: old.id.clone(),
-                ..create.clone()
-            }) == old.create
         {
-            create.id.clone_from(&old.id);
+            let new_id = std::mem::replace(create.id_mut(), old.id.clone());
+            if create != old.create {
+                *create.id_mut() = new_id;
+            }
         }
         self.begin(machine, create, status);
     }
@@ -676,20 +723,30 @@ impl Desk {
                 })
                 .unwrap_or_else(|| "Project unavailable".to_owned()),
         };
+        let repository = start.mentions.iter().find_map(|mention| match mention {
+            Mention::Repository(spec) => Some(spec.as_str()),
+            _ => None,
+        });
         start.line = Line {
             machine: context
                 .machine
                 .as_ref()
                 .map_or_else(|| NO_SERVER.to_owned(), |m| format!("Runs on {m}")),
             project,
-            place: context
-                .directory
+            repository: repository.is_some(),
+            place: repository
+                .map(str::to_owned)
+                .or(context.directory)
                 .unwrap_or_else(|| "+ directory".to_owned()),
             machines: self.side_machines.len() > 1,
             remove: [
                 MentionKind::Machine,
                 MentionKind::Project,
-                MentionKind::Directory,
+                if repository.is_some() {
+                    MentionKind::Repository
+                } else {
+                    MentionKind::Directory
+                },
             ]
             .map(|kind| start.mentions.iter().position(|m| m.kind() == kind)),
             width: 0.0,
@@ -1204,7 +1261,7 @@ impl Desk {
             );
             (create, status)
         };
-        self.begin(machine, create, status);
+        self.begin(machine, StartRequest::Plain(create), status);
     }
 
     fn set_start_error(&mut self, why: String) {
@@ -1216,15 +1273,16 @@ impl Desk {
         self.again = true;
     }
 
-    fn begin(&mut self, machine: String, create: Create, status: String) {
+    fn begin(&mut self, machine: String, mut create: StartRequest, status: String) {
+        let id = create.id_mut().clone();
         let prep = Prep {
             origin: self
                 .start
                 .as_ref()
                 .and_then(|start| start.prep.as_ref())
-                .filter(|old| old.id == create.id)
+                .filter(|old| old.id == id)
                 .map_or(self.panes.command(), |old| old.origin),
-            id: create.id.clone(),
+            id,
             machine,
             status,
             create,
@@ -1259,18 +1317,21 @@ impl Desk {
         prep.failed = None;
         let (id, machine, create) = (prep.id.clone(), prep.machine.clone(), prep.create.clone());
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
-        self.wiring
-            .hub()
-            .create_session(&machine, create, move |answer| {
-                let answer = answer.map_err(|e| {
-                    if e.is_uncertain() {
-                        format!("{LOST}: {e}")
-                    } else {
-                        format!("Could not start the session: {e}")
-                    }
-                });
-                inbox.push(Mail::Created(id, answer), &waker);
+        let done = move |answer: Result<SessionKey, ev_live::RequestError>| {
+            let answer = answer.map_err(|e| {
+                if e.is_uncertain() {
+                    format!("{LOST}: {e}")
+                } else {
+                    format!("Could not start the session: {e}")
+                }
             });
+            inbox.push(Mail::Created(id, answer), &waker);
+        };
+        let hub = self.wiring.hub();
+        match create {
+            StartRequest::Plain(create) => hub.create_session(&machine, create, done),
+            StartRequest::Volume(create) => hub.create_volume_session(&machine, create, done),
+        }
         self.again = true;
     }
 
@@ -1416,13 +1477,19 @@ impl Desk {
                     .mentions
                     .iter()
                     .any(|mention| mention.kind() == MentionKind::Directory);
-                (!locked && (!already_taken || replacing)).then_some(empty::Directories {
-                    browser: &start.browser,
-                    machine,
-                    target: start.target_rev,
-                    shown: &start.shown,
-                    dismissed: start.dismissed,
-                })
+                let has_repository = start
+                    .mentions
+                    .iter()
+                    .any(|mention| mention.kind() == MentionKind::Repository);
+                (!locked && !has_repository && (!already_taken || replacing)).then_some(
+                    empty::Directories {
+                        browser: &start.browser,
+                        machine,
+                        target: start.target_rev,
+                        shown: &start.shown,
+                        dismissed: start.dismissed,
+                    },
+                )
             }),
             notice: if start.kind == Kind::Home {
                 start.notice.or(self.home_image_notice.as_deref())

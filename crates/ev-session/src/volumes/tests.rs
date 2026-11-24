@@ -432,7 +432,7 @@ fn invalid_requests_record_nothing() {
         json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"0".repeat(40)}]),
         json!([{"name":"api","volume":"a".repeat(32)}]),
         json!([{"name":"api"}]),
-        json!([{"name":"api","repository":fixture.source}]),
+        json!([{"name":"api","repository":fixture.source,"commit":"a".repeat(40)}]),
         json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"HEAD"}]),
         json!([{"name":"api","repository":fixture.source,"branch":"main","volume":"a".repeat(32)}]),
         json!([{"name":"api","directory":fixture.source,"branch":"main"}]),
@@ -659,6 +659,234 @@ fn organizational_project_is_part_of_the_volume_request_identity() {
     assert!(Arc::ptr_eq(&session, &create(request.clone()).unwrap()));
     request.as_object_mut().unwrap().remove("project_id");
     assert!(create(request).is_err());
+}
+
+/// Fixture GitHub for pull request 1 of `o/r`, whose base repository is a
+/// local one. Its head moves once, while the second page of comments is
+/// read, when `extra.move_to` names a commit.
+fn pull_route(
+    world: &mut crate::github::tests::World,
+    request: &crate::github::tests::Request,
+    _url: &str,
+) -> crate::github::tests::Reply {
+    use crate::github::tests::Reply;
+    let page = request.query.get("page").map_or("1", String::as_str);
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/user") => Reply::Json(200, json!({"login": "owner"})),
+        ("GET", "/repos/o/r/pulls/1") => Reply::Json(200, world.extra["pull"].clone()),
+        ("GET", "/repos/o/r/issues/1/comments") if page == "1" => Reply::Paged(
+            json!([{"id": 11, "body": "first page", "user": {"login": "a"}}]),
+            Some(2),
+        ),
+        ("GET", "/repos/o/r/issues/1/comments") => {
+            if let Some(next) = world.extra["move_to"].as_str().map(str::to_owned) {
+                world.extra["move_to"] = Value::Null;
+                world.extra["pull"]["head"]["sha"] = json!(next);
+                git(
+                    Path::new(text(&world.extra, "source")),
+                    &["update-ref", "refs/pull/1/head", &next],
+                );
+            }
+            Reply::Paged(
+                json!([{"id": 12, "body": "second page", "user": {"login": "b"}}]),
+                None,
+            )
+        }
+        ("GET", "/repos/o/r/pulls/1/reviews") => Reply::Paged(
+            json!([{"id": 21, "state": "CHANGES_REQUESTED", "body": "see inline", "user": {"login": "a"}}]),
+            None,
+        ),
+        ("GET", "/repos/o/r/pulls/1/comments") => Reply::Paged(
+            json!([
+                {"id": 31, "path": "README", "line": null, "original_line": 1, "side": "RIGHT", "commit_id": "x", "original_commit_id": "y", "body": "outdated note", "user": {"login": "a"}},
+                {"id": 32, "in_reply_to_id": 31, "body": "reply", "user": {"login": "b"}},
+            ]),
+            None,
+        ),
+        _ => Reply::Json(404, json!({"message": "Not Found"})),
+    }
+}
+
+fn configure_github(fixture: &Fixture, url: &str) {
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join(crate::github::SETTINGS_FILE);
+    ev_store::fs::replace(
+        &settings,
+        json!({"token": "fixture-token", "repositories": ["o/r"], "api_url": url})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+}
+
+/// Commits of a topic branch on the fixture's source, and the base.
+fn topic(source: &Path, contents: &[&str]) -> (String, Vec<String>) {
+    let base = git(source, &["rev-parse", "HEAD"]);
+    git(source, &["checkout", "-qb", "topic"]);
+    let commits = contents
+        .iter()
+        .map(|content| {
+            fs::write(source.join("README"), content).unwrap();
+            git(source, &["commit", "-qam", content]);
+            git(source, &["rev-parse", "HEAD"])
+        })
+        .collect();
+    git(source, &["checkout", "-q", "main"]);
+    (base, commits)
+}
+
+fn pull(source: &Path, base: &str, head: &str) -> Value {
+    json!({
+        "number": 1, "title": "Fix the README", "body": "please review", "state": "open",
+        "html_url": "https://github.com/o/r/pull/1", "user": {"login": "a"},
+        "base": {"ref": "main", "sha": base, "repo": {"full_name": "o/r", "clone_url": source}},
+        "head": {"ref": "topic", "sha": head, "repo": {"full_name": "fork/r"}},
+    })
+}
+
+#[test]
+fn a_pull_request_input_captures_discussion_and_pins_a_moved_head() {
+    let fixture = Fixture::new();
+    let source = &fixture.source;
+    let (base, commits) = topic(source, &["two\n", "three\n"]);
+    let (first, moved) = (&commits[0], &commits[1]);
+    // a fork's head is served by the base repository's pull ref.
+    git(source, &["update-ref", "refs/pull/1/head", first]);
+    let github = crate::github::tests::Fixture::start(pull_route);
+    github.world.lock().unwrap().extra =
+        json!({"source": source, "move_to": moved, "pull": pull(source, &base, first)});
+    configure_github(&fixture, &github.url);
+    let inputs = json!([{"name": "pr", "pull_request": "https://github.com/o/r/pull/1"}]);
+    let id = new_id();
+    let session = fixture.create(&id, &inputs).unwrap();
+    let pr = cwd(&session).join("pr");
+    // the head moved while page 2 was read: the capture started again.
+    assert_eq!(
+        github.count("GET", "/repos/o/r/pulls/1"),
+        3,
+        "a capture that moved, then one read before and after its fetch"
+    );
+    let checkout = pr.join("checkout");
+    assert_eq!(&git(&checkout, &["rev-parse", "HEAD"]), moved);
+    assert_eq!(
+        git(&checkout, &["symbolic-ref", "HEAD"]),
+        format!("refs/heads/ev/task/{id}")
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("README")).unwrap(),
+        "three\n"
+    );
+    // the base commit is there for a diff, offline.
+    assert!(git(&checkout, &["diff", "--stat", &base, "HEAD"]).contains("README"));
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(pr.join(name)).unwrap()).unwrap()
+    };
+    let metadata = read("metadata.json");
+    assert_eq!(metadata["head"]["sha"], moved.as_str());
+    assert_eq!(metadata["base"]["sha"], base.as_str());
+    assert_eq!(
+        read("conversation.json").as_array().unwrap().len(),
+        2,
+        "both pages"
+    );
+    let reviews = read("reviews.json");
+    assert_eq!(reviews["threads"][0]["outdated"], true);
+    assert_eq!(reviews["threads"][0]["original_line"], 1);
+    assert_eq!(
+        reviews["threads"][0]["comments"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        fs::read_to_string(pr.join("pull-request.md"))
+            .unwrap()
+            .contains("please review")
+    );
+    // the token is in no journal, Git configuration or captured file.
+    let journal =
+        fs::read_to_string(fixture.manager.config.directory.join(format!("{id}.jsonl"))).unwrap();
+    assert!(!journal.contains("fixture-token"));
+    for file in [
+        "pull-request.md",
+        "metadata.json",
+        "conversation.json",
+        "reviews.json",
+        "checkout/.git/config",
+    ] {
+        assert!(
+            !fs::read_to_string(pr.join(file))
+                .unwrap()
+                .contains("fixture-token"),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_recorded_pull_request_input_finishes_without_github() {
+    let mut fixture = Fixture::new();
+    let source = fixture.source.clone();
+    let (base, commits) = topic(&source, &["two\n"]);
+    let head = &commits[0];
+    git(&source, &["update-ref", "refs/pull/1/head", head]);
+    let github = crate::github::tests::Fixture::start(pull_route);
+    github.world.lock().unwrap().extra =
+        json!({"source": source, "pull": pull(&source, &base, head)});
+    configure_github(&fixture, &github.url);
+    // record the resolved input, as an interrupted creation leaves it.
+    let raw_inputs = json!([{"name": "pr", "pull_request": "https://github.com/o/r/pull/1"}]);
+    let named: Vec<VolumeInput> = serde_json::from_value(raw_inputs.clone()).unwrap();
+    let resolved = fixture
+        .manager
+        .resolve_inputs(&named, &CancellationToken::new())
+        .unwrap();
+    let id = new_id();
+    let raw = json!({"id": id, "inputs": raw_inputs, "settings": {"provider": "codex", "model": "test-model", "permissions": "ask"}});
+    let request: Request = serde_json::from_value(raw.clone()).unwrap();
+    let handle = Volumes::new_handle().unwrap();
+    let path = fixture.manager.volume_store().unwrap().path(&handle);
+    let volume = SessionVolume {
+        handle,
+        request_hash: request.identity_hash(false).unwrap(),
+        inputs: resolved,
+    };
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    fixture
+        .manager
+        .create_raw(
+            json!({"id": id, "cwd": path, "settings": settings, "volume": volume}),
+            Vec::new(),
+        )
+        .unwrap();
+    // GitHub goes away and the pull request moves upstream.
+    drop(github);
+    git(&source, &["checkout", "-q", "topic"]);
+    fs::write(source.join("README"), "later\n").unwrap();
+    git(&source, &["commit", "-qam", "later"]);
+    git(&source, &["update-ref", "refs/pull/1/head", "HEAD"]);
+    git(&source, &["checkout", "-q", "main"]);
+    let session = fixture.create(&id, &raw["inputs"]).unwrap();
+    let checkout = path.join("pr/checkout");
+    assert_eq!(&git(&checkout, &["rev-parse", "HEAD"]), head);
+    assert!(
+        fs::read_to_string(path.join("pr/conversation.json"))
+            .unwrap()
+            .contains("second page")
+    );
+    // a retry of the ready session keeps local edits.
+    fs::write(checkout.join("README"), "edited\n").unwrap();
+    drop(session);
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    fixture.create(&id, &raw["inputs"]).unwrap();
+    assert_eq!(
+        fs::read_to_string(checkout.join("README")).unwrap(),
+        "edited\n"
+    );
 }
 
 #[test]

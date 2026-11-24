@@ -30,7 +30,13 @@ fn created(manager: &Manager, cwd: &str) -> Value {
     let session = manager
         .create(&id, cwd, Vec::new(), settings_for_test(), None)
         .unwrap();
-    let header = session.events()[0]["session"].clone();
+    let mut header = session.events()[0]["session"].clone();
+    let incarnation = header
+        .as_object_mut()
+        .unwrap()
+        .remove("incarnation")
+        .unwrap();
+    assert!(crate::valid_id(incarnation.as_str().unwrap()));
     assert_eq!(header, discovered(manager, &id, cwd));
     header
 }

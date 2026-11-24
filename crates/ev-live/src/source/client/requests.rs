@@ -412,6 +412,29 @@ pub(super) async fn create_session(
     })
 }
 
+pub(super) async fn create_volume_session(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    create: ev_client::VolumeSessionCreate,
+) -> Result<SessionKey, RequestError> {
+    let client = client_of(&inner, &machine).await?;
+    let answer = tokio::task::spawn_blocking(move || {
+        client.create_volume_session(&create, |_| std::ops::ControlFlow::Continue(()))
+    })
+    .await;
+    // a missing result can still leave a ready session on the server.
+    inner.wake_listings();
+    let info = answer
+        .map_err(|_| {
+            RequestError::Uncertain("the preparation worker did not return a result".into())
+        })?
+        .map_err(|error| failure(&error, true, true))?;
+    Ok(SessionKey {
+        machine,
+        id: info.id.into(),
+    })
+}
+
 /// Fork creation and input are independent mutations; neither is replayed here.
 pub(super) async fn fork(
     inner: Arc<Inner>,

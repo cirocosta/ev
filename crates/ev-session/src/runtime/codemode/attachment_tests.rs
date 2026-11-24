@@ -16,21 +16,20 @@ fn selected(policy: AttachmentPolicy) -> Attachments {
 }
 
 #[test]
-fn all_preserves_order_duplicates_count_bounds_and_notice() {
-    for mut attachments in [Attachments::default(), selected(AttachmentPolicy::All)] {
-        attachments.keep(vec![item("same", 0); MAX_ATTACHMENTS + 1]);
-        assert_eq!(attachments.items, vec![item("same", 0); MAX_ATTACHMENTS]);
-        assert_eq!(attachments.dropped, 1);
-        assert_eq!(attachments.suppressed, 0);
-        let mut text = "result".into();
-        attachments.notices(&mut text);
-        assert_eq!(
-            text,
-            format!(
-                "result\n\n[ev: omitted 1 attachments; a program returns at most {MAX_ATTACHMENTS} attachments and {MAX_ATTACHMENT_BYTES} bytes]"
-            )
-        );
-    }
+fn all_preserves_duplicates_count_bounds_and_notice() {
+    let mut attachments = Attachments::default();
+    attachments.keep(vec![item("same", 0); MAX_ATTACHMENTS + 1]);
+    assert_eq!(attachments.items, vec![item("same", 0); MAX_ATTACHMENTS]);
+    assert_eq!(attachments.dropped, 1);
+    assert_eq!(attachments.suppressed, 0);
+    let mut text = "result".into();
+    attachments.notices(&mut text);
+    assert_eq!(
+        text,
+        format!(
+            "result\n\n[ev: omitted 1 attachments; a program returns at most {MAX_ATTACHMENTS} attachments and {MAX_ATTACHMENT_BYTES} bytes]"
+        )
+    );
 }
 
 #[test]

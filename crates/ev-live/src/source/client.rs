@@ -276,6 +276,18 @@ impl Source for ClientSource {
         ))
     }
 
+    fn create_volume_session(
+        &self,
+        machine: Arc<str>,
+        create: ev_client::VolumeSessionCreate,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        Box::pin(requests::create_volume_session(
+            Arc::clone(&self.inner),
+            machine,
+            create,
+        ))
+    }
+
     fn fork(
         &self,
         source: SessionKey,

@@ -2356,22 +2356,37 @@ pub struct VolumeInput {
     /// An absolute directory on the server, copied when the session starts.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub directory: String,
+    /// A GitHub pull request by its web address. The server records it
+    /// with the base repository as `repository`, `pull/N` as `branch`,
+    /// the head as `commit`, and the volume of its captured discussion.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pull_request: String,
 }
 
 impl VolumeInput {
     /// Parses `NAME=git:ENDPOINT#BRANCH[#COMMIT]`,
-    /// `NAME=volume:HANDLE[/PATH]` or `NAME=dir:PATH`. A `dir:` path is kept
-    /// as written; Git's `@` characters are never treated as separators.
+    /// `NAME=volume:HANDLE[/PATH]`, `NAME=dir:PATH` or
+    /// `NAME=github-pr:URL`. A `dir:` path is kept as written; Git's `@`
+    /// characters are never treated as separators.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (name, source) = spec.split_once('=').ok_or_else(|| {
             format!(
-                "input {spec:?} needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH] or NAME=dir:PATH"
+                "input {spec:?} needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH], NAME=dir:PATH or NAME=github-pr:URL"
             )
         })?;
         let mut input = Self {
             name: name.into(),
             ..Self::default()
         };
+        if let Some(url) = source.strip_prefix("github-pr:") {
+            if input.name.is_empty() || !url.starts_with("https://") {
+                return Err(format!(
+                    "input {spec:?} needs github-pr:https://HOST/OWNER/NAME/pull/NUMBER"
+                ));
+            }
+            url.clone_into(&mut input.pull_request);
+            return Ok(input);
+        }
         if let Some(directory) = source.strip_prefix("dir:") {
             if input.name.is_empty() || directory.is_empty() {
                 return Err(format!("input {spec:?} is incomplete"));
@@ -2400,7 +2415,7 @@ impl VolumeInput {
             }
         } else {
             return Err(format!(
-                "input {spec:?} has an unknown source; use git:, volume: or dir:"
+                "input {spec:?} has an unknown source; use git:, volume:, dir: or github-pr:"
             ));
         }
         if input.name.is_empty() || (input.repository.is_empty() && input.volume.is_empty()) {
@@ -3090,6 +3105,20 @@ mod input_tests {
     fn directory_inputs_need_a_name() {
         assert!(super::VolumeInput::parse("=dir:/srv/app").is_err());
         assert!(super::VolumeInput::parse("app=dir:/srv/app").is_ok());
+    }
+
+    #[test]
+    fn pull_request_inputs_name_a_web_address() {
+        let input =
+            super::VolumeInput::parse("pr=github-pr:https://github.com/cirocosta/ev/pull/123")
+                .unwrap();
+        assert_eq!(
+            input.pull_request,
+            "https://github.com/cirocosta/ev/pull/123"
+        );
+        assert!(input.repository.is_empty() && input.branch.is_empty());
+        assert!(super::VolumeInput::parse("pr=github-pr:cirocosta/ev#123").is_err());
+        assert!(super::VolumeInput::parse("=github-pr:https://github.com/o/r/pull/1").is_err());
     }
 }
 

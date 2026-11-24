@@ -643,6 +643,7 @@ async fn journal_editor_save_preserves_later_durable_events() {
 async fn session_errors_preserve_http_status_and_wire_body() {
     use ev_session::{ErrorCode, SessionError};
     for (code, wire, status) in [
+        (ErrorCode::ArchiveTurnMismatch, "archive_turn_mismatch", 409),
         (ErrorCode::Cancelled, "cancelled", 400),
         (ErrorCode::Closed, "closed", 410),
         (ErrorCode::Conflict, "conflict", 409),
@@ -747,6 +748,181 @@ async fn pairing_prefers_the_active_tailnet_and_keeps_the_tcp_token_local() {
     assert_eq!(
         value(tailnet).await,
         json!({"address":"http://100.64.0.1:7448"})
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn archive_checks_the_turn_the_client_observed() {
+    let (root, app) = fixture(true);
+    for (digit, final_body) in [("a", "matched"), ("b", "legacy"), ("c", "idle")] {
+        let id = digit.repeat(32);
+        let path = format!("/v1/sessions/{id}");
+        let archive = format!("{path}/archive");
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let before = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(before["status"], "idle");
+        assert_eq!(before["turn"], "");
+        let body = if final_body == "idle" {
+            // A nonempty turn id cannot match an idle session.
+            let refused =
+                request(app.clone(), "PUT", &archive, r#"{"expected_turn":"stale"}"#).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+            json!({"expected_turn": before["turn"]}).to_string()
+        } else {
+            // A second request starts work after the client's idle read.
+            // The shell stays active until archive cancels it.
+            let started = request(
+                app.clone(),
+                "POST",
+                &format!("{path}/commands"),
+                &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec sleep 60"})
+                    .to_string(),
+            )
+            .await;
+            assert_eq!(started.status(), StatusCode::OK);
+            let running = value(request(app.clone(), "GET", &path, "").await).await;
+            assert_eq!(running["status"], "running");
+            let null = request(app.clone(), "PUT", &archive, r#"{"expected_turn":null}"#).await;
+            assert_eq!(null.status(), StatusCode::BAD_REQUEST);
+            for expected in [&before["turn"], &json!("stale")] {
+                let refused = request(
+                    app.clone(), "PUT", &archive,
+                    &json!({"expected_turn": expected, "force": true, "review": {"summary":"not approved"}}).to_string(),
+                ).await;
+                assert_eq!(refused.status(), StatusCode::CONFLICT);
+                assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+                let still_running = value(request(app.clone(), "GET", &path, "").await).await;
+                assert_eq!(still_running["status"], "running");
+                assert_eq!(still_running["turn"], running["turn"]);
+                assert!(!session.events().iter().any(|event| matches!(
+                    event["type"].as_str(),
+                    Some("archive.review" | "archive" | "close")
+                )));
+            }
+            if final_body == "matched" {
+                json!({"expected_turn": running["turn"], "review":{"summary":"confirmed"}})
+                    .to_string()
+            } else {
+                String::new()
+            }
+        };
+        let archived = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(archived.status(), StatusCode::OK);
+        let after = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(after["status"], "closed");
+        assert_eq!(after["archive"]["complete"], true);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
+    use ev_store::project::{Definition, Provisioner, recipe_key};
+    use std::{fs, path::Path};
+
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let managed = Provisioner::new(app.config.state_dir.join("managed")).unwrap();
+    let definition = Definition {
+        repository: "https://example.invalid/repo".into(),
+        base_branch: "main".into(),
+    };
+    let intent = managed
+        .intent(&id, "test", &definition, &"f".repeat(64), None)
+        .unwrap();
+    let commit = "b".repeat(40);
+    let recipe = recipe_key(&intent, &commit);
+    let git = Path::new(&intent.path).join(".git");
+    fs::create_dir_all(git.join("objects")).unwrap();
+    fs::create_dir_all(git.join("refs")).unwrap();
+    fs::write(git.join("ev-owner.json"), json!({"kind":"workspace", "id":id, "request":intent.request_hash, "endpoint":intent.endpoint, "commit":commit, "recipe":recipe}).to_string()).unwrap();
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":intent.path,"workspace":intent,"settings":{"permissions":"full-access"}}}),
+            json!({"type":"workspace_base","workspace_base":{"commit":commit,"recipe_key":recipe}}),
+            json!({"type":"workspace_ready","workspace_ready":{"id":id,"path":intent.path,"branch":intent.branch,"commit":commit}}),
+        ],
+    );
+    let path = format!("/v1/sessions/{id}");
+    let archive = format!("{path}/archive");
+    let started = request(
+        app.clone(),
+        "POST",
+        &format!("{path}/commands"),
+        &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
+    let running = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(running["status"], "running");
+    let body = json!({"expected_turn":running["turn"], "force":true}).to_string();
+
+    // collide with the removal destination after the close has committed.
+    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
+    fs::write(&blocker, "unowned").unwrap();
+    let refused = request(app.clone(), "PUT", &archive, &body).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        value(refused).await["error"],
+        "unowned workspace removal path; inspect manually"
+    );
+    let closed = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["archive"]["complete"], false);
+    assert!(git.exists());
+    fs::remove_file(blocker).unwrap();
+
+    let config = (*app.config).clone();
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let mut app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    app.trusted = true;
+    let stale = request(
+        app.clone(),
+        "PUT",
+        &archive,
+        r#"{"expected_turn":"other-turn","force":true}"#,
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(value(stale).await["code"], "archive_turn_mismatch");
+    for _ in 0..2 {
+        let retry = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
+    }
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(after["archive"]["complete"], true);
+    assert!(!Path::new(&intent.path).exists());
+    assert_eq!(
+        journal_events(&app, &id)
+            .iter()
+            .filter(|event| event["type"] == "close")
+            .count(),
+        1
     );
     app.sessions.shutdown().unwrap();
 }
@@ -1708,6 +1884,10 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
         "no pool matches --on accelerator=t4:\n  gpu: accelerator is l4, not t4\n  kind-ev: accelerator is not set"
     );
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn info_advertises_route_capabilities() {
     // every server serves every route: only goals vary.
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
@@ -1717,6 +1897,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
         capabilities
             .iter()
             .any(|c| c == "voice-room-journal-identity-v1"),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "archive-turn-precondition-v1"),
         "{info}"
     );
     assert!(
@@ -1733,6 +1919,7 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
                     | "voice-room-v1"
                     | "voice-room-journal-identity-v1"
                     | "pod-image-hint-v1"
+                    | "archive-turn-precondition-v1"
             )
         )),
         "{info}"
@@ -2828,7 +3015,8 @@ async fn info_keeps_the_provider_row_schema() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -2882,7 +3070,8 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -2909,7 +3098,8 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -2928,7 +3118,8 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -2946,7 +3137,8 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -2967,7 +3159,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
@@ -3490,6 +3683,248 @@ async fn a_retried_notification_action_runs_once() {
     assert_eq!(inputs(&app).len(), 1);
     app.sessions.shutdown().unwrap();
 }
+async fn wait_idle(session: &ev_session::Session) {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while session.info()["status"] != "idle" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("session becomes idle");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the stale, fresh, and retry requests on the same notification slot"
+)]
+async fn stale_goal_notification_cannot_change_goal_or_controller() {
+    let (root, app) = fixture(true);
+    for (index, (action, replacement)) in [
+        ("resume", "different"),
+        ("clear", "different"),
+        ("clear", "reused"),
+        ("resume", "cycled"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("{index:032x}");
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "unconfigured-goal-test".into(),
+                    permissions: "read-only".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        session.claim("peer").unwrap();
+        let goal_id = "a".repeat(32);
+        let set = |goal: &str| {
+            session
+                .goal(
+                    "peer",
+                    json!({"action":"set","id":goal,"objective":"test goal"}),
+                )
+                .unwrap();
+        };
+        let pause = || session.goal("peer", json!({"action":"pause"})).unwrap();
+        set(&goal_id);
+        pause();
+        wait_idle(&session).await;
+        let slot = format!("session/{id}");
+        app.notifications
+            .refresh_session(&session.info(), None)
+            .unwrap();
+        let old = app.notifications.get(&slot).unwrap().unwrap();
+        assert!(old.actions.iter().any(|a| a.id == action));
+        match replacement {
+            "cycled" => session.goal("peer", json!({"action":"resume"})).unwrap(),
+            "reused" => {
+                session.goal("peer", json!({"action":"clear"})).unwrap();
+                set(&goal_id);
+            }
+            _ => set(&"b".repeat(32)),
+        }
+        pause();
+        wait_idle(&session).await;
+        let before = session.info();
+        let witness = session
+            .subscribe(before["last_seq"].as_u64().unwrap())
+            .unwrap();
+        let route = format!("/v1/notifications/session%2F{id}/act");
+        let stale_key = format!("{:032x}", 100 + index);
+        let stale = json!({"state": old.state, "action": action, "key": stale_key, "claim": true});
+        let response = request(app.clone(), "POST", &route, &stale.to_string()).await;
+        let after = session.info();
+        let control: Vec<_> = witness
+            .receiver
+            .try_iter()
+            .filter(|frame| frame["type"] == "control")
+            .collect();
+        assert_eq!(
+            (
+                response.status(),
+                &after["goal"],
+                &after["controller"],
+                control.len()
+            ),
+            (StatusCode::CONFLICT, &before["goal"], &json!("peer"), 0),
+            "{action}/{replacement}"
+        );
+        assert_eq!(
+            after["last_seq"], before["last_seq"],
+            "{action}/{replacement}"
+        );
+        app.notifications.refresh_session(&after, None).unwrap();
+        let fresh = app.notifications.get(&slot).unwrap().unwrap();
+        assert_ne!(old.state, fresh.state);
+        assert_eq!(
+            request(app.clone(), "POST", &route, &stale.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let key = format!("{:032x}", 200 + index);
+        let fresh_request = json!({"state":fresh.state,"action":action,"key":key,"claim":true});
+        if action == "resume" {
+            // simulate losing the settlement after the journal accepted Resume.
+            app.notifications
+                .pend(
+                    &key,
+                    ev_store::notify::Acted {
+                        id: slot.clone(),
+                        state: fresh.state.clone(),
+                        session: id.clone(),
+                        action: fresh
+                            .actions
+                            .into_iter()
+                            .find(|offer| offer.id == action)
+                            .unwrap(),
+                        ..ev_store::notify::Acted::default()
+                    },
+                )
+                .unwrap();
+            session
+                .goal_notification("test", true, &fresh.state, action, &key)
+                .unwrap();
+            assert_eq!(session.info()["controller"], "test");
+            assert!(
+                session
+                    .events()
+                    .iter()
+                    .any(|event| event["type"] == "input" && event["input"]["id"] == key)
+            );
+            session.claim("peer").unwrap();
+            wait_idle(&session).await;
+            pause();
+        } else {
+            assert_eq!(
+                request(app.clone(), "POST", &route, &fresh_request.to_string())
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            assert_eq!(session.info()["goal"]["status"], "cleared");
+            assert_eq!(session.info()["controller"], "test");
+            session.claim("peer").unwrap();
+        }
+        let before_retry = session.info();
+        let witness = session
+            .subscribe(before_retry["last_seq"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(
+            request(app.clone(), "POST", &route, &fresh_request.to_string())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "peer");
+        assert_eq!(session.info()["last_seq"], before_retry["last_seq"]);
+        assert!(
+            !witness
+                .receiver
+                .try_iter()
+                .any(|frame| frame["type"] == "control")
+        );
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn notification_resume_retries_its_failed_sync_over_http() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "unconfigured-goal-test".into(),
+                permissions: "read-only".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    session.claim("peer").unwrap();
+    session
+        .goal(
+            "peer",
+            json!({"action":"set","id":"b".repeat(32),"objective":"test goal"}),
+        )
+        .unwrap();
+    session.goal("peer", json!({"action":"pause"})).unwrap();
+    wait_idle(&session).await;
+    app.notifications
+        .refresh_session(&session.info(), None)
+        .unwrap();
+    let notice = app
+        .notifications
+        .get(&format!("session/{id}"))
+        .unwrap()
+        .unwrap();
+    let route = format!("/v1/notifications/session%2F{id}/act");
+    let key = "c".repeat(32);
+    let body = json!({"state":notice.state,"action":"resume","key":key,"claim":true}).to_string();
+    let witness = session.subscribe(session.last_seq()).unwrap();
+    session.fail_next_journal_sync();
+    assert_eq!(
+        request(app.clone(), "POST", &route, &body).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &route, &body).await.status(),
+        StatusCode::OK
+    );
+    assert!(app.notifications.acted(&key).unwrap().unwrap().done);
+    assert_eq!(session.info()["controller"], "peer");
+    assert!(
+        !witness
+            .receiver
+            .try_iter()
+            .any(|frame| frame["type"] == "control")
+    );
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|record| record["type"] == "input" && record["input"]["id"] == key)
+            .count(),
+        1
+    );
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn goal_sets_need_an_id_and_clearing_twice_succeeds() {
     let (_root, app) = fixture(true);

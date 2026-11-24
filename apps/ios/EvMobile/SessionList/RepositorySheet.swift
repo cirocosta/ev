@@ -18,17 +18,23 @@ struct RepositorySheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("repository-url")
-                    TextField("Branch", text: $branch)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("repository-branch")
+                    if let pull = EvClient.Repository.pull(url) {
+                        // the address alone selects the revision.
+                        Label(pull.label, systemImage: "arrow.triangle.pull")
+                            .accessibilityIdentifier("repository-pull")
+                    } else {
+                        TextField("Branch", text: $branch)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("repository-branch")
+                    }
                 } footer: {
-                    Text(
-                        "Each session gets its own checkout of the branch. The machine needs access to the repository."
-                    )
+                    Text(EvClient.Repository.pull(url) == nil ? Self.branchNote : Self.pullNote)
                 }
                 .listRowBackground(Theme.raised)
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             .paper()
             .navigationTitle("Add Repository")
             .navigationBarTitleDisplayMode(.inline)
@@ -38,15 +44,24 @@ struct RepositorySheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
-                        add(EvClient.Repository(url: endpoint, branch: branch.trimmingCharacters(in: .whitespaces)))
+                        add(EvClient.Repository.pull(url)
+                            ?? EvClient.Repository(url: endpoint, branch: branch.trimmingCharacters(in: .whitespaces)))
                         dismiss()
                     }
-                    .disabled(endpoint.isEmpty || branch.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(EvClient.Repository.pull(url) == nil
+                        && (endpoint.isEmpty || branch.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
             }
         }
         .presentationDetents([.medium])
     }
+
+    static let branchNote =
+        "Each session gets its own checkout of the branch. The machine needs access to the repository."
+    static let pullNote = """
+    The session gets the pull request's discussion and a checkout of its head. \
+    The machine's GitHub settings give it access.
+    """
 
     /// The address as the server takes it: `owner/name` and bare hosts
     /// become HTTPS URLs; SSH forms pass as written.

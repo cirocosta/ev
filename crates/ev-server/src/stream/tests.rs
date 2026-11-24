@@ -311,6 +311,49 @@ async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_viewer_recovers_a_missed_controller_change() {
+    let (root, app, session) = fixture();
+    session.claim("first").unwrap();
+    let before = journal(&root);
+    let after = records(&before).len() as u64;
+    let attached = app.sessions.attach(&session_id(), after).unwrap();
+    for _ in 0..1025 {
+        session.claim("first").unwrap();
+    }
+    let removed = || app.sessions.timing().sessions[0].fanout.removed;
+    assert_eq!(removed(), 0, "repeat claims must not retire the viewer");
+    session.claim("second").unwrap();
+
+    let mut body = follow(app.clone(), session_id(), attached, EventView::Full).into_body();
+    let mut controllers = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = body.frame().await {
+            let Ok(data) = frame.unwrap().into_data() else {
+                continue;
+            };
+            for line in data
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let frame: Value = serde_json::from_slice(line).unwrap();
+                if let Some(controller) = frame["live"]["controller"].as_str() {
+                    controllers.push(controller.to_owned());
+                }
+            }
+            if controllers.last().is_some_and(|client| client == "second") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("live snapshot with the new controller");
+    assert_eq!(controllers, ["first", "second"]);
+    assert_eq!(journal(&root), before);
+    drop(body);
+    app.sessions.shutdown().unwrap();
+}
+
 /// What a viewer's stream sends when its subscription filled before the
 /// stream read any of it: 1024 control frames fill the queue, two more
 /// are dropped, and the next record removes it. The bytes run to the

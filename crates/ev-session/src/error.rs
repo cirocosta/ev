@@ -3,6 +3,7 @@ use std::fmt;
 /// The closed set of failures produced by session operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
+    ArchiveTurnMismatch,
     Cancelled,
     Closed,
     Conflict,
@@ -21,6 +22,7 @@ impl ErrorCode {
     /// The stable code exposed by HTTP and streaming responses.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::ArchiveTurnMismatch => "archive_turn_mismatch",
             Self::Cancelled => "cancelled",
             Self::Closed => "closed",
             Self::Conflict => "conflict",

@@ -104,6 +104,7 @@ struct SessionView: View {
         .sensoryFeedback(.success, trigger: forked)
         .sheet(item: $reading) { ReadingSheet(reading: $0) }
         .environment(\.readWhole) { reading = $0 }
+        .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
         // for the title's menu, which is built before it is opened.

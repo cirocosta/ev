@@ -109,6 +109,9 @@ fn settle_ready(rig: &mut Rig, reference: &str, variant: Variant) {
         rig.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // ready in the store is not yet drawn: the last frame may still be the
+    // placeholder, which a test reading the drawn rect would take as the fit.
+    rig.pump();
 }
 
 #[test]

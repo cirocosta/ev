@@ -13,10 +13,10 @@ sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 curl --unix-socket "$sock" http://localhost/v1/info
 ```
 
-This page covers how to reach the server, the conventions every route
-shares, and event streams. [HTTP API routes](http-api-routes.md) lists
-every route, and [Session commands](http-api-commands.md) describes the
-commands that drive a session.
+This page covers server access, route conventions, and event streams.
+[HTTP API routes](http-api-routes.md) lists every route, including
+[Jira ticket browsing](http-api-routes.md#jira). [Session commands](http-api-commands.md)
+describes the commands that drive a session.
 
 ## Reach the server
 
@@ -113,7 +113,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
+| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"archive-turn-precondition-v1"` for [conditional archive](#conditional-archive) and `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -179,6 +179,7 @@ Every error has the same body, and the HTTP status carries the class:
 | 409 | `conflict` | The request lost a race or contradicts recorded state, such as an id reused with other content. |
 | 409 | `not_controller` | Another client controls the session. |
 | 409 | `cursor` | An event stream cursor is past the end of the log. |
+| 409 | `archive_turn_mismatch` | The active turn does not match the archive request's `expected_turn`. |
 | 410 | `closed` | The session is closed. |
 | 413 | `invalid` | The body exceeds the route's limit. |
 | 500 | `internal` | A server fault; details are in the server log. |
@@ -218,11 +219,9 @@ instead of following the event stream.
 Other fields appear when they apply, such as `goal`, `plan`, `parent`,
 `fork`, `archive`, and `repo`. Ignore fields that you do not know.
 
-Example: the fields that the server's contract fixture
-([http-v9.json](../crates/ev-server/tests/fixtures/http-v9.json)) checks
-in the response to `POST /v1/sessions` with the body
-`{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`. The real
-response carries the other fields too.
+The server's [contract fixture](../crates/ev-server/tests/fixtures/http-v9.json)
+checks these fields for `POST /v1/sessions` with
+`{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`:
 
 ```json
 {
@@ -251,6 +250,14 @@ session with no controller accepts commands from any client. The
 from whoever held it. After that, commands from another `X-Ev-Client` get
 `409` with code `not_controller`. Reading a session, including its event
 stream, needs no control.
+
+## Conditional archive
+
+`PUT /v1/sessions/{id}/archive` accepts `expected_turn` on servers with
+`"archive-turn-precondition-v1"`: `""` means no active turn; otherwise send
+the confirmed turn id. The server checks it under the closing lock and returns
+`409 archive_turn_mismatch` if it differs, even with `force`. Omit it for legacy
+behavior; `null` is invalid. See [retry rules](http-api-routes.md#archiving-a-session).
 
 ## Accepted is not completed
 
@@ -406,20 +413,7 @@ with long text shortened to `...`:
 Every record and frame type, with all fields, is defined in
 [event.rs](../crates/ev-protocol/src/event.rs).
 
-### Other streams
-
-Three other NDJSON streams follow the same pattern of a first frame, then
-changes, with a `ping` every 15 seconds, its first drawn as above:
-
-| Route | First frames | Cursor |
-| --- | --- | --- |
-| `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
-| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
-| `GET /v1/voice/events` | One `state` with `state` | None |
-
-After its snapshot, the notification stream sends `upsert` and `remove`
-frames. Each frame's `version` is higher than the one before, but the
-numbers can skip, so compare versions rather than count them.
+See [other NDJSON streams](http-api-routes.md#other-ndjson-streams).
 
 ## A complete exchange
 

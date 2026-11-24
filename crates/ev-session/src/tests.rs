@@ -30,6 +30,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn kinds(events: &[Value], kind: &str) -> usize {
+    events.iter().filter(|e| text(e, "type") == kind).count()
+}
+
+fn title(n: usize) -> MetaChange {
+    MetaChange {
+        title: Some(format!("title {n}")),
+        ..MetaChange::default()
+    }
+}
+
 /// A model that answers with `replies` in turn, then "done", and keeps each
 /// request. A cleared `release` holds its calls until it is set or they
 /// are cancelled.

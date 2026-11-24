@@ -7,9 +7,11 @@ mod auth;
 mod error;
 mod files;
 mod git_review;
+mod github;
 mod gzip;
 mod host;
 mod identity;
+mod jira;
 mod limits;
 mod listing;
 mod machine;
@@ -125,6 +127,7 @@ impl App {
 /// The server's parts, composed once at startup.
 struct Shared {
     config: Arc<Config>,
+    jira: ev_session::jira::Service,
     sessions: Arc<ev_session::Manager>,
     providers: Arc<ev_provider::config::Store>,
     memory: Arc<ev_store::memory::Store>,
@@ -137,6 +140,8 @@ struct Shared {
     machine: Arc<machine::Cache>,
     host: Arc<host::Cache>,
     repositories: Arc<repositories::Cache>,
+    /// GitHub reads and writes with the server's credential.
+    github: Arc<ev_session::github::Service>,
     listing: Arc<listing::Cache>,
     previews: Arc<visual_preview::Previews>,
     ssh: Arc<ev_remote::ssh::Onboarding>,
@@ -238,6 +243,10 @@ where
     let (tailnet_enabled, announce_enabled, mdns_enabled) = network_settings(&config);
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
+    // writes that a restart interrupted: queued ones are sent, and ones
+    // whose reply was lost are looked for. none is sent twice.
+    let github = app.github.clone();
+    tokio::spawn(async move { github.recover().await });
     let notices = notifications::start(app.clone());
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
@@ -507,8 +516,13 @@ fn make_app(
             ..ev_session::BackgroundConfig::default()
         },
     );
+    let github = Arc::new(ev_session::github::Service::new(
+        config.config_dir.join(ev_session::github::SETTINGS_FILE),
+        config.state_dir.join("github"),
+    ));
     let shared = Shared {
         owner_domain,
+        jira: ev_session::jira::Service::new(&config.config_dir),
         config,
         sessions,
         providers,
@@ -522,6 +536,7 @@ fn make_app(
         machine: Arc::new(machine::Cache::default()),
         host,
         repositories: Arc::new(repositories::Cache::default()),
+        github,
         listing: Arc::default(),
         previews: Arc::default(),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),

@@ -399,6 +399,20 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 
+    /// Starts a session with prepared volume inputs, or answers an exact retry.
+    fn create_volume_session(
+        &self,
+        machine: Arc<str>,
+        create: ev_client::VolumeSessionCreate,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let _ = (machine, create);
+        Box::pin(async {
+            Err(RequestError::new(
+                "this source cannot prepare volume sessions",
+            ))
+        })
+    }
+
     /// Forks an exact recorded boundary, then sends the frozen first input if present.
     fn fork(
         &self,
