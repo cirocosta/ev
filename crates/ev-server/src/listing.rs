@@ -293,38 +293,20 @@ impl Serialize for Decorated<'_> {
         map.end()
     }
 }
-/// The decorated summaries, and when the same sessions could list
-/// differently by time alone: what `listing` keeps up, built afresh, which
-/// tests hold it to.
+/// The decorated summaries built afresh for comparison with `listing`.
 #[cfg(test)]
-pub(crate) fn sessions(app: &App, enabled: bool) -> Result<(Vec<Value>, Instant), ServerError> {
-    let started = Instant::now();
+pub(crate) fn sessions(app: &App, enabled: bool) -> Result<Vec<Value>, ServerError> {
     let now = chrono::Utc::now().fixed_offset();
     let mut infos = app.sessions.list_fresh()?;
-    let mut until = started + MAX_AGE;
-    if let Some(due) = app.repositories.decorate(&mut infos) {
-        until = until.min(due);
+    app.repositories.decorate(&mut infos);
+    for info in &mut infos {
+        let id = info["id"].as_str().unwrap_or_default();
+        let result = app.results.get("jev", id).ok().flatten();
+        if let Some(verdict) = verdict(info, result.as_ref(), enabled, now) {
+            info["jev"] = verdict;
+        }
     }
-    let infos = infos
-        .into_iter()
-        .map(|mut info| {
-            let id = info["id"].as_str().unwrap_or_default();
-            let result = app.results.get("jev", id).ok().flatten();
-            if let Some(verdict) = verdict(&info, result.as_ref(), enabled, now) {
-                info["jev"] = verdict;
-            }
-            if let Some(ended) = info["ended"]["time"]
-                .as_str()
-                .and_then(|time| Time::parse_from_rfc3339(time).ok())
-                && let Ok(left) = (ended + CHECKING - now).to_std()
-            {
-                // a checking verdict lapses then.
-                until = until.min(started + left);
-            }
-            info
-        })
-        .collect();
-    Ok((infos, until))
+    Ok(infos)
 }
 pub(crate) fn verdict(
     info: &Value,
@@ -501,7 +483,7 @@ mod tests {
     /// The listing's body, checked against one built afresh.
     fn listed(app: &App) -> Bytes {
         let (body, _, _) = listing(app).unwrap();
-        let (fresh, _) = sessions(app, false).unwrap();
+        let fresh = sessions(app, false).unwrap();
         let mut expected = serde_json::to_vec(&fresh).unwrap();
         expected.push(b'\n');
         assert_eq!(body, expected);

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
 use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
-use ev_session::{Session, SessionError};
+use ev_session::{Session, SessionError, SkillRoot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -409,8 +409,8 @@ pub(crate) fn blob(call: &Call) -> Reply {
     ))
 }
 
-/// The session and directory of an installed skill a route names.
-fn skill(call: &Call) -> Result<(Arc<Session>, String), ServerError> {
+/// The validated directory of an installed skill a route names.
+fn skill(call: &Call) -> Result<SkillRoot, ServerError> {
     let session = workspace(call)?;
     let skill = call.query("skill");
     if skill.is_empty() {
@@ -418,42 +418,37 @@ fn skill(call: &Call) -> Result<(Arc<Session>, String), ServerError> {
             "skill is required; provide the installed skill location",
         ));
     }
-    let root = session.skill_root(skill)?;
-    Ok((session, root))
+    Ok(session.skill_root(skill)?)
 }
 pub(crate) fn read_skill_file(call: &Call) -> Reply {
-    let (_, root) = skill(call)?;
+    let root = skill(call)?;
     Ok(json_response(crate::files::read(
-        &root,
+        root.path(),
         call.query("path"),
     )?))
 }
 pub(crate) fn save_skill_file(call: &Call) -> Reply {
-    let (session, _) = skill(call)?;
+    let root = skill(call)?;
     let request: Value = call.decode(&["path", "content", "version", "git_head"])?;
-    Ok(json_response(session.save_skill_file(
-        &call.client,
-        call.query("skill"),
-        request,
-    )?))
+    Ok(json_response(root.save_file(&call.client, request)?))
 }
 pub(crate) fn list_skill_files(call: &Call) -> Reply {
-    let (_, root) = skill(call)?;
+    let root = skill(call)?;
     Ok(json_response(crate::files::list(
-        &root,
+        root.path(),
         call.query("path"),
     )?))
 }
 pub(crate) fn skill_file_status(call: &Call) -> Reply {
-    let (_, root) = skill(call)?;
+    let root = skill(call)?;
     Ok(json_response(crate::files::status(
-        &root,
+        root.path(),
         call.query("path"),
     )?))
 }
 pub(crate) fn skill_image(call: &Call) -> Reply {
-    let (_, root) = skill(call)?;
-    let (data, mime) = crate::files::image(&root, call.query("path"))?;
+    let root = skill(call)?;
+    let (data, mime) = crate::files::image(root.path(), call.query("path"))?;
     Ok(bytes_response(data, mime, "no-store"))
 }
 

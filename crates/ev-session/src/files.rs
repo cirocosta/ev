@@ -197,6 +197,22 @@ fn accessible_target(cwd: &str, path: &str) -> Result<crate::PathBuf> {
     Ok(target)
 }
 
+/// The catalog-validated skill directory for one request.
+pub struct SkillRoot {
+    session: Arc<Session>,
+    path: String,
+}
+
+impl SkillRoot {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn save_file(self, client: &str, request: Value) -> Result<Value> {
+        self.session.save_file_at(client, request, Some(self.path))
+    }
+}
+
 impl Session {
     /// Native text files use server-account access; pod snapshots stay confined.
     pub fn read_file(&self, path: &str) -> Result<(Value, crate::PathBuf)> {
@@ -234,7 +250,15 @@ impl Session {
         })
         .map_err(|error| SessionError::unavailable(error.to_string()))?
     }
-    pub fn skill_root(&self, location: &str) -> Result<String> {
+    #[cfg(feature = "test-support")]
+    pub fn skill_root_resolutions(&self) -> u64 {
+        self.skill_root_resolutions.load(crate::Ordering::Relaxed)
+    }
+
+    pub fn skill_root(self: Arc<Self>, location: &str) -> Result<SkillRoot> {
+        #[cfg(feature = "test-support")]
+        self.skill_root_resolutions
+            .fetch_add(1, crate::Ordering::Relaxed);
         self.verify_workspace()?;
         let catalog = {
             let owner = lock(&self.inner);
@@ -256,16 +280,10 @@ impl Session {
                 "skill directory is no longer canonical; rediscover before editing",
             ));
         }
-        Ok(root.to_string_lossy().into_owned())
-    }
-    pub fn save_skill_file(
-        self: &Arc<Self>,
-        client: &str,
-        location: &str,
-        request: Value,
-    ) -> Result<Value> {
-        let root = self.skill_root(location)?;
-        self.save_file_at(client, request, Some(root))
+        Ok(SkillRoot {
+            session: self,
+            path: root.to_string_lossy().into_owned(),
+        })
     }
     pub fn save_file(self: &Arc<Self>, client: &str, request: Value) -> Result<Value> {
         {
