@@ -849,7 +849,7 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     let path = fixture.manager.volume_store().unwrap().path(&handle);
     let volume = SessionVolume {
         handle,
-        request_hash: request.identity_hash().unwrap(),
+        request_hash: request.identity_hash(false).unwrap(),
         inputs: resolved,
     };
     let settings = fixture.manager.project_settings(&request.settings).unwrap();
