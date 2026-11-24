@@ -151,6 +151,9 @@ measurement back into layout should note it with `HangWatch.note`.
 
 ## Not yet
 
-Forks, Plan mode, goals, documents, file browsing, the terminal, and
-child sessions' own feeds. Server discovery (`/v1/machines`) answers only
-on the Unix socket, so the address is entered by hand.
+Documents, file browsing, the terminal, and child sessions' own feeds.
+The server's list of machines (`/v1/machines`) answers only on the Unix
+socket, so the app finds servers on its own: over Bonjour on the same
+network, by the announcements servers send their owner's phone on a
+tailnet, from a pairing code, or by searching the ports of a machine
+named by hand.
