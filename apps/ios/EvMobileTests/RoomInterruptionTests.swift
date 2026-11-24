@@ -190,3 +190,41 @@ import Testing
     #expect(links[1].socket.sends == 1)
     live.end()
 }
+
+/// A poll that read the sound as still there, just before the system took
+/// it, writes its epoch back after the loss: the loss holds. A packet that
+/// waited its turn across it is not sent, nor is one heard after it.
+@MainActor @Test func aPollThatReadTheSoundBeforeTheLossCannotReopenIt() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let pacing = DispatchQueue(label: "test.pace")
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20), pacing: pacing) { true }
+    await room.start()
+    await settle()
+    #expect(sound.captureEpoch != nil)
+
+    pacing.suspend()
+    sound.hear()
+    #expect(room.unsent == 1)
+    var lostMidPoll = false
+    var sendsAfterPoll: Int?
+    sound.afterAvailabilityRead = {
+        sound.interrupt()
+        lostMidPoll = true
+    }
+    // the poll ends here, having written its epoch, before the room's own
+    // end runs: the packet waiting its turn goes now, and one more is heard.
+    room.changed = { _, _ in
+        guard lostMidPoll, sendsAfterPoll == nil else { return }
+        pacing.resume()
+        pacing.sync {}
+        sound.hear()
+        pacing.sync {}
+        sendsAfterPoll = link.socket.sends
+    }
+    await settle(80)
+    #expect(lostMidPoll)
+    #expect(sendsAfterPoll == 0)
+    #expect(room.unsent == 0)
+    await settle()
+    #expect(room.interrupted)
+}

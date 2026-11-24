@@ -69,6 +69,8 @@ final class CodexRoom {
             var gate = LiveRoom.Gate()
             var sequence: UInt64 = 0
             var captureEpoch: UInt64?
+            /// The system took the sound: no epoch is taken after this.
+            var lost = false
             var cutPending = false
             var unsent = 0
             var held = 0
@@ -90,9 +92,26 @@ final class CodexRoom {
         /// it the microphone's sound is dropped, not queued.
         static let most = 25
 
+        /// The epoch the microphone's packets may carry; once the sound is
+        /// lost, none, whatever a poll that read the sound before the loss
+        /// writes back.
         var captureEpoch: UInt64? {
             get { state.withLock { $0.captureEpoch } }
-            set { state.withLock { $0.captureEpoch = newValue } }
+            set { state.withLock { $0.captureEpoch = $0.lost ? nil : newValue } }
+        }
+
+        /// Shuts every gate for good: epoch updates, reservations, and the
+        /// last check before the socket.
+        func lose() {
+            state.withLock {
+                $0.lost = true
+                $0.captureEpoch = nil
+            }
+        }
+
+        /// Whether a packet of `epoch` may still go to the socket.
+        func admits(_ epoch: UInt64) -> Bool {
+            state.withLock { !$0.lost && $0.captureEpoch == epoch }
         }
 
         /// Packets taken from the microphone and not yet given up.
@@ -103,7 +122,7 @@ final class CodexRoom {
         /// Reserve a sequence only for capture from the current tap epoch.
         func next(_ epoch: UInt64) -> UInt64? {
             state.withLock { s in
-                guard s.captureEpoch == epoch, s.unsent < Self.most else {
+                guard !s.lost, s.captureEpoch == epoch, s.unsent < Self.most else {
                     s.held += 1
                     return nil
                 }
@@ -208,7 +227,7 @@ final class CodexRoom {
             // the last gate before the socket shuts here, on the system's
             // thread: a packet already waiting its turn is not sent while
             // the room hears of the loss.
-            media.captureEpoch = nil
+            media.lose()
             Task { @MainActor in self?.finish("Live voice was interrupted.", interrupted: true) }
         }
         audio.captured = { [media, pacer] epoch, sound in
@@ -216,7 +235,7 @@ final class CodexRoom {
             guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
             else { return media.sent() }
             let paced = pacer.schedule {
-                guard media.captureEpoch == epoch else { return media.sent() }
+                guard media.admits(epoch) else { return media.sent() }
                 out.send(data) { media.sent(failed: $0) }
             }
             if !paced {
