@@ -116,3 +116,77 @@ import Testing
     #expect(VoiceRoom.status(.interrupted, muted: true, room: true, quiet: true) == "Interrupted")
     #expect(VoiceRoom.status(.listening, muted: true, room: true, quiet: true) == "Muted")
 }
+
+/// A packet already waiting its turn to be sent is not handed to the
+/// socket once the sound is lost, though the room has not yet heard of
+/// it: the loss shuts the last gate on the system's thread, and the
+/// packet's place is given back once.
+@MainActor @Test func aLossStopsAPacketAlreadyPaced() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let pacing = DispatchQueue(label: "test.pace")
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20), pacing: pacing) { true }
+    await room.start()
+    await settle()
+    #expect(sound.captureEpoch != nil)
+
+    pacing.suspend()
+    sound.hear()
+    #expect(room.unsent == 1)
+    // told, and no hop to the main actor yet: the room's own end waits.
+    sound.interrupt()
+    pacing.resume()
+    pacing.sync {}
+    #expect(link.socket.sends == 0)
+    #expect(room.unsent == 0)
+    await settle()
+    #expect(room.interrupted)
+}
+
+/// A room muted when the system interrupted it rejoins muted: the server
+/// says the new room is joined and open, poll after poll, and nothing is
+/// sent, until the person unmutes and the server confirms it.
+@MainActor @Test func aMutedRoomRejoinsMuted() async throws {
+    let links = [FakeLink(), FakeLink()]
+    let sounds = [FakeSound(), FakeSound()]
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: sounds[made], every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    await settle()
+    links[0].answers(muted: true)
+    live.toggleMute()
+    await settle()
+    #expect(live.muted)
+
+    links[0].holdsEnds = true
+    sounds[0].interrupt()
+    await settle()
+    #expect(live.phase == .interrupted)
+    live.rejoin()
+    await settle()
+    // the old room is not let go yet: no new one is asked for.
+    #expect(live.phase == .connecting && links[1].opened == 0)
+    links[0].heldEnd.continuation.yield(true)
+    await settle(200)
+    #expect(links[1].opened == 1 && live.muted)
+
+    // joined and unmuted, says the server, poll after poll: still shut.
+    for _ in 0 ..< 5 {
+        sounds[1].hear()
+        await settle(40)
+    }
+    #expect(sounds[1].captureEpoch == nil && links[1].socket.sends == 0)
+
+    live.toggleMute()
+    await settle()
+    #expect(links[1].asked == ["unmute"])
+    sounds[1].hear()
+    await settle()
+    #expect(links[1].socket.sends == 1)
+    live.end()
+}
