@@ -14,6 +14,7 @@ pub use attach::{Attached, Dormant};
 pub use blobs::MAX_BLOB;
 mod error;
 mod files;
+pub mod github;
 mod goals;
 pub mod jira;
 mod journal;

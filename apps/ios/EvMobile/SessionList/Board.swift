@@ -14,6 +14,28 @@ enum Route: Hashable {
     case sessions(Scope)
     /// The new session page, its defaults from where it was opened.
     case new(Scope)
+    /// The new session page on a machine, with a pull request as its input.
+    case pull(URL, String)
+
+    /// The route is a new session page, which a widget launch leaves as
+    /// it is, with its draft.
+    var composes: Bool {
+        switch self {
+        case .sessions: false
+        case .new, .pull: true
+        }
+    }
+
+    /// How the page opens when the route is pushed, given the opening a
+    /// launch left pending. A capture request belongs to the launch that
+    /// asked for it, which leads to the new session page: a page started
+    /// from a pull request begins typing.
+    func opening(pending: Launch.Opening) -> Launch.Opening {
+        switch self {
+        case .pull: .typing
+        case .sessions, .new: pending
+        }
+    }
 }
 
 /// A session just started from the new session page, with the message
@@ -48,20 +70,23 @@ struct Board: View {
         NavigationStack(path: $path) {
             Library(model: model, showSessions: { path.append(Route.sessions(.all)) }, open: { path.append($0) })
                 .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case let .sessions(scope):
-                        SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
-                    case let .new(scope):
-                        NewSessionView(
-                            opening: $opening,
-                            model: model, scope: scope, hero: hero,
-                            // the page stays beneath, so back returns the
-                            // session into the composer it came from.
-                            open: { path.append($0) },
-                            showSessions: { path.removeLast() }
-                        )
-                        .onAppear { composing = true }
-                        .onDisappear { composing = false }
+                    destination(route)
+                        .onAppear {
+                            if route.composes {
+                                composing = true
+                            }
+                        }
+                        .onDisappear {
+                            if route.composes {
+                                composing = false
+                            }
+                        }
+                }
+                .navigationDestination(for: GitHubRoute.self) { route in
+                    GitHubDestination(route: route, model: model) { server, url in
+                        let pull = Route.pull(server, url)
+                        opening = pull.opening(pending: opening)
+                        path.append(pull)
                     }
                 }
                 .navigationDestination(for: Started.self) { started in
@@ -116,6 +141,31 @@ struct Board: View {
             if let id = ProcessInfo.processInfo.environment["EV_OPEN"], let first = model.machines.first {
                 path.append(SessionRef(server: first.id, id: id))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: Route) -> some View {
+        switch route {
+        case let .sessions(scope):
+            SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
+        case let .new(scope):
+            NewSessionView(
+                opening: $opening,
+                model: model, scope: scope, hero: hero,
+                // the page stays beneath, so back returns the
+                // session into the composer it came from.
+                open: { path.append($0) },
+                showSessions: { path.removeLast() }
+            )
+        case let .pull(server, url):
+            NewSessionView(
+                opening: $opening,
+                model: model, scope: .machine(server), hero: hero,
+                open: { path.append($0) },
+                showSessions: { path.removeLast() },
+                preset: EvClient.Repository(pullRequest: url)
+            )
         }
     }
 }
