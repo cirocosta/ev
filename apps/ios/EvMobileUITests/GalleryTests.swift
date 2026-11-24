@@ -6,7 +6,14 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     func testEverySectionInEveryAppearance() {
-        let sections = ["tokens", "tools", "plan", "agents", "voice", "jira", "jira-ticket", "jira-retry"]
+        let all = [
+            "tokens", "tools", "plan", "agents", "voice", "jira", "jira-ticket", "jira-retry", "jira-stale",
+            "jira-denied",
+        ]
+        // TEST_RUNNER_EV_GALLERY_ONLY=a,b captures only those sections.
+        let only = ProcessInfo.processInfo.environment["EV_GALLERY_ONLY"]
+            .map { $0.split(separator: ",").map(String.init) }
+        let sections = only ?? all
         struct Look {
             var name: String
             var appearance: XCUIDevice.Appearance

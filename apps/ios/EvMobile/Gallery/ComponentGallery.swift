@@ -14,6 +14,7 @@
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
+            case jiraStale = "jira-stale", jiraDenied = "jira-denied"
             var id: String {
                 rawValue
             }
@@ -28,6 +29,8 @@
                 case .jira: "Jira"
                 case .jiraTicket: "Jira Ticket"
                 case .jiraRetry: "Jira Paging"
+                case .jiraStale: "Jira, Refresh Failed"
+                case .jiraDenied: "Jira, Access Denied"
                 }
             }
         }
@@ -95,9 +98,10 @@
                     }
                     .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
                 }
-            case .jira: JiraGallery(part: .inbox)
-            case .jiraTicket: JiraGallery(part: .ticket)
-            case .jiraRetry: JiraGallery(part: .retry)
+            case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied:
+                if let part = JiraGallery.Part(rawValue: section.rawValue) {
+                    JiraGallery(part: part)
+                }
             case .voice:
                 state("The voice") { SpokenRow(line: SpokenItem(
                     mine: false,

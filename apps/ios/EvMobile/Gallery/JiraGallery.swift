@@ -1,12 +1,16 @@
 #if DEBUG
     import EvKit
+    import os
     import SwiftUI
 
     /// The Jira pages from synthetic tickets: the inbox, a ticket with a
-    /// long description and its tree, and a page that failed to load.
+    /// long description and its tree, a page that failed to load, and a
+    /// refresh that failed: kept with a warning, or taken away when denied.
     struct JiraGallery: View {
-        enum Part {
-            case inbox, ticket, retry
+        /// Named as the gallery's sections are.
+        enum Part: String {
+            case inbox = "jira", ticket = "jira-ticket", retry = "jira-retry", stale = "jira-stale"
+            case denied = "jira-denied"
         }
 
         let part: Part
@@ -28,6 +32,14 @@
             case .retry:
                 frame("A page that failed") {
                     JiraMine(client: Self.client, model: Self.failing())
+                }
+            case .stale:
+                frame("A refresh Jira was too busy for") {
+                    JiraMine(client: Self.client, model: Self.refreshed(failing: "jira_busy", status: 503))
+                }
+            case .denied:
+                frame("A refresh Jira refused") {
+                    JiraMine(client: Self.client, model: Self.refreshed(failing: "jira_inaccessible", status: 403))
                 }
             }
         }
@@ -112,6 +124,24 @@
             Task {
                 await model.load()
                 await model.more()
+            }
+            return model
+        }
+
+        /// A model that loaded once, then was refused on refresh. Refused
+        /// only once armed: the page's own first load may race the
+        /// fixture's, and either must succeed.
+        @MainActor
+        static func refreshed(failing code: String, status: Int) -> JiraMineModel {
+            let armed = OSAllocatedUnfairLock(initialState: false)
+            let model = JiraMineModel { _ in
+                guard armed.withLock({ $0 }) else { return Jira.Page(items: Array(inbox.items.prefix(3))) }
+                throw EvError(status: status, code: code, message: code)
+            }
+            Task {
+                await model.load()
+                armed.withLock { $0 = true }
+                await model.load()
             }
             return model
         }
