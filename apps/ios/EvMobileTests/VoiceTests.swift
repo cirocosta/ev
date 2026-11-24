@@ -65,12 +65,11 @@ final class FakeSpeaker: Speaking, @unchecked Sendable {
     }
 }
 
-/// A session under the test's control: what was sent, kept and reported.
+/// A session under the test's control: what was sent and kept.
 @MainActor
 final class FakeSession {
     var sent: [String] = []
     var kept: [String] = []
-    var reports: [String] = []
     var replies: [String: InputReply] = [:]
     var failures: Set<String> = []
 
@@ -83,7 +82,7 @@ final class FakeSession {
             reply: { [self] in replies[$0] ?? .pending },
             failed: { [self] in failures.contains($0) },
             keep: { [self] in kept.append($0) },
-            report: { [self] in reports.append($0) }
+            report: { _ in }
         )
     }
 }

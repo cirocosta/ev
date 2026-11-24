@@ -11,8 +11,7 @@ private final class FakeSound: RoomSound, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: (
         epoch: UInt64?.none,
         played: 0,
-        flushed: 0,
-        stopped: false
+        flushed: 0
     ))
     var captured: (@Sendable (UInt64, Data) -> Void)?
     var failed: (@Sendable (String) -> Void)?
@@ -38,9 +37,7 @@ private final class FakeSound: RoomSound, @unchecked Sendable {
     }
 
     func start() throws {}
-    func stop() {
-        state.withLock { $0.stopped = true }
-    }
+    func stop() {}
 
     func play(_: Data) {
         state.withLock { $0.played += 1 }
