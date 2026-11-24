@@ -9,6 +9,7 @@
 //! This module only decides what the box offers and what a pick means
 //! ([`Pick`]); `slash_ops` carries a pick out.
 
+use ev_client::{Models, Provider};
 use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal};
 
 /// A command the message box runs instead of sending.
@@ -187,20 +188,40 @@ impl Stand {
 }
 
 /// A model's identity, without encoding either part in a display string.
-pub struct ModelChoice<'a> {
-    pub provider: &'a str,
-    pub model: &'a str,
+struct ModelChoice<'a> {
+    provider: &'a str,
+    model: &'a str,
+}
+
+impl ModelChoice<'_> {
+    fn label(&self) -> String {
+        format!("{} / {}", self.provider, self.model)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MODEL_CHOICE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn qualified_models(providers: &[Provider]) -> impl Iterator<Item = ModelChoice<'_>> {
+    #[cfg(test)]
+    MODEL_CHOICE_BUILDS.with(|n| n.set(n.get() + 1));
+    providers.iter().flat_map(|p| {
+        let provider = if p.name.is_empty() { "codex" } else { &p.name };
+        p.models
+            .iter()
+            .map(move |model| ModelChoice { provider, model })
+    })
 }
 
 /// Filters every provider's models while retaining the selected provider.
-pub fn suggest_models(
-    options: &[ModelChoice<'_>],
+fn suggest_models<'a>(
+    options: impl Iterator<Item = ModelChoice<'a>>,
     typed: &str,
     current: (&str, &str),
 ) -> Vec<Suggestion> {
-    let labeled = options
-        .iter()
-        .map(|choice| (format!("{} / {}", choice.provider, choice.model), choice));
+    let labeled = options.map(|choice| (choice.label(), choice));
     ranked(labeled, typed.trim(), |(label, _)| label)
         .into_iter()
         .map(|(label, choice)| {
@@ -225,12 +246,23 @@ pub fn suggest_models(
 
 /// What a command's choices are, and which is in use.
 pub struct Choices<'a> {
-    pub models: &'a [String],
+    pub catalog: Option<&'a Models>,
+    pub provider: &'a str,
     pub efforts: &'a [String],
     pub model: &'a str,
     pub effort: &'a str,
     /// Where the session's goal stands, if it has one.
     pub goal: Option<Stand>,
+}
+
+impl Choices<'_> {
+    fn providers(&self) -> &[Provider] {
+        self.catalog.map_or(&[], |m| &m.providers)
+    }
+
+    fn fallback_models(&self) -> &[String] {
+        self.catalog.map_or(&[], |m| m.of(self.provider))
+    }
 }
 
 /// The suggestions for the text of the box, best first; `None` when the
@@ -276,7 +308,17 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return None;
     }
     let (options, current) = match command {
-        Command::Model => (choices.models, choices.model),
+        Command::Model => {
+            let mut models = qualified_models(choices.providers()).peekable();
+            if models.peek().is_some() {
+                return Some(suggest_models(
+                    models,
+                    arg,
+                    (choices.provider, choices.model),
+                ));
+            }
+            (choices.fallback_models(), choices.model)
+        }
         _ => (choices.efforts, choices.effort),
     };
     let suggestions = ranked(options.iter().map(String::as_str), arg.trim(), |o| o)
@@ -459,7 +501,18 @@ fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
 fn with_values(command: Command, detail: &str, choices: &Choices) -> String {
     let values = match command {
         Command::Effort => choices.efforts,
-        Command::Model => choices.models,
+        Command::Model => {
+            let providers = choices.providers();
+            let count: usize = providers.iter().map(|p| p.models.len()).sum();
+            match count {
+                0 => choices.fallback_models(),
+                1..=6 => {
+                    let labels: Vec<_> = qualified_models(providers).map(|m| m.label()).collect();
+                    return format!("{detail}: {}", labels.join(", "));
+                }
+                n => return format!("{detail}: {n} models, type to filter"),
+            }
+        }
         _ => return detail.to_string(),
     };
     match values.len() {
@@ -491,10 +544,10 @@ mod tests {
     use super::*;
 
     fn labels(text: &str, goal: Option<Stand>) -> Option<Vec<String>> {
-        let models = ["gpt-5".to_string(), "gpt-5-mini".into(), "o3".into()];
         let efforts = ["low".to_string(), "high".into()];
         let choices = Choices {
-            models: &models,
+            catalog: None,
+            provider: "codex",
             efforts: &efforts,
             model: "gpt-5",
             effort: "low",
@@ -505,15 +558,41 @@ mod tests {
 
     #[test]
     fn provider_and_model_identifiers_are_not_decoded_from_labels() {
-        let options = [ModelChoice {
+        let catalog = Models {
+            providers: vec![
+                Provider {
+                    models: vec!["vendor/c:d".into()],
+                    ..Default::default()
+                },
+                Provider {
+                    name: "route/a:b".into(),
+                    models: vec!["vendor/c:d".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let choices = Choices {
+            catalog: Some(&catalog),
             provider: "route/a:b",
             model: "vendor/c:d",
-        }];
-        let items = suggest_models(&options, "vendor", ("route/a:b", "vendor/c:d"));
-        assert_eq!(items.len(), 1);
-        assert!(items[0].current);
+            efforts: &[],
+            effort: "",
+            goal: None,
+        };
+        let heading = suggest("/model", &choices).unwrap();
+        assert!(
+            heading[0]
+                .detail
+                .ends_with("codex / vendor/c:d, route/a:b / vendor/c:d")
+        );
+        assert_eq!(MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 1);
+
+        let items = suggest("/model vendor", &choices).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(!items[0].current && items[1].current);
         assert_eq!(
-            items[0].pick,
+            items[1].pick,
             Pick::Model {
                 provider: "route/a:b".into(),
                 model: "vendor/c:d".into()
@@ -544,9 +623,13 @@ mod tests {
 
     #[test]
     fn model_and_effort_list_the_values_and_mark_the_one_in_use() {
-        let models = ["gpt-5".to_string(), "o3".into()];
+        let catalog = Models {
+            models: vec!["gpt-5".into(), "o3".into()],
+            ..Default::default()
+        };
         let choices = Choices {
-            models: &models,
+            catalog: Some(&catalog),
+            provider: "codex",
             efforts: &[],
             model: "o3",
             effort: "",
