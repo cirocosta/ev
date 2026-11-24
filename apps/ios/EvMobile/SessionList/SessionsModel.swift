@@ -16,7 +16,6 @@ struct Machine: Identifiable {
         client.endpoint.baseURL
     }
 
-    /// The tailnet name, else the address.
     /// The tailnet name, else a name the address carries in its fragment
     /// (`http://127.0.0.1:17448#toronto-ev-7c9m`, as `fleet tunnel` writes
     /// for machines behind a tunnel), else the host.
@@ -116,7 +115,6 @@ final class SessionsModel {
         self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2, tag: $3) }
     }
 
-    /// The client of exactly this server: an id means nothing on another.
     /// Answers on their way from one session to another.
     var forwards: Forwards {
         if let forwarding {
@@ -135,6 +133,7 @@ final class SessionsModel {
 
     @ObservationIgnored private var forwarding: Forwards?
 
+    /// The client of exactly this server: an id means nothing on another.
     func client(for server: URL?) -> EvClient? {
         machines.first { $0.id == server }?.client
     }
@@ -295,7 +294,6 @@ final class SessionsModel {
         Set(projectNames.values.flatMap(\.values)).sorted()
     }
 
-    /// Recently used working directories, for a new session.
     /// Recently used checkouts, for a new session. A general chat's
     /// directory belongs to that chat, so it is left out.
     var recentDirectories: [Directory] {

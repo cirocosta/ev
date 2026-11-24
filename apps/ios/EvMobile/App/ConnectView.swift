@@ -129,7 +129,6 @@ struct ConnectView: View {
                 .background { Theme.background.ignoresSafeArea() }
             }
             .onAppear {
-                // a refused token is the reason to show its field again.
                 focus = .address
                 finder.known = Set(model.clients.map(\.endpoint.baseURL))
                 finder.start()

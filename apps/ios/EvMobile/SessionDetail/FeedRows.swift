@@ -461,7 +461,6 @@ struct FullText: View {
     }
 }
 
-/// Approve or deny inline, where the call is.
 /// The step-in card for a call that waits: what it would do, and the
 /// two answers, in the bottom bar where they cannot scroll away.
 struct ApprovalPrompt: View {
