@@ -41,6 +41,12 @@ final class PullChangesModel {
     }
 
     @ObservationIgnored private var generation = 0
+    /// A refresh's first page is on its way: the next page waits, as the
+    /// one shown may be about to go.
+    private(set) var refreshing = false
+    /// Which first page the files on screen came from: a page asked for
+    /// under another lands nowhere, whatever request it rode on (#1498).
+    @ObservationIgnored private var snapshot = 0
     /// Discussion reads in the order they were sent, from a load or after
     /// a comment, and the newest whose answer is on screen: two reads at
     /// the same pair cannot be told apart by their answers, so an older
@@ -68,6 +74,12 @@ final class PullChangesModel {
     func load() async {
         generation += 1
         let asked = generation
+        refreshing = true
+        defer {
+            if asked == generation {
+                refreshing = false
+            }
+        }
         do {
             async let firstPage = page(1)
             reads += 1
@@ -84,13 +96,14 @@ final class PullChangesModel {
                 // read, older than a reload sent meanwhile, may place.
                 shown = 0
             }
+            snapshot += 1
             first = got
             files = got.items
             next = got.next
             rows = [:]
             stale = false
             error = nil
-            await parse(got.items, generation: asked)
+            await parse(got.items) { [weak self] in self?.generation == asked }
             let read: Result<GitHub.Detail, any Error>
             do {
                 read = try await .success(discussion)
@@ -107,12 +120,14 @@ final class PullChangesModel {
 
     /// The next page, if it was read at the first page's pair.
     func more() async {
-        guard let number = next, let pinned = first, !stale else { return }
-        let asked = generation
+        guard let number = next, let pinned = first, !stale, !refreshing else { return }
+        let committed = snapshot
         next = nil
         do {
             let got = try await page(number)
-            guard asked == generation else { return }
+            // checked before any work: a page of a retired first page is
+            // neither appended nor parsed.
+            guard committed == snapshot else { return }
             guard got.headSha == pinned.headSha, got.baseSha == pinned.baseSha else {
                 stale = true
                 return
@@ -121,12 +136,12 @@ final class PullChangesModel {
             let fresh = got.items.filter { !known.contains($0.id) }
             files += fresh
             next = got.next
-            await parse(fresh, generation: asked)
+            await parse(fresh) { [weak self] in self?.snapshot == committed }
         } catch let error as EvError where error.status == 409 {
-            guard asked == generation else { return }
+            guard committed == snapshot else { return }
             stale = true
         } catch {
-            guard asked == generation else { return }
+            guard committed == snapshot else { return }
             next = number
         }
     }
@@ -196,11 +211,13 @@ final class PullChangesModel {
         return index
     }
 
-    private func parse(_ files: [GitHub.PullFile], generation asked: Int) async {
+    /// Parses `files`' patches off the main actor; published only while
+    /// `current` still holds.
+    private func parse(_ files: [GitHub.PullFile], current: () -> Bool) async {
         let parsed = await Task.detached(priority: .userInitiated) {
             files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
         }.value
-        guard asked == generation else { return }
+        guard current() else { return }
         for (id, lines) in parsed {
             rows[id] = lines
         }

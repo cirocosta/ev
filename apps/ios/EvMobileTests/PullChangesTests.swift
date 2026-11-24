@@ -464,4 +464,50 @@ struct PullChangesTests {
         #expect(model.threads["a.swift"].map { Array($0.keys) } == [.init(side: "RIGHT", line: 3)])
         #expect(model.threadsHidden == nil)
     }
+
+    /// A next page asked for while a refresh's first page is on its way
+    /// is the old snapshot's: the refresh commits a new pair, and the old
+    /// page, answered last, is neither appended nor parsed (#1498).
+    @Test func aPageAskedDuringARefreshIsNotAppendedToTheNewPair() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.discussion(detail(head: "h1"))
+        let model = model(server)
+        await model.load()
+        #expect(model.next == 2)
+
+        try server.answer(2, files(["a2.swift"], head: "h1"))
+        server.hold(2)
+        try server.answer(1, files(["b.swift"], head: "h2", base: "b2", next: 2))
+        try server.discussion(detail(head: "h2", base: "b2"))
+        server.hold(1)
+        let refresh = Task { await model.load() }
+        #expect(await eventually { server.waits(1) })
+        let old = Task { await model.more() }
+        for _ in 0 ..< 200 {
+            await Task.yield()
+        }
+        server.release(1)
+        await refresh.value
+        server.release(2)
+        await old.value
+        #expect(model.files.map(\.path) == ["b.swift"], "an old page was appended to the new pair")
+        #expect(model.next == 2 && !model.stale)
+        #expect(model.rows["a2.swift"] == nil)
+    }
+
+    /// Control: a refresh that fails keeps the files and their next page.
+    @Test func aFailedRefreshGivesTheNextPageBack() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["a2.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let model = model(server)
+        await model.load()
+        server.refuse(1, status: 502)
+        await model.load()
+        #expect(!model.refreshing && model.next == 2)
+        await model.more()
+        #expect(model.files.map(\.path) == ["a.swift", "a2.swift"])
+    }
 }

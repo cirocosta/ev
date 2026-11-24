@@ -208,16 +208,15 @@ struct JiraMineTests {
         #expect(!JiraIssuePage.forgets(error("", 0)))
     }
 
-    /// A busy refresh while the next page is on its way keeps the cursor
-    /// but drops that page's answer: the generation the footer is keyed to
-    /// moves on, so it asks again, and the page comes.
+    /// A busy refresh while the next page is on its way changes nothing
+    /// the page was asked under: the rows it belongs to are still the ones
+    /// shown, so it lands when it comes, and no second ask is needed (#1498).
     @Test func aBusyRefreshDuringAPageStillPages() async {
         let pages = Pages()
         pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
         pages.answer("c1", Jira.Page(items: [item("A-2")], cursor: nil))
         let model = JiraMineModel { try await pages.fetch($0) }
         await model.load()
-        let before = model.generation
 
         pages.hold("c1")
         let old = Task { await model.more() }
@@ -226,13 +225,10 @@ struct JiraMineTests {
         }
         pages.refuse(nil, code: "jira_busy", status: 503)
         await model.load()
+        #expect(model.items.map(\.key) == ["A-1"] && !model.refreshing, "the busy refresh kept the rows")
         pages.release("c1")
         await old.value
-        #expect(model.cursor == "c1" && model.items.map(\.key) == ["A-1"], "the old answer was dropped")
-        #expect(model.generation != before, "the footer's key moved, so it asks again")
-
-        await model.more()
-        #expect(model.items.map(\.key) == ["A-1", "A-2"] && !model.pageFailed)
+        #expect(model.items.map(\.key) == ["A-1", "A-2"] && model.cursor == nil && !model.pageFailed)
     }
 
     /// A retry of the old cursor that fails after a refresh brought a new
@@ -253,18 +249,13 @@ struct JiraMineTests {
         while !pages.isWaiting("") {
             await Task.yield()
         }
-        pages.failOnce("c1")
-        pages.hold("c1")
-        let retry = Task { await model.retry() }
-        while !pages.isWaiting("c1") {
-            await Task.yield()
-        }
-        // the refresh lands with c2, then the old retry fails.
+        // while the refresh is out, Try Again asks for nothing: the rows
+        // it would page may be about to go (#1498).
+        await model.retry()
+        #expect(!model.pageFailed)
         pages.release("")
         await refresh.value
-        pages.release("c1")
-        await retry.value
-        #expect(model.cursor == "c2" && !model.pageFailed)
+        #expect(model.cursor == "c2" && model.items.map(\.key) == ["B-1"] && !model.pageFailed)
     }
 
     /// One huge bullet first is cut in the preview like a paragraph, so
@@ -280,5 +271,50 @@ struct JiraMineTests {
     @Test func anUnauthorizedServerIsADenial() {
         #expect(Jira.denies(EvError(status: 401, code: "unauthorized", message: "")))
         #expect(!Jira.denies(EvError(status: 503, code: "jira_busy", message: "")))
+    }
+
+    /// A next page asked for while a refresh's first page is on its way
+    /// belongs to the old rows. The refresh commits; the old page's late
+    /// denial, even under the same cursor, does not wipe the new rows. A
+    /// refresh that fails gives the old rows their next page back (#1498).
+    @Test func aPageAskedDuringARefreshCannotTouchTheNewRows() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        #expect(model.items.map(\.key) == ["A-1"])
+
+        pages.answer(nil, Jira.Page(items: [item("B-1")], cursor: "c"))
+        pages.hold("")
+        pages.hold("c")
+        let refresh = Task { await model.load() }
+        for _ in 0 ..< 1000 where !pages.isWaiting("") {
+            await Task.yield()
+        }
+        let old = Task { await model.more() }
+        for _ in 0 ..< 200 {
+            await Task.yield()
+        }
+        pages.release("")
+        await refresh.value
+        pages.refuse("c", code: "jira_inaccessible")
+        pages.release("c")
+        await old.value
+        #expect(model.items.map(\.key) == ["B-1"], "the old page's denial wiped the new rows")
+        #expect(model.error == nil)
+    }
+
+    /// Control: a refresh that fails keeps the rows and their next page.
+    @Test func aFailedRefreshGivesTheNextPageBack() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c"))
+        pages.answer("c", Jira.Page(items: [item("A-2")]))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        pages.failOnce("")
+        await model.load()
+        #expect(model.items.map(\.key) == ["A-1"] && !model.refreshing)
+        await model.more()
+        #expect(model.items.map(\.key) == ["A-1", "A-2"])
     }
 }

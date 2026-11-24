@@ -23,6 +23,11 @@ final class JiraMineModel {
     /// refresh starts a new generation, so an old page never holds back
     /// the new one.
     @ObservationIgnored private var paging: Int?
+    /// A refresh's first page is on its way: the next page waits.
+    private(set) var refreshing = false
+    /// Which first page the rows came from: a page, or its denial, asked
+    /// for under another lands nowhere, whatever its cursor (#1498).
+    @ObservationIgnored private var committed = 0
     @ObservationIgnored private let fetch: @Sendable (String?) async throws -> Jira.Page
 
     init(fetch: @escaping @Sendable (String?) async throws -> Jira.Page) {
@@ -36,9 +41,16 @@ final class JiraMineModel {
     func load() async {
         generation += 1
         let asked = generation
+        refreshing = true
+        defer {
+            if asked == generation {
+                refreshing = false
+            }
+        }
         do {
             let page = try await fetch(nil)
             guard asked == generation else { return }
+            committed += 1
             items = page.items
             cursor = page.cursor
             error = nil
@@ -60,6 +72,7 @@ final class JiraMineModel {
     /// generation, and the cursor that would ask for the next is gone.
     private func forget() {
         generation += 1
+        committed += 1
         items = []
         cursor = nil
         pageFailed = false
@@ -68,8 +81,8 @@ final class JiraMineModel {
     /// The page after the rows shown, once; nothing while one of this
     /// generation is on its way.
     func more() async {
-        guard let next = cursor, paging != generation, !pageFailed else { return }
-        let asked = generation
+        guard let next = cursor, paging != committed, !pageFailed, !refreshing else { return }
+        let asked = committed
         paging = asked
         defer {
             if paging == asked {
@@ -78,19 +91,19 @@ final class JiraMineModel {
         }
         do {
             let page = try await fetch(next)
-            // a refresh while it was on its way made it obsolete.
-            guard asked == generation, cursor == next else { return }
+            // a refresh committed meanwhile: this page is the old rows'.
+            guard asked == committed, cursor == next else { return }
             let known = Set(items.map(\.key))
             items += page.items.filter { !known.contains($0.key) }
             cursor = page.cursor
         } catch let error as EvError where Jira.denies(error) {
-            guard asked == generation else { return }
+            guard asked == committed else { return }
             self.error = error
             forget()
         } catch {
             // a refresh may have brought another cursor meanwhile: this
             // failure is the old one's, not the new one's.
-            guard asked == generation, cursor == next else { return }
+            guard asked == committed, cursor == next else { return }
             pageFailed = true
         }
     }
