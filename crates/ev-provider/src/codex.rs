@@ -1701,22 +1701,36 @@ mod tests {
         let arguments = r#"{ "x" : 1 }"#;
         let call =
             json!({"type":"function_call","call_id":"c","name":"read","arguments":arguments});
-        let response = run(
-            vec![json!({"type":"response.completed","response":{"output":[call]}})],
-            false,
-        )
-        .unwrap();
-        let message: Message =
-            serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
-        let request = Request {
-            messages: vec![Arc::new(message)],
-            ..Request::default()
-        };
-        let wire = body("test-model", "high", false, &request).unwrap();
-        let replayed = wire["input"][0]["arguments"].as_str().unwrap();
-        let parsed: Value = serde_json::from_str(replayed).unwrap();
-        assert_eq!(parsed, request.messages[0].tool_calls[0].arguments);
-        assert_eq!(replayed, arguments);
+        let terminal = vec![json!({"type":"response.completed","response":{"output":[call]}})];
+        let streamed = vec![
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"read","arguments":""}}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":r#"{ "x" : "#}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"1 }"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":call}),
+            json!({"type":"response.completed","response":{}}),
+        ];
+        for (path, events) in [("terminal", terminal), ("streamed", streamed)] {
+            let response = run(events, false).unwrap();
+            assert_eq!(
+                response.message.tool_calls[0].arguments,
+                json!({"x":1}),
+                "{path}"
+            );
+            let message: Message =
+                serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
+            let request = Request {
+                messages: vec![Arc::new(message)],
+                ..Request::default()
+            };
+            let wire = body("test-model", "high", false, &request).unwrap();
+            let replayed = wire["input"][0]["arguments"].as_str().unwrap();
+            let parsed: Value = serde_json::from_str(replayed).unwrap();
+            assert_eq!(
+                parsed, request.messages[0].tool_calls[0].arguments,
+                "{path}"
+            );
+            assert_eq!(replayed, arguments, "{path}");
+        }
     }
     #[test]
     fn legacy_replay_supplements_and_cross_model_replay_falls_back() {
