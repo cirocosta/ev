@@ -1,6 +1,4 @@
 import EvKit
-import ImageIO
-import PhotosUI
 import SwiftUI
 
 struct SessionView: View {
