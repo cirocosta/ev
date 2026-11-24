@@ -946,8 +946,10 @@ impl<'a> Stream<'a> {
         item.value = Some(value);
         item.complete = complete;
         item.arguments = arguments;
+        // an item envelope counts for timing even before visible content.
+        self.first.get_or_insert_with(|| self.start.elapsed());
         if output {
-            self.note_output();
+            self.observed = true;
         }
         if reasoning_started {
             self.thinking();
@@ -1525,6 +1527,30 @@ mod tests {
             .unwrap();
         assert!(stream.first.is_some());
         assert!(stream.observed);
+    }
+
+    #[test]
+    fn first_output_is_the_item_envelope_before_text_or_reasoning() {
+        let mut progress = |_| {};
+        let mut stream = Stream::new(
+            "test-model",
+            &mut progress,
+            Instant::now() - Duration::from_secs(2),
+            false,
+            SystemTime::now,
+        );
+        stream
+            .consume(br#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}"#)
+            .unwrap();
+        let first = stream
+            .first
+            .expect("empty message envelope is the first output item");
+        assert!(first >= Duration::from_secs(2));
+        assert!(!stream.observed, "no content yet for retry policy");
+        stream
+            .consume(br#"{"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","encrypted_content":"opaque"}}"#)
+            .unwrap();
+        assert_eq!(stream.first, Some(first));
     }
 
     #[test]
