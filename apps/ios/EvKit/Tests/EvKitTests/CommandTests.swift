@@ -206,13 +206,13 @@ func session(_ fields: String) throws -> SessionInfo {
       {"name":"plain","models":["any"],"efforts":[]}
     ]}
     """#.utf8))
-    let codex = try #require(catalog.providers.first)
-    #expect(codex.accepts("high", for: "sol"))
-    #expect(!codex.accepts("high", for: "luna"))
-    #expect(codex.accepts("low", for: "luna"))
+    let (sol, luna) = (ModelChoice(provider: "codex", model: "sol"), ModelChoice(provider: "codex", model: "luna"))
+    #expect(catalog.accepts("high", for: sol))
+    #expect(!catalog.accepts("high", for: luna))
+    #expect(catalog.accepts("low", for: luna))
     // nothing to keep, or nothing declared: any model takes it.
-    #expect(codex.accepts("", for: "luna"))
-    #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
+    #expect(catalog.accepts("", for: luna))
+    #expect(catalog.accepts("max", for: ModelChoice(provider: "plain", model: "any")))
 }
 
 /// A session moves to a model with its own effort only when the model
