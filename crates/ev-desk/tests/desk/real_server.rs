@@ -618,6 +618,7 @@ struct Proxy {
     cut: Arc<Mutex<Option<usize>>>,
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
+    drop_volume_result: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Proxy {
@@ -626,6 +627,8 @@ impl Proxy {
         let cut = Arc::new(Mutex::new(None::<usize>));
         let streams = Arc::new(Mutex::new(Vec::new()));
         let cuts = Arc::new(AtomicUsize::new(0));
+        let drop_volume_result = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost_result = Arc::clone(&drop_volume_result);
         let shared = (Arc::clone(&cut), Arc::clone(&streams), Arc::clone(&cuts));
         tokio::spawn(async move {
             loop {
@@ -633,8 +636,9 @@ impl Proxy {
                     return;
                 };
                 let (upstream, (cut, streams, cuts)) = (upstream.clone(), shared.clone());
+                let lost_result = Arc::clone(&lost_result);
                 tokio::spawn(async move {
-                    let _ = relay(client, &upstream, cut, streams, cuts).await;
+                    let _ = relay(client, &upstream, cut, streams, cuts, &lost_result).await;
                 });
             }
         });
@@ -643,6 +647,7 @@ impl Proxy {
             cut,
             streams,
             cuts,
+            drop_volume_result,
         }
     }
 }
@@ -653,6 +658,7 @@ async fn relay(
     cut: Arc<Mutex<Option<usize>>>,
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
+    drop_volume_result: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
     let mut server = UnixStream::connect(upstream).await?;
     // the first request tells whether this connection is an event stream.
@@ -665,6 +671,8 @@ async fn relay(
         head.push(byte[0]);
     }
     let events = head.starts_with(b"GET ") && head.windows(8).any(|w| w == b"/events?");
+    let discard = head.starts_with(b"POST /v1/volume-sessions ")
+        && drop_volume_result.swap(false, Ordering::SeqCst);
     server.write_all(&head).await?;
     let limit = if events {
         cut.lock().expect("cut").take()
@@ -691,7 +699,17 @@ async fn relay(
             }
         }
         kept.extend_from_slice(chunk);
-        cw.write_all(chunk).await?;
+        if discard {
+            // Wait for the terminal readiness result before dropping the connection.
+            if kept
+                .windows(b"\"type\":\"result\"".len())
+                .any(|w| w == b"\"type\":\"result\"")
+            {
+                break;
+            }
+        } else {
+            cw.write_all(chunk).await?;
+        }
         if limit.is_some_and(|limit| kept.len() >= limit) {
             cuts.fetch_add(1, Ordering::SeqCst);
             break;
@@ -1141,8 +1159,11 @@ fn github_repository_mentions_prepare_writable_branch_checkouts() {
     ] {
         check_repository_mention(&server.socket, &viewer, spec, branch);
     }
-    runtime.block_on(server.stop());
     let repo = PathBuf::from(std::env::var_os(CHILD).expect("fixture repository"));
+    let proxy =
+        runtime.block_on(async { Proxy::start(scratch.path("retry.sock"), server.socket.clone()) });
+    check_repository_retry(&proxy, &viewer, &repo, &scratch);
+    runtime.block_on(server.stop());
     assert_eq!(
         std::fs::read_to_string(repo.join("version.txt")).unwrap(),
         "trunk"
@@ -1227,6 +1248,82 @@ fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: 
             })
             })
     });
+}
+
+fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: &Scratch) {
+    use crate::common::{Rig, calm};
+    use ev_desk::app::Setup;
+    use ev_host::{Key, Modifiers, code};
+    use ev_live::Firehose;
+
+    let before = client.list().unwrap();
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
+        Endpoint::Socket(proxy.path.clone()),
+        "repo-viewer",
+    ))));
+    setup.config.client = "repo-viewer".into();
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.settle("the proxy machine is known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 1
+    });
+    rig.type_text("@repo:acme/widget");
+    rig.key(Key::Tab, Modifiers::default(), code::TAB);
+    let prompt = "Read version.txt from the prepared checkout.";
+    rig.type_text(prompt);
+    proxy.drop_volume_result.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("Desk lost the ready response", |desk| {
+        desk.start_failure().is_some()
+    });
+    assert_eq!(rig.desk().start_message(), Some(prompt));
+    assert!(rig.desk().active_key().is_none());
+    let prepared = client.list().unwrap();
+    assert_eq!(prepared.len(), before.len() + 1);
+    let original = prepared
+        .iter()
+        .find(|s| before.iter().all(|old| old.id != s.id))
+        .unwrap();
+    let pinned = &original.volume.as_ref().unwrap().inputs[0];
+    assert_eq!(pinned.branch, "trunk");
+    let git = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["update-ref", "refs/heads/trunk", "refs/heads/release"])
+        .status()
+        .expect("advance the fixture's default branch");
+    assert!(git.success());
+
+    let journal = scratch.path(&format!("state/sessions/{}.jsonl", original.id));
+    let inputs = || {
+        std::fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .is_ok_and(|event| event["type"] == "input" && event["input"]["text"] == prompt)
+            })
+            .count()
+    };
+    assert_eq!(inputs(), 0, "no input while the create result is unknown");
+    rig.enter(false);
+    rig.settle(
+        "the unchanged retry opens the original session and sends one prompt",
+        |desk| {
+            desk.active_key()
+                .is_some_and(|key| key.id.as_ref() == original.id)
+                && inputs() == 1
+        },
+    );
+    for _ in 0..5 {
+        rig.pump();
+    }
+    assert_eq!(inputs(), 1);
+    assert_eq!(client.list().unwrap().len(), prepared.len());
+    let reopened = client.session(&original.id).unwrap();
+    assert_eq!(&reopened.volume.unwrap().inputs[0], pinned);
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&reopened.cwd).join("widget/version.txt")).unwrap(),
+        "trunk"
+    );
 }
 
 #[test]
