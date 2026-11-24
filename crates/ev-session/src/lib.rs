@@ -1730,6 +1730,11 @@ impl Session {
         }
         Ok(info)
     }
+    /// Whether the session has durably closed and takes no new resources.
+    pub fn is_closed(&self) -> bool {
+        lock(&self.inner).state.closed
+    }
+
     pub fn info(&self) -> Value {
         // a listing or a client reads it: keep the summary current for
         // the next one.

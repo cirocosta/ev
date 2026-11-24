@@ -211,55 +211,46 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
 }
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
-    session(call)?;
+    let session = session(call)?;
     let request: Archive = if call.body.is_empty() {
         Archive::default()
     } else {
         call.json()?
     };
-    let sessions = &call.app.sessions;
-    let archived = if let Some(review) = request.review {
-        sessions.archive_reviewed(call.param(0), &call.client, review, request.force)
-    } else {
-        sessions.archive(
-            call.param(0),
-            &call.client,
-            request.keep_workspace,
-            request.force,
-        )
-    };
+    let archived = call.app.sessions.archive_loaded(
+        &session,
+        &call.client,
+        request.review,
+        request.keep_workspace,
+        request.force,
+    );
     // an archive can close the session and then fail to remove its
     // workspace: the shells end with the session either way.
-    close_terminals_if_closed(call);
+    close_terminals_if_closed(call, &session);
     archived?;
     Ok(done())
 }
 /// Closes the session's terminals once it is closed: their shells would
 /// run on in a directory that may be gone.
-fn close_terminals_if_closed(call: &Call) {
-    let id = call.param(0);
-    if call
-        .app
-        .sessions
-        .listed(id)
-        .is_ok_and(|info| info["status"] == "closed")
-    {
-        call.app.terminals.close_session(id);
+fn close_terminals_if_closed(call: &Call, session: &Arc<Session>) {
+    if session.is_closed() {
+        call.app.terminals.close_session(session);
     }
 }
 /// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
-    session(call)?;
+    let session = session(call)?;
     // a shell still in the workspace can keep its teardown from finishing.
-    close_terminals_if_closed(call);
-    call.app.sessions.confirm_archive_cleanup(call.param(0))?;
+    close_terminals_if_closed(call, &session);
+    call.app.sessions.confirm_archive_cleanup_loaded(&session)?;
     Ok(done())
 }
 /// Deleting is idempotent: a retry finds no session and succeeds.
 pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
-    call.app.sessions.delete(id)?;
-    call.app.terminals.close_session(id);
+    call.app
+        .sessions
+        .delete_with(id, |session| call.app.terminals.close_session(session))?;
     // a delete appends nothing the projector hears of: told here, it
     // finds the session gone and forgets what it raised for it.
     call.app.notice_queue.changed(id);

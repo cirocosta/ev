@@ -73,6 +73,10 @@ async fn stop(app: crate::App, servers: impl IntoIterator<Item = Served>) {
     }
     app.sessions.shutdown().unwrap();
 }
+fn test_session(app: &crate::App) -> Arc<ev_session::Session> {
+    app.sessions.get(&create("").session).unwrap()
+}
+
 fn create(id: &str) -> Create {
     Create {
         id: id.into(),
@@ -297,6 +301,114 @@ async fn an_archived_session_closes_its_terminals_and_takes_no_new_one() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_waits_for_a_starting_terminal_to_acknowledge_close() {
+    archive_waits_for_terminal_owner(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_waits_for_a_terminal_already_closing() {
+    archive_waits_for_terminal_owner(false).await;
+}
+
+async fn archive_waits_for_terminal_owner(starting: bool) {
+    let (_root, app) = fixture();
+    let request = create(&"1".repeat(32));
+    // keep an admitted starter in the registry until its teardown is released.
+    let session = app.sessions.get(&request.session).unwrap();
+    {
+        let mut registry = app.terminals.registry.lock().unwrap();
+        registry.owners.insert(request.id.clone(), session);
+        if starting {
+            registry.starting.insert(request.id.clone());
+        }
+    }
+    let archive = Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/sessions/{}/archive", request.session))
+        .header("X-Ev-Client", "test")
+        .body(Body::empty())
+        .unwrap();
+    let mut reply = tokio::spawn(crate::router(app.clone()).oneshot(archive));
+    let observation = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if app
+                .terminals
+                .registry
+                .lock()
+                .unwrap()
+                .closed
+                .contains(&request.id)
+            {
+                break tokio::time::timeout(Duration::from_millis(50), &mut reply)
+                    .await
+                    .ok()
+                    .map(|result| result.unwrap().unwrap().status());
+            }
+            tokio::select! {
+                result = &mut reply => break Some(result.unwrap().unwrap().status()),
+                () = tokio::time::sleep(Duration::from_millis(2)) => {},
+            }
+        }
+    })
+    .await;
+    {
+        let mut registry = app.terminals.registry.lock().unwrap();
+        registry.starting.remove(&request.id);
+        registry.owners.remove(&request.id);
+    }
+    app.terminals.started.notify_all();
+    assert_eq!(
+        observation.unwrap(),
+        None,
+        "archive returned before the owner acknowledged close"
+    );
+    assert_eq!(reply.await.unwrap().unwrap().status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
+
+#[test]
+fn terminal_drain_is_bound_to_the_archived_incarnation() {
+    let (root, app) = fixture();
+    let old = test_session(&app);
+    let request = create(&"2".repeat(32));
+    app.sessions
+        .archive(&request.session, "test", false, false)
+        .unwrap();
+    app.sessions.delete(&request.session).unwrap();
+    let replacement = app
+        .sessions
+        .create(
+            &request.session,
+            &root.path().to_string_lossy(),
+            Vec::new(),
+            ev_protocol::Settings {
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    // a create that looked up the old session before archive must not spawn.
+    let refused = app
+        .terminals
+        .create(request.clone(), &old, old.cwd(), wire::Appearance::Dark);
+    assert_eq!(refused.unwrap_err().status, StatusCode::GONE);
+    let id = request.id.clone();
+    app.terminals
+        .create(
+            request,
+            &replacement,
+            replacement.cwd(),
+            wire::Appearance::Dark,
+        )
+        .unwrap();
+    app.terminals.close_session(&old);
+    assert!(app.terminals.handle(&id).is_ok());
+    app.terminals.shutdown();
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn terminal_authentication_precedes_body_and_upgrade_admission() {
     let (_root, mut app) = fixture();
@@ -349,6 +461,7 @@ async fn malformed_handshake_never_fences_existing_controller() {
     app.terminals
         .create(
             create(&id),
+            &test_session(&app),
             std::env::temp_dir().to_string_lossy().into_owned(),
             wire::Appearance::Dark,
         )
@@ -374,18 +487,20 @@ async fn malformed_handshake_never_fences_existing_controller() {
 }
 #[test]
 fn missing_cwd_has_no_fallback_and_close_is_idempotent() {
-    let mut manager = Manager::default();
-    manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit".into()]));
+    let (_root, app) = fixture();
+    let manager = &app.terminals;
     let id = "2".repeat(32);
     assert!(
         manager
             .create(
                 create(&id),
+                &test_session(&app),
                 "/no/such/terminal-directory".into(),
                 wire::Appearance::Dark
             )
             .is_err()
     );
+    assert!(manager.registry.lock().unwrap().owners.is_empty());
     assert!(manager.handle(&id).is_err());
     manager.close(&id).unwrap();
     manager.close(&id).unwrap();
@@ -393,13 +508,14 @@ fn missing_cwd_has_no_fallback_and_close_is_idempotent() {
 
 #[test]
 fn close_before_create_fences_even_an_unknown_identity() {
-    let mut manager = Manager::default();
-    manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit 99".into()]));
+    let (_root, app) = fixture();
+    let manager = &app.terminals;
     let id = "3".repeat(32);
     manager.close(&id).unwrap();
     let error = manager
         .create(
             create(&id),
+            &test_session(&app),
             std::env::temp_dir().to_string_lossy().into_owned(),
             wire::Appearance::Dark,
         )
@@ -535,8 +651,9 @@ async fn terminal_loopback_perf() {
 
 #[test]
 fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
-    let mut manager = Manager::default();
-    manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit 0".into()]));
+    let (_root, app) = fixture_with("exit 0");
+    let manager = &app.terminals;
+    let session = test_session(&app);
     let cwd = || std::env::temp_dir().to_string_lossy().into_owned();
     // a full set of fresh fences refuses; once they have served their time
     // they are forgotten, so a long-lived server keeps creating terminals.
@@ -555,7 +672,12 @@ fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
     // closes one of them rather than being refused.
     for n in 0..TERMINALS {
         manager
-            .create(create(&format!("b{n:031x}")), cwd(), wire::Appearance::Dark)
+            .create(
+                create(&format!("b{n:031x}")),
+                &session,
+                cwd(),
+                wire::Appearance::Dark,
+            )
             .unwrap();
     }
     let exited = |manager: &Manager| {
@@ -563,35 +685,42 @@ fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
         registry.resources.values().all(|r| info(r).exited)
     };
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while !exited(&manager) {
+    while !exited(manager) {
         assert!(std::time::Instant::now() < until);
         std::thread::sleep(Duration::from_millis(10));
     }
     manager
-        .create(create(&"e".repeat(32)), cwd(), wire::Appearance::Dark)
+        .create(
+            create(&"e".repeat(32)),
+            &session,
+            cwd(),
+            wire::Appearance::Dark,
+        )
         .unwrap();
     assert_eq!(manager.registry.lock().unwrap().resources.len(), TERMINALS);
     // a session's terminals close with it.
-    manager.close_session(&create("x").session);
+    manager.close_session(&session);
     assert!(manager.registry.lock().unwrap().resources.is_empty());
 }
 
 #[test]
 fn closing_owners_still_count_toward_terminal_admission() {
-    let mut manager = Manager::default();
-    manager.shell = Some(("/bin/sh".into(), vec!["-c".into(), "exit 42".into()]));
+    let (_root, app) = fixture();
+    let manager = &app.terminals;
+    let session = test_session(&app);
     manager
         .registry
         .lock()
         .unwrap()
-        .closing
-        .extend((0..32).map(|n| format!("{n:032x}")));
+        .owners
+        .extend((0..32).map(|n| (format!("{n:032x}"), session.clone())));
     let result = manager.create(
         create(&"f".repeat(32)),
+        &session,
         std::env::temp_dir().to_string_lossy().into_owned(),
         wire::Appearance::Dark,
     );
-    manager.registry.lock().unwrap().closing.clear();
+    manager.registry.lock().unwrap().owners.clear();
     assert_eq!(result.unwrap_err().status, StatusCode::CONFLICT);
 }
 #[tokio::test]
@@ -601,6 +730,7 @@ async fn attachment_admission_is_bounded_without_fencing_existing_owner() {
     app.terminals
         .create(
             create(&id),
+            &test_session(&app),
             std::env::temp_dir().to_string_lossy().into_owned(),
             wire::Appearance::Dark,
         )
@@ -650,6 +780,7 @@ async fn terminal_flood_perf() {
         app.terminals
             .create(
                 request,
+                &test_session(&app),
                 std::env::temp_dir().to_string_lossy().into_owned(),
                 wire::Appearance::Dark,
             )

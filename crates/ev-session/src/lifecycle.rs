@@ -533,12 +533,17 @@ impl Manager {
     /// Confirm resource teardown for an existing archive, without changing its
     /// durable review, retention choice, or controller. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
-        let session = self.get(id)?;
+        self.confirm_archive_cleanup_loaded(&self.get(id)?)
+    }
+
+    /// Confirm cleanup for the same incarnation whose external owners drained.
+    pub fn confirm_archive_cleanup_loaded(&self, session: &Arc<Session>) -> Result<()> {
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
@@ -555,7 +560,7 @@ impl Manager {
     }
 
     pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
-        self.archive_inner(id, client, None, keep, force)
+        self.archive_loaded(&self.get(id)?, client, None, keep, force)
     }
 
     pub fn archive_reviewed(
@@ -565,31 +570,33 @@ impl Manager {
         review: Value,
         force: bool,
     ) -> Result<()> {
-        self.archive_inner(id, client, Some(normalize_review(review)?), false, force)
+        self.archive_loaded(&self.get(id)?, client, Some(review), false, force)
     }
 
-    fn archive_inner(
+    /// Archive exactly this loaded incarnation, even if its ID is reused.
+    pub fn archive_loaded(
         &self,
-        id: &str,
+        session: &Arc<Session>,
         client: &str,
         review: Option<Value>,
         keep: bool,
         force: bool,
     ) -> Result<()> {
-        validate_id(id)?;
-        let session = self.get(id)?;
+        let keep = keep && review.is_none();
+        let review = review.map(normalize_review).transpose()?;
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         session.preflight_subagent_close()?;
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
         session.approve_archive_review(client, review, keep)?;
         if lock(&session.inner).state.has_pod() {
-            return self.archive_pod(&session, operation, client, keep, force);
+            return self.archive_pod(session, operation, client, keep, force);
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if !owns_workspace {
@@ -597,10 +604,10 @@ impl Manager {
             return session.close_archived(client, keep);
         }
         if keep {
-            return self.archive_leaving_workspace(&session, operation, client);
+            return self.archive_leaving_workspace(session, operation, client);
         }
         // the header is immutable, so the workspace is still there after close.
-        self.archive_removing(&session, id, client, force)
+        self.archive_removing(session, &id, client, force)
     }
 
     fn archive_pod(
@@ -706,6 +713,11 @@ impl Manager {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        self.delete_with(id, |_| {})
+    }
+
+    /// Drain external owners of the closed incarnation before removing its ID.
+    pub fn delete_with(&self, id: &str, drain: impl FnOnce(&Arc<Session>)) -> Result<()> {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
@@ -747,7 +759,15 @@ impl Manager {
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
         session.preflight_subagent_delete()?;
+        drain(&session);
         let operation = self.operation();
+        if lifecycle.is_some()
+            && !self
+                .loaded(id)
+                .is_some_and(|current| Arc::ptr_eq(&current, &session))
+        {
+            return Ok(());
+        }
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
