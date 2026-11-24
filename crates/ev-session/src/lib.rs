@@ -2606,7 +2606,12 @@ impl Session {
             // retain the refusal if finalizing also fails. On the next repair
             // this still isn't an interrupted worker, so leave its queue alone.
             let refusal = refusal.clone();
-            self.end_turn(owner, Default::default(), Some(&refusal.message), false)?;
+            self.end_turn(
+                owner,
+                ev_protocol::model::Usage::default(),
+                Some(&refusal.message),
+                false,
+            )?;
             owner.opening_refusal = None;
             return Ok(());
         }

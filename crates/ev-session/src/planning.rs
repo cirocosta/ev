@@ -1039,7 +1039,7 @@ mod tests {
             }
             f.session.submit("human", input.clone()).unwrap();
             assert_eq!(script.requests().len(), usize::from(!closing));
-            assert!(lock(&f.session.inner).state.queue().is_empty());
+            assert_eq!(lock(&f.session.inner).state.queue(), []);
             let events = f.session.events();
             assert_eq!(
                 events
