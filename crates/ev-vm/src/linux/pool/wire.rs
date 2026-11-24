@@ -319,7 +319,9 @@ fn staged_archive_present(path: &Path) -> super::Result<bool> {
             Ok(true)
         }
         Err(error)
-            if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
         {
             Ok(false)
         }
@@ -335,7 +337,12 @@ fn staged_archive_probe_checks_metadata() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("archive");
     assert!(!staged_archive_present(&path).unwrap());
-    let file = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).unwrap();
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
     assert!(staged_archive_present(&path).is_err());
     file.set_len(1).unwrap();
     assert!(staged_archive_present(&path).unwrap());

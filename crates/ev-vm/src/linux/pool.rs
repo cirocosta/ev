@@ -62,9 +62,10 @@ impl Definition {
         for asset in [&self.vm.firecracker, &self.vm.kernel, &self.vm.rootfs] {
             if !asset.path.is_absolute()
                 || asset.sha256.len() != 64
-                || !asset.sha256.bytes().all(|byte| {
-                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                })
+                || !asset
+                    .sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             {
                 return Err("microVM pins require absolute paths and lowercase SHA-256".into());
             }
@@ -72,7 +73,12 @@ impl Definition {
         if self.disk_bytes == 0 || self.slots.get() > 128 {
             return Err("microVM pools require positive disk bytes and at most 128 slots".into());
         }
-        if self.vm.boot_args.split_ascii_whitespace().any(|arg| arg.starts_with(wire::BOOT_KEY)) {
+        if self
+            .vm
+            .boot_args
+            .split_ascii_whitespace()
+            .any(|arg| arg.starts_with(wire::BOOT_KEY))
+        {
             return Err("microVM boot arguments must not supply a generation".into());
         }
         Ok(())
@@ -85,13 +91,19 @@ pub fn definition(root: &Path) -> Result<Option<Definition>> {
     let path = root.join("definition.json");
     match check_private(&path, false) {
         Ok(()) => (),
-        Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
             return Ok(None);
         }
         Err(error) => return Err(error),
     }
     let mut bytes = Vec::new();
-    private_file(&path, false)?.take(65_537).read_to_end(&mut bytes)?;
+    private_file(&path, false)?
+        .take(65_537)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > 65_536 {
         return Err("microVM pool definition exceeds 64 KiB".into());
     }
@@ -547,9 +559,10 @@ fn configured_pool_ledger_keeps_its_first_pins() {
     assert_eq!(fs::read(root.join("definition.json")).unwrap(), bytes);
 
     let unrecorded = open_ledger(&state.path().join("other")).unwrap();
-    fs::DirBuilder::new().mode(0o700).create(
-        unrecorded.join("ev-microvm-00000000000000000000000000000001"),
-    ).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(unrecorded.join("ev-microvm-00000000000000000000000000000001"))
+        .unwrap();
     assert!(bind_definition(&unrecorded, &recorded).is_err());
     assert_eq!(definition(&unrecorded).unwrap(), None);
 }

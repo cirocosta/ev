@@ -73,7 +73,10 @@ fn private_root(root: &Path, create: bool) -> io::Result<()> {
         || metadata.uid() != rustix::process::getuid().as_raw()
         || metadata.permissions().mode() & 0o077 != 0
     {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "pool root must be an owned private directory"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "pool root must be an owned private directory",
+        ));
     }
     Ok(())
 }
@@ -141,7 +144,11 @@ impl UnselectableMicrovmPools {
                 return Self::default();
             }
         };
-        let known: BTreeSet<_> = names.iter().cloned().chain(current.keys().cloned()).collect();
+        let known: BTreeSet<_> = names
+            .iter()
+            .cloned()
+            .chain(current.keys().cloned())
+            .collect();
         let mut pools = BTreeMap::new();
         for name in known {
             let requested = current.remove(&name);
@@ -165,8 +172,8 @@ impl UnselectableMicrovmPools {
                 continue;
             };
             let result = (|| {
-                let pool = Pool::open_configured(&path, &definition)
-                    .map_err(|error| error.to_string())?;
+                let pool =
+                    Pool::open_configured(&path, &definition).map_err(|error| error.to_string())?;
                 File::open(&root)
                     .and_then(|directory| directory.sync_all())
                     .map_err(|error| error.to_string())?;
@@ -179,7 +186,9 @@ impl UnselectableMicrovmPools {
                 )
             })();
             match result {
-                Ok(backend) => { pools.insert(name, Arc::new(backend)); }
+                Ok(backend) => {
+                    pools.insert(name, Arc::new(backend));
+                }
                 Err(error) => eprintln!("ev: microVM pool {name:?}: {error}"),
             }
         }

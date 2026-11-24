@@ -1,8 +1,8 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
 use super::*;
-use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
 #[cfg(test)]
 use ev_protocol::SessionPod;
+use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -239,7 +239,11 @@ impl Microvm {
         // the archive or accepting completion. The guest has already sealed.
         let limit = ev_vm::pool::wire::EXPORT_LIMIT;
         #[cfg(test)]
-        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) { 0 } else { limit };
+        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
+            0
+        } else {
+            limit
+        };
         self.runtime()
             .block_on(self.pool.export_workspace(admission, final_copy, limit))
             .map_err(string)
