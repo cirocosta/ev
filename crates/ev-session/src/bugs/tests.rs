@@ -562,6 +562,17 @@ fn deleting_source_removes_its_private_investigation_receipt() {
 
 #[test]
 fn restart_retries_a_pending_source_when_its_writer_releases_the_journal() {
+    restart_retries_a_pending_source(false);
+}
+
+#[test]
+fn restart_retries_a_pending_source_when_its_summary_becomes_readable() {
+    restart_retries_a_pending_source(true);
+}
+
+fn restart_retries_a_pending_source(summary_blocked: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let backend = Backend::new();
     let mut fixture = Fixture::new(backend, 0);
     let blocked = fixture.session.id();
@@ -589,7 +600,18 @@ fn restart_retries_a_pending_source_when_its_writer_releases_the_journal() {
     let path = fixture.manager.path(&blocked);
     fixture.manager.shutdown().unwrap();
 
-    let writer = Journal::open(&path).unwrap();
+    let writer = (!summary_blocked).then(|| Journal::open(&path).unwrap());
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    if summary_blocked {
+        // force a reader open, not a hit on the kept startup summaries.
+        std::fs::remove_file(fixture.root.join("sessions/.summaries.json")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&path).is_ok() {
+            // a privileged runner may be able to read it despite the mode.
+            std::fs::set_permissions(&path, permissions).unwrap();
+            return;
+        }
+    }
     let backend = Backend::new();
     let service = BugService::new(backend.clone());
     config.bugs = Some(service.clone());
@@ -602,6 +624,15 @@ fn restart_retries_a_pending_source_when_its_writer_releases_the_journal() {
 
     assert!(lock(&manager.listing).last.take().is_some());
     drop(writer);
+    if summary_blocked {
+        std::fs::set_permissions(&path, permissions).unwrap();
+        manager.resume_bug_reports().unwrap();
+        assert!(manager.loaded(&blocked).is_none(), "retry is not due yet");
+        let mut queue = lock(&service.shared.queue);
+        *queue.pending_summaries.get_mut(&blocked).unwrap() = Instant::now()
+            .checked_sub(service.shared.options.retry)
+            .unwrap();
+    }
     // the fake backend only remembers the last URL, not its report ID.
     *lock(&backend.found) = None;
     manager.resume_bug_reports().unwrap();
@@ -621,6 +652,10 @@ fn restart_retries_a_pending_source_when_its_writer_releases_the_journal() {
         "retried without a new listing"
     );
     assert!(lock(&service.shared.queue).pending_loads.is_empty());
+    assert!(lock(&service.shared.queue).pending_summaries.is_empty());
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(lock(&backend.publications).len(), 2);
     manager.shutdown().unwrap();
 }
 
