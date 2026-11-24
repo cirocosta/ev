@@ -1,5 +1,6 @@
-use super::{Service, text};
+use super::{Access, Answer, Service, next_page, refusal, text, transport_error};
 use crate::{Result, SessionError};
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -50,26 +51,9 @@ impl Service {
             .get(&access, &pull_path, &[], "the pull request")
             .await?;
         let (head, base) = pins(&pull.body)?;
-        let query = [
-            ("per_page", FILES_PER_PAGE.to_string()),
-            ("page", page.to_string()),
-        ];
-        let answer = self
-            .get(
-                &access,
-                &format!("{pull_path}/files"),
-                &query,
-                "changed files",
-            )
+        let (next, items) = self
+            .read_files(&access, &format!("{pull_path}/files"), page)
             .await?;
-        let next = answer.next_page().filter(|next| *next > page);
-        let files: Vec<File> = serde_json::from_value(answer.body)
-            .map_err(|_| SessionError::unavailable("GitHub returned unreadable changed files"))?;
-        if files.len() > FILES_PER_PAGE {
-            return Err(SessionError::unavailable(
-                "GitHub returned too many changed files in one page",
-            ));
-        }
         // the files endpoint is live, not pinned. do not label a page with
         // either revision if GitHub reports a move during the read.
         let after = self
@@ -90,8 +74,61 @@ impl Service {
             "changed_files": pull.body["changed_files"],
             "additions": pull.body["additions"],
             "deletions": pull.body["deletions"],
-            "items": files.iter().map(File::row).collect::<Vec<_>>(),
+            "items": items,
         }))
+    }
+
+    async fn read_files(
+        &self,
+        access: &Access,
+        path: &str,
+        page: u32,
+    ) -> Result<(Option<u32>, Vec<Value>)> {
+        let query = [
+            ("per_page", FILES_PER_PAGE.to_string()),
+            ("page", page.to_string()),
+        ];
+        // acquire before receiving the body so waiters do not buffer large
+        // pages. the worker keeps its slot even if the caller disconnects.
+        let slot = self
+            .file_reads
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| SessionError::unavailable("GitHub file reads are unavailable"))?;
+        let (status, headers, bytes) = self
+            .request_bytes(
+                &access.settings,
+                Method::GET,
+                &access.repo_path(path),
+                &query,
+                None,
+            )
+            .await
+            .map_err(transport_error)?;
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if !status.is_success() {
+                let answer = Answer {
+                    status,
+                    headers,
+                    body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                };
+                return Err(refusal(&answer, "changed files"));
+            }
+            let next = next_page(&headers).filter(|next| *next > page);
+            let files: Vec<File> = serde_json::from_slice(&bytes).map_err(|_| {
+                SessionError::unavailable("GitHub returned unreadable changed files")
+            })?;
+            if files.len() > FILES_PER_PAGE {
+                return Err(SessionError::unavailable(
+                    "GitHub returned too many changed files in one page",
+                ));
+            }
+            Ok((next, files.iter().map(File::row).collect()))
+        })
+        .await
+        .map_err(|_| SessionError::unavailable("GitHub's changed files could not be decoded"))?
     }
 }
 

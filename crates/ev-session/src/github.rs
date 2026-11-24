@@ -83,20 +83,24 @@ pub(crate) struct Answer {
 impl Answer {
     /// The next page, from the `Link` header.
     fn next_page(&self) -> Option<u32> {
-        let link = self.headers.get("link")?.to_str().ok()?;
-        link.split(',').find_map(|part| {
-            let (target, relation) = part.split_once(';')?;
-            if !relation.contains("rel=\"next\"") {
-                return None;
-            }
-            let target = target.trim().trim_start_matches('<').trim_end_matches('>');
-            let query = target.split_once('?')?.1;
-            query.split('&').find_map(|pair| {
-                pair.strip_prefix("page=")
-                    .and_then(|page| page.parse::<u32>().ok())
-            })
-        })
+        next_page(&self.headers)
     }
+}
+
+fn next_page(headers: &HeaderMap) -> Option<u32> {
+    let link = headers.get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (target, relation) = part.split_once(';')?;
+        if !relation.contains("rel=\"next\"") {
+            return None;
+        }
+        let target = target.trim().trim_start_matches('<').trim_end_matches('>');
+        let query = target.split_once('?')?.1;
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("page=")
+                .and_then(|page| page.parse::<u32>().ok())
+        })
+    })
 }
 
 /// Why a request to GitHub has no answer.
@@ -120,6 +124,8 @@ pub struct Service {
     /// One dispatcher per operation id in this process; the recorded phase
     /// covers a restart.
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Bounds full-size files responses held for decoding.
+    file_reads: Arc<tokio::sync::Semaphore>,
 }
 
 impl Service {
@@ -147,6 +153,7 @@ impl Service {
             downloads: build(false),
             logins: Mutex::default(),
             claims: Mutex::default(),
+            file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
     }
 
@@ -249,6 +256,24 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<Answer, Transport> {
+        let (status, headers, bytes) = self
+            .request_bytes(settings, method, path, query, body)
+            .await?;
+        Ok(Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
+    }
+
+    async fn request_bytes(
+        &self,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
         let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
         let mut request = self
             .client
@@ -274,16 +299,7 @@ impl Service {
         let bytes = read_bounded(response, 16 << 20)
             .await
             .map_err(Transport::Lost)?;
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        Ok(Answer {
-            status,
-            headers,
-            body,
-        })
+        Ok((status, headers, bytes))
     }
 
     /// A read of the repository: transport failures and refusals are errors.
