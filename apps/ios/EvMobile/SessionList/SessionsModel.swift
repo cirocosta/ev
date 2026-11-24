@@ -84,8 +84,9 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
-    /// Servers with a fresh read after an archive on its way.
-    @ObservationIgnored private var catchingUp: Set<URL> = []
+    /// Servers with a fresh read after an archive on its way; true when
+    /// another archive landed since it started and one more is owed.
+    @ObservationIgnored private var catchingUp: [URL: Bool] = [:]
     @ObservationIgnored private var openSessions = 0
     /// Bumps when a session covers the lists: an answer to a request made
     /// before that is dropped, not published beneath the session.
@@ -356,13 +357,6 @@ final class SessionsModel {
         failure = problem.map { "The session was archived, with a problem: \($0)" }
     }
 
-    /// Whether the machine at `server` checks an archive's turn: nil while
-    /// its info is not known, so the check is asked for, not assumed away.
-    func guards(for server: URL) -> Bool? {
-        guard let info = machines.first(where: { $0.id == server })?.info else { return nil }
-        return info.capabilities.contains(EvClient.archiveTurnGuard)
-    }
-
     /// Archives a session from its row, through the same rules as its
     /// page: a turn under way is asked about first, and on a machine that
     /// checks it only the turn agreed to is stopped. The row goes once the
@@ -476,10 +470,16 @@ extension SessionsModel {
     func archivedOnServer(_ ref: SessionRef) {
         accepted[ref.server] = max(accepted[ref.server, default: 0], started[ref.server, default: 0])
         remove(ref) // under an open session, the lists ask on its close.
-        guard openSessions == 0, catchingUp.insert(ref.server).inserted else { return }
+        guard openSessions == 0 else { return }
+        // a read on its way may have started before this archive: one more.
+        guard catchingUp[ref.server] == nil else { return catchingUp[ref.server] = true }
+        catchingUp[ref.server] = false
         Task {
-            await refresh(only: ref.server)
-            catchingUp.remove(ref.server)
+            repeat {
+                catchingUp[ref.server] = false
+                await refresh(only: ref.server)
+            } while catchingUp[ref.server] == true
+            catchingUp[ref.server] = nil
         }
     }
 
