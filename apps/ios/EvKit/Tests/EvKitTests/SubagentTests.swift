@@ -3,42 +3,71 @@ import Foundation
 import Testing
 
 private func decoded(_ name: String, _ args: [String: String]) throws -> ToolCall {
-    let json = try JSONSerialization.data(withJSONObject: ["id": "c1", "name": name, "arguments": args])
+    let json = try JSONSerialization.data(withJSONObject: ["id": UUID().uuidString, "name": name, "arguments": args])
     return try JSONDecoder().decode(ToolCall.self, from: json)
 }
 
-private func call(_ args: [String: String], result: String?, running: Bool = false) throws -> ToolItem {
+/// A subagent call; `child` is what the server recorded with its result.
+private func call(_ args: [String: String], result: String?, child: String = "") throws -> ToolItem {
     var item = try ToolItem(call: decoded("subagent", args))
-    if !running {
-        item.result = result ?? ""
-    }
+    item.result = result
+    item.child = result == nil ? "" : child
     return item
 }
 
 struct SubagentTests {
     private let id = "c1a37f2f52e07d4f24cbf745b2b6fd43"
 
-    @Test func aScheduledAgentNamesItsSessionFromTheOutput() throws {
-        let tool = try call(["task": "Run a shell command to report your cwd"], result: "subagent \(id): scheduled")
+    @Test func aScheduledAgentIsItsRecordedChild() throws {
+        let tool = try call(["task": "Report your cwd"], result: "subagent \(id): scheduled; status running", child: id)
         let agent = try #require(SubagentCall(tool))
         #expect(agent.session == id && agent.phase == .scheduled && agent.result == nil)
-        #expect(agent.task == "Run a shell command to report your cwd")
+        #expect(agent.localChild(places: [:]) == id)
     }
 
-    @Test func aFinishedWaitReadsItsResult() throws {
-        let tool = try call(["session": id], result: "subagent \(id): result: /home/ev/.local/state\nmore")
-        let agent = try #require(SubagentCall(tool))
-        #expect(agent.session == id && agent.phase == .finished)
-        #expect(agent.result == "/home/ev/.local/state")
+    @Test func prosePointsAtNoChild() throws {
+        // an older server records no fact: the id in the words is not taken.
+        let tool = try call(["task": "Report your cwd"], result: "subagent \(id): scheduled")
+        #expect(try #require(SubagentCall(tool)).session == nil)
     }
 
-    @Test func aRunningWaitWaits() throws {
-        let agent = try #require(try SubagentCall(call(["session": id], result: nil, running: true)))
-        #expect(agent.phase == .waiting && agent.result == nil)
+    @Test func aRemoteChildIsNotLinkedFromAWaitByID() throws {
+        let launch = try call(["task": "Build on Linux", "machine": "toronto-ev-6hjf"], result: "scheduled", child: id)
+        let wait = try call(["session": id], result: "subagent \(id): done; status finished", child: id)
+        let places = SubagentCall.places(in: [launch, wait])
+        #expect(try #require(SubagentCall(launch)).localChild(places: places) == nil)
+        #expect(try #require(SubagentCall(wait)).localChild(places: places) == nil)
+    }
+
+    @Test func aLocalChildIsLinkedFromItsWait() throws {
+        let launch = try call(["task": "Read the docs"], result: "scheduled", child: id)
+        let wait = try call(["session": id], result: "subagent \(id): result: /home/ev/work\\nmore", child: id)
+        let places = SubagentCall.places(in: [launch, wait])
+        let agent = try #require(SubagentCall(wait))
+        #expect(agent.phase == .finished && agent.localChild(places: places) == id)
+        // a wait whose child was scheduled elsewhere, or earlier: unplaced.
+        #expect(agent.localChild(places: [:]) == nil)
+    }
+
+    @Test func aRunningWaitWaitsOnItsNamedChild() throws {
+        let agent = try #require(SubagentCall(call(["session": id], result: nil)))
+        #expect(agent.phase == .waiting && agent.session == id && agent.result == nil)
+    }
+
+    @Test(arguments: ["stop", "models"])
+    func stopsAndModelListsAreOrdinaryCalls(action: String) throws {
+        #expect(try SubagentCall(call(["action": action, "session": id], result: "ok")) == nil)
+    }
+
+    @Test func aResultCarriesItsRecordedChild() throws {
+        let facts = #""facts":{"subagent":{"child":"\#(id)","status":"running"}}"#
+        let json = #"{"role":"tool","tool_call_id":"c1","text":"subagent x: scheduled",\#(facts)}"#
+        #expect(try JSONDecoder().decode(Message.self, from: Data(json.utf8)).subagentChild == id)
+        let plain = #"{"role":"tool","tool_call_id":"c1","text":"ok"}"#
+        #expect(try JSONDecoder().decode(Message.self, from: Data(plain.utf8)).subagentChild.isEmpty)
     }
 
     @Test func otherToolsAreNotAgents() throws {
-        let item = try ToolItem(call: decoded("shell", [:]))
-        #expect(SubagentCall(item) == nil)
+        #expect(try SubagentCall(ToolItem(call: decoded("shell", [:]))) == nil)
     }
 }

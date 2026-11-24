@@ -284,6 +284,9 @@ public struct Message: Decodable, Sendable {
     /// How a shell call went, as the server recorded it with the result;
     /// nil on any other message, and from a server that records none.
     public var shell: ToolStatus?
+    /// The child a subagent call scheduled, waited for or stopped, as the
+    /// server recorded it; empty on any other message.
+    public var subagentChild: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -302,6 +305,7 @@ public struct Message: Decodable, Sendable {
         editedPath = facts.edit?.path ?? ""
         proposal = facts.proposal?.version ?? ""
         shell = facts.shell
+        subagentChild = facts.subagent?.child ?? ""
     }
 
     enum CodingKeys: String, CodingKey {

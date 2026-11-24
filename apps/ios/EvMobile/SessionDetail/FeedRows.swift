@@ -195,6 +195,9 @@ extension EnvironmentValues {
     /// The server of the session on screen, for links to its other
     /// sessions, such as a subagent's.
     @Entry var sessionServer: URL?
+    /// Where the children scheduled in the run on screen run, by child:
+    /// a wait names no machine, so only these can be linked.
+    @Entry var subagentPlaces: [String: String] = [:]
 }
 
 /// The words of a message in their bubble, the same whether the message
