@@ -2,19 +2,6 @@
 import Foundation
 import Testing
 
-private func folded(_ lines: [String]) throws -> Transcript {
-    var t = Transcript()
-    for (i, line) in lines.enumerated() {
-        let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:0\#(i % 10)Z",\#(line)}"#
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
-    return t
-}
-
-private func taken(_ id: String) -> String {
-    #""type":"message","message":{"role":"user","text":"said","input":"\#(id)"}"#
-}
-
 // MARK: live voice in the thread
 
 private func voice(_ action: String, _ role: String = "", _ text: String = "") -> String {

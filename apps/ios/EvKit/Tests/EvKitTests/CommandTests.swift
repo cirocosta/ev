@@ -130,8 +130,9 @@ func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     #expect(session.place == "ev")
 }
 
-private func session(_ fields: String) throws -> SessionInfo {
-    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"1","status":"idle",\#(fields)}"#.utf8))
+/// An idle session `s` with these JSON fields besides.
+func session(_ fields: String) throws -> SessionInfo {
+    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
 }
 
 @Test func aSessionAtRestSaysWhyItDidNotFinish() throws {
@@ -244,9 +245,6 @@ private func session(_ fields: String) throws -> SessionInfo {
 /// "Finished today" is a turn that ended well today, not a session that
 /// something touched today (#1276).
 @Test func finishedTodayIsATurnThatEndedWellToday() throws {
-    func session(_ fields: String) throws -> SessionInfo {
-        try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
-    }
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
     let now = try #require(EvTime.parse("2026-11-22T15:00:00Z"))

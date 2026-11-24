@@ -2,10 +2,6 @@
 import Foundation
 import Testing
 
-private func session(_ fields: String) throws -> SessionInfo {
-    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
-}
-
 private let edited = #"{"text":"Pairing fix","client":"ev-desk-1","time":"2026-11-23T10:00:00Z"}"#
 
 /// A rename is checked against the title's revision, the seq of the

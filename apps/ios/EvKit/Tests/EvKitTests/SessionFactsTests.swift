@@ -2,10 +2,6 @@
 import Foundation
 import Testing
 
-private func session(_ fields: String) throws -> SessionInfo {
-    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
-}
-
 /// The details page lists what the client holds of a session, in one
 /// order, and leaves out what is empty (#1346).
 @Test func aSessionsDetailsAreWhatTheClientHolds() throws {
