@@ -72,7 +72,6 @@ public struct ToolItem: Sendable {
     public var approval: Approval?
     /// The decision on `approval`: nil while it waits.
     public var approved: Bool?
-    public var decisionReason = ""
     /// How a shell call went, as the server recorded it with the result.
     public var recorded: ToolStatus?
 
@@ -322,7 +321,6 @@ public struct Transcript: Sendable {
         if let (i, found) = toolFor(approval: d.approval) {
             var tool = found
             tool.approved = d.approved
-            tool.decisionReason = d.reason
             touch(i)
             items[i].kind = .tool(tool)
         }
