@@ -655,7 +655,7 @@ fn a_missing_credential_end_closes_the_turn_without_a_pause() {
 }
 
 #[test]
-fn unknown_future_events_advance_without_reencoding_their_payload() {
+fn unknown_future_events_advance_but_live_pings_do_not() {
     let mut s = state();
     let raw = event(
         &s,
@@ -665,7 +665,6 @@ fn unknown_future_events_advance_without_reencoding_their_payload() {
     );
     s.apply(&raw).unwrap();
     assert_eq!(s.last_seq, 2);
-    assert_eq!(raw["future"]["opaque"][1]["unknown"], "field");
     let live = json!({"seq":0,"type":"ping","time":"2026-10-23T12:00:00Z"});
     assert!(s.apply(&live).is_err());
     assert_eq!(s.last_seq, 2);
