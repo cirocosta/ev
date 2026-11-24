@@ -4,13 +4,13 @@ mod adf;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const CAPABILITY: &str = "jira-browse-v1";
 const MINE: &str = "assignee = currentUser() AND statusCategory != Done OR assignee = currentUser() AND resolved >= -14d ORDER BY updated DESC";
@@ -35,11 +35,26 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+type ReadPermit = Arc<OwnedSemaphorePermit>;
+
+async fn blocking<T: Send + 'static>(
+    permit: &ReadPermit,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    // cancellation drops the handler, but cannot stop a running job.
+    let permit = permit.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| Error::Upstream)?
+}
 
 pub struct Service {
     path: PathBuf,
     client: OnceLock<Result<Client>>,
-    reads: Semaphore,
+    reads: Arc<Semaphore>,
 }
 
 struct Settings {
@@ -114,7 +129,7 @@ impl Service {
         Self {
             path: config_dir.join("jira.json"),
             client: OnceLock::new(),
-            reads: Semaphore::new(8),
+            reads: Arc::new(Semaphore::new(8)),
         }
     }
 
@@ -123,32 +138,42 @@ impl Service {
         Settings::read(&self.path).is_ok()
     }
 
-    async fn settings(&self) -> Result<Settings> {
+    fn admit(&self) -> Result<ReadPermit> {
+        self.reads
+            .clone()
+            .try_acquire_owned()
+            .map(Arc::new)
+            .map_err(|_| Error::Busy)
+    }
+
+    async fn settings(&self, permit: &ReadPermit) -> Result<Settings> {
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || Settings::read(&path))
-            .await
-            .map_err(|_| Error::Configuration)?
+        blocking(permit, move || Settings::read(&path)).await
     }
 
     pub async fn mine(&self, cursor: &str) -> Result<Value> {
-        let _permit = self.reads.try_acquire().map_err(|_| Error::Busy)?;
-        let settings = self.settings().await?;
+        let permit = self.admit()?;
+        let settings = self.settings(&permit).await?;
         if !cursor.is_empty() && (!valid_cursor(cursor) || cursor.contains(&settings.token)) {
             return Err(Error::InvalidCursor);
         }
         let cursor = (!cursor.is_empty()).then_some(cursor);
-        let (items, next_cursor) = self.search(&settings, MINE, 50, cursor).await?;
-        public(json!({"items":items,"next_cursor":next_cursor}), &settings)
+        let (items, next_cursor) = self.search(&permit, &settings, MINE, 50, cursor).await?;
+        blocking(&permit, move || {
+            public(json!({"items":items,"next_cursor":next_cursor}), &settings)
+        })
+        .await
     }
 
     pub async fn issue(&self, key: &str) -> Result<Value> {
-        let _permit = self.reads.try_acquire().map_err(|_| Error::Busy)?;
-        let settings = self.settings().await?;
+        let permit = self.admit()?;
+        let settings = self.settings(&permit).await?;
         if !valid_key(key) || key.contains(&settings.token) {
             return Err(Error::InvalidKey);
         }
         let issue: Issue<DetailFields> = self
             .get(
+                &permit,
                 &settings,
                 &format!("/rest/api/3/issue/{key}"),
                 &[("fields", DETAIL_FIELDS), ("updateHistory", "false")],
@@ -156,31 +181,48 @@ impl Service {
             .await?;
         let fields = issue.fields;
         let item = Item::new(issue.key, fields.item, &settings)?;
-        if let Some(description) = &fields.description {
-            reject_secret(description, &settings)?;
-        }
+        let (description, settings) = blocking(&permit, move || {
+            let description = fields
+                .description
+                .map(|description| {
+                    reject_secret(&description, &settings)?;
+                    adf::markdown(&description)
+                })
+                .transpose()?;
+            Ok((description, settings))
+        })
+        .await?;
         let (children, children_next) = self
-            .search(&settings, &format!("parent = {}", item.key), 100, None)
+            .search(
+                &permit,
+                &settings,
+                &format!("parent = {}", item.key),
+                100,
+                None,
+            )
             .await?;
-        let description = fields.description.as_ref().map(adf::markdown).transpose()?;
-        public(
-            serde_json::to_value(Detail {
-                item,
-                description,
-                assignee: fields.assignee,
-                reporter: fields.reporter,
-                labels: fields.labels,
-                created: fields.created,
-                children,
-                children_truncated: children_next.is_some(),
-            })
-            .map_err(|_| Error::Upstream)?,
-            &settings,
-        )
+        blocking(&permit, move || {
+            public(
+                serde_json::to_value(Detail {
+                    item,
+                    description,
+                    assignee: fields.assignee,
+                    reporter: fields.reporter,
+                    labels: fields.labels,
+                    created: fields.created,
+                    children,
+                    children_truncated: children_next.is_some(),
+                })
+                .map_err(|_| Error::Upstream)?,
+                &settings,
+            )
+        })
+        .await
     }
 
     async fn search(
         &self,
+        permit: &ReadPermit,
         settings: &Settings,
         jql: &str,
         limit: usize,
@@ -191,7 +233,9 @@ impl Service {
         if let Some(cursor) = cursor {
             query.push(("nextPageToken", cursor));
         }
-        let page: Search = self.get(settings, "/rest/api/3/search/jql", &query).await?;
+        let page: Search = self
+            .get(permit, settings, "/rest/api/3/search/jql", &query)
+            .await?;
         let next = match (page.is_last, page.next_page_token) {
             (Some(true) | None, None) => None,
             (Some(false) | None, Some(next))
@@ -210,8 +254,9 @@ impl Service {
         Ok((items, next))
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(
+    async fn get<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
+        permit: &ReadPermit,
         settings: &Settings,
         path: &str,
         query: &[(&str, &str)],
@@ -262,7 +307,10 @@ impl Service {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Error::Upstream)
+        blocking(permit, move || {
+            serde_json::from_slice(&bytes).map_err(|_| Error::Upstream)
+        })
+        .await
     }
 }
 
@@ -457,4 +505,41 @@ struct Detail {
     created: String,
     children: Vec<Item>,
     children_truncated: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn cancelled_read_keeps_its_slot_until_blocking_work_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slots = Arc::new(Semaphore::new(1));
+            let permit = Arc::new(slots.clone().try_acquire_owned().unwrap());
+            let (started, start) = oneshot::channel();
+            let (release, released) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                blocking(&permit, move || {
+                    started.send(()).unwrap();
+                    let _ = released.blocking_recv();
+                    Ok(())
+                })
+                .await
+            });
+            start.await.unwrap();
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert_eq!(slots.available_permits(), 0);
+            release.send(()).unwrap();
+            let _permit = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
+                .await
+                .unwrap()
+                .unwrap();
+        });
+    }
 }
