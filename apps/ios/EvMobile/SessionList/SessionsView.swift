@@ -176,15 +176,16 @@ struct SessionsView: View {
             } else {
                 model.failure = "Not archived: the session changed. Try again."
             }
-        case let .childrenRunning(running, incarnation)?:
+        case let .childrenRunning(running, incarnation, agreed)?:
             if incarnation.isEmpty || running.isEmpty {
-                model.failure = "\(SessionMenu.count(max(running.count, 1)).capitalized) still running. " +
-                    "Stop them from the session first, then archive."
+                model.failure = SessionMenu.legacyMessage(running.count)
             } else {
                 blocked = Blocked(
                     session: s,
                     stop: StopChildren(incarnation: incarnation, children: running.map(\.id)),
-                    turn: turn
+                    // the turn this attempt agreed to stop; none for an
+                    // idle session, which confirms with the idle precondition.
+                    turn: agreed.isEmpty ? nil : agreed
                 )
             }
         default:

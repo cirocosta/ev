@@ -7,13 +7,16 @@ public enum Archived: Equatable, Sendable {
     /// of the server. `turn` is the one the person is asked about.
     case wouldStopTurn(turn: String)
     /// The server refused because the session's turn is no longer the one
-    /// the person agreed to stop, or one started since it was seen idle:
+    /// the person agreed to stop, or one started since it was seen idle,
+    /// or the session is another life of it than the one asked about:
     /// nothing was archived, and the person is asked again.
     case turnMoved
     /// Subagents it owns still run: nothing was archived. They can be
-    /// stopped with it, named with this life of the session; an empty
-    /// `incarnation` is a session too old for that.
-    case childrenRunning([ArchiveChild], incarnation: String)
+    /// stopped with it, named with the life of the session read before the
+    /// archive was asked for; an empty `incarnation` is a session too old
+    /// for that. `turn` is the turn this attempt agreed to stop, empty for
+    /// a session it found idle: confirming sends the same precondition.
+    case childrenRunning([ArchiveChild], incarnation: String, turn: String)
     /// The session is archived, but the server reported a problem after
     /// closing it, such as a workspace it could not remove. Not a refusal:
     /// asking again would not archive it any more than it is.
@@ -52,12 +55,20 @@ public extension EvClient {
             try await info().capabilities.contains(Self.archiveTurnGuard)
         }
         var expected = agreed
+        // the life of the session this attempt is about, read before the
+        // archive is asked for: a refusal names the children of the life
+        // that refused, which is this one only if it is still the same
+        // after. a confirmation already names its life.
+        var pinned = children?.incarnation
         if !stoppingTurn {
             let now = try await self.session(session)
             if now.hasActiveTurn {
                 return .wouldStopTurn(turn: now.turn)
             }
             expected = ""
+            pinned = pinned ?? now.incarnation
+        } else if pinned == nil {
+            pinned = try? await self.session(session).incarnation
         }
         do {
             // stopping children needs the turn named, whatever the guard.
@@ -67,8 +78,15 @@ public extension EvClient {
         } catch let error as EvError where error.code == "archive_turn_mismatch" {
             return .turnMoved
         } catch let error as EvError where error.code == "child_blockers" {
-            let now = try? await self.session(session)
-            return .childrenRunning(ArchiveChild.list(in: error.body), incarnation: now?.incarnation ?? "")
+            let running = ArchiveChild.list(in: error.body)
+            let turn = expected ?? ""
+            // a session too old to name its life: the children cannot be
+            // stopped with the archive.
+            guard let pinned, !pinned.isEmpty else { return .childrenRunning(running, incarnation: "", turn: turn) }
+            // replaced, or not read back: the refusal may be another life's,
+            // and no pin is made up for this one.
+            guard let now = try? await self.session(session), now.incarnation == pinned else { return .turnMoved }
+            return .childrenRunning(running, incarnation: pinned, turn: turn)
         } catch {
             // an archive can close the session and then fail to clean up:
             // how the session stands now says which it was.

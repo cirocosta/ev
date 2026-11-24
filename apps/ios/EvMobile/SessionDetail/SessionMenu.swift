@@ -18,8 +18,15 @@ struct SessionMenu: View {
     /// The turn changed after the person was asked: the question says so.
     @State private var movedOn = false
     /// Subagents still run: the person is asked to let the archive stop
-    /// them, and how many there are.
-    @State private var blockers: StopChildren?
+    /// them, for the life and turn of the attempt that found them.
+    @State private var blocked: Blocked?
+
+    /// An attempt that subagents blocked: whom to stop, and the turn it
+    /// agreed to stop, empty for a session it found idle.
+    struct Blocked {
+        let stop: StopChildren
+        let turn: String
+    }
 
     var body: some View {
         Menu {
@@ -38,7 +45,10 @@ struct SessionMenu: View {
                     movedOn = false
                     confirming = true
                 } else {
-                    archive(stoppingTurn: false)
+                    // a new attempt: an answer to an older question is not
+                    // consent to this one.
+                    agreedTurn = nil
+                    archive(stoppingTurn: false, turn: nil)
                 }
             }
             .disabled(archiving)
@@ -55,34 +65,32 @@ struct SessionMenu: View {
         }
         // found by tests, whatever the system calls the glyph.
         .accessibilityIdentifier("session-menu")
-        .confirmationDialog("Archive this session?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Stop Turn and Archive") { archive(stoppingTurn: true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(movedOn
-                ? "Another turn started since you looked. Archiving stops it."
-                : "A turn is under way. Archiving stops it.")
-        }
-        .confirmationDialog(
-            "Stop subagents and archive?", isPresented: Binding { blockers != nil } set: {
-                if !$0 {
-                    blockers = nil
-                }
+        .modifier(ArchiveQuestions(
+            confirming: $confirming, movedOn: movedOn, blocked: $blocked,
+            stopTurn: { archive(stoppingTurn: true, turn: agreedTurn) },
+            stopChildren: { blocked in
+                let (stopping, turn) = Self.confirmation(blocked)
+                archive(stoppingTurn: stopping, turn: turn, children: blocked.stop)
             },
-            titleVisibility: .visible, presenting: blockers
-        ) { stop in
-            Button("Stop \(SessionMenu.count(stop.children.count)) and Archive", role: .destructive) {
-                archive(stoppingTurn: agreedTurn != nil, children: stop)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { stop in
-            Text(SessionMenu.blockedMessage(stop.children.count))
-        }
+            cancel: { agreedTurn = nil }
+        ))
+    }
+
+    /// How a confirmed stop of subagents archives: with the turn of the
+    /// attempt that found them, not one asked about before, so a session
+    /// found idle sends the idle precondition.
+    nonisolated static func confirmation(_ blocked: Blocked) -> (stoppingTurn: Bool, turn: String?) {
+        blocked.turn.isEmpty ? (false, nil) : (true, blocked.turn)
+    }
+
+    /// Why an older session's subagents cannot be stopped with its archive.
+    nonisolated static func legacyMessage(_ n: Int) -> String {
+        "\(count(max(n, 1))) still running. Stop them from the session first, then archive."
     }
 
     /// Why an archive asks to stop subagents first.
     nonisolated static func blockedMessage(_ n: Int) -> String {
-        "\(count(n).capitalized) still running. Archiving stops them first."
+        "\(count(n)) still running. Archiving stops them first."
     }
 
     /// "1 subagent", "3 subagents".
@@ -93,14 +101,14 @@ struct SessionMenu: View {
     /// Archives the session and leaves it. A refusal keeps the page open
     /// with the reason; a session that closed with a problem is left all
     /// the same, and the list says what the problem was.
-    private func archive(stoppingTurn: Bool, children: StopChildren? = nil) {
+    private func archive(stoppingTurn: Bool, turn: String?, children: StopChildren? = nil) {
         guard !archiving else { return }
         archiving = true
         Task {
             defer { archiving = false }
             do {
                 let outcome = try await model.client.archive(
-                    model.id, stoppingTurn: stoppingTurn, turn: agreedTurn, guards: guards, stopping: children
+                    model.id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children
                 )
                 switch outcome {
                 case let .wouldStopTurn(turn):
@@ -119,14 +127,15 @@ struct SessionMenu: View {
                         agreedTurn = nil
                         model.error = "Not archived: the session changed. Try again."
                     }
-                case let .childrenRunning(running, incarnation):
+                case let .childrenRunning(running, incarnation, turn):
                     // nothing was archived: ask to stop them with it, or say
                     // why that cannot be offered for an older session.
                     if incarnation.isEmpty || running.isEmpty {
-                        model.error = "\(Self.count(max(running.count, 1)).capitalized) still running. " +
-                            "Stop them from this session first, then archive."
+                        model.error = Self.legacyMessage(running.count)
                     } else {
-                        blockers = StopChildren(incarnation: incarnation, children: running.map(\.id))
+                        blocked = Blocked(
+                            stop: StopChildren(incarnation: incarnation, children: running.map(\.id)), turn: turn
+                        )
                     }
                 case .done:
                     leave(problem: nil)
@@ -150,5 +159,44 @@ struct SessionMenu: View {
     private func leave(problem: String?) {
         sessions?.archived(SessionRef(server: model.client.endpoint.baseURL, id: model.id), problem: problem)
         dismiss()
+    }
+}
+
+/// The questions an archive asks before it stops anything: a turn under
+/// way, or one that started since the person looked; subagents still
+/// running. The session's menu asks them, and the gallery shows them.
+struct ArchiveQuestions: ViewModifier {
+    @Binding var confirming: Bool
+    let movedOn: Bool
+    @Binding var blocked: SessionMenu.Blocked?
+    let stopTurn: () -> Void
+    let stopChildren: (SessionMenu.Blocked) -> Void
+    let cancel: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Archive this session?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Stop Turn and Archive", action: stopTurn)
+                Button("Cancel", role: .cancel, action: cancel)
+            } message: {
+                Text(movedOn
+                    ? "Another turn started since you looked. Archiving stops it."
+                    : "A turn is under way. Archiving stops it.")
+            }
+            .confirmationDialog(
+                "Stop subagents and archive?", isPresented: Binding { blocked != nil } set: {
+                    if !$0 {
+                        blocked = nil
+                    }
+                },
+                titleVisibility: .visible, presenting: blocked
+            ) { blocked in
+                Button("Stop \(SessionMenu.count(blocked.stop.children.count)) and Archive", role: .destructive) {
+                    stopChildren(blocked)
+                }
+                Button("Cancel", role: .cancel, action: cancel)
+            } message: { blocked in
+                Text(SessionMenu.blockedMessage(blocked.stop.children.count))
+            }
     }
 }
