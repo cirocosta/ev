@@ -132,7 +132,7 @@ async fn search(
             return axum::response::Redirect::temporary("/rest/api/3/search/jql").into_response();
         }
         (MINE, Some("oversized")) => return "x".repeat((2 << 20) + 1).into_response(),
-        ("parent = PAY-1", None) => (&["PAY-2", "PAY-3"], None),
+        ("parent = PAY-1", None) => (&["PAY-2", "PAY-3"], Some("more-children")),
         ("parent = PAY-2", None) => (&["PAY-4"], None),
         ("parent = PAY-4", None) => (&[], None),
         _ => return StatusCode::BAD_REQUEST.into_response(),
@@ -140,7 +140,7 @@ async fn search(
     assert_eq!(query["maxResults"], if jql == MINE { "50" } else { "100" });
     Json(
         json!({"issues":keys.iter().map(|key| issue(key)).collect::<Vec<_>>(),
-        "nextPageToken":cursor,"isLast":cursor.is_none()}),
+        "nextPageToken":cursor}),
     )
     .into_response()
 }
@@ -160,7 +160,12 @@ async fn detail(
         "summary,status,issuetype,priority,updated,parent,description,assignee,reporter,labels,created"
     );
     assert_eq!(query["updateHistory"], "false");
-    let key = key.to_ascii_uppercase();
+    let reflect_secret = key == "PAY-777";
+    let key = if reflect_secret {
+        "PAY-1".into()
+    } else {
+        key.to_ascii_uppercase()
+    };
     if !matches!(key.as_str(), "PAY-1" | "PAY-2" | "PAY-3" | "PAY-4") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -176,6 +181,9 @@ async fn detail(
         "assignee":{"accountId":"abc","displayName":"Fixture User","emailAddress":"fixture@example.com"},
         "reporter":null,"labels":["payments"],"created":"2026-10-01T00:00:00.000+0000"
     }).as_object().unwrap().clone());
+    if reflect_secret {
+        fields.insert("description".into(), json!({"type":"text","text":TOKEN}));
+    }
     Json(issue).into_response()
 }
 
@@ -187,6 +195,9 @@ async fn get(app: &crate::App, path: &str, status: StatusCode) -> Value {
         .unwrap();
     let response = crate::router(app.clone()).oneshot(req).await.unwrap();
     assert_eq!(response.status(), status, "{path}");
+    if path != "/v1/info" {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
@@ -237,6 +248,7 @@ async fn detail_walks_epic_story_and_subtask() {
     jira.configure(&app, TOKEN, 0o600);
     let epic = get(&app, "/v1/jira/issues/PAY-1", StatusCode::OK).await;
     assert_eq!(epic["children"].as_array().unwrap().len(), 2);
+    assert_eq!(epic["children_truncated"], true);
     assert_eq!(epic["children"][0]["key"], "PAY-2");
     assert_eq!(epic["children"][1]["key"], "PAY-3");
     assert_eq!(
@@ -257,6 +269,7 @@ async fn detail_walks_epic_story_and_subtask() {
         json!({"key":"PAY-1","summary":"Ticket PAY-1","type":{"name":"Epic","subtask":false,"hierarchy_level":1}})
     );
     assert_eq!(story["children"][0]["key"], "PAY-4");
+    assert_eq!(story["children_truncated"], false);
     let subtask = get(&app, "/v1/jira/issues/PAY-4", StatusCode::OK).await;
     assert_eq!(subtask["parent"]["key"], "PAY-2");
     assert_eq!(subtask["children"], json!([]));
@@ -348,7 +361,8 @@ async fn configuration_and_refusal_are_distinct_and_do_not_leak_secrets() {
         StatusCode::BAD_GATEWAY,
     )
     .await;
-    assert_eq!(jira.requests.lock().unwrap().len(), 6);
+    get(&app, "/v1/jira/issues/PAY-777", StatusCode::BAD_GATEWAY).await;
+    assert_eq!(jira.requests.lock().unwrap().len(), 7);
     std::fs::remove_file(app.config.config_dir.join("jira.json")).unwrap();
     assert!(!advertised(get(&app, "/v1/info", StatusCode::OK).await));
 }

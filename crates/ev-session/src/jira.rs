@@ -156,7 +156,10 @@ impl Service {
             .await?;
         let fields = issue.fields;
         let item = Item::new(issue.key, fields.item, &settings)?;
-        let (children, _) = self
+        if let Some(description) = &fields.description {
+            reject_secret(description, &settings)?;
+        }
+        let (children, children_next) = self
             .search(&settings, &format!("parent = {}", item.key), 100, None)
             .await?;
         let description = fields.description.as_ref().map(adf::markdown).transpose()?;
@@ -169,6 +172,7 @@ impl Service {
                 labels: fields.labels,
                 created: fields.created,
                 children,
+                children_truncated: children_next.is_some(),
             })
             .map_err(|_| Error::Upstream)?,
             &settings,
@@ -189,8 +193,10 @@ impl Service {
         }
         let page: Search = self.get(settings, "/rest/api/3/search/jql", &query).await?;
         let next = match (page.is_last, page.next_page_token) {
-            (true, _) => None,
-            (false, Some(next)) if valid_cursor(&next) && Some(next.as_str()) != cursor => {
+            (Some(true) | None, None) => None,
+            (Some(false) | None, Some(next))
+                if valid_cursor(&next) && Some(next.as_str()) != cursor =>
+            {
                 Some(next)
             }
             _ => return Err(Error::Upstream),
@@ -279,6 +285,11 @@ fn valid_cursor(cursor: &str) -> bool {
 // Don't send an upstream value that reflects the credential, even through a
 // projected field or cursor. The public object's keys are all static.
 fn public(body: Value, settings: &Settings) -> Result<Value> {
+    reject_secret(&body, settings)?;
+    Ok(body)
+}
+
+fn reject_secret(body: &Value, settings: &Settings) -> Result<()> {
     fn contains(value: &Value, token: &str) -> bool {
         match value {
             Value::String(text) => text.contains(token),
@@ -287,10 +298,10 @@ fn public(body: Value, settings: &Settings) -> Result<Value> {
             _ => false,
         }
     }
-    if contains(&body, &settings.token) {
+    if contains(body, &settings.token) {
         Err(Error::Upstream)
     } else {
-        Ok(body)
+        Ok(())
     }
 }
 
@@ -298,7 +309,7 @@ fn public(body: Value, settings: &Settings) -> Result<Value> {
 #[serde(rename_all = "camelCase")]
 struct Search {
     issues: Vec<Issue<ItemFields>>,
-    is_last: bool,
+    is_last: Option<bool>,
     next_page_token: Option<String>,
 }
 
@@ -445,4 +456,5 @@ struct Detail {
     labels: Vec<String>,
     created: String,
     children: Vec<Item>,
+    children_truncated: bool,
 }

@@ -13,11 +13,10 @@ sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 curl --unix-socket "$sock" http://localhost/v1/info
 ```
 
-This page covers how to reach the server, the conventions every route
-shares, and event streams. [HTTP API routes](http-api-routes.md) lists
-every route, including [Jira ticket browsing](http-api-routes.md#jira).
-[Session commands](http-api-commands.md) describes the
-commands that drive a session.
+This page covers server access, route conventions, and event streams.
+[HTTP API routes](http-api-routes.md) lists every route, including
+[Jira ticket browsing](http-api-routes.md#jira). [Session commands](http-api-commands.md)
+describes the commands that drive a session.
 
 ## Reach the server
 

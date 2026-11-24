@@ -1,24 +1,28 @@
 use axum::http::{HeaderValue, StatusCode, header::CACHE_CONTROL};
+use axum::response::{IntoResponse, Response};
 use ev_session::jira::Error;
 use serde_json::Value;
 
 use crate::error::ServerError;
-use crate::routes::{Call, Pending, Reply, json_response};
+use crate::routes::{Call, Pending, json_response};
 
 pub(crate) fn mine(call: Call) -> Pending {
-    Box::pin(async move { reply(call.app.jira.mine(call.query("cursor")).await) })
+    Box::pin(async move { Ok(reply(call.app.jira.mine(call.query("cursor")).await)) })
 }
 
 pub(crate) fn issue(call: Call) -> Pending {
-    Box::pin(async move { reply(call.app.jira.issue(call.param(0)).await) })
+    Box::pin(async move { Ok(reply(call.app.jira.issue(call.param(0)).await)) })
 }
 
-fn reply(result: Result<Value, Error>) -> Reply {
-    let mut response = json_response(result.map_err(error)?);
+fn reply(result: Result<Value, Error>) -> Response {
+    let mut response = match result {
+        Ok(value) => json_response(value),
+        Err(cause) => error(cause).into_response(),
+    };
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
+    response
 }
 
 fn error(error: Error) -> ServerError {

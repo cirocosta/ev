@@ -44,7 +44,8 @@ are valid; this does not mean Jira has accepted the credential.
 - `GET /v1/jira/issues/{key}` returns the ticket plus up to 100 direct
   `children`. A child's `parent` points back up the tree. This is one issue
   read and one child search, not a detail request per child. Children are not
-  paginated by this endpoint.
+  paginated by this endpoint. `children_truncated` is true when Jira reports
+  that more children are available beyond this page.
 
 A list item has `key`, `summary`, `status` (`name`, `category`: `new`,
 `indeterminate`, or `done`), `type` (`name`, `subtask`, `hierarchy_level`),
