@@ -84,6 +84,8 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
+    /// Servers with a fresh read after an archive on its way.
+    @ObservationIgnored private var catchingUp: Set<URL> = []
     @ObservationIgnored private var openSessions = 0
     /// Bumps when a session covers the lists: an answer to a request made
     /// before that is dropped, not published beneath the session.
@@ -144,11 +146,13 @@ final class SessionsModel {
     }
 
     /// Polls every server at once and shows each answer as it arrives,
-    /// so a slow machine does not hold back the others.
-    func refresh() async {
-        let info = polls % 10 == 0
-        polls += 1
-        let jobs = machines.map { machine in
+    /// so a slow machine does not hold back the others; `only` that one.
+    func refresh(only: URL? = nil) async {
+        let info = only == nil && polls % 10 == 0
+        if only == nil {
+            polls += 1
+        }
+        let jobs = machines.filter { only == nil || $0.id == only }.map { machine in
             let generation = started[machine.id, default: 0] + 1
             started[machine.id] = generation
             let projects = info || projectNames[machine.id] == nil
@@ -348,7 +352,7 @@ final class SessionsModel {
     /// `sessionClosed`). A problem the server reported after closing it
     /// is said here, where the person lands.
     func archived(_ ref: SessionRef, problem: String?) {
-        remove(ref)
+        archivedOnServer(ref)
         failure = problem.map { "The session was archived, with a problem: \($0)" }
     }
 
@@ -376,7 +380,7 @@ final class SessionsModel {
             )
             switch outcome {
             case .done:
-                remove(ref)
+                archivedOnServer(ref)
                 failure = nil
             case let .doneWith(problem):
                 archived(ref, problem: problem)
@@ -466,6 +470,17 @@ extension SessionsModel {
             machines[i].waiting = waiting
         }
         return mine
+    }
+
+    /// Archived there: no read of that server started before brings it back (#1497).
+    func archivedOnServer(_ ref: SessionRef) {
+        accepted[ref.server] = max(accepted[ref.server, default: 0], started[ref.server, default: 0])
+        remove(ref) // under an open session, the lists ask on its close.
+        guard openSessions == 0, catchingUp.insert(ref.server).inserted else { return }
+        Task {
+            await refresh(only: ref.server)
+            catchingUp.remove(ref.server)
+        }
     }
 
     /// Takes an archived session out of the lists before its machine says
