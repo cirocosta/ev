@@ -82,6 +82,23 @@ pub(crate) fn pull(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn pull_files(call: Call) -> Pending {
+    Box::pin(async move {
+        let n = number(call.param(2), "a pull request number")?;
+        let page = match call.query.get("page") {
+            None => 1,
+            Some(raw) => u32::try_from(number(raw, "page")?)
+                .map_err(|_| ServerError::invalid("page is too large"))?,
+        };
+        Ok(json_response(
+            call.app
+                .github
+                .pull_files(call.param(0), call.param(1), n, page)
+                .await?,
+        ))
+    })
+}
+
 pub(crate) fn checks(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "a pull request number")?;
