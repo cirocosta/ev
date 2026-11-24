@@ -51,13 +51,11 @@ async fn compact_replay_keeps_order_and_redacts_full_replay() {
     let original: Vec<_> = records(fixture).collect();
     let mut expected_full = original.clone();
     for event in &mut expected_full {
-        if let Some(items) = event
-            .pointer_mut("/message/replay/items")
-            .and_then(Value::as_array_mut)
+        if event["message"]["replay"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "reasoning"))
         {
-            for item in items.iter_mut().filter(|item| item["type"] == "reasoning") {
-                item.as_object_mut().unwrap().remove("encrypted_content");
-            }
+            event["message"].as_object_mut().unwrap().remove("replay");
         }
     }
     assert_ne!(expected_full, original);
@@ -119,13 +117,16 @@ impl ev_provider::Provider for ReasoningFixture {
         _: &std::sync::atomic::AtomicBool,
         _: &mut dyn FnMut(ev_provider::Progress),
     ) -> Result<ev_provider::Response, ev_provider::Error> {
-        let summary = self.0.map_or_else(Vec::new, |text| {
-            vec![json!({"type":"summary_text","text":text})]
-        });
+        let mut summary = vec![json!({"type":"reasoning_text","text":"not a provider summary"})];
+        if let Some(text) = self.0 {
+            summary.push(json!({"type":"summary_text","text":text}));
+        }
         let message = serde_json::from_value(json!({
             "role":"assistant", "text":"Done.", "replay":{
                 "provider":"codex-output", "model":self.model(), "items":[
-                    {"type":"reasoning", "summary":summary, "encrypted_content":CIPHERTEXT},
+                    {"type":"reasoning", "summary":summary, "encrypted_content":CIPHERTEXT,
+                        "content":[{"type":"reasoning_text","text":"raw reasoning sentinel"}]},
+                    {"type":"new_provider_item", "encrypted_content":"opaque future sentinel"},
                     {"type":"message", "role":"assistant", "content":[{"type":"output_text","text":"Done."}]}
                 ]
             }
@@ -258,7 +259,14 @@ async fn encrypted_reasoning_stays_in_the_journal() {
     let (journal, compact, full) = reasoning_turn(Some("Readable summary.")).await;
     assert!(str::from_utf8(&journal).unwrap().contains(CIPHERTEXT));
     assert!(!str::from_utf8(&compact).unwrap().contains(CIPHERTEXT));
-    assert!(!str::from_utf8(&full).unwrap().contains(CIPHERTEXT));
+    let full = str::from_utf8(&full).unwrap();
+    for private in [
+        CIPHERTEXT,
+        "raw reasoning sentinel",
+        "opaque future sentinel",
+    ] {
+        assert!(!full.contains(private));
+    }
 }
 
 #[test]

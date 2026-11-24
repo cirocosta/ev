@@ -308,7 +308,7 @@ curl -N --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
   "http://localhost/v1/sessions/$id/events?after=0"
 ```
 
-Both views omit native encrypted reasoning and checkpoints in replay and live
+Both views omit private reasoning and checkpoint replay from live and replayed
 records. The default view preserves record bytes unless redaction is needed.
 Use the journal for lossless replay. For display, add `view=compact` on each
 connect: it also omits `message.replay` and keeps only `path` in
@@ -374,7 +374,7 @@ they usually appear:
 | `input` | `id`, `text`, `mode`, optional `attachments` | An input the server accepted. `id` is the one the client chose. |
 | `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
 | `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
-| `reasoning` | `turn`, `duration_ms`, optional `text` | Both views include one per successful Codex turn request that returns reasoning. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the first output item, including retries, not model compute time. `text` is the provider summary, if available. |
+| `reasoning` | `turn`, `duration_ms`, optional `text` | Both views include one per successful Codex turn request that returns reasoning. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
 | `message`, `role` `assistant` | `text`, `tool_calls` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). |
 | `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
 | `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
