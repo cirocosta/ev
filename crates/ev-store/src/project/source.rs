@@ -22,19 +22,26 @@ impl Definition {
 
     /// Validate an explicit Git acquisition target without a catalog alias.
     pub fn validate_source(&self) -> Result<()> {
-        if self.repository.len() > 8192 || self.base_branch.len() > 1024 {
-            return Err(invalid(
-                "project repository or branch exceeds its size limit",
-            ));
-        }
-        if !valid_endpoint(&self.repository) {
-            return Err(invalid(
-                "project repository must be a credential-free HTTPS, SSH, or absolute local endpoint",
-            ));
+        Self::validate_repository(&self.repository)?;
+        if self.base_branch.len() > 1024 {
+            return Err(invalid("project branch exceeds its size limit"));
         }
         if !valid_branch(&self.base_branch) {
             return Err(invalid(
                 "project base_branch must be a remote branch name, not a revision or refs/ path",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate a repository before asking Git for its default branch.
+    pub fn validate_repository(repository: &str) -> Result<()> {
+        if repository.len() > 8192 {
+            return Err(invalid("project repository exceeds its size limit"));
+        }
+        if !valid_endpoint(repository) {
+            return Err(invalid(
+                "project repository must be a credential-free HTTPS, SSH, or absolute local endpoint",
             ));
         }
         Ok(())

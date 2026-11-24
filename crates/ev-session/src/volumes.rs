@@ -283,12 +283,17 @@ impl Manager {
                     ));
                 }
             } else {
-                Definition {
-                    repository: request.repository.clone(),
-                    base_branch: request.branch.clone(),
+                if request.branch.is_empty() && request.commit.is_empty() {
+                    Definition::validate_repository(&request.repository)
+                        .map_err(dirty_as_conflict)?;
+                } else {
+                    Definition {
+                        repository: request.repository.clone(),
+                        base_branch: request.branch.clone(),
+                    }
+                    .validate_source()
+                    .map_err(dirty_as_conflict)?;
                 }
-                .validate_source()
-                .map_err(dirty_as_conflict)?;
                 if !request.commit.is_empty() && !ev_protocol::is_lower_hex(&request.commit, 40) {
                     return Err(SessionError::invalid(
                         "a Git commit is a full 40-character lowercase hexadecimal ID",
@@ -349,8 +354,13 @@ impl Manager {
             }
             let definition = Definition {
                 repository: request.repository.clone(),
-                base_branch: request.branch.clone(),
+                base_branch: if request.branch.is_empty() {
+                    run_project(provisioner.default_branch(&request.repository, cancellation))?
+                } else {
+                    request.branch.clone()
+                },
             };
+            definition.validate_source().map_err(dirty_as_conflict)?;
             // a pinned commit already pulled needs no fetch.
             let cached = !request.commit.is_empty()
                 && cached_version(&volumes, &definition, &request.commit)
