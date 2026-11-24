@@ -256,7 +256,7 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
     private let recognizer: SFSpeechRecognizer
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var engine: AVAudioEngine?
+    private let microphone = Microphone()
     private nonisolated(unsafe) static var fileHeard = false
 
     init?() {
@@ -300,24 +300,13 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
                 }
             }
         } else {
-            let session = AVAudioSession.sharedInstance()
-            try VoiceTrace.during("listen: category") {
-                try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            }
             let engine = AVAudioEngine()
-            // owned from here: whatever fails next, `cancel` finds the
-            // engine and gives back all that was taken, the tap and the
-            // audio session with it.
-            self.engine = engine
-            do {
-                try VoiceTrace.during("listen: activate") {
-                    try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try microphone.open(start: { try hear(with: engine, into: request) }, stop: {
+                VoiceTrace.during("listen: stop") {
+                    engine.stop()
+                    engine.inputNode.removeTap(onBus: 0)
                 }
-                try hear(with: engine, into: request)
-            } catch {
-                cancel()
-                throw error
-            }
+            })
         }
         task = recognizer.recognitionTask(with: request) { result, error in
             heard(
@@ -346,28 +335,15 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
     }
 
     func endAudio() {
-        stopEngine()
+        microphone.quiet()
         request?.endAudio()
     }
 
     func cancel() {
-        stopEngine()
+        microphone.close()
         task?.cancel()
         task = nil
         request = nil
-        // the microphone is released, and whatever played before resumes.
-        VoiceTrace.during("listen: deactivate") {
-            _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
-    }
-
-    private func stopEngine() {
-        guard let engine else { return }
-        VoiceTrace.during("listen: stop") {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        self.engine = nil
     }
 }
 
