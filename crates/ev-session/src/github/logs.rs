@@ -114,28 +114,43 @@ impl Service {
     }
 }
 
-/// A segment of `log` on line boundaries, with where the first error line
-/// is, so the failing line stays reachable however large the log.
+/// A segment of `log`, never longer than `limit`, with where the first
+/// error marker is. Segments keep to line boundaries where a line fits and
+/// cut a longer line at a character boundary, so paging always moves: a
+/// segment asked for at an offset starts at or after it.
 fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
     let total = log.len() as u64;
     let error = find_error(log);
     let start = match offset {
-        Some(offset) => offset.min(total),
+        // a page resumes exactly where it was asked to: skipping to a line
+        // boundary would drop what lies before it.
+        Some(offset) => char_start(log, offset),
         None => match error {
-            // the error line lands in the segment's first third.
-            Some(at) => at.saturating_sub(LEAD.min(limit / 3)),
-            None => total.saturating_sub(limit),
+            Some(marker) => {
+                // the error line lands in the segment's first third, or the
+                // marker does when its whole line will not fit.
+                let line = line_start(log, marker);
+                let lead = LEAD.min(limit / 3);
+                if marker - line + MARKER.len() as u64 > limit - lead {
+                    char_start(log, marker.saturating_sub(lead))
+                } else {
+                    next_line(log, line.saturating_sub(lead), lead.max(1))
+                }
+            }
+            None => next_line(log, total.saturating_sub(limit), limit),
         },
     };
-    let start = line_start(log, start);
-    // the tail ends at the end, a line longer than asked for if need be.
-    let tail = offset.is_none() && error.is_none();
-    let end = if tail || start + limit >= total {
+    let end = if start + limit >= total {
         total
     } else {
         // end on a line boundary unless one line is longer than the segment.
-        let end = line_start(log, start + limit);
-        if end <= start { start + limit } else { end }
+        let cut = start + limit;
+        let line = line_start(log, cut);
+        if line > start {
+            line
+        } else {
+            char_start(log, cut)
+        }
     };
     #[allow(clippy::cast_possible_truncation)] // offsets are within the bounded log.
     let bytes = &log[start as usize..end as usize];
@@ -148,25 +163,51 @@ fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
     })
 }
 
-/// The offset of the first line GitHub marks as an error.
+const MARKER: &[u8] = b"##[error]";
+
+/// The offset of the first error marker GitHub writes.
 fn find_error(log: &[u8]) -> Option<u64> {
-    let needle = b"##[error]";
-    log.windows(needle.len())
-        .position(|window| window == needle)
-        .map(|at| line_start(log, at as u64))
+    log.windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .map(|at| at as u64)
 }
 
-/// The start of the line that holds `at`; a line is never cut.
+/// The start of the line that holds `at`.
 fn line_start(log: &[u8], at: u64) -> u64 {
     #[allow(clippy::cast_possible_truncation)]
     let at = (at as usize).min(log.len());
-    if at == log.len() {
-        return at as u64;
-    }
     log[..at]
         .iter()
         .rposition(|b| *b == b'\n')
         .map_or(0, |newline| newline as u64 + 1)
+}
+
+/// `at` when a line starts there, else the next line's start when it is
+/// within `within` bytes, else the next character boundary: never before
+/// `at`, so a page asked for there moves forward.
+fn next_line(log: &[u8], at: u64, within: u64) -> u64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let from = at as usize;
+    if from == 0 || from >= log.len() || log[from - 1] == b'\n' {
+        return at;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let window = &log[from..log.len().min(from + within as usize)];
+    match window.iter().position(|b| *b == b'\n') {
+        Some(newline) => at + newline as u64 + 1,
+        None => char_start(log, at),
+    }
+}
+
+/// `at`, or the start of the character that holds it, so a cut never
+/// splits a UTF-8 sequence. Moves back at most three bytes.
+fn char_start(log: &[u8], at: u64) -> u64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let mut at = (at as usize).min(log.len());
+    while at > 0 && at < log.len() && log[at] & 0xC0 == 0x80 {
+        at -= 1;
+    }
+    at as u64
 }
 
 #[cfg(test)]
@@ -184,11 +225,60 @@ mod tests {
         let window = segment(&log, None, 1024);
         let text = window["text"].as_str().unwrap();
         assert!(text.contains("##[error]lint failed"), "{text}");
-        assert_eq!(window["error_offset"].as_u64(), Some(at as u64));
+        let marker = at + "2026-11-23T10:00:00Z ".len();
+        assert_eq!(window["error_offset"].as_u64(), Some(marker as u64));
         assert!(window["offset"].as_u64().unwrap() > 0);
         // a later segment is reachable by offset, on a line boundary.
-        let next = segment(&log, Some(10), 64);
+        let next = segment(&log, Some(7), 64);
         assert!(next["text"].as_str().unwrap().starts_with("line "));
+    }
+
+    /// A one-MiB line with a late marker: every segment is bounded,
+    /// paging forward and back moves, the marker is in the first page, and
+    /// a cut never splits a character.
+    #[test]
+    fn an_oversized_line_pages_in_bounds() {
+        let mut log = b"setup\n".to_vec();
+        let line = log.len();
+        while log.len() < line + (1 << 20) - 64 {
+            log.extend_from_slice("x\u{e9}".as_bytes());
+        }
+        let marker = log.len() as u64;
+        log.extend_from_slice(b"##[error]boom\n");
+        let limit = SEGMENT;
+        let first = segment(&log, None, limit);
+        let (offset, end) = (
+            first["offset"].as_u64().unwrap(),
+            first["end"].as_u64().unwrap(),
+        );
+        assert!(end - offset <= limit, "{offset}..{end}");
+        assert!(first["text"].as_str().unwrap().contains("##[error]boom"));
+        assert_eq!(first["error_offset"].as_u64(), Some(marker));
+        // the tail of the same log, error-free, is bounded too.
+        let quiet: Vec<u8> = log[..marker as usize].to_vec();
+        let tail = segment(&quiet, None, limit);
+        assert!(tail["end"].as_u64().unwrap() - tail["offset"].as_u64().unwrap() <= limit);
+        // later pages from the start move forward, in bounds, to the end.
+        let mut at = 0;
+        let mut pages = 0;
+        while at < log.len() as u64 {
+            let page = segment(&log, Some(at), limit);
+            let (o, e) = (
+                page["offset"].as_u64().unwrap(),
+                page["end"].as_u64().unwrap(),
+            );
+            assert!(o >= at && e > o && e - o <= limit, "{at}: {o}..{e}");
+            assert!(
+                !page["text"].as_str().unwrap().contains('\u{fffd}'),
+                "a character was split at {o}..{e}"
+            );
+            at = e;
+            pages += 1;
+        }
+        assert!(pages > 20);
+        // an earlier page asked for from the marker's page moves back.
+        let earlier = segment(&log, Some(offset - limit), limit);
+        assert!(earlier["offset"].as_u64().unwrap() < offset);
     }
 
     #[test]
