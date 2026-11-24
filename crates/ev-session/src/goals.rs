@@ -124,25 +124,28 @@ impl Session {
         }
         let mut owner = lock(&self.inner);
         crate::check_loaded(&owner)?;
-        let stale = || SessionError::conflict("the goal changed; act on its current notification");
-        if let Some(event) = owner.journal.mentioning(key).find(|event| {
+        let conflict =
+            || SessionError::conflict("the goal changed; act on its current notification");
+        let receipt = owner.journal.mentioning(key).find(|event| {
             text(event, "type") == "goal" && text(&event["goal"]["notification"], "key") == key
-        }) {
+        });
+        if let Some(event) = receipt {
             let change = &event["goal"];
             if text(change, "action") != action
                 || text(&change["notification"], "state") != state
                 || !state.starts_with(&notification_prefix(&owner.state))
             {
-                return Err(stale());
+                return Err(conflict());
             }
             if change["notification"]["continuation"] == true {
                 // the append group can leave an admitted prefix after an
                 // error or a torn tail. Only the adjacent input proves success.
                 let seq = event["seq"].as_u64().expect("journal sequence");
+                let index = usize::try_from(seq).map_err(|_| conflict())?;
                 let input = owner
                     .journal
                     .lines()
-                    .get(seq as usize)
+                    .get(index)
                     .map(|line| crate::journal::decode(line));
                 if !input.is_some_and(|event| {
                     text(&event, "type") == "input"
@@ -150,13 +153,19 @@ impl Session {
                         && text(&event["input"], "notification_state") == state
                         && text(&event["input"], "from") == ev_protocol::INPUT_FROM_GOAL
                 }) {
-                    return Err(stale());
+                    return Err(conflict());
+                }
+                if owner.state.queue().iter().any(|input| input.id == key) {
+                    // a storage repair may have accepted the continuation
+                    // without waking the turn runner.
+                    drop(owner);
+                    self.start_turn();
                 }
             }
             return Ok(());
         }
         if notification_state(&owner.state).as_deref() != Some(state) {
-            return Err(stale());
+            return Err(conflict());
         }
         if !claim {
             crate::check_controller(&owner, client)?;
@@ -749,6 +758,59 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repaired_notification_resume_starts_its_continuation_without_claiming() {
+        let root = std::env::temp_dir().join(format!("ev-goal-receipt-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        let (target, key) = {
+            let mut owner = lock(&session.inner);
+            let id = new_id();
+            for action in ["set", "pause"] {
+                session
+                    .append(
+                        &mut owner,
+                        "goal",
+                        "goal",
+                        json!({"action":action,"id":id,"objective":"test goal"}),
+                        AppendClass::Normal,
+                    )
+                    .unwrap();
+            }
+            owner.journal.fail_next_sync();
+            (notification_state(&owner.state).unwrap(), new_id())
+        };
+        assert!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .is_err()
+        );
+        session.claim("peer").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session.repair_storage(&mut owner).unwrap();
+            assert_eq!(owner.state.queue()[0].id, key);
+            assert!(owner.state.turn.is_none());
+        }
+        for _ in 0..2 {
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .unwrap();
+        }
+        assert_eq!(session.info()["controller"], "peer");
+        assert_eq!(session.info()["queued"], 0);
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "input" && event["input"]["id"] == key)
+                .count(),
+            1
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn plan_input_starts_goal_revision_and_edits_advance_it() {
