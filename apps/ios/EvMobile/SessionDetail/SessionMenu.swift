@@ -17,6 +17,9 @@ struct SessionMenu: View {
     @State private var agreedTurn: String?
     /// The turn changed after the person was asked: the question says so.
     @State private var movedOn = false
+    /// Subagents still run: the person is asked to let the archive stop
+    /// them, and how many there are.
+    @State private var blockers: StopChildren?
 
     var body: some View {
         Menu {
@@ -60,19 +63,44 @@ struct SessionMenu: View {
                 ? "Another turn started since you looked. Archiving stops it."
                 : "A turn is under way. Archiving stops it.")
         }
+        .confirmationDialog(
+            "Stop subagents and archive?", isPresented: Binding { blockers != nil } set: {
+                if !$0 {
+                    blockers = nil
+                }
+            },
+            titleVisibility: .visible, presenting: blockers
+        ) { stop in
+            Button("Stop \(SessionMenu.count(stop.children.count)) and Archive", role: .destructive) {
+                archive(stoppingTurn: agreedTurn != nil, children: stop)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { stop in
+            Text(SessionMenu.blockedMessage(stop.children.count))
+        }
+    }
+
+    /// Why an archive asks to stop subagents first.
+    nonisolated static func blockedMessage(_ n: Int) -> String {
+        "\(count(n).capitalized) still running. Archiving stops them first."
+    }
+
+    /// "1 subagent", "3 subagents".
+    nonisolated static func count(_ n: Int) -> String {
+        n == 1 ? "1 subagent" : "\(n) subagents"
     }
 
     /// Archives the session and leaves it. A refusal keeps the page open
     /// with the reason; a session that closed with a problem is left all
     /// the same, and the list says what the problem was.
-    private func archive(stoppingTurn: Bool) {
+    private func archive(stoppingTurn: Bool, children: StopChildren? = nil) {
         guard !archiving else { return }
         archiving = true
         Task {
             defer { archiving = false }
             do {
                 let outcome = try await model.client.archive(
-                    model.id, stoppingTurn: stoppingTurn, turn: agreedTurn, guards: guards
+                    model.id, stoppingTurn: stoppingTurn, turn: agreedTurn, guards: guards, stopping: children
                 )
                 switch outcome {
                 case let .wouldStopTurn(turn):
@@ -90,6 +118,15 @@ struct SessionMenu: View {
                     } else {
                         agreedTurn = nil
                         model.error = "Not archived: the session changed. Try again."
+                    }
+                case let .childrenRunning(running, incarnation):
+                    // nothing was archived: ask to stop them with it, or say
+                    // why that cannot be offered for an older session.
+                    if incarnation.isEmpty || running.isEmpty {
+                        model.error = "\(Self.count(max(running.count, 1)).capitalized) still running. " +
+                            "Stop them from this session first, then archive."
+                    } else {
+                        blockers = StopChildren(incarnation: incarnation, children: running.map(\.id))
                     }
                 case .done:
                     leave(problem: nil)

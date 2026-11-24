@@ -11,6 +11,17 @@ struct SessionsView: View {
     @State private var settled = true
     /// A row's archive that would stop a turn: the person is asked first.
     @State private var asking: Asking?
+    /// A row's archive that subagents block: the person is asked to let it
+    /// stop them, for that session.
+    @State private var blocked: Blocked?
+
+    /// A session whose archive running subagents block, the subagents to
+    /// stop with it, and the turn the person agreed to stop, if any.
+    struct Blocked {
+        let session: SessionInfo
+        let stop: StopChildren
+        let turn: String?
+    }
 
     /// The session whose archive waits on the person, the turn they are
     /// asked to let it stop, and whether that turn replaced one they saw.
@@ -103,6 +114,25 @@ struct SessionsView: View {
                 ? "Another turn started since you looked. Archiving stops it."
                 : "A turn is under way. Archiving stops it.")
         }
+        .confirmationDialog(
+            "Stop subagents and archive?", isPresented: Binding { blocked != nil } set: {
+                if !$0 {
+                    blocked = nil
+                }
+            },
+            titleVisibility: .visible
+        ) {
+            if let blocked {
+                Button("Stop \(SessionMenu.count(blocked.stop.children.count)) and Archive", role: .destructive) {
+                    Task { await archive(blocked.session, stopping: blocked.turn, children: blocked.stop) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let blocked {
+                Text(SessionMenu.blockedMessage(blocked.stop.children.count))
+            }
+        }
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
@@ -135,8 +165,8 @@ struct SessionsView: View {
     /// Archives `s`, stopping only the turn `stopping` names when the
     /// person agreed to one; a turn found under way, or one that moved
     /// meanwhile, is asked about again.
-    private func archive(_ s: SessionInfo, stopping turn: String?) async {
-        switch await model.archive(s, stoppingTurn: turn != nil, turn: turn) {
+    private func archive(_ s: SessionInfo, stopping turn: String?, children: StopChildren? = nil) async {
+        switch await model.archive(s, stoppingTurn: turn != nil, turn: turn, stopping: children) {
         case let .wouldStopTurn(now)?:
             asking = Asking(session: s, turn: now)
         case .turnMoved?:
@@ -145,6 +175,17 @@ struct SessionsView: View {
                 asking = Asking(session: now, turn: now.turn, movedOn: true)
             } else {
                 model.failure = "Not archived: the session changed. Try again."
+            }
+        case let .childrenRunning(running, incarnation)?:
+            if incarnation.isEmpty || running.isEmpty {
+                model.failure = "\(SessionMenu.count(max(running.count, 1)).capitalized) still running. " +
+                    "Stop them from the session first, then archive."
+            } else {
+                blocked = Blocked(
+                    session: s,
+                    stop: StopChildren(incarnation: incarnation, children: running.map(\.id)),
+                    turn: turn
+                )
             }
         default:
             break

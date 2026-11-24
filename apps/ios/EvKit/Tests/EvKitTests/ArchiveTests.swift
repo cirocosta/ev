@@ -65,7 +65,8 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
             Self.scripts[host] = script
             let archive = now == "closed" ? #","archive":{}"# : ""
             let turn = ["running", "approval", "question"].contains(now) ? #","turn":"t7""# : ""
-            let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""#
+            let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""# +
+                #","incarnation":"inc1""#
             return (200, "{\(fields)\(archive)\(turn)}")
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
@@ -195,4 +196,35 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     // the person cancels: no second call.
     #expect(ArchiveStub.archives(running).isEmpty)
     #expect(!ArchiveStub.requests(running).contains(archive))
+}
+
+/// Subagents that keep an archive from closing are named back, with the
+/// session's life, so the person can agree to stop them; agreed, the
+/// archive names them and the turn.
+@Test func runningSubagentsAreAskedAboutThenStoppedWithTheArchive() async throws {
+    let first = #"{"id":"c1","machine":"","status":"running","unverified":false}"#
+    let second = #"{"id":"c2","machine":"vm2","status":"running","unverified":true}"#
+    let children = "[\(first),\(second)]"
+    let blocked = ArchiveStub.client(.init(
+        statuses: ["idle"], archive: (
+            409,
+            #"{"error":"subagents run","code":"child_blockers","children":\#(children)}"#
+        )
+    ))
+    let outcome = try await blocked.archive("s1", stoppingTurn: false, guards: true)
+    guard case let .childrenRunning(found, incarnation) = outcome else {
+        Issue.record("expected the running children, got \(outcome)")
+        return
+    }
+    #expect(found.map(\.id) == ["c1", "c2"] && found[1].machine == "vm2" && found[1].unverified)
+    #expect(incarnation == "inc1")
+
+    let stopping = ArchiveStub.client(.init(statuses: ["idle"]))
+    let stop = StopChildren(incarnation: "inc1", children: ["c1", "c2"])
+    #expect(try await stopping.archive("s1", stoppingTurn: false, guards: true, stopping: stop) == .done)
+    let body = try #require(ArchiveStub.archives(stopping).first)
+    let json = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+    #expect(json["expected_turn"] as? String == "")
+    let sent = try #require(json["stop_children"] as? [String: Any])
+    #expect(sent["incarnation"] as? String == "inc1" && sent["children"] as? [String] == ["c1", "c2"])
 }

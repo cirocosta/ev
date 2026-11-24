@@ -21,6 +21,9 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var effort: String
     public var permissions: String
     public var turn: String
+    /// This life of the session, as the server names it: an archive that
+    /// stops subagents names it to be sure it is this one.
+    public var incarnation: String
     public var activity: String
     public var lastSeq: UInt64
     public var queued: Int
@@ -158,6 +161,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         effort = c.lenient(.effort, "")
         permissions = c.lenient(.permissions, "")
         turn = c.lenient(.turn, "")
+        incarnation = c.lenient(.incarnation, "")
         activity = c.lenient(.activity, "")
         lastSeq = c.lenient(.lastSeq, 0)
         queued = c.lenient(.queued, 0)
@@ -190,7 +194,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general, volume, provisioning, ended, goal
+        case general, volume, provisioning, ended, goal, incarnation
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
