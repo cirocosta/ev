@@ -98,6 +98,25 @@ func aFrameIsJudgedByTheDeadlineItWasGiven() throws {
     #expect(cadence.lateness(at: 5 + fast, due: 5 + 2 * fast) == nil)
 }
 
+/// Through the meter itself: the first callback after launch, and after
+/// the app was inactive, seeds the deadline, and the second is judged by
+/// it, so a slot missed right away counts (#1296).
+@MainActor @Test
+func theSecondCallbackIsJudged() {
+    let fast = 1.0 / 120
+    let meter = FrameMeter()
+    meter.sample(at: 1, due: 1 + fast, entered: 1)
+    meter.sample(at: 1 + 2 * fast, due: 1 + 3 * fast, entered: 1 + 2 * fast)
+    #expect(meter.late == 1, "a slot missed on the second callback")
+    meter.resign()
+    meter.sample(at: 5, due: 5 + fast, entered: 5)
+    #expect(meter.late == 1, "the first after resuming is not judged")
+    meter.sample(at: 5 + 2 * fast, due: 5 + 3 * fast, entered: 5 + 2 * fast)
+    #expect(meter.late == 2, "the second after resuming is")
+    meter.sample(at: 5 + 3 * fast, due: 5 + 4 * fast, entered: 5 + 3 * fast)
+    #expect(meter.late == 2, "on time")
+}
+
 /// A row's place is taken only when it can be one: inside its stack. The
 /// places measured on a phone during the freeze were thousands of points
 /// down a stack a few lines tall.

@@ -46,7 +46,7 @@ final class FrameMeter: NSObject {
     /// When each callback was due, which judges the next one.
     @ObservationIgnored private var cadence = Cadence()
     @ObservationIgnored private var frames = 0
-    @ObservationIgnored private var late = 0
+    @ObservationIgnored private(set) var late = 0
     @ObservationIgnored private var lateTime = 0.0
     @ObservationIgnored private var total = 0.0
     @ObservationIgnored private var worst = 0.0
@@ -105,27 +105,38 @@ final class FrameMeter: NSObject {
         NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.last = 0
-                self?.cadence.reset()
-            }
+            MainActor.assumeIsolated { self?.resign() }
         }
+    }
+
+    /// The time the app spends inactive is not a gap between its frames.
+    func resign() {
+        last = 0
+        cadence.reset()
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         // when the callback ran, which is later than the refresh it is for.
-        let entered = CACurrentMediaTime()
-        let interval = link.targetTimestamp - link.timestamp
-        defer { last = link.timestamp }
+        sample(at: link.timestamp, due: link.targetTimestamp, entered: CACurrentMediaTime())
+    }
+
+    /// One callback: at `at`, for the next frame due at `due`, run at
+    /// `entered`. The first after launch or `resign` seeds the deadline
+    /// the next is judged by, and counts no gap.
+    func sample(at: CFTimeInterval, due: CFTimeInterval, entered: CFTimeInterval) {
+        let interval = due - at
+        defer { last = at }
+        guard interval > 0 else { return }
+        let over = cadence.lateness(at: at, due: due)
         // `last` is cleared while the app is inactive, so the gap across
         // that is not counted; a stall in the foreground is, however long.
-        guard last > 0, interval > 0 else { return }
-        let gap = link.timestamp - last
+        guard last > 0 else { return }
+        let gap = at - last
         shortest = min(shortest, interval)
         longest = max(longest, interval)
         frames += 1
         total += gap
-        if let over = cadence.lateness(at: link.timestamp, due: link.targetTimestamp) {
+        if let over {
             late += 1
             lateTime += over
             if gap > worst {
