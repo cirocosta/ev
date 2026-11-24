@@ -61,7 +61,7 @@ struct PullChangesPage: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .task(id: model.next) { await model.more() }
+                            .task(id: "\(model.next ?? 0)/\(model.refreshing)") { await model.more() }
                     }
                 }
             }

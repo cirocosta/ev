@@ -66,7 +66,7 @@ struct JiraMine: View {
             // or the same one whose old answer was dropped.
             ProgressView()
                 .frame(maxWidth: .infinity)
-                .task(id: "\(model.generation)/\(model.cursor ?? "")") { await model.more() }
+                .task(id: "\(model.generation)/\(model.refreshing)/\(model.cursor ?? "")") { await model.more() }
         }
     }
 
