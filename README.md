@@ -7,22 +7,46 @@
 
 ev is a coding agent: it uses a large language model to read and change
 code and to run commands for you. Its sessions live on a server, so the
-work continues after you close the terminal or the desktop app that
-started it, and you can pick it up again from either one.
+work continues after you close the terminal, the desktop app, or the iOS
+app that started it, and you can pick it up again from any of them.
 
 ```mermaid
-flowchart LR
-    T["Terminal client"] -->|requests| S["ev server"]
-    V["Desktop viewer"] -->|requests| S
-    S -->|events| T
-    S -->|events| V
-    S -->|appends| J["Session journal"]
+flowchart TB
+    subgraph Clients
+        T["Terminal: ev"]
+        D["Desktop viewer"]
+        I["iOS app"]
+    end
+    subgraph Server["ev server"]
+        S["Sessions"]
+        J["Session journals"]
+        V["Session volumes"]
+    end
+    subgraph Tools["Where tools run"]
+        A["Server account"]
+        P["Pods: Docker, Kubernetes, SSH"]
+    end
+    M["Model providers"]
+    R["Other ev servers"]
+    Clients <-->|"requests, events"| S
+    I -->|"voice audio"| S
+    Clients <-->|"requests, events"| R
+    S -->|"appends"| J
+    S -->|"working copies"| V
+    S -->|"tool calls"| Tools
+    S -->|"model calls, voice audio"| M
+    S -->|"child sessions"| R
 ```
 
 A session is one unit of agent work. The ev server owns it and records
 every message, tool call, and approval in the session's journal, an
 append-only file. Clients only show those events and send requests, which
-is why closing a client does not stop the work.
+is why closing a client does not stop the work. The server makes the
+session's model calls, including the audio of a voice conversation, and
+runs the tools in its own account or in a pod. A client can also reach
+the ev servers on your [other machines](docs/remote.md) or in a
+[microVM](docs/microvms.md), and a session can start child sessions
+there.
 
 ## What you get
 
@@ -45,6 +69,7 @@ is why closing a client does not stop the work.
 | --- | --- |
 | `ev` command-line interface (CLI) and server | macOS, Linux |
 | Desktop viewer | macOS, experimental Linux X11 preview |
+| [iOS app](apps/ios/README.md) | iOS, experimental |
 
 ## Build and install
 
