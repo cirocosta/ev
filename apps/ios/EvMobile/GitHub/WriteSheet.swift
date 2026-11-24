@@ -1,0 +1,384 @@
+import EvKit
+import SwiftUI
+
+/// The drafts of GitHub writes, kept on disk with the id of the write in
+/// flight, so a relaunch observes that write instead of sending another.
+@MainActor @Observable
+final class Drafts {
+    static let shared = Drafts()
+    private(set) var all: [GitHub.DraftTarget: GitHub.Draft] = [:]
+    @ObservationIgnored private let shelf: GitHub.DraftShelf
+
+    init(shelf: GitHub.DraftShelf = .standard) {
+        self.shelf = shelf
+        for draft in shelf.load() {
+            all[draft.target] = draft
+        }
+    }
+
+    func draft(_ target: GitHub.DraftTarget, base: GitHub.Expect?) -> GitHub.Draft {
+        if let kept = all[target] {
+            return kept
+        }
+        return GitHub.Draft(target: target, title: base?.title ?? "", body: base?.body ?? "", base: base)
+    }
+
+    func put(_ draft: GitHub.Draft) {
+        all[draft.target] = draft
+        try? shelf.save(Array(all.values))
+    }
+
+    /// Sends the draft's write: the one in flight again, under its id, or
+    /// a new one for what is typed now. The write leaves only once its id
+    /// is on disk: a lost reply and a relaunch would otherwise send what
+    /// GitHub may have under a second id. A failed save throws, sends
+    /// nothing, and leaves the draft as it was.
+    func submit(
+        _ target: GitHub.DraftTarget,
+        base: GitHub.Expect?,
+        make: (String) -> GitHub.Operation,
+        deliver: (GitHub.Operation) async -> Void
+    ) async throws {
+        var current = draft(target, base: base)
+        let operation = current.send(make)
+        var next = all
+        next[target] = current
+        try shelf.save(Array(next.values))
+        all = next
+        await deliver(operation)
+    }
+
+    func remove(_ target: GitHub.DraftTarget) {
+        all[target] = nil
+        try? shelf.save(Array(all.values))
+    }
+
+    /// Applies what the server said of a write to the draft as it is now,
+    /// not to a sheet's copy of it: a sheet closed meanwhile cannot put an
+    /// old copy back. True when the draft is done and gone.
+    func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) -> Bool {
+        guard var draft = all[target] else { return false }
+        let done = draft.settle(status)
+        if done {
+            remove(target)
+        } else {
+            put(draft)
+        }
+        return done
+    }
+
+    func failed(_ target: GitHub.DraftTarget, operation id: String, _ error: Error) {
+        guard var draft = all[target] else { return }
+        draft.failed(error, operation: id)
+        put(draft)
+    }
+}
+
+/// Writes one thing to GitHub: a comment, a reply, an edit, a state
+/// change or a new issue. The draft and the id of what was sent survive
+/// closing the sheet; closing it does not take a sent write back.
+struct WriteSheet: View {
+    let client: EvClient
+    let repository: GitHub.Repository
+    let target: GitHub.DraftTarget
+    var base: GitHub.Expect?
+    /// Called with the receipt once GitHub has it.
+    let done: (GitHub.OperationStatus) -> Void
+    @State private var busy = false
+    @State private var confirmingResend = false
+    /// Why the last Send sent nothing, or the last check found nothing.
+    @State private var notSent: String?
+    @FocusState private var typing: Bool
+    @Environment(\.dismiss) private var dismiss
+    private var drafts: Drafts {
+        Drafts.shared
+    }
+
+    /// The draft as kept. Every sheet of a target shows and changes the
+    /// same one, so a sheet never acts on a copy another has outdated.
+    private var draft: GitHub.Draft? {
+        drafts.all[target]
+    }
+
+    private func change(_ edit: (inout GitHub.Draft) -> Void) {
+        var kept = drafts.draft(target, base: base)
+        edit(&kept)
+        drafts.put(kept)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let draft {
+                    fields(draft)
+                    status(draft)
+                }
+                if let notSent {
+                    Section {
+                        Label(notSent, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failed)
+                            .accessibilityIdentifier("outcome-not-sent")
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background { Theme.background.ignoresSafeArea() }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(sendTitle) { Task { await send() } }
+                        .disabled(!canSend)
+                        .accessibilityIdentifier("composer-send")
+                }
+            }
+            .confirmationDialog(
+                "Send as a new write?", isPresented: $confirmingResend, titleVisibility: .visible
+            ) {
+                Button("Send Again", role: .destructive) {
+                    change { $0.abandon() }
+                    Task { await send() }
+                }
+            } message: {
+                Text("GitHub may already have the first one. Sending again can post it twice.")
+            }
+        }
+        .task {
+            if draft == nil {
+                drafts.put(drafts.draft(target, base: base))
+            }
+            // a write in flight when the app last stopped: observe it.
+            if draft?.submission != nil {
+                await resume()
+            }
+        }
+        .onDisappear {
+            // nothing typed and nothing sent: nothing to keep.
+            if let draft, draft.submission == nil, draft.revision == 0 {
+                drafts.remove(target)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fields(_: GitHub.Draft) -> some View {
+        if isStateChange {
+            Section {
+                Text(target.purpose == "state-closed"
+                    ? "Close #\(String(target.number ?? 0))?" : "Reopen #\(String(target.number ?? 0))?")
+            }
+            .listRowBackground(Theme.raised)
+        } else {
+            Section {
+                if takesTitle {
+                    TextField("Title", text: binding(\.title))
+                        .accessibilityIdentifier("composer-title")
+                }
+                TextEditor(text: binding(\.body))
+                    .frame(minHeight: 160)
+                    .accessibilityIdentifier("composer-text")
+                    .focused($typing)
+            } footer: {
+                Text("Sent with the server's GitHub account.")
+            }
+            .listRowBackground(Theme.raised)
+        }
+    }
+
+    @ViewBuilder
+    private func status(_ draft: GitHub.Draft) -> some View {
+        switch draft.submission?.outcome {
+        case .pending:
+            Section {
+                Label("Sending…", systemImage: "arrow.up.circle").foregroundStyle(Theme.inkDim)
+            }
+        case let .unknown(message):
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Outcome unknown", systemImage: "questionmark.diamond")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.waiting)
+                        .accessibilityIdentifier("outcome-unknown")
+                    Text(message).font(.footnote).foregroundStyle(Theme.inkDim)
+                    Text("It is not sent again. Check whether GitHub has it, or open the item there.")
+                        .font(.footnote)
+                }
+                Button("Check Again", systemImage: "arrow.clockwise") { Task { await resume() } }
+                    .accessibilityIdentifier("check-again")
+                Button("Send as New…", systemImage: "paperplane") { confirmingResend = true }
+                    .disabled(busy)
+            }
+        case let .rejected(message):
+            Section {
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failed)
+                    .accessibilityIdentifier("outcome-rejected")
+            }
+        case let .conflict(current):
+            Section("Changed on GitHub") {
+                if let title = current.title, takesTitle {
+                    Text(title).font(.body.weight(.semibold))
+                }
+                Text(current.body ?? "").font(.footnote)
+                Button("Edit From This Version") {
+                    change {
+                        $0.base = current
+                        $0.abandon()
+                    }
+                }
+                Text("GitHub checks no version on edits: a change made just before yours can still be replaced.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.inkDim)
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private var title: String {
+        switch target.purpose {
+        case "comment": "Comment"
+        case "reply": "Reply"
+        case "edit-comment": "Edit Comment"
+        case "edit-item": "Edit"
+        case "new-issue": "New Issue"
+        case "state-closed": "Close"
+        default: "Reopen"
+        }
+    }
+
+    private var sendTitle: String {
+        isStateChange ? title : target.purpose.hasPrefix("edit") ? "Save" : "Send"
+    }
+
+    private var isStateChange: Bool {
+        target.purpose.hasPrefix("state-")
+    }
+
+    private var takesTitle: Bool {
+        target.purpose == "edit-item" || target.purpose == "new-issue"
+    }
+
+    private var canSend: Bool {
+        guard let draft, !busy else { return false }
+        if draft.isUnknown {
+            return false
+        }
+        if isStateChange {
+            return true
+        }
+        let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return takesTitle ? !draft.title.trimmingCharacters(in: .whitespaces).isEmpty : !body.isEmpty
+    }
+
+    private func binding(_ path: WritableKeyPath<GitHub.Draft, String>) -> Binding<String> {
+        Binding {
+            draft?[keyPath: path] ?? ""
+        } set: { value in
+            change { kept in
+                if path == \.title {
+                    kept.edit(title: value)
+                } else {
+                    kept.edit(body: value)
+                }
+            }
+        }
+    }
+
+    /// The write a draft asks for, under `id`.
+    private func operation(_ id: String, _ draft: GitHub.Draft) -> GitHub.Operation {
+        let item = target.kind == .pull ? "pull" : "issue"
+        var o: GitHub.Operation
+        switch target.purpose {
+        case "comment":
+            o = GitHub.Operation(id: id, kind: "comment.create")
+            o.number = target.number
+            o.body = draft.body
+        case "reply":
+            o = GitHub.Operation(id: id, kind: "review_comment.reply")
+            o.number = target.number
+            o.commentId = target.commentId
+            o.body = draft.body
+        case "edit-comment":
+            o = GitHub.Operation(id: id, kind: "comment.update")
+            o.commentId = target.commentId
+            o.body = draft.body
+            o.expect = draft.base.map { GitHub.Expect(body: $0.body) }
+        case "edit-item":
+            o = GitHub.Operation(id: id, kind: "\(item).update")
+            o.number = target.number
+            o.title = draft.title
+            o.body = draft.body
+            o.expect = draft.base
+        case "new-issue":
+            o = GitHub.Operation(id: id, kind: "issue.create")
+            o.title = draft.title
+            o.body = draft.body
+        default:
+            o = GitHub.Operation(id: id, kind: "\(item).update")
+            o.number = target.number
+            o.state = target.purpose == "state-closed" ? "closed" : "open"
+        }
+        return o
+    }
+
+    private func send() async {
+        // the outcome shows below the text; the keyboard would cover it.
+        typing = false
+        // the draft as kept, which this sheet's edits were saved to.
+        let snapshot = drafts.draft(target, base: base)
+        notSent = nil
+        do {
+            try await drafts.submit(target, base: base, make: { operation($0, snapshot) }, deliver: deliver)
+        } catch {
+            notSent = "Not sent: the draft could not be saved (\(error.localizedDescription))."
+        }
+    }
+
+    /// Observes the write in flight: a pending one is sent again under its
+    /// id, which the server answers without sending it twice; an unknown
+    /// one is looked for.
+    private func resume() async {
+        guard let submission = drafts.all[target]?.submission else { return }
+        notSent = nil
+        busy = true
+        defer { busy = false }
+        if case .pending = submission.outcome {
+            await deliver(submission.operation)
+            return
+        }
+        do {
+            try await settle(client.githubOperation(submission.operation.id))
+        } catch {
+            fail(submission.operation.id, error)
+            notSent = "Could not check: \(error.localizedDescription). " +
+                "The write may still have been made."
+        }
+    }
+
+    private func deliver(_ operation: GitHub.Operation) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await settle(client.githubSubmit(repository, operation))
+        } catch {
+            fail(operation.id, error)
+        }
+    }
+
+    /// Answers land on the kept draft, fenced by the write's id.
+    private func fail(_ id: String, _ error: Error) {
+        drafts.failed(target, operation: id, error)
+    }
+
+    private func settle(_ status: GitHub.OperationStatus) {
+        let finished = drafts.settle(target, status)
+        if status.phase == "applied" {
+            done(status)
+        }
+        if finished {
+            dismiss()
+        }
+    }
+}
