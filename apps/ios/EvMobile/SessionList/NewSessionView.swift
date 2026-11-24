@@ -225,7 +225,7 @@ struct NewSessionView: View {
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
-                chip(repositoryTitle, symbol: "arrow.triangle.branch")
+                chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
             }
             .menuActionDismissBehavior(.disabled)
         }
@@ -571,12 +571,8 @@ private extension NewSessionView {
         }
     }
 
-    /// The repositories the session starts from; none for a folder.
     var chosen: [EvClient.Repository] {
-        if case let .repositories(all) = place {
-            return all
-        }
-        return []
+        place.chosen
     }
 
     /// Whether `repository` is one of them: a session can start from several.
@@ -587,12 +583,6 @@ private extension NewSessionView {
             let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
             withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
         }
-    }
-
-    /// The repository pill's words: what is chosen, or what it is for.
-    var repositoryTitle: String {
-        guard let first = chosen.first else { return "Repository" }
-        return chosen.count == 1 ? first.label : "\(first.name) + \(chosen.count - 1)"
     }
 
     /// A folder by its name; with the folder it is in when two share one.
