@@ -105,9 +105,15 @@ final class LiveVoice {
     @ObservationIgnored private var saidAt = Date.now
     /// The room the system interrupted, until the server lets it go.
     @ObservationIgnored private var left: CodexRoom?
-    /// The room ended last, until the next starts: the server holds one
-    /// room per session, so another is asked for only once it let this go.
-    @ObservationIgnored private var previous: CodexRoom?
+    /// Done once the server has let go every room started before: it
+    /// holds one room per session, so the next is asked for only after.
+    /// Each ended room adds its own release to the chain, and a room that
+    /// ends while it waits keeps the wait it owed, so the order holds
+    /// across starts that never reached the server.
+    @ObservationIgnored private var released: Task<Void, Never>?
+    /// The current room's start, which owes the server a release once it
+    /// opened, even if its answer came after the room ended.
+    @ObservationIgnored private var starting: Task<Void, Never>?
     /// Starts another room like the one interrupted.
     @ObservationIgnored private var again: ((_ muted: Bool) -> Void)?
     @ObservationIgnored private var rejoining: Task<Void, Never>?
@@ -204,12 +210,9 @@ final class LiveVoice {
                 return replay()
             }
         #endif
-        let before = previous
-        previous = nil
-        Task {
-            // asked again once if its first answer was lost; past that, the
-            // server says whether the session's room is still taken.
-            _ = await before?.release()
+        let before = released
+        starting = Task {
+            await before?.value
             await room.start()
         }
     }
@@ -295,7 +298,9 @@ final class LiveVoice {
             // interrupted, or waiting to rejoin: the room is already over.
             rejoining?.cancel()
             // the interrupted room may not be let go yet: the next start waits.
-            previous = left
+            if let left {
+                owe(left)
+            }
             (rejoining, left, again) = (nil, nil, nil)
             isRoom = false
             phase = .off
@@ -506,6 +511,20 @@ extension LiveVoice {
         }
     }
 
+    /// Adds `room`'s release to the chain the next start waits for: after
+    /// every earlier release and after its own start, which ends a room the
+    /// server opened late. Asked again once if its first answer was lost;
+    /// past that, the server says whether the session's room is taken.
+    private func owe(_ room: CodexRoom) {
+        let (before, started) = (released, starting)
+        starting = nil
+        released = Task {
+            await before?.value
+            await started?.value
+            _ = await room.release()
+        }
+    }
+
     /// The room held is over: interrupted, it stays shown with the way
     /// back in; otherwise it is put away, with why when there is a reason.
     private func ended(_ room: CodexRoom, reason: String?) {
@@ -521,7 +540,7 @@ extension LiveVoice {
         isRoom = false
         phase = .off
         again = nil
-        previous = room
+        owe(room)
         if let reason {
             report(reason)
         }

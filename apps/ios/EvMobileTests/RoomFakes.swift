@@ -134,6 +134,9 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     /// the server let the room go; unset, it did at once.
     let heldEnd = AsyncStream<Bool>.makeStream()
     var holdsEnds = false
+    /// While set, an open waits for the test's word after the server took it.
+    let heldOpen = AsyncStream<Void>.makeStream()
+    var holdsOpens = false
     private let counts = OSAllocatedUnfairLock(initialState: (opens: 0, ends: 0))
 
     var opened: Int {
@@ -164,6 +167,10 @@ final class FakeLink: RoomLink, @unchecked Sendable {
 
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
         counts.withLock { $0.opens += 1 }
+        if holdsOpens {
+            var go = heldOpen.stream.makeAsyncIterator()
+            _ = await go.next()
+        }
         return try (RoomKey(session: session, room: "r", generation: 1, attempt: attempt), snapshot())
     }
 
