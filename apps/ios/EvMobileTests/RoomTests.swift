@@ -16,7 +16,7 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
 @Test func theRoomShowsTheExchangeUnderWay() throws {
     // as recorded from a real room: the person speaks, a word at a time.
     var turn = try LiveVoice.turn(window(["t1 user:Hey there! Can you"]))
-    #expect(turn == LiveVoice.Turn(mine: "Hey there! Can you", voice: "", settled: false))
+    #expect(turn == LiveVoice.Turn(mine: "Hey there! Can you", voice: "", settled: false, mineLine: "t1"))
     // the voice answers before the person's line is final, and the window
     // lists it first.
     turn = try LiveVoice.turn(window([
@@ -24,7 +24,7 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
         "t1 user final:what this is about",
     ]))
     #expect(turn == LiveVoice.Turn(
-        mine: "what this is about", voice: "It's about", settled: false, line: "t2"
+        mine: "what this is about", voice: "It's about", settled: false, line: "t2", mineLine: "t1"
     ))
     turn = try LiveVoice.turn(window([
         "t1 user final:what this is about",
@@ -37,7 +37,7 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     let turn = try LiveVoice.turn(window([
         "t1 user final:first", "t2 assistant final:an answer", "t3 user:and anoth",
     ]))
-    #expect(turn == LiveVoice.Turn(mine: "and anoth", voice: "", settled: false))
+    #expect(turn == LiveVoice.Turn(mine: "and anoth", voice: "", settled: false, mineLine: "t3"))
     // a voice that speaks first, with nothing asked.
     #expect(try LiveVoice.turn(window(["t1 assistant final:Hello."])).voice == "Hello.")
     #expect(LiveVoice.turn([]).isEmpty)
@@ -259,4 +259,44 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(SessionRow.goal("complete") == nil && SessionRow.goal("cleared") == nil && SessionRow.goal("") == nil)
     let json = #"{"id":"s","status":"idle","goal":{"status":"paused","objective":"x","used":2}}"#
     #expect(try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8)).goal == "paused")
+}
+
+/// The person's words show at the feed's end as they speak, named by
+/// their room's line: a repeated "Okay" is a second line, the bubble stays
+/// while the journal is held, even once the voice answers, and goes once
+/// its own row publishes, exactly once.
+@Test
+func spokenWordsAreHeldByTheirLineUntilTheirRowPublishes() {
+    let room = LiveRoom.Identity(room: "r1", generation: 1)
+    var published: Set<LiveRoom.LineKey> = [LiveRoom.LineKey(room: room, id: "t1")]
+    let named = { (key: LiveRoom.LineKey) in published.contains(key) }
+
+    // "Okay" was said and its row (t1) is visible; the person says
+    // "Okay" again, as line t3, while the journal is held.
+    var said = LiveVoice.Turn(mine: "Okay", settled: false, identity: room, mineLine: "t3")
+    var held = LiveVoice.speaking(held: [], said: said, named: named)
+    #expect(held.map(\.text) == ["Okay"], "the same words, another line")
+
+    // the voice starts answering before the journal catches up.
+    said.voice = "Sure"
+    said.line = "t4"
+    held = LiveVoice.speaking(held: held, said: said, named: named)
+    #expect(held.map(\.key.id) == ["t3"])
+
+    // the room forgets the exchange; the line is still held.
+    held = LiveVoice.speaking(held: held, said: LiveVoice.Turn(), named: named)
+    #expect(held.map(\.key.id) == ["t3"])
+
+    // the journal catches up: the row for t3 publishes, and the bubble goes.
+    published.insert(LiveRoom.LineKey(room: room, id: "t3"))
+    held = LiveVoice.speaking(held: held, said: said, named: named)
+    #expect(held.isEmpty)
+}
+
+/// A room that does not name its lines shows no bubble: words alone
+/// cannot tell a repeat from the line already shown.
+@Test
+func unnamedLinesShowNoBubble() {
+    let said = LiveVoice.Turn(mine: "Okay", settled: false)
+    #expect(LiveVoice.speaking(held: [], said: said, named: { _ in false }).isEmpty)
 }
