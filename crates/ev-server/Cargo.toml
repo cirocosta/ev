@@ -53,6 +53,7 @@ perf = ["ev-session/perf", "dep:mimalloc"]
 sysctl = "0.7.1"
 
 [dev-dependencies]
+ev-session = { path = "../ev-session", features = ["test-support"] }
 opus = "0.4"
 ev-voice = { path = "../ev-voice", features = ["test-support"] }
 ev-store = { path = "../ev-store", features = ["test-support"] }

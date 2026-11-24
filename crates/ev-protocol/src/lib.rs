@@ -11,6 +11,27 @@ pub const API: u32 = 9;
 /// The server accepts a separate checkout-derived image hint in pod requests.
 pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 
+/// The server accepts a turn precondition on session archive requests.
+pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
+
+/// Options for `PUT /v1/sessions/{id}/archive`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArchiveRequest {
+    pub keep_workspace: bool,
+    pub force: bool,
+    pub review: Option<serde_json::Value>,
+    /// The session entry's turn id, or an empty string for no active turn.
+    #[serde(deserialize_with = "archive_expected_turn")]
+    pub expected_turn: Option<String>,
+}
+
+fn archive_expected_turn<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Whether `value` is exactly `length` lowercase hexadecimal characters.
 #[inline]
 pub fn is_lower_hex(value: &str, length: usize) -> bool {

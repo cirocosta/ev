@@ -90,9 +90,10 @@ impl From<ev_session::SessionError> for ServerError {
         let status = match e.code {
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::Closed => StatusCode::GONE,
-            ErrorCode::Conflict | ErrorCode::NotController | ErrorCode::Cursor => {
-                StatusCode::CONFLICT
-            }
+            ErrorCode::ArchiveTurnMismatch
+            | ErrorCode::Conflict
+            | ErrorCode::NotController
+            | ErrorCode::Cursor => StatusCode::CONFLICT,
             ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::SavedUncertain => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::Forbidden => StatusCode::FORBIDDEN,

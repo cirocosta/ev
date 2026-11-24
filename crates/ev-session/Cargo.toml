@@ -34,6 +34,7 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 ev-vm = { path = "../ev-vm" }
 
 [features]
+test-support = []
 # fixtures, timing and allocation counts for `make server-perf`.
 perf = ["dep:mimalloc"]
 

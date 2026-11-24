@@ -3,13 +3,6 @@
 use super::*;
 use std::io::Write as _;
 
-fn title(n: usize) -> MetaChange {
-    MetaChange {
-        title: Some(format!("title {n}")),
-        ..MetaChange::default()
-    }
-}
-
 /// An idle session after one finished turn, unloaded.
 fn unloaded() -> (PathBuf, Manager, String) {
     let script = Script::new(vec![]);

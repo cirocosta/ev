@@ -100,6 +100,17 @@ it. A request whose caller leaves before then is not counted.
 | `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
 | `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
+## Jira
+
+See [Jira ticket browsing](jira.md) for the server-owned credential, response
+shapes, and error codes. Both routes require `X-Ev-Client` and the usual
+listener admission; they do not take a Jira credential from the client.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/jira/mine` | client | Up to 50 assigned tickets, including recently resolved ones. Pass `next_cursor` as `?cursor=` to read the next page. |
+| `GET /v1/jira/issues/{key}` | client | Ticket detail with Markdown description, parent, and up to 100 direct children. |
+
 ## Providers and models
 
 See [Providers](providers.md) for what the settings mean.
@@ -129,13 +140,31 @@ never echoes a credential.
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`. A repeat succeeds. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
 | `GET /v1/sessions/{id}/changes` | client | Files the session changed, as `{"files": [...]}`. |
 | `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
+
+### Archiving a session
+
+An empty archive body or a body without `expected_turn` can stop whichever
+turn is active. With an `expected_turn` [precondition](http-api.md#conditional-archive),
+a turn waiting for approval or an answer still counts as active. A mismatch
+refuses the close and does not record an archive review or start workspace
+cleanup. Session loading and subagent reconciliation still run as usual.
+
+After an archive error, refresh the session before offering Retry. If it is
+open, check its current turn and get a new confirmation if needed; do not
+retry by dropping the precondition. Workspace cleanup can fail after the
+session has closed. When the conditional close committed, retry the same
+request to finish cleanup: the server checks the recorded `expected_turn`
+and workspace choice, even after a restart. A nonempty value cannot match
+an already closed session without that receipt.
+
+### Creating a session
 
 `POST /v1/sessions` body fields, all optional except `id`:
 
@@ -339,12 +368,37 @@ hexadecimal characters.
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
 | `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
 
+For an unpinned Git input, omit `branch` to use the remote's default
+branch. Preparation resolves that branch and records its name and commit.
+A request that supplies `commit` must also name a branch.
+
 Over the network, `POST /v1/volume-sessions` refuses an input that
 copies the server's own files (a `directory`, or a `repository` given as
 an absolute path or a `file://` URL) with `403`, and ignores `env`. The
 two streaming routes report their outcome in the last NDJSON frame, not
 in the HTTP status; at most 64 such jobs and volume transfers run at
 once.
+
+## GitHub
+
+These routes act with the server's GitHub credential on the
+repositories that `$EV_HOME/github.json` lists; see [GitHub](github.md).
+Without that file they answer `503`; for an unlisted repository, `403`.
+
+| Route | Access | Does |
+| --- | --- | --- |
+| `GET /v1/github` | client | The account and the configured repositories. |
+| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository. |
+| `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
+| `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
+| `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
+| `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
+| `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A segment of the job's log. Query: `offset`, `limit`. |
+| `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. |
+| `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
 
 ## Notifications and voice
 
@@ -391,9 +445,25 @@ These routes set up servers on machines reached over SSH; see
 | `GET /v1/ssh/operations/{id}` | local | The operation's current state. |
 | `DELETE /v1/ssh/operations/{id}` | local | Cancels the operation. |
 
+## Other NDJSON streams
+
+Three other NDJSON streams send a first frame, then changes, with a `ping`
+every 15 seconds and the same initial jitter as [session events](http-api.md#event-streams):
+
+| Route | First frames | Cursor |
+| --- | --- | --- |
+| `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
+| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
+| `GET /v1/voice/events` | One `state` with `state` | None |
+
+After its snapshot, the notification stream sends `upsert` and `remove`
+frames. Each frame's `version` is higher than the one before, but the
+numbers can skip, so compare versions rather than count them.
+
 ## Related
 
 - [HTTP API](http-api.md)
 - [Session commands](http-api-commands.md)
+- [GitHub](github.md)
 - The official client, which calls each of these routes:
   [ev-client](../crates/ev-client/src/lib.rs)

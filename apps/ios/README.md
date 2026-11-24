@@ -149,6 +149,28 @@ The notes are off without `EV_HANG`, and cost a string and a short lock
 each with it, so compare frame times with them off. A view that feeds a
 measurement back into layout should note it with `HangWatch.note`.
 
+## GitHub
+
+When a server is configured for GitHub ([GitHub](../../docs/github.md)),
+the library lists its repositories. From one, page through issues and
+pull requests, read the discussion, comment, reply to a review thread,
+edit, close or reopen, and follow a failed check to its job's attempt and
+log. Pasting a pull request's address in the repository sheet, or
+**Start Session** on its page, starts a session with it as the input.
+Drafts and the id of a write in flight are kept on disk, so a lost reply
+or a relaunch observes the write instead of sending it again.
+
+`GitHubTests` drive these pages; each skips without its server:
+
+```sh
+python3 ../../scripts/github-fixture.py --port 7470 --slow 4 --lag 8 --drop
+# an ev server whose github.json points api_url at http://127.0.0.1:7470
+TEST_RUNNER_EV_GITHUB_FIXTURE="http://127.0.0.1:7462,$token" \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -only-testing:EvMobileUITests/GitHubTests
+```
+
 ## Not yet
 
 Documents, file browsing, the terminal, and child sessions' own feeds.

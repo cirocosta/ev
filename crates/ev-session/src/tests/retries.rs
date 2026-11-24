@@ -3,10 +3,6 @@
 //! must be a conflict.
 use super::*;
 
-fn kinds(events: &[Value], kind: &str) -> usize {
-    events.iter().filter(|e| text(e, "type") == kind).count()
-}
-
 /// A session whose model never calls `update_goal`.
 fn goal_fixture() -> (PathBuf, Manager, Arc<Session>) {
     let script = Script::new(vec![]);

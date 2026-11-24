@@ -1,5 +1,6 @@
 //! Unloading idle sessions against concurrent loads, appends, and
 //! subscriptions, and reloading them.
+use super::settings_for_test as settings;
 use super::*;
 
 /// An idle session after one finished turn, with no reference held.
@@ -22,17 +23,6 @@ fn unloader(manager: &Manager, stop: &AtomicBool) -> usize {
         thread::yield_now();
     }
     unloaded
-}
-
-fn title(n: usize) -> MetaChange {
-    MetaChange {
-        title: Some(format!("title {n}")),
-        ..MetaChange::default()
-    }
-}
-
-fn kinds(events: &[Value], kind: &str) -> usize {
-    events.iter().filter(|e| text(e, "type") == kind).count()
 }
 
 #[test]
@@ -195,15 +185,6 @@ fn unloads_racing_subscriptions_keep_subscribers_on_the_loaded_session() {
     assert_eq!(manager.get(&id).unwrap().events().len(), before.len() + 200);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
-}
-
-fn settings() -> Settings {
-    Settings {
-        provider: "test".into(),
-        model: "test-model".into(),
-        permissions: "full-access".into(),
-        ..Settings::default()
-    }
 }
 
 #[test]

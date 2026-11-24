@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
-use ev_protocol::{Change, MetaChange, Parent, Settings};
+use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
 use ev_session::Session;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -212,19 +212,16 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
     let session = session(call)?;
-    let request: Archive = if call.body.is_empty() {
-        Archive::default()
+    let request = if call.body.is_empty() {
+        ArchiveRequest::default()
     } else {
         call.json()?
     };
-    call.app.sessions.archive_loaded(
-        &session,
-        &call.client,
-        request.review,
-        request.keep_workspace,
-        request.force,
-        |session| call.app.terminals.close_session(session),
-    )?;
+    call.app
+        .sessions
+        .archive_loaded(&session, &call.client, request, |session| {
+            call.app.terminals.close_session(session);
+        })?;
     Ok(done())
 }
 /// Closes the session's terminals once it is closed: their shells would
@@ -408,14 +405,6 @@ struct Fork {
     id: String,
     seq: u64,
 }
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Archive {
-    keep_workspace: bool,
-    force: bool,
-    review: Option<Value>,
-}
-
 fn select_model(
     settings: &mut Settings,
     catalog: &Value,

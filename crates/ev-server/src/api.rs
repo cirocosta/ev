@@ -182,27 +182,24 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
+    let mut capabilities = Vec::with_capacity(7);
+    if providers.goals {
+        capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
+    }
+    capabilities.extend([
+        ev_protocol::voice_room::CAPABILITY,
+        ev_protocol::POD_IMAGE_HINT,
+        ev_protocol::ARCHIVE_TURN_PRECONDITION,
+    ]);
+    if app.jira.configured() {
+        capabilities.push(ev_session::jira::CAPABILITY);
+    }
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,
         name: app.targets.local_name(),
         defaults: providers.defaults,
-        // every server serves every route; only goals depend on a
-        // configured decisions provider.
-        capabilities: if providers.goals {
-            &[
-                "goals",
-                "goals-v2",
-                "goal-milestones-v1",
-                ev_protocol::voice_room::CAPABILITY,
-                ev_protocol::POD_IMAGE_HINT,
-            ]
-        } else {
-            &[
-                ev_protocol::voice_room::CAPABILITY,
-                ev_protocol::POD_IMAGE_HINT,
-            ]
-        },
+        capabilities: &capabilities,
         sessions_directory: app.config.state_dir.join("sessions"),
         owner_domain: &app.owner_domain,
         service_providers: providers.providers,

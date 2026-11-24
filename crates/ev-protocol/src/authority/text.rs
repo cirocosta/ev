@@ -410,6 +410,11 @@ mod tests {
                     "label": {"title": "t", "state": "working"}, "milestones": []}),
             ),
             record("close", "", Value::Null),
+            record(
+                "close",
+                "close",
+                json!({"archive":{"expected_turn":"t1","keep_workspace":false}}),
+            ),
             record("discard", "discard", json!({"input": "in1", "reason": "r"})),
             record(
                 "decision",
@@ -641,7 +646,6 @@ mod tests {
             "\"goal\"",
             "\"observation\"",
             "observation call",
-            "\"close\"",
             "\"turn.start\"",
             "\"input\"",
             "input fixture",
@@ -649,7 +653,6 @@ mod tests {
             "decision fixture",
             "answer fixture",
             "discard fixture",
-            "close fixture",
         ] {
             assert!(admitted.contains_key(kind), "{kind}: {admitted:?}");
         }
