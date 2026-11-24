@@ -405,15 +405,19 @@ pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
 }
 
 pub(crate) fn service(fixture: &Fixture, home: &std::path::Path, token: &str) -> Service {
-    let settings = home.join(SETTINGS_FILE);
+    configure(home, &fixture.url, token, &["o/r"]);
+    Service::new(home.join(SETTINGS_FILE), home.join("state"))
+}
+
+/// Writes the operator's file, as an operator editing it would.
+fn configure(home: &std::path::Path, api_url: &str, token: &str, repositories: &[&str]) {
     ev_store::fs::replace(
-        &settings,
-        json!({"token": token, "repositories": ["o/r"], "api_url": fixture.url})
+        &home.join(SETTINGS_FILE),
+        json!({"token": token, "repositories": repositories, "api_url": api_url})
             .to_string()
             .as_bytes(),
     )
     .unwrap();
-    Service::new(settings, home.join("state"))
 }
 
 pub(crate) fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -610,8 +614,11 @@ fn a_new_credential_never_sends_a_queued_write() {
         assert!(attempt.is_err());
     });
     fixture.world.lock().unwrap().hold_reads = false;
-    let status =
-        run(service(&fixture, home.path(), "t2").submit(OWNER, REPO, "ios", edit)).unwrap();
+    let error =
+        run(service(&fixture, home.path(), "t2").submit(OWNER, REPO, "ios", edit)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden, "{error:?}");
+    // the refusal is recorded: the old token back does not send it.
+    let status = run(service(&fixture, home.path(), "t1").operation(&id)).unwrap();
     assert_eq!(status["phase"], "rejected", "{status}");
     assert_eq!(status["error"]["code"], "forbidden");
     assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
@@ -912,4 +919,75 @@ fn a_write_queued_long_before_a_restart_is_not_sent() {
     let status = run(restarted.operation(&id)).unwrap();
     assert_eq!(status["phase"], "rejected", "{status}");
     assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
+}
+
+#[test]
+fn a_retained_status_is_withheld_once_the_repository_is_removed() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    fixture
+        .world
+        .lock()
+        .unwrap()
+        .comments
+        .push(json!({"id": 9, "body": "theirs", "user": {"login": "owner"}}));
+    let service = service(&fixture, home.path(), "t1");
+    let applied_id = "a8".repeat(16);
+    let applied = comment_request(&applied_id, "private words");
+    let status = run(service.submit(OWNER, REPO, "ios", applied.clone())).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    let conflict_id = "a9".repeat(16);
+    let mut edit = edit_of_nine(&conflict_id);
+    edit.expect = Some(writes::Expect {
+        title: None,
+        body: Some("original".into()),
+    });
+    let status = run(service.submit(OWNER, REPO, "ios", edit.clone())).unwrap();
+    assert_eq!(status["current"]["body"], "theirs", "{status}");
+    let writes = |fixture: &Fixture| {
+        fixture.count("POST", "/repos/o/r/issues/7/comments")
+            + fixture.count("PATCH", "/repos/o/r/issues/comments/9")
+    };
+    let before = writes(&fixture);
+
+    configure(home.path(), &fixture.url, "t1", &[]);
+    let lookups = [
+        (&applied_id, run(service.operation(&applied_id))),
+        (
+            &applied_id,
+            run(service.submit(OWNER, REPO, "ios", applied.clone())),
+        ),
+        (&conflict_id, run(service.operation(&conflict_id))),
+        (
+            &conflict_id,
+            run(service.submit(OWNER, REPO, "ios", edit.clone())),
+        ),
+    ];
+    for (id, lookup) in lookups {
+        let error = lookup.expect_err("a removed repository shows nothing retained");
+        assert!(
+            !error.message.contains("private words") && !error.message.contains("theirs"),
+            "{error:?}"
+        );
+        // an applied write is withheld, not refused: a client must not
+        // take the denial for "nothing was sent".
+        let code = if *id == applied_id {
+            ErrorCode::Unavailable
+        } else {
+            ErrorCode::Forbidden
+        };
+        assert_eq!(error.code, code, "{id}: {error:?}");
+    }
+    assert_eq!(writes(&fixture), before, "no write while denied");
+
+    // a replaced token is denied too.
+    configure(home.path(), &fixture.url, "t2", &["o/r"]);
+    let error = run(service.operation(&applied_id)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable, "{error:?}");
+
+    // the same configuration again shows it: the receipt was kept.
+    configure(home.path(), &fixture.url, "t1", &["o/r"]);
+    let again = run(service.operation(&applied_id)).unwrap();
+    assert_eq!(again["receipt"]["body"], "private words", "{again}");
+    assert_eq!(writes(&fixture), before);
 }

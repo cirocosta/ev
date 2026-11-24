@@ -124,7 +124,14 @@ by the same account, settles the write as applied. A missing marker
 proves nothing, since GitHub's lists lag, so an unknown write stays
 unknown until a later look finds it. Edits carry no marker and stay
 unknown after a lost reply. Sending anew is the person's choice, under a
-new id. A queued write is never sent under a replaced token. At startup,
+new id. A queued write is never sent under a replaced token.
+
+An operation's status, with its receipt or a conflict's `current` text,
+is shown only while its repository is listed and the token is the one
+that submitted it. Otherwise a queued write is rejected with `403`, a
+rejected one answers `403`, and one that may have been applied answers
+`503` with nothing of its status: a client must not take that for a
+refusal. The same configuration again shows the status. At startup,
 the server sends queued writes and looks for unknown ones; a queued write
 more than an hour old is rejected instead.
 

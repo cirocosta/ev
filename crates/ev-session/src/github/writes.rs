@@ -139,34 +139,34 @@ impl Service {
         let fingerprint = fingerprint(&repository, &request)?;
         let claim = self.claim(&request.id);
         let _held = claim.lock().await;
-        let record = match self.load(&request.id)? {
-            Some(record) if record.fingerprint != fingerprint => {
+        let record = if let Some(record) = self.load(&request.id)? {
+            let record = self.retained(record).await?;
+            if record.fingerprint != fingerprint {
                 return Err(SessionError::conflict(
                     "operation id belongs to a different write",
                 ));
             }
-            Some(record) => record,
-            None => {
-                let access = self.access(owner, name).await?;
-                let record = Record {
-                    repository: access.repository(),
-                    request,
-                    fingerprint,
-                    login: access.login.clone(),
-                    credential: access.credential.clone(),
-                    client: client.into(),
-                    phase: Phase::Queued,
-                    created: now(),
-                    claimed: String::new(),
-                    finished: String::new(),
-                    receipt: Value::Null,
-                    error: Value::Null,
-                    current: Value::Null,
-                    reconciled: false,
-                };
-                self.save(&record).await?;
-                record
-            }
+            record
+        } else {
+            let access = self.access(owner, name).await?;
+            let record = Record {
+                repository: access.repository(),
+                request,
+                fingerprint,
+                login: access.login.clone(),
+                credential: access.credential.clone(),
+                client: client.into(),
+                phase: Phase::Queued,
+                created: now(),
+                claimed: String::new(),
+                finished: String::new(),
+                receipt: Value::Null,
+                error: Value::Null,
+                current: Value::Null,
+                reconciled: false,
+            };
+            self.save(&record).await?;
+            record
         };
         let record = self.drive(record).await?;
         Ok(status(&record))
@@ -184,8 +184,76 @@ impl Service {
         let record = self
             .load(id)?
             .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such operation"))?;
+        let record = self.retained(record).await?;
         let record = self.drive(record).await?;
         Ok(status(&record))
+    }
+
+    /// A record a client asks about, if the configuration still lets it
+    /// see the record: its repository listed, under the credential that
+    /// submitted it. A receipt or a conflict's `current` holds the
+    /// repository's text, and a removed repository is denied at once.
+    async fn retained(&self, record: Record) -> Result<Record> {
+        let error = match self.authorized(&record) {
+            Ok(()) => return Ok(record),
+            Err(error) if error.code == ErrorCode::Forbidden => error,
+            Err(error) => return Err(retryable(error)),
+        };
+        match record.phase {
+            // nothing was sent: the refusal is true and stays so.
+            Phase::Queued => {
+                let error =
+                    SessionError::new(error.code, format!("{}; nothing was sent", error.message));
+                self.reject(record, &error).await?;
+                Err(error)
+            }
+            Phase::Rejected => Err(error),
+            // it may have been applied, so the denial must not read as a
+            // refusal, which a client takes for "nothing was sent".
+            Phase::Claimed | Phase::Unknown | Phase::Applied => {
+                if record.phase == Phase::Claimed {
+                    self.interrupted(record).await?;
+                }
+                Err(SessionError::unavailable(format!(
+                    "{}; the write may have been applied, and its status is withheld",
+                    error.message
+                )))
+            }
+        }
+    }
+
+    /// A claim found by the lock's holder: its dispatcher is gone, and the
+    /// write may have been sent.
+    async fn interrupted(&self, mut record: Record) -> Result<Record> {
+        record.phase = Phase::Unknown;
+        record.error =
+            json!({"code": "unknown", "message": "the server stopped while sending this write"});
+        self.save(&record).await?;
+        Ok(record)
+    }
+
+    fn authorized(&self, record: &Record) -> Result<()> {
+        let settings = self.settings()?;
+        let listed = settings
+            .repositories
+            .iter()
+            .any(|repository| repository.eq_ignore_ascii_case(&record.repository));
+        if !listed {
+            return Err(SessionError::new(
+                ErrorCode::Forbidden,
+                format!(
+                    "{} is not a repository this server is configured for",
+                    record.repository
+                ),
+            ));
+        }
+        if super::fingerprint(&settings.token) != record.credential {
+            return Err(SessionError::new(
+                ErrorCode::Forbidden,
+                "the server's GitHub credential changed after this write was submitted",
+            ));
+        }
+        Ok(())
     }
 
     /// Moves every unfinished operation on once: after a restart, queued
@@ -240,13 +308,7 @@ impl Service {
         loop {
             match record.phase {
                 Phase::Applied | Phase::Rejected => return Ok(record),
-                Phase::Claimed => {
-                    // the lock is ours, so the dispatcher that claimed it is
-                    // gone: it may have been sent.
-                    record.phase = Phase::Unknown;
-                    record.error = json!({"code": "unknown", "message": "the server stopped while sending this write"});
-                    self.save(&record).await?;
-                }
+                Phase::Claimed => record = self.interrupted(record).await?,
                 Phase::Unknown => {
                     if let Some(receipt) = self.reconcile(&record).await {
                         record.phase = Phase::Applied;
