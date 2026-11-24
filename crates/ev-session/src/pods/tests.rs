@@ -1511,6 +1511,8 @@ impl Machine {
                 path: Some(self.0.join("worker")),
                 bundle: String::new(),
             },
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            microvm: microvm_startup::MicrovmPools::default(),
         }
     }
 }
