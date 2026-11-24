@@ -105,6 +105,9 @@ final class LiveVoice {
     @ObservationIgnored private var saidAt = Date.now
     /// The room the system interrupted, until the server lets it go.
     @ObservationIgnored private var left: CodexRoom?
+    /// The room ended last, until the next starts: the server holds one
+    /// room per session, so another is asked for only once it let this go.
+    @ObservationIgnored private var previous: CodexRoom?
     /// Starts another room like the one interrupted.
     @ObservationIgnored private var again: ((_ muted: Bool) -> Void)?
     @ObservationIgnored private var rejoining: Task<Void, Never>?
@@ -201,7 +204,14 @@ final class LiveVoice {
                 return replay()
             }
         #endif
-        Task { await room.start() }
+        let before = previous
+        previous = nil
+        Task {
+            // asked again once if its first answer was lost; past that, the
+            // server says whether the session's room is still taken.
+            _ = await before?.release()
+            await room.start()
+        }
     }
 
     #if DEBUG
@@ -266,25 +276,6 @@ final class LiveVoice {
         }
     }
 
-    /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
-    /// the session says is still spoken.
-    func toggleMute() {
-        guard phase != .off, phase != .interrupted else { return }
-        muted.toggle()
-        if let room {
-            return room.mute(muted)
-        }
-        guard phase == .listening else { return }
-        if muted {
-            // the capture under way is dropped, its words with it.
-            epoch += 1
-            heard = ""
-            listener.cancel(owner: owner)
-        } else {
-            listen()
-        }
-    }
-
     private func note(mine: Bool, _ text: String) {
         exchange.append(Line(id: (exchange.last?.id ?? 0) + 1, mine: mine, text: text))
         // the room shows the last few; the feed has them all.
@@ -303,6 +294,8 @@ final class LiveVoice {
         if isRoom {
             // interrupted, or waiting to rejoin: the room is already over.
             rejoining?.cancel()
+            // the interrupted room may not be let go yet: the next start waits.
+            previous = left
             (rejoining, left, again) = (nil, nil, nil)
             isRoom = false
             phase = .off
@@ -494,6 +487,25 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
 }
 
 extension LiveVoice {
+    /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
+    /// the session says is still spoken.
+    func toggleMute() {
+        guard phase != .off, phase != .interrupted else { return }
+        muted.toggle()
+        if let room {
+            return room.mute(muted)
+        }
+        guard phase == .listening else { return }
+        if muted {
+            // the capture under way is dropped, its words with it.
+            epoch += 1
+            heard = ""
+            listener.cancel(owner: owner)
+        } else {
+            listen()
+        }
+    }
+
     /// The room held is over: interrupted, it stays shown with the way
     /// back in; otherwise it is put away, with why when there is a reason.
     private func ended(_ room: CodexRoom, reason: String?) {
@@ -509,6 +521,7 @@ extension LiveVoice {
         isRoom = false
         phase = .off
         again = nil
+        previous = room
         if let reason {
             report(reason)
         }
