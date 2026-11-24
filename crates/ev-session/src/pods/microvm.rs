@@ -1,7 +1,12 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
-use super::*;
+use super::{
+    BTreeMap, BufReader, Duration, Link, Path, Pod, PodSettings, Pods, Pool, Read, Result,
+    SessionError, Started, Value, duration, io, json, lock, session_pod, validate_microvm_image,
+};
 use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;

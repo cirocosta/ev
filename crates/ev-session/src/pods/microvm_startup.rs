@@ -1,4 +1,4 @@
-//! Private startup ownership for administrator-configured MicroVM pools.
+//! Private startup ownership for administrator-configured `microvm` pools.
 //! Current admission is separate from durable recovery ownership.
 use super::{Pods, microvm::Microvm};
 use ev_protocol::MICROVM_PROVIDER;
