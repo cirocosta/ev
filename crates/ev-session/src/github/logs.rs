@@ -247,7 +247,7 @@ mod tests {
         while log.len() < line + (1 << 20) - 64 {
             log.extend_from_slice("x\u{e9}".as_bytes());
         }
-        let marker = log.len() as u64;
+        let at = log.len();
         log.extend_from_slice(b"##[error]boom\n");
         let limit = SEGMENT;
         let first = segment(&log, None, limit);
@@ -257,9 +257,9 @@ mod tests {
         );
         assert!(end - offset <= limit, "{offset}..{end}");
         assert!(first["text"].as_str().unwrap().contains("##[error]boom"));
-        assert_eq!(first["error_offset"].as_u64(), Some(marker));
+        assert_eq!(first["error_offset"].as_u64(), Some(at as u64));
         // the tail of the same log, error-free, is bounded too.
-        let quiet: Vec<u8> = log[..marker as usize].to_vec();
+        let quiet: Vec<u8> = log[..at].to_vec();
         let tail = segment(&quiet, None, limit);
         assert!(tail["end"].as_u64().unwrap() - tail["offset"].as_u64().unwrap() <= limit);
         // later pages from the start move forward, in bounds, to the end.
