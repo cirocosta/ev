@@ -56,10 +56,14 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?
         public var description: String?
+        /// The seq of the record that last set or cleared the title, 0
+        /// when none did: what a rename is checked against.
+        public var titleRevision: UInt64
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = Self.text(c, .title)
             description = Self.text(c, .description)
+            titleRevision = c.lenient(.titleRevision, 0)
         }
 
         /// a person's title is an object with `text`; older servers sent a
@@ -72,7 +76,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
             return (try? c.decodeIfPresent(Edit.self, forKey: key))?.text
         }
 
-        enum CodingKeys: String, CodingKey { case title, description }
+        enum CodingKeys: String, CodingKey {
+            case title, description
+            case titleRevision = "title_revision"
+        }
     }
 
     /// What the server's observer says of the session, in words.
@@ -99,11 +106,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey { case title, state, briefing, summary, next }
     }
 
-    /// Whether the session's last turn ended well on the day of `now`:
-    /// not that something about it changed that day, such as a setting.
-    public func finished(on now: Date, in calendar: Calendar = .current) -> Bool {
+    /// Whether the session's last turn ended well within `day`: not that
+    /// something about it changed then, such as a setting. The day's
+    /// bounds come from the calendar once for a whole list, not per row.
+    public func finished(within day: Range<Date>) -> Bool {
         guard let ended, ended.status == "done", let date = ended.date else { return false }
-        return calendar.isDate(date, inSameDayAs: now)
+        return day.contains(date)
     }
 
     /// How the last finished turn ended.
@@ -216,6 +224,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     public var needsAttention: Bool {
         status == "approval" || status == "question"
+    }
+
+    /// Whether the session is busy: running a turn, or preparing its
+    /// volume to. What the app calls running, in every list and count.
+    public var isAtWork: Bool {
+        status == "running" || status == "provisioning"
     }
 
     /// Why a session at rest did not finish its work, in words for a row:
@@ -337,6 +351,17 @@ public struct ServerInfo: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case api, build, name, defaults, host, capabilities }
+}
+
+public extension Sequence<SessionInfo> {
+    /// How many of the sessions each project has, by the name the project
+    /// shows under: one pass over the sessions, for a list that shows a
+    /// number beside each of many projects. Projects that share a name,
+    /// as one project on two machines does, are counted together; a name
+    /// with no session is not in the answer.
+    func countsByProject() -> [String: Int] {
+        reduce(into: [:]) { $0[$1.projectName, default: 0] += 1 }
+    }
 }
 
 /// One entry of `GET /v1/projects`.

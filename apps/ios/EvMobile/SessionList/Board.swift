@@ -23,6 +23,8 @@ enum Route: Hashable {
 struct Started: Hashable {
     let ref: SessionRef
     let message: String
+    /// Started to talk to, with no message: its room starts as it opens.
+    var live = false
 }
 
 /// The app's navigation, as the mac app thinks of it: starting a session
@@ -32,8 +34,9 @@ struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()
     @Environment(AppModel.self) private var app
-    /// The new session page was asked for by voice: it starts listening.
-    @State private var speak = false
+    /// How a link asked the new session page to open: it starts listening,
+    /// or a session to talk to.
+    @State private var opening = Launch.Opening.typing
     /// The new session page is the one on screen.
     @State private var composing = false
     /// Ties a started session to the composer it grew out of.
@@ -49,14 +52,10 @@ struct Board: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case let .sessions(scope):
-                        SessionsView(
-                            model: model, scope: scope,
-                            open: { path.append($0) },
-                            new: { path.append(Route.new(scope)) }
-                        )
+                        SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
                     case let .new(scope):
                         NewSessionView(
-                            speak: $speak,
+                            opening: $opening,
                             model: model, scope: scope, hero: hero,
                             // the page stays beneath, so back returns the
                             // session into the composer it came from.
@@ -67,7 +66,7 @@ struct Board: View {
                         .onDisappear { composing = false }
                     case let .pull(server, url):
                         NewSessionView(
-                            speak: $speak,
+                            opening: $opening,
                             model: model, scope: .machine(server), hero: hero,
                             open: { path.append($0) },
                             showSessions: { path.removeLast() },
@@ -84,7 +83,7 @@ struct Board: View {
                     if let client = model.client(for: started.ref.server) {
                         SessionView(
                             client: client, id: started.ref.id,
-                            initial: model.session(started.ref), first: started.message
+                            initial: model.session(started.ref), first: started.message, live: started.live
                         )
                         .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                         .onAppear { model.sessionOpened() }
@@ -104,11 +103,10 @@ struct Board: View {
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
         .task { await model.poll() }
-        .onChange(of: app.launch, initial: true) { _, launch in
-            guard let launch else { return }
-            app.launch = nil
-            if case let .new(speaking) = launch {
-                speak = speaking
+        .onChange(of: app.launch, initial: true) {
+            guard let launch = app.takeLaunch() else { return }
+            if case let .new(asked) = launch {
+                opening = asked
                 // already there, perhaps with a draft: it stays as it is.
                 if composing {
                     return

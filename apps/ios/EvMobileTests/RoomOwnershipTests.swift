@@ -11,8 +11,7 @@ private final class FakeSound: RoomSound, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: (
         epoch: UInt64?.none,
         played: 0,
-        flushed: 0,
-        stopped: false
+        flushed: 0
     ))
     var captured: (@Sendable (UInt64, Data) -> Void)?
     var failed: (@Sendable (String) -> Void)?
@@ -38,9 +37,7 @@ private final class FakeSound: RoomSound, @unchecked Sendable {
     }
 
     func start() throws {}
-    func stop() {
-        state.withLock { $0.stopped = true }
-    }
+    func stop() {}
 
     func play(_: Data) {
         state.withLock { $0.played += 1 }
@@ -193,6 +190,23 @@ private func settle(_ milliseconds: Int = 120) async {
     room.end()
 }
 
+/// A quiet room polls on the main actor a few times a second: with the
+/// diagnostics off, no answer is kept or compared for their notes.
+@MainActor @Test(arguments: [false, true]) func pollsAreCountedOnlyForTheNotes(diagnosing: Bool) async {
+    let link = FakeLink()
+    let room = CodexRoom(
+        link: link, session: "s", sound: FakeSound(), every: .milliseconds(20), diagnosing: diagnosing
+    ) { true }
+    await room.start()
+    await settle()
+    if diagnosing {
+        #expect((room.traffic?.polls ?? 0) > 1)
+    } else {
+        #expect(room.traffic == nil)
+    }
+    room.end()
+}
+
 @MainActor @Test func afterACutInOldSoundIsNotPlayed() async {
     let (link, sound) = (FakeLink(), FakeSound())
     link.heldAction = "interrupt"
@@ -257,6 +271,10 @@ private func settle(_ milliseconds: Int = 120) async {
         return false
     }
     room.ended = { reasons.append($0) }
+    // the server is never asked: no start of it can be in the journal,
+    // and the next room's place there is not in doubt (#1422).
+    var asked = 0
+    room.asking = { asked += 1 }
     let starting = Task { await room.start() }
     await settle(30)
     room.end()
@@ -266,5 +284,57 @@ private func settle(_ milliseconds: Int = 120) async {
     sound.hear()
     await settle()
     #expect(link.socket.sends == 0 && sound.played == 0)
-    #expect(reasons == [nil])
+    #expect(reasons == [nil] && asked == 0)
+}
+
+/// A room says it asks the server before it does: the phone counts it as
+/// a room that may start, whatever it hears of it after (#1422).
+@MainActor @Test func aRoomSaysItAsksTheServerFirst() async {
+    let room = CodexRoom(link: FakeLink(), session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
+    var told: [String] = []
+    room.asking = { told.append("asking") }
+    room.changed = { _, _ in
+        if told.last != "admitted" {
+            told.append("admitted")
+        }
+    }
+    await room.start()
+    room.end()
+    await settle()
+    #expect(told == ["asking", "admitted"])
+}
+
+/// Runs a room whose `ended` names the room itself, as a page's identity
+/// check may, and ends it; gives what is left of it once all has settled.
+@MainActor private func roomLeftBehind(allowed: Bool) async -> (room: CodexRoom?, ends: Int) {
+    weak var left: CodexRoom?
+    var ends = 0
+    do {
+        let room = CodexRoom(link: FakeLink(), session: "s", sound: FakeSound(), every: .milliseconds(20)) { allowed }
+        left = room
+        room.ended = { _ in
+            ends += room.muted ? 0 : 1
+        }
+        await room.start()
+        await settle()
+        // a second end says nothing more.
+        room.end()
+        room.end()
+    }
+    // what was pending settles: the poll, the socket's reader, the end.
+    await settle()
+    return (left, ends)
+}
+
+@MainActor @Test func aRoomThatWasEndedIsLetGo() async {
+    let after = await roomLeftBehind(allowed: true)
+    #expect(after.room == nil)
+    #expect(after.ends == 1)
+}
+
+@MainActor @Test func aRoomThatWasNotAdmittedIsLetGo() async {
+    // the microphone is refused: the room ends itself, with a reason.
+    let after = await roomLeftBehind(allowed: false)
+    #expect(after.room == nil)
+    #expect(after.ends == 1)
 }

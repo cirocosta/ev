@@ -15,17 +15,6 @@ public struct Announcement: Decodable, Equatable, Sendable {
     public var name: String
     /// Where its server listens on the tailnet.
     public var address: String
-    public var version: String
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        ev = try c.decode(Int.self, forKey: .ev)
-        name = try c.decode(String.self, forKey: .name)
-        address = try c.decode(String.self, forKey: .address)
-        version = (try? c.decode(String.self, forKey: .version)) ?? ""
-    }
-
-    enum CodingKeys: String, CodingKey { case ev, name, address, version }
 
     /// The port a phone listens on while it looks for machines.
     public static let port: UInt16 = 7447

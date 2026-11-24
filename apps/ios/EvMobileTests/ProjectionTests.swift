@@ -16,8 +16,8 @@ private struct Told {
             // what the line shows, not only which line it is: a kept line
             // with stale content has the right id.
             let content = switch line.content {
-            case let .tools(tools, after):
-                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")"
+            case let .tools(tools, after, record):
+                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")@\(record)"
             case let .item(item): "item \(item.kind)"
             case let .prose(block): "prose \(block)"
             case let .text(text): "text \(String(text.characters))"
@@ -94,4 +94,26 @@ func keptLinesAreTheLinesMadeAnew() throws {
     var fresh = FeedProjection()
     fresh.update(told.transcript.blocks, touched: nil)
     #expect(Told.show(fresh.lines) == Told.show(FeedLine.lines(of: told.transcript.blocks)))
+}
+
+/// Every part of a table is laid out as the whole table is: three short
+/// rows are not a grid above a fourth, long one's records, and the
+/// columns of a later part are as wide as the first's.
+@Test
+func thePartsOfATableShareOnePlan() throws {
+    let plans = { (rows: [String]) throws -> [TablePlan] in
+        var told = Told()
+        try told.say((["| Name | Port |", "|---|---|"] + rows).joined(separator: "\\n"))
+        return FeedLine.lines(of: told.transcript.blocks).compactMap { line in
+            guard case let .prose(.table(_, _, _, plan)) = line.content else { return nil }
+            return plan
+        }
+    }
+    let short = ["| xps | 7448 |", "| studio | 7449 |", "| mini | 7450 |"]
+    let mixed = try plans(short + ["| air | \(String(repeating: "x", count: 60)) |"])
+    #expect(mixed.count == 2)
+    #expect(mixed.allSatisfy { !$0.isGrid })
+    let grid = try plans(short + ["| a much longer name | 1 |"])
+    #expect(grid.count == 2)
+    #expect(grid.allSatisfy { $0.isGrid && $0.weights == [20, 6] })
 }

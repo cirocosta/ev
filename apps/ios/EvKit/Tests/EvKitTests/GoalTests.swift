@@ -2,15 +2,6 @@
 import Foundation
 import Testing
 
-private func folded(_ lines: [String]) throws -> Transcript {
-    var t = Transcript()
-    for (i, line) in lines.enumerated() {
-        let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:0\#(i % 10)Z",\#(line)}"#
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
-    return t
-}
-
 private func goal(_ fields: String) -> String {
     #""type":"goal","goal":{"id":"g1",\#(fields)}"#
 }
@@ -145,6 +136,75 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(t.goal?.objective == "# Plan\nAdd the flag." && t.goal?.status == .working)
 }
 
+/// Any accepted plan leaves Plan mode; only a handoff that says `goal`
+/// makes one, as the server's fold has it. A plain handoff leaves the goal
+/// the session had, or none.
+@Test func onlyAGoalHandoffMakesTheAcceptedPlanTheGoal() throws {
+    func accept(_ flag: String) -> String {
+        #""type":"input","input":{"id":"i9","text":"Implement the saved plan.","mode":"steer","#
+            + ##""implementation":{"version":"v1","content":"# Plan\nAdd the flag."\##(flag)}}"##
+    }
+    let ready = [begun, planOn, presents("c1"), presented("c1", "v1")]
+    let paused = [goal(#""action":"set","objective":"ship it""#), goal(#""action":"pause","reason":"You paused it""#)]
+    for (what, flag) in [("false", #","goal":false"#), ("omitted", "")] {
+        var t = try folded(ready + [accept(flag)])
+        #expect(!t.plan.enabled && t.plan.proposal == nil, "\(what)")
+        #expect(t.goal == nil, "\(what): a plain handoff makes no goal")
+        t = try folded(paused + ready + [accept(flag)])
+        #expect(!t.plan.enabled, "\(what)")
+        #expect(t.goal?.objective == "ship it" && t.goal?.status == .paused, "\(what): the paused goal stays")
+        #expect(t.goal?.reason == "You paused it", "\(what)")
+    }
+    // a goal handoff replaces the paused goal with the plan.
+    var t = try folded(paused + ready + [accept(#","goal":true"#)])
+    #expect(!t.plan.enabled && t.goal?.objective == "# Plan\nAdd the flag." && t.goal?.status == .working)
+    // outside Plan mode it makes none: the server's fold sets a goal only
+    // while the mode is on.
+    t = try folded(paused + [begun, accept(#","goal":true"#)])
+    #expect(!t.plan.enabled && t.goal?.objective == "ship it" && t.goal?.status == .paused)
+}
+
+/// A plan that becomes the goal starts it without the steps and
+/// milestones of the goal before, as a goal that is set does; a plain
+/// handoff leaves them. The milestone stays in the feed, where it
+/// happened.
+@Test func aGoalFromAnAcceptedPlanStartsWithoutTheLastOnesSteps() throws {
+    func accept(_ flag: String) -> String {
+        #""type":"input","input":{"id":"i9","text":"Implement the saved plan.","mode":"steer","#
+            + ##""implementation":{"version":"v1","content":"# Plan\nAdd the flag."\##(flag)}}"##
+    }
+    let step = #"[{"id":"p1","name":"plan","arguments":{"steps":[{"text":"Step of A","status":"done"}]}}]"#
+    let reached = [
+        begun,
+        goal(#""action":"set","objective":"goal A""#),
+        #""type":"message","message":{"role":"assistant","text":"","tool_calls":\#(step)}"#,
+        goal(#""action":"milestone","reason":"Milestone of A""#),
+        goal(#""action":"complete","reason":"done""#),
+        planOn, presents("c1"), presented("c1", "v1"),
+    ]
+    let a = try folded(reached)
+    #expect(a.checklist?.steps.map(\.text) == ["Step of A"] && a.milestones.map(\.text) == ["Milestone of A"])
+
+    let b = try folded(reached + [accept(#","goal":true"#)])
+    #expect(b.goal?.objective == "# Plan\nAdd the flag." && b.goal?.status == .working)
+    #expect(b.checklist == nil, "goal B shows no step of goal A")
+    #expect(b.milestones.isEmpty && b.goal?.milestones == 0, "nor its milestone")
+    let rows = b.items.compactMap { item -> String? in
+        if case let .milestone(text) = item.kind {
+            text
+        } else {
+            nil
+        }
+    }
+    #expect(rows == ["Milestone of A"], "the feed keeps it where it happened")
+
+    for (what, flag) in [("false", #","goal":false"#), ("omitted", "")] {
+        let kept = try folded(reached + [accept(flag)])
+        #expect(kept.goal?.objective == "goal A" && kept.goal?.status == .done, "\(what)")
+        #expect(kept.checklist == a.checklist && kept.milestones == a.milestones, "\(what)")
+    }
+}
+
 @Test func acceptingAPlanIsTheExactInputTheServerTakes() throws {
     let data = try JSONEncoder().encode(Command.implementPlan(id: "abc", version: "v1", content: "# Plan"))
     let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -173,9 +233,23 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
         #"{"seq":3,"time":"2026-11-23T10:05:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done","goal":"g"}}"#
     ))
     #expect(t.goal?.used == 1)
-    try t.apply(event(
+    let rows = t.items.count
+    let change = try t.apply(event(
         #"{"seq":4,"time":"2026-11-23T10:06:00Z","type":"goal","#
             + #""goal":{"id":"g","action":"milestone","origin":"model","reason":"Triaged 12 issues"}}"#
+    ))
+    // the row it adds is said, or the feed would show it only with the
+    // next record that changes one.
+    #expect(t.items.count == rows + 1)
+    #expect(change.contains(.rows))
+    #expect(t.touched == rows)
+    // any other change of the goal adds none, and says so.
+    let paused = try t.apply(event(
+        #"{"seq":5,"time":"2026-11-23T10:07:00Z","type":"goal","goal":{"id":"g","action":"pause"}}"#
+    ))
+    #expect(!paused.contains(.rows) && t.items.count == rows + 1)
+    try t.apply(event(
+        #"{"seq":6,"time":"2026-11-23T10:08:00Z","type":"goal","goal":{"id":"g","action":"resume"}}"#
     ))
     let goal = try #require(t.goal)
     #expect(goal.status == .working && goal.milestones == 1 && goal.milestone == "Triaged 12 issues")
@@ -188,7 +262,7 @@ private func presented(_ call: String, _ version: String, failed: Bool = false) 
     #expect(text == "Triaged 12 issues")
     // a new goal starts with none.
     try t.apply(event(
-        #"{"seq":5,"time":"2026-11-23T11:00:00Z","type":"goal","goal":{"id":"h","action":"set","objective":"Next"}}"#
+        #"{"seq":7,"time":"2026-11-23T11:00:00Z","type":"goal","goal":{"id":"h","action":"set","objective":"Next"}}"#
     ))
     #expect(t.milestones.isEmpty && t.goal?.milestones == 0)
 }

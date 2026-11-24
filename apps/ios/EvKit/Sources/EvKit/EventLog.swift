@@ -11,6 +11,11 @@ import os
 /// one a line, in order. It is a cache: the server's log is the truth, a
 /// file may be deleted at any time, and one that cannot be read is cut
 /// back to the part that can.
+///
+/// A file is only ever the start of its server's log: the record with seq
+/// 1, then each record one after the last, as the journal numbers them. A
+/// follower resumes from the end of the file, so a file that held only
+/// later records would leave the ones before them unasked for.
 public final class EventLog: Sendable {
     /// The log in the app's caches, which the system may empty and no
     /// backup holds.
@@ -18,19 +23,50 @@ public final class EventLog: Sendable {
         .urls(for: .cachesDirectory, in: .userDomainMask).first
         .map { EventLog(directory: $0.appending(path: "session-logs")) }
 
-    /// Past this many bytes, the logs opened longest ago are deleted.
-    static let limit = 256 << 20
     /// A log not opened in this long is deleted.
     static let unusedFor: TimeInterval = 14 * 24 * 3600
 
-    private let directory: URL
-    /// The last record each file holds, by key, for the files read so far.
-    private let held = OSAllocatedUnfairLock(initialState: [String: UInt64]())
+    /// Past this many bytes, the logs opened longest ago are deleted.
+    let limit: Int
+    /// The logs are looked over for room again each time this much was
+    /// added to them.
+    let pruneEvery: Int
 
-    public init(directory: URL) {
+    private let directory: URL
+    /// What is known of each file, by key. Each key has a lock of its own:
+    /// reading one long log does not hold up the followers of another.
+    private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
+    /// A look for room is due at launch.
+    private let growth = OSAllocatedUnfairLock(initialState: Growth(pruning: true))
+    /// Runs a look for room away from whoever is writing: on a utility
+    /// task, or when a test says.
+    private let background: @Sendable (@escaping @Sendable () -> Void) -> Void
+
+    /// The bytes added since the logs were last looked over for room, and
+    /// whether a look is due or running.
+    private struct Growth {
+        var bytes = 0
+        var pruning = false
+    }
+
+    public convenience init(directory: URL, limit: Int = 256 << 20, pruneEvery: Int = 8 << 20) {
+        self.init(directory: directory, limit: limit, pruneEvery: pruneEvery) { work in
+            Task.detached(priority: .utility) { work() }
+        }
+    }
+
+    init(
+        directory: URL,
+        limit: Int,
+        pruneEvery: Int,
+        background: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
         self.directory = directory
+        self.limit = limit
+        self.pruneEvery = pruneEvery
+        self.background = background
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        Task.detached(priority: .utility) { [self] in prune() }
+        pruneAway()
     }
 
     /// Names the log of `session` on the server at `base`: the server's
@@ -43,87 +79,302 @@ public final class EventLog: Sendable {
         SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
+    private static let suffix = ".ndjson"
+
     private func file(_ key: String) -> URL {
-        directory.appending(path: "\(key).ndjson")
+        directory.appending(path: key + Self.suffix)
     }
 
-    /// The kept records of a log, and the last of them. A line that is not
-    /// a record after the one before it ends the log there: it is what a
-    /// write cut short leaves, and the file is cut back to match.
-    public func kept(_ key: String) -> (events: [Event], cursor: UInt64) {
-        let url = file(key)
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
-            held.withLock { $0[key] = 0 }
-            return ([], 0)
-        }
-        var events: [Event] = []
-        var cursor: UInt64 = 0
-        var good = 0
-        var start = data.startIndex
-        let decoder = JSONDecoder()
-        while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
-            guard let event = try? decoder.decode(Event.self, from: data[start ..< end]), event.seq > cursor else {
-                break
+    private func entry(_ key: String) -> Entry {
+        entries.withLock { entries in
+            if let entry = entries[key] {
+                return entry
             }
-            events.append(event)
-            cursor = event.seq
-            start = end + 1
-            good = start - data.startIndex
+            let entry = Entry()
+            entries[key] = entry
+            return entry
         }
-        if good < data.count, let handle = try? FileHandle(forWritingTo: url) {
-            try? handle.truncate(atOffset: UInt64(good))
-            try? handle.close()
-        }
-        // opened now: the last to be deleted for room.
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        let last = cursor
-        held.withLock { $0[key] = last }
-        return (events, cursor)
     }
 
-    /// Adds records to a log: each with its seq, in order, as the server's
-    /// line. Those the log already holds are left out, so two followers of
-    /// one session write each record once. Nothing is added to a log that
-    /// has not been read with `kept`, whose end is not known.
-    public func keep(_ key: String, _ lines: [(seq: UInt64, line: Data)]) {
-        held.withLock { held in
-            guard var cursor = held[key] else { return }
+    /// What a read of a log gave: its records, the last of them, and which
+    /// file they are the start of, to add to that file and no other.
+    public struct Kept: Sendable {
+        public var events: [Event]
+        public var cursor: UInt64
+        public var generation: UInt64
+        /// How many lines were decoded to give this, and how many bytes
+        /// were passed over undecoded, for tests.
+        var decoded = 0
+        var passed = 0
+    }
+
+    /// The kept records of a log after seq `after`, and the last of all
+    /// of them. A line that is not the record after the one before it ends
+    /// the log there: it is what a write cut short leaves, and the file is
+    /// cut back to match. A file that does not start at the first record
+    /// holds nothing.
+    ///
+    /// A view that comes back holds the records through `after` already.
+    /// When the file is the one this launch read or wrote, to the byte,
+    /// those lines are passed over undecoded: record n is line n. When it
+    /// holds all of them and nothing more, the file is not read at all.
+    public func kept(_ key: String, after: UInt64 = 0) -> Kept {
+        let url = file(key)
+        return entry(key).state.withLock { state in
+            let handle = try? FileHandle(forUpdating: url)
+            defer { try? handle?.close() }
+            let identity = handle.flatMap(Self.identity)
+            if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
+                // opened now: the last to be deleted for room.
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+                return Kept(events: [], cursor: after, generation: state.generation)
+            }
+            guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                if state.held?.file != nil || state.held == nil {
+                    state.generation += 1
+                }
+                state.held = Held()
+                return Kept(events: [], cursor: 0, generation: state.generation)
+            }
+            let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
+            let verified = after > 0 && after <= known.cursor && state.held == known && identity.bytes == known.bytes
+            var read = Self.read(data, after: after, verified: verified)
+            if verified, read.good != data.count {
+                // anything short of the whole file read well is checked anew.
+                let (decoded, passed) = (read.decoded, read.passed)
+                read = Self.read(data, after: after, verified: false)
+                (read.decoded, read.passed) = (read.decoded + decoded, passed)
+            }
+            if read.good < data.count {
+                try? handle.truncate(atOffset: UInt64(read.good))
+            }
+            // opened now: the last to be deleted for room.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            if state.held?.file != identity.file {
+                // not the file the followers so far were adding to.
+                state.generation += 1
+            }
+            state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
+            return Kept(
+                events: read.events, cursor: read.cursor, generation: state.generation,
+                decoded: read.decoded, passed: read.passed
+            )
+        }
+    }
+
+    /// Adds records to the log read as `generation`: each with its seq, in
+    /// order, as the server's line. Those the log already holds are left
+    /// out, so two followers of one session write each record once, and a
+    /// record that is not the one after the log's last ends the batch.
+    ///
+    /// Nothing is added to a log that has not been read with `kept`, whose
+    /// end is not known, nor to one deleted since: the file would hold the
+    /// later records without the ones before them. Such a follower keeps
+    /// nothing more, and the next to open the session starts the log over.
+    public func keep(_ key: String, _ lines: [(seq: UInt64, line: Data)], in generation: UInt64) {
+        let url = file(key)
+        let added = entry(key).state.withLock { state -> Int in
+            guard state.generation == generation, var held = state.held else { return 0 }
             var data = Data()
+            var cursor = held.cursor
             for (seq, line) in lines where seq > cursor {
+                guard seq == cursor + 1 else { break }
                 data.append(line)
                 data.append(0x0A)
                 cursor = seq
             }
-            guard !data.isEmpty else { return }
-            let url = file(key)
-            if !FileManager.default.fileExists(atPath: url.path) {
+            guard !data.isEmpty else { return 0 }
+            if held.file == nil {
+                // the start of the log: whatever is at the path is not it.
                 FileManager.default.createFile(atPath: url.path, contents: nil)
             }
-            guard let handle = try? FileHandle(forWritingTo: url) else { return }
-            defer { try? handle.close() }
-            guard (try? handle.seekToEnd()) != nil, (try? handle.write(contentsOf: data)) != nil else { return }
-            held[key] = cursor
-        }
-    }
-
-    /// Deletes a log: its server's log started over.
-    public func forget(_ key: String) {
-        held.withLock {
-            try? FileManager.default.removeItem(at: file(key))
-            $0[key] = 0
-        }
-    }
-
-    /// Deletes every log of the server at `base`: the app forgot it.
-    public func forget(base: URL) {
-        let prefix = Self.digest(base.absoluteString) + "."
-        held.withLock { held in
-            let found = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for url in found ?? [] where url.lastPathComponent.hasPrefix(prefix) {
-                try? FileManager.default.removeItem(at: url)
+            guard let handle = try? FileHandle(forWritingTo: url), let found = Self.identity(handle),
+                  held.file == nil || (found.file == held.file && found.bytes == held.bytes),
+                  (try? handle.seekToEnd()) != nil, (try? handle.write(contentsOf: data)) != nil
+            else {
+                // deleted, replaced or cut short under this follower.
+                state.retire()
+                return 0
             }
-            for key in held.keys where key.hasPrefix(prefix) {
-                held[key] = 0
+            try? handle.close()
+            held = Held(cursor: cursor, bytes: found.bytes + UInt64(data.count), file: found.file)
+            state.held = held
+            return data.count
+        }
+        if added > 0 {
+            grew(by: added)
+        }
+    }
+
+    /// Deletes a log: its server's log started over, as a follower that
+    /// asked against `generation` of it heard. The answer is the
+    /// generation of the log that starts now, for that follower to keep;
+    /// what the others still hold of the old log is not added to it.
+    ///
+    /// Nil when the log is no longer `generation`: another follower
+    /// already started it over, or it was replaced or deleted since. An
+    /// answer about the old log says nothing of that one, which is left
+    /// alone; the follower starts its own view over and keeps nothing.
+    public func forget(_ key: String, from generation: UInt64) -> UInt64? {
+        entry(key).state.withLock { state in
+            guard state.generation == generation else { return nil }
+            try? FileManager.default.removeItem(at: file(key))
+            state.generation += 1
+            state.held = Held()
+            return state.generation
+        }
+    }
+
+    /// Deletes every log of the server at `base`: the app forgot it. The
+    /// logs known in memory go too, as their followers may not have made
+    /// their file yet: each is retired under its own lock, so a first
+    /// write either comes before and is deleted, or after and is refused.
+    ///
+    /// Never on the caller's actor: a log being read holds its lock until
+    /// the read is done, which for a long one not read before is seconds.
+    @concurrent public func forget(base: URL) async {
+        let prefix = Self.digest(base.absoluteString) + "."
+        let known = entries.withLock { Array($0.keys) }
+        for key in Set(keys() + known) where key.hasPrefix(prefix) {
+            delete(key)
+        }
+    }
+
+    /// The keys of the files on disk.
+    private func keys() -> [String] {
+        let found = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        return (found ?? []).map(\.lastPathComponent).filter { $0.hasSuffix(Self.suffix) }
+            .map { String($0.dropLast(Self.suffix.count)) }
+    }
+
+    /// Deletes a log's file, unless `unless` says otherwise once nobody
+    /// else is reading or adding to it. Its followers keep nothing more.
+    private func delete(_ key: String, unless spare: @Sendable () -> Bool = { false }) {
+        entry(key).state.withLock { state in
+            guard !spare() else { return }
+            try? FileManager.default.removeItem(at: file(key))
+            state.retire()
+        }
+    }
+}
+
+// MARK: files
+
+private extension EventLog {
+    /// What is known of one file. `held` is nil when its end is not known:
+    /// before its first read, and after it was deleted under a follower.
+    /// `generation` changes whenever the file at the path is another one.
+    struct State {
+        var generation: UInt64 = 0
+        var held: Held?
+
+        /// The file is gone or is not what it was: nothing is added to it
+        /// until it is read again.
+        mutating func retire() {
+            generation += 1
+            held = nil
+        }
+    }
+
+    /// The last record a file holds, how long it is and which file it is.
+    /// `file` is nil while there is no file yet.
+    struct Held: Equatable {
+        var cursor: UInt64 = 0
+        var bytes: UInt64 = 0
+        var file: UInt64?
+    }
+
+    /// What one pass over a file gave: the records after the seq asked
+    /// for, the last record of all, and how many bytes of the file are
+    /// records in order from the first.
+    struct Read {
+        var events: [Event] = []
+        var cursor: UInt64 = 0
+        var good = 0
+        var decoded = 0
+        var passed = 0
+    }
+
+    /// Reads the records of `data`, giving those after `after`. Each line
+    /// is decoded to see that it is the record after the one before it,
+    /// unless the file is `verified` to be what was read or written
+    /// before: its first `after` lines are then those records, as the
+    /// journal numbers them from 1 with none left out.
+    static func read(_ data: Data, after: UInt64, verified: Bool) -> Read {
+        var read = Read()
+        var start = data.startIndex
+        if verified {
+            let passed = data.withUnsafeBytes { bytes -> Int? in
+                guard let base = bytes.baseAddress else { return nil }
+                var at = 0
+                for _ in 0 ..< after {
+                    guard at < bytes.count, let end = memchr(base + at, 0x0A, bytes.count - at) else { return nil }
+                    at = base.distance(to: end) + 1
+                }
+                return at
+            }
+            guard let passed else { return read }
+            (read.cursor, read.good, read.passed, start) = (after, passed, passed, data.startIndex + passed)
+        }
+        let decoder = JSONDecoder()
+        while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
+            read.decoded += 1
+            guard let event = try? decoder.decode(Event.self, from: data[start ..< end]),
+                  event.seq == read.cursor + 1 else { break }
+            if event.seq > after {
+                read.events.append(event)
+            }
+            read.cursor = event.seq
+            start = end + 1
+            read.good = start - data.startIndex
+        }
+        return read
+    }
+
+    final class Entry: Sendable {
+        let state = OSAllocatedUnfairLock(initialState: State())
+    }
+
+    /// Which file a handle is open on, and its length: a path can come to
+    /// name another file, an open handle cannot.
+    static func identity(_ handle: FileHandle) -> (file: UInt64, bytes: UInt64)? {
+        var status = stat()
+        guard fstat(handle.fileDescriptor, &status) == 0 else { return nil }
+        return (UInt64(status.st_ino), UInt64(status.st_size))
+    }
+}
+
+// MARK: room
+
+extension EventLog {
+    /// Counts what was added, and has the logs looked over for room when
+    /// it is enough: a launch that reads many long sessions outgrows the
+    /// limit well before the next one. The writer does not wait for it:
+    /// it is a follower about to give its view `live`.
+    private func grew(by bytes: Int) {
+        let due = growth.withLock { growth in
+            growth.bytes += bytes
+            guard growth.bytes >= pruneEvery, !growth.pruning else { return false }
+            growth.pruning = true
+            return true
+        }
+        if due {
+            pruneAway()
+        }
+    }
+
+    /// Looks the logs over for room in the background, one look at a
+    /// time, and again when enough was added while it looked.
+    private func pruneAway() {
+        background { [self] in
+            var again = true
+            while again {
+                growth.withLock { $0.bytes = 0 }
+                prune()
+                again = growth.withLock { growth in
+                    growth.pruning = growth.bytes >= pruneEvery
+                    return growth.pruning
+                }
             }
         }
     }
@@ -131,21 +382,26 @@ public final class EventLog: Sendable {
     /// Deletes the logs not opened for a long time, then those opened
     /// longest ago until the rest fit the limit.
     func prune(now: Date = Date()) {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        let found = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
         // newest first, each with when it was opened and its size.
-        let logs = (found ?? []).compactMap { url -> (url: URL, values: URLResourceValues)? in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.contentModificationDate != nil, values.fileSize != nil else { return nil }
-            return (url, values)
-        }.sorted { ($0.values.contentModificationDate ?? now) > ($1.values.contentModificationDate ?? now) }
+        let logs = keys().compactMap { key in
+            opened(key).map { (key: key, at: $0) }
+        }.sorted { $0.at.opened > $1.at.opened }
         var total = 0
         for log in logs {
-            total += log.values.fileSize ?? 0
-            let opened = log.values.contentModificationDate ?? now
-            if total > Self.limit || now.timeIntervalSince(opened) > Self.unusedFor {
-                try? FileManager.default.removeItem(at: log.url)
+            total += log.at.size
+            guard total > limit || now.timeIntervalSince(log.at.opened) > Self.unusedFor else { continue }
+            delete(log.key) { [self] in
+                // opened or added to since the files were listed: it is
+                // not the one opened longest ago any more.
+                opened(log.key).map { $0.opened > log.at.opened } ?? true
             }
         }
+    }
+
+    /// When a log's file was last opened or added to, and its size.
+    private func opened(_ key: String) -> (opened: Date, size: Int)? {
+        let values = try? FileManager.default.attributesOfItem(atPath: file(key).path)
+        guard let opened = values?[.modificationDate] as? Date, let size = values?[.size] as? Int else { return nil }
+        return (opened, size)
     }
 }

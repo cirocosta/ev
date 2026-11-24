@@ -130,8 +130,9 @@ func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     #expect(session.place == "ev")
 }
 
-private func session(_ fields: String) throws -> SessionInfo {
-    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"1","status":"idle",\#(fields)}"#.utf8))
+/// An idle session `s` with these JSON fields besides.
+func session(_ fields: String) throws -> SessionInfo {
+    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
 }
 
 @Test func aSessionAtRestSaysWhyItDidNotFinish() throws {
@@ -205,34 +206,58 @@ private func session(_ fields: String) throws -> SessionInfo {
       {"name":"plain","models":["any"],"efforts":[]}
     ]}
     """#.utf8))
-    let codex = try #require(catalog.providers.first)
-    #expect(codex.accepts("high", for: "sol"))
-    #expect(!codex.accepts("high", for: "luna"))
-    #expect(codex.accepts("low", for: "luna"))
+    let (sol, luna) = (ModelChoice(provider: "codex", model: "sol"), ModelChoice(provider: "codex", model: "luna"))
+    #expect(catalog.accepts("high", for: sol))
+    #expect(!catalog.accepts("high", for: luna))
+    #expect(catalog.accepts("low", for: luna))
     // nothing to keep, or nothing declared: any model takes it.
-    #expect(codex.accepts("", for: "luna"))
-    #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
+    #expect(catalog.accepts("", for: luna))
+    #expect(catalog.accepts("max", for: ModelChoice(provider: "plain", model: "any")))
+}
+
+/// A session moves to a model with its own effort only when the model
+/// runs at it. A session stored with no effort has none to keep: the
+/// server journals the move as sent, so a model that names its efforts
+/// gets one chosen with it, in the same change (#1289).
+@Test func aSessionKeepsItsEffortOnlyWhereTheModelRunsAtIt() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":[],"efforts":[],"providers":[
+      {"name":"claude","models":["claude-sonnet-5-5"],"efforts":["low","medium","high"]},
+      {"name":"plain","models":["any"],"efforts":[]}
+    ]}
+    """#.utf8))
+    let claude = try #require(catalog.providers.first)
+    #expect(claude.keeps("medium", movingTo: "claude-sonnet-5-5"))
+    #expect(!claude.keeps("minimal", movingTo: "claude-sonnet-5-5"))
+    #expect(!claude.keeps("", movingTo: "claude-sonnet-5-5"))
+    // a model that names no efforts asks for none.
+    #expect(try #require(catalog.providers.last).keeps("", movingTo: "any"))
+    // kept: one change that names no effort. chosen: one that names all three.
+    #expect(try json(.changeSettings(provider: "claude", model: "claude-sonnet-5-5", effort: nil)) == [
+        "type": .string("settings.change"), "provider": .string("claude"), "model": .string("claude-sonnet-5-5"),
+    ])
+    #expect(try json(.changeSettings(provider: "claude", model: "claude-sonnet-5-5", effort: "high")) == [
+        "type": .string("settings.change"), "provider": .string("claude"), "model": .string("claude-sonnet-5-5"),
+        "effort": .string("high"),
+    ])
 }
 
 /// "Finished today" is a turn that ended well today, not a session that
 /// something touched today (#1276).
 @Test func finishedTodayIsATurnThatEndedWellToday() throws {
-    func session(_ fields: String) throws -> SessionInfo {
-        try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
-    }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-    let now = try #require(EvTime.parse("2026-11-22T15:00:00Z"))
+    let today = try #require(EvTime.parse("2026-11-22T00:00:00Z")) ..< #require(EvTime.parse("2026-11-23T00:00:00Z"))
     let touched = #""updated":"2026-11-22T14:00:00Z""#
     // never ran; finished yesterday and had a setting changed today;
-    // finished today; failed today.
-    #expect(try !session(touched).finished(on: now, in: calendar))
+    // finished today; failed today; finished as tomorrow began.
+    #expect(try !session(touched).finished(within: today))
     #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-21T23:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
     #expect(try session(touched + #","ended":{"status":"done","time":"2026-11-22T09:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
     #expect(try !session(touched + #","ended":{"status":"error","time":"2026-11-22T09:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
+    #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-23T00:00:00Z"}"#)
+        .finished(within: today))
 }
 
 /// A machine's name alone is the ten ports an ev server takes on a
@@ -282,14 +307,29 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(Announcement.offer(line: Data(repeating: 0x20, count: 2000), from: "100.64.0.7") == nil)
 }
 
+/// A launch that waits for setup keeps where it leads and drops the
+/// request to listen.
+@Test func aLaunchHeldForSetupDoesNotListen() {
+    #expect(Launch.new(.dictation).withoutCapture == .new(.typing))
+    // a live room opens a microphone too: it waits for its own tap.
+    #expect(Launch.new(.live).withoutCapture == .new(.typing))
+    #expect(Launch.new(.typing).withoutCapture == .new(.typing))
+    #expect(Launch.sessions.withoutCapture == .sessions)
+}
+
 /// The widget's links, and what is no such link.
 @Test func aLinkIntoTheAppSaysWhere() throws {
     func launch(_ s: String) throws -> Launch? {
         try Launch(link: #require(URL(string: s)))
     }
-    #expect(try launch("ev://new") == .new(speaking: false))
-    #expect(try launch("ev://new?speak=1") == .new(speaking: true))
-    #expect(try launch("ev://new?speak=0") == .new(speaking: false))
+    #expect(try launch("ev://new") == .new(.typing))
+    #expect(try launch("ev://new?speak=1") == .new(.dictation))
+    #expect(try launch("ev://new?speak=0") == .new(.typing))
+    #expect(try launch("ev://new?live=1") == .new(.live))
+    #expect(try launch("ev://new?live=0") == .new(.typing))
+    #expect(try launch("ev://new?live") == .new(.typing))
+    // both asked for: the conversation, not a field to fill.
+    #expect(try launch("ev://new?speak=1&live=1") == .new(.live))
     #expect(try launch("ev://sessions") == .sessions)
     #expect(try launch("ev://connect?url=http://a:1") == nil)
     #expect(try launch("https://new") == nil)

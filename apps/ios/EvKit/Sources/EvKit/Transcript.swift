@@ -29,6 +29,11 @@ public struct SpokenItem: Sendable {
     /// Said by the person; otherwise by the voice.
     public var mine: Bool
     public var text: String
+
+    public init(mine: Bool, text: String) {
+        self.mine = mine
+        self.text = text
+    }
 }
 
 public struct UserItem: Sendable {
@@ -67,7 +72,8 @@ public struct ToolItem: Sendable {
     public var approval: Approval?
     /// The decision on `approval`: nil while it waits.
     public var approved: Bool?
-    public var decisionReason = ""
+    /// How a shell call went, as the server recorded it with the result.
+    public var recorded: ToolStatus?
 
     public var isRunning: Bool {
         result == nil && !interrupted && !skipped
@@ -115,6 +121,9 @@ public struct Transcript: Sendable {
     public private(set) var endedTurns = 0
     /// Inputs withdrawn before a turn took them.
     public private(set) var discardedInputs = 0
+    /// How many inputs are queued: taken by no turn and not withdrawn.
+    /// Counted as records arrive, not by walking the feed.
+    public private(set) var waiting = 0
 
     private var toolIndex: [String: Int] = [:]
     private var inputIndex: [String: Int] = [:]
@@ -124,13 +133,17 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    /// What the thread holds of its rooms' voices.
+    public private(set) var recorded = LiveRoom.Recorded()
 
     public init() {}
 
     /// The turn that failed, when the session stopped at it: nothing
     /// came after it, and nothing runs. It can be tried again.
     public var failedLast: String? {
-        guard runningTurn == nil, case let .turnEnd(summary)? = items.last?.kind,
+        // an input still waiting, from this device or another, is the try
+        // already asked for: another prompt would only queue behind it.
+        guard runningTurn == nil, waiting == 0, case let .turnEnd(summary)? = items.last?.kind,
               summary.end.status == "error" else { return nil }
         return summary.end.id
     }
@@ -183,14 +196,12 @@ public struct Transcript: Sendable {
             cursor = e.seq
         }
         var change: Change = streamed.apply(e) ? .text : []
-        switch e.payload {
-        // these touch no item: settings, what the session does, who
-        // controls it, the start of a turn, and what this app does not know.
-        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other, .goal, .planning,
-             .fileEdit: break
-        default: change.insert(.rows)
-        }
         fold(e)
+        // every change of an item goes through `touch`: a record that made
+        // none, as a child's relayed message, leaves the rows as they are.
+        if touched != nil {
+            change.insert(.rows)
+        }
         return change
     }
 
@@ -214,10 +225,8 @@ public struct Transcript: Sendable {
         case let .control(c): controller = c.client
         case let .voice(v): voice(e, v)
         case let .goal(change):
-            // a new goal starts without the steps of what came before.
             if change.action == "set" {
-                checklist = nil
-                milestones = []
+                startGoal()
             }
             goal = Goal(set: change) ?? goal?.applying(change)
             if change.action == "milestone", !change.reason.isEmpty {
@@ -242,42 +251,26 @@ public struct Transcript: Sendable {
         }
     }
 
+    /// A new goal starts without the steps and milestones of what came
+    /// before, whether it was set or an accepted plan became it.
+    private mutating func startGoal() {
+        checklist = nil
+        milestones = []
+    }
+
     /// The name of an open room's line in the thread, and of a closed one's.
     public static let room = (opened: "Live voice", closed: "Live voice ended")
 
-    private mutating func voice(_ e: Event, _ v: Voice) {
-        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch v.action {
-        case "start":
-            // a line's name is its room's: another room starts over. each
-            // boundary shows, as the journal has it: nothing says that a
-            // room which follows an ended one is the same room come back.
-            utterances = [:]
-            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
-        case "end":
-            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
-        case "utterance" where !text.isEmpty:
-            let line = SpokenItem(mine: v.role == "user", text: text)
-            // the same line again is a correction of it, where it stands.
-            if let i = utterances[v.utterance], case .spoken = items[i].kind {
-                touch(i)
-                items[i].kind = .spoken(line)
-                return
-            }
-            if !v.utterance.isEmpty {
-                utterances[v.utterance] = items.count
-            }
-            append(e, id: "voice-\(e.seq)", .spoken(line))
-        default:
-            break
-        }
-    }
-
     private mutating func queue(_ e: Event, _ input: Input) {
-        if !input.accepted.isEmpty {
-            // the plan was accepted: plan mode ends and the plan is the goal.
+        if let accepted = input.accepted {
+            // the plan was accepted: plan mode ends. As in the server's
+            // fold, the plan is the goal only when the handoff says so and
+            // the mode was on; a plain handoff leaves the goal there was.
+            if plan.enabled, accepted.goal {
+                startGoal()
+                goal = Goal(plan: accepted.content)
+            }
             plan = PlanState()
-            goal = Goal(plan: input.accepted)
         } else if !input.compact {
             // a new message reopens the discussion: nothing stands presented.
             plan.proposal = nil
@@ -293,6 +286,7 @@ public struct Transcript: Sendable {
             inputIndex[input.id] = items.count - 1
             touch(items.count - 1)
             items[items.count - 1] = item
+            waiting += 1
             return
         }
         // queued until a user message delivers it or a discard drops it,
@@ -300,10 +294,14 @@ public struct Transcript: Sendable {
         inputIndex[input.id] = items.count
         touch(items.count)
         items.append(item)
+        waiting += 1
     }
 
     private mutating func discard(_ d: Discard) {
         if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
+            if case .queued = u.state {
+                waiting -= 1
+            }
             u.state = .discarded(d.reason)
             touch(i)
             items[i].kind = .user(u)
@@ -323,7 +321,6 @@ public struct Transcript: Sendable {
         if let (i, found) = toolFor(approval: d.approval) {
             var tool = found
             tool.approved = d.approved
-            tool.decisionReason = d.reason
             touch(i)
             items[i].kind = .tool(tool)
         }
@@ -384,6 +381,9 @@ public struct Transcript: Sendable {
         switch m.role {
         case "user":
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
+                if case .queued = u.state {
+                    waiting -= 1
+                }
                 u.state = .delivered
                 u.messageSeq = e.seq
                 touch(i)
@@ -421,6 +421,7 @@ public struct Transcript: Sendable {
             }
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text
+                $0.recorded = m.shell
                 $0.failed = m.failed
                 $0.interrupted = m.interrupted
                 $0.skipped = m.skipped
@@ -464,90 +465,54 @@ public struct Transcript: Sendable {
     }
 }
 
+/// What a live room adds to the feed.
+public extension Transcript {
+    /// How many live rooms the thread shows the start of.
+    var rooms: Int {
+        recorded.rooms
+    }
+
+    /// See `LiveRoom.Recorded.records`.
+    func records(utterance id: String, order: Int, room: Int = 0, doubt: Int = 0) -> Bool {
+        recorded.records(utterance: id, order: order, room: room, doubt: doubt)
+    }
+
+    private mutating func voice(_ e: Event, _ v: Voice) {
+        let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch v.action {
+        case "start":
+            // a line's name is its room's: another room starts over. each
+            // boundary shows, as the journal has it: nothing says that a
+            // room which follows an ended one is the same room come back.
+            utterances = [:]
+            recorded.opened()
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
+        case "end":
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
+        case "utterance" where !text.isEmpty:
+            let line = SpokenItem(mine: v.role == "user", text: text)
+            // the same line again is a correction of it, where it stands.
+            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+                touch(i)
+                items[i].kind = .spoken(line)
+                return
+            }
+            if !v.utterance.isEmpty {
+                utterances[v.utterance] = items.count
+            }
+            recorded.said(v.utterance, mine: line.mine)
+            append(e, id: "voice-\(e.seq)", .spoken(line))
+        default:
+            break
+        }
+    }
+}
+
 extension ToolCall {
     init(id: String, name: String) {
         self.id = id
         self.name = name
         arguments = .null
-    }
-}
-
-/// The text the current model call streamed so far: the live frame starts
-/// it, text frames extend it, and the assistant message or the end of the
-/// turn clears it. Offsets count UTF-8 bytes. Mirrors `Streamed` in
-/// crates/ev-protocol/src/event.rs.
-public struct Streamed: Sendable {
-    private var bytes: [UInt8] = []
-    /// A frame was missed; the text stays as it is until it clears.
-    public private(set) var gap = false
-
-    public init() {}
-
-    public var text: String {
-        // lossy on purpose: a half-written character shows as a
-        // replacement mark for a moment instead of hiding the whole text.
-        // swiftlint:disable:next optional_data_string_conversion
-        String(decoding: bytes, as: UTF8.self)
-    }
-
-    public var isEmpty: Bool {
-        bytes.isEmpty
-    }
-
-    /// Folds `e` in and reports whether the text changed.
-    @discardableResult
-    public mutating func apply(_ e: Event) -> Bool {
-        switch e.payload {
-        case let .text(t):
-            return extend(t)
-        case let .live(l):
-            let new = Array(l.text.utf8)
-            let changed = new != bytes
-            bytes = new
-            gap = false
-            return changed
-        case .turnStart, .turnEnd:
-            return clear()
-        case let .message(m) where m.role == "assistant" && m.delegation.isEmpty:
-            return clear()
-        default:
-            return false
-        }
-    }
-
-    @discardableResult
-    public mutating func clear() -> Bool {
-        let changed = !bytes.isEmpty
-        bytes = []
-        gap = false
-        return changed
-    }
-
-    /// Appends the part of `t` the text lacks; an overlap, as after an
-    /// attach whose live text was ahead of the frames, is skipped.
-    mutating func extend(_ t: TextDelta) -> Bool {
-        let delta = Array(t.delta.utf8)
-        let have = bytes.count
-        let (end, overflow) = t.offset.addingReportingOverflow(delta.count)
-        if overflow || t.offset < 0 {
-            gap = true
-            return false
-        }
-        if gap || end <= have {
-            return false
-        }
-        if t.offset > have {
-            gap = true
-            return false
-        }
-        let rest = delta[(have - t.offset)...]
-        // the overlap must end on a character boundary, or the frames disagree.
-        if let first = rest.first, first & 0xC0 == 0x80 {
-            gap = true
-            return false
-        }
-        bytes.append(contentsOf: rest)
-        return true
     }
 }
 

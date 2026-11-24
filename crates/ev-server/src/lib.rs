@@ -127,6 +127,8 @@ impl App {
 struct Shared {
     config: Arc<Config>,
     sessions: Arc<ev_session::Manager>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    _microvm_pools: ev_session::UnselectableMicrovmPools,
     providers: Arc<ev_provider::config::Store>,
     memory: Arc<ev_store::memory::Store>,
     memory_enabled: bool,
@@ -470,6 +472,11 @@ fn make_app(
     // the background's first pass resumes pending bug reports, so
     // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let microvm_pools = ev_session::UnselectableMicrovmPools::open(
+        &config.state_dir,
+        setting(&config, "compute").as_ref(),
+    );
     let host = Arc::new(host::Cache::default());
     let host_owner = host.clone();
     let loaded = Arc::downgrade(&sessions);
@@ -520,6 +527,8 @@ fn make_app(
         owner_domain,
         config,
         sessions,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        _microvm_pools: microvm_pools,
         providers,
         memory,
         memory_enabled,

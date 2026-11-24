@@ -48,16 +48,9 @@ final class FakeSpeaker: Speaking, @unchecked Sendable {
     private(set) var stops = 0
     private var done: (@Sendable () -> Void)?
 
-    private var progress: (@Sendable (Int) -> Void)?
-
-    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void) {
+    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
         spoken.append(text)
-        self.progress = progress
         self.done = done
-    }
-
-    func said(_ count: Int) {
-        progress?(count)
     }
 
     func stop() {
@@ -72,12 +65,11 @@ final class FakeSpeaker: Speaking, @unchecked Sendable {
     }
 }
 
-/// A session under the test's control: what was sent, kept and reported.
+/// A session under the test's control: what was sent and kept.
 @MainActor
 final class FakeSession {
     var sent: [String] = []
     var kept: [String] = []
-    var reports: [String] = []
     var replies: [String: InputReply] = [:]
     var failures: Set<String> = []
 
@@ -90,7 +82,7 @@ final class FakeSession {
             reply: { [self] in replies[$0] ?? .pending },
             failed: { [self] in failures.contains($0) },
             keep: { [self] in kept.append($0) },
-            report: { [self] in reports.append($0) }
+            report: { _ in }
         )
     }
 }
@@ -299,8 +291,8 @@ func aFieldThePersonChangedIsNoLongerTheCaptures() {
     #expect(sent.write("run it now", current: "") == nil)
 }
 
-/// The room keeps what was said, by whom, and how far the answer being
-/// spoken has got: what it shows while the conversation lasts.
+/// The room keeps what was said, and by whom, while the conversation
+/// lasts; once the answer is said, it listens again.
 @MainActor
 @Test
 func theRoomKeepsTheExchange() async {
@@ -314,12 +306,9 @@ func theRoomKeepsTheExchange() async {
     await until { !room.speaker.spoken.isEmpty }
     #expect(live.exchange.map(\.text) == ["What is two plus two", "Four. Plainly."])
     #expect(!live.exchange[1].mine)
-    #expect(live.spoken == 0)
-    room.speaker.said(5)
-    await until { live.spoken == 5 }
     room.speaker.finish()
     await until { live.phase == .listening }
-    #expect(live.spoken == "Four. Plainly.".count)
+    #expect(live.phase == .listening)
 }
 
 /// Muted, the room hears nothing and sends nothing; unmuted, it listens.

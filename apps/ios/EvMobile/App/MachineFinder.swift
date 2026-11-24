@@ -14,9 +14,14 @@ import Observation
 ///
 /// A machine is offered only once it has answered as an ev server at the
 /// address found: what a stranger says, on either network, is a hint.
+///
+/// The finder's work belongs to one presentation of the page. Closing the
+/// page cancels its listener, its connections and its checks, and what
+/// still arrives from them is told apart by its generation and dropped
+/// (see `FinderLedger`).
 @MainActor @Observable
 final class MachineFinder {
-    struct Offer: Identifiable, Equatable {
+    struct Offer: Identifiable, Equatable, Sendable {
         enum Place { case network, tailnet }
 
         var name: String
@@ -30,75 +35,77 @@ final class MachineFinder {
         }
     }
 
-    private(set) var offers: [Offer] = []
-    /// How the listening and the browsing stand, for a test to read: a
-    /// phone can refuse either, and then nothing is ever found.
-    private(set) var status = "listener: idle, browser: idle"
-    @ObservationIgnored private var listening = "idle"
-    @ObservationIgnored private var browsing = "idle"
-    @ObservationIgnored private var knocked = "none"
+    var offers: [Offer] {
+        ledger.offers
+    }
+
     /// The addresses already added: not offered again.
-    @ObservationIgnored var known: Set<URL> = []
-    @ObservationIgnored private var listener: NWListener?
-    @ObservationIgnored private var browser: NWBrowser?
-    @ObservationIgnored private var checking: Set<URL> = []
+    var known: Set<URL> {
+        get { ledger.known }
+        set { ledger.known = newValue }
+    }
+
+    private var ledger = FinderLedger<Offer>()
+    /// What the presentation on screen has running.
+    @ObservationIgnored private var work: Work?
+    private typealias Work = FinderWork<NWEndpoint>
     @ObservationIgnored private let queue = DispatchQueue(label: "ev.finder")
 
     func start() {
-        guard listener == nil, browser == nil else { return }
-        listen()
-        browse()
+        guard work == nil else { return }
+        let generation = ledger.start()
+        let work = Work()
+        self.work = work
+        listen(generation, work)
+        browse(generation, work)
     }
 
     func stop() {
-        listener?.cancel()
-        browser?.cancel()
-        listener = nil
-        browser = nil
-        offers = []
-        checking = []
+        work?.cancel()
+        work = nil
+        ledger.stop()
     }
 
     // MARK: tailnet: servers come to the phone
 
-    private func listen() {
+    private func listen(_ generation: Int, _ work: Work) {
         guard let port = NWEndpoint.Port(rawValue: Announcement.port),
               let listener = try? NWListener(using: .tcp, on: port)
-        else {
-            note(listener: "could not be made")
-            return
-        }
+        else { return }
         listener.newConnectionHandler = { [weak self, queue] connection in
+            // a page that closed, or too many callers at once: not heard.
+            guard let id = work.hold({ connection.cancel() }) else {
+                connection.cancel()
+                return
+            }
             connection.start(queue: queue)
-            // one short line, then the server hangs up.
-            connection.receive(minimumIncompleteLength: 1, maximumLength: Announcement.limit) { data, _, _, _ in
+            Task {
+                // one short line, then the server hangs up; however it is
+                // cut on the way, it is read through its newline.
+                let line = await Announcement.line { await Self.receive(connection) }
                 let sender = Self.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
                 connection.cancel()
-                let offer = data.flatMap { $0.split(separator: 0x0A, maxSplits: 1).first }.flatMap { line in
-                    sender.flatMap { Announcement.offer(line: Data(line), from: $0) }
-                }
-                Task { @MainActor in
-                    // what the last knock was, for a test to read.
-                    self?.note(knock: "\(sender ?? "?") \(offer == nil ? "dropped" : "taken")")
-                    if let offer {
-                        self?.found(offer.name, at: offer.url, place: .tailnet)
-                    }
+                // false when the page closed meanwhile: nothing crosses over.
+                guard work.release(id) else { return }
+                let offer = line.flatMap { line in sender.flatMap { Announcement.offer(line: line, from: $0) } }
+                if let offer {
+                    await self?.found(offer.name, at: offer.url, place: .tailnet, generation)
                 }
             }
         }
-        listener.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor in self?.note(listener: "\(state)") }
-        }
         listener.start(queue: queue)
-        self.listener = listener
+        work.hold { listener.cancel() }
     }
 
     // MARK: the same network: the phone looks for servers
 
-    private func browse() {
+    private func browse(_ generation: Int, _ work: Work) {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_ev._tcp", domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self, queue] results, _ in
-            for result in results {
+            // the list comes whole each time: only what is new in it is
+            // asked where it is.
+            let fresh = work.fresh(Set(results.map(\.endpoint)))
+            for result in results where fresh.contains(result.endpoint) {
                 guard case let .service(service, _, _, _) = result.endpoint else { continue }
                 // the machine's own name, where its record gives one: the
                 // service's name is made to be unique, not to be read.
@@ -111,65 +118,86 @@ final class MachineFinder {
                 }
                 // a service is a name until a connection says where it is.
                 let connection = NWConnection(to: result.endpoint, using: .tcp)
+                guard let id = work.hold({ connection.cancel() }) else {
+                    // no room to ask where it is: the next list asks again.
+                    work.forget(result.endpoint)
+                    continue
+                }
+                let endpoint = result.endpoint
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
                         let url = Self.url(of: connection.currentPath?.remoteEndpoint)
                         connection.cancel()
-                        if let url {
-                            Task { @MainActor in self?.found(name, at: url, place: .network) }
+                        if work.release(id), let url {
+                            Task { @MainActor in
+                                self?.found(name, at: url, place: .network, generation, listed: endpoint)
+                            }
                         }
                     case .failed, .cancelled:
                         connection.cancel()
+                        work.release(id)
                     default:
                         break
                     }
                 }
                 connection.start(queue: queue)
+                // a service that is never reached is not waited for.
+                queue.asyncAfter(deadline: .now() + 5) { connection.cancel() }
             }
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor in self?.note(browser: "\(state)") }
-        }
         browser.start(queue: queue)
-        self.browser = browser
-    }
-
-    private func note(listener: String? = nil, browser: String? = nil, knock: String? = nil) {
-        listening = listener ?? listening
-        browsing = browser ?? browsing
-        knocked = knock ?? knocked
-        status = "listener: \(listening), browser: \(browsing), knock: \(knocked)"
+        work.hold { browser.cancel() }
     }
 
     // MARK: a hint becomes an offer
 
     /// Asks the address what it is, and offers it if it is an ev server.
-    private func found(_ name: String, at url: URL, place: Offer.Place) {
-        guard listener != nil || browser != nil, !known.contains(url), !checking.contains(url),
-              !offers.contains(where: { $0.url == url })
-        else {
-            if known.contains(url) {
-                note(knock: "\(url.absoluteString) is already a machine here")
-            }
-            return
+    /// `listed` is the service the address was found through, when the
+    /// network lists it.
+    private func found(
+        _ name: String, at url: URL, place: Offer.Place, _ generation: Int, listed: NWEndpoint? = nil
+    ) {
+        guard let work, let ticket = ledger.begin(url, in: generation) else { return }
+        let admitted = work.check { [weak self] in
+            let offer = await Self.ask(name, at: url, place: place)
+            await self?.checked(ticket, offer)
         }
-        checking.insert(url)
-        Task {
-            defer { checking.remove(url) }
-            let wantsToken: Bool
-            do {
-                _ = try await EvClient(endpoint: Endpoint(baseURL: url, token: "")).info()
-                wantsToken = false
-            } catch let e as EvError where e.status == 401 {
-                wantsToken = true
-            } catch {
-                note(knock: "\(url.absoluteString) did not answer as ev: \(error.localizedDescription)")
-                return
+        if !admitted {
+            // no room for it: the address is not left marked as being
+            // asked, and is asked when it is found again: a service the
+            // network lists, by the next list.
+            ledger.finish(ticket, with: nil)
+            listed.map(work.forget)
+        }
+    }
+
+    private func checked(_ ticket: FinderLedger<Offer>.Ticket, _ offer: Offer?) {
+        // a check of a page that closed ends without a trace.
+        ledger.finish(ticket, with: Task.isCancelled ? nil : offer)
+    }
+
+    /// With no credentials, as a search for a typed name asks, but not for
+    /// its sessions: the one a person adds is checked whole then (see
+    /// `AppModel.add`), and the others' lists are never downloaded.
+    private nonisolated static func ask(_ name: String, at url: URL, place: Offer.Place) async -> Offer? {
+        switch await Discovery.search([url], listing: false) {
+        case .found: Offer(name: name, url: url, place: place, wantsToken: false)
+        case .needsToken: Offer(name: name, url: url, place: place, wantsToken: true)
+        default: nil
+        }
+    }
+
+    /// The connection's next bytes; nil at its end, or once it is canceled.
+    private nonisolated static func receive(_ connection: NWConnection) async -> Data? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: Announcement.limit + 1) { data, _, _, _ in
+                    waiting.resume(returning: data?.isEmpty == false ? data : nil)
+                }
             }
-            // the page may have closed while the machine was asked.
-            guard listener != nil || browser != nil, !offers.contains(where: { $0.url == url }) else { return }
-            offers.append(Offer(name: name, url: url, place: place, wantsToken: wantsToken))
+        } onCancel: {
+            connection.cancel()
         }
     }
 

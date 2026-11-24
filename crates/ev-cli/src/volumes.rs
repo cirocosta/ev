@@ -38,16 +38,21 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             }
         }
     }
-    let mut request = client.volume_session_request(Vec::new())?;
+    let (mut request, supports_image_hint) =
+        client.volume_session_request_with_image_hint(Vec::new())?;
     if args.has("id") {
         if !valid_session(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));
         }
         args.get("id").clone_into(&mut request.id);
     }
-    let pod = args.pod().then(|| args.pod_request()).transpose()?;
-    let mut image = args.get("image").to_owned();
-    if pod.is_some() && inputs.is_empty() {
+    let mut pod = args.pod().then(|| args.pod_request()).transpose()?;
+    if let Some(pod) = pod.as_mut() {
+        args.get("image").clone_into(&mut pod.image);
+    }
+    if let Some(pod) = pod.as_mut()
+        && inputs.is_empty()
+    {
         // preserve the name of an already-recorded implicit input on retry,
         // including historical root layouts, without admitting new root inputs.
         let existing = if args.has("id") {
@@ -62,11 +67,16 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         let name = implicit_input_name(existing.as_ref()).to_owned();
         say!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
-        if image.is_empty()
+        if pod.image.is_empty()
             && let Some((file, named)) = crate::devcontainer::image(&directory)
         {
-            say!("ev: using image {named} from {file}; --image overrides it");
-            image = named;
+            if supports_image_hint {
+                say!("ev: offering image hint {named} from {file}");
+                pod.image_hint = named;
+            } else {
+                say!("ev: using image {named} from {file}; --image overrides it");
+                pod.image = named;
+            }
         }
         inputs.push(if local {
             VolumeInput {
@@ -81,7 +91,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     request.inputs = inputs;
     // a failed create keeps an upload: a retry with --id sends nothing
     // again, and a success removes it below.
-    request.pod = pod.map(|pod| ev_client::PodRequest { image, ..pod });
+    request.pod = pod;
     session_settings(client, args, &mut request.settings)?;
     say!(
         "ev: session {}; if this fails, rerun with --id {}",

@@ -91,6 +91,30 @@ struct ComposerLayout: Layout {
     }
 }
 
+/// The way into a conversation by voice, where a card has it beside the
+/// microphone: the waveform is live voice's sign across the app. Neutral
+/// like the microphone, since the accent is the filled button's.
+struct LiveVoiceButton: View {
+    /// False dims it: another microphone listens, or a start is under way.
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "waveform")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.inkDim)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel("Live Voice")
+        .accessibilityHint("Starts a session to talk to")
+        .accessibilityIdentifier("live-voice")
+    }
+}
+
 /// The card's one filled button: send, start, stop. A circle inside the
 /// 44 points a finger needs, since it sits in a row with other controls.
 struct ComposerAction: View {

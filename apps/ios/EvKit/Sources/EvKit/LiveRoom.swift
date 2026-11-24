@@ -15,7 +15,7 @@ public enum LiveRoom {
     public static let packetBytes = header + samples * 2
 
     /// A room as the server last described it.
-    public struct Snapshot: Decodable, Sendable {
+    public struct Snapshot: Decodable, Sendable, Equatable {
         public var room: String
         public var generation: UInt64
         public var state: State
@@ -24,6 +24,9 @@ public enum LiveRoom {
         public var captureEpoch: UInt64?
         public var error: String?
         public var transcripts: [Line]
+        /// The size of the answer this was read from, for the record of
+        /// what polling costs; 0 when nobody measured.
+        public internal(set) var bytes = 0
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -160,6 +163,182 @@ public enum LiveRoom {
     }
 }
 
+public extension LiveRoom {
+    /// What asking for the room's status cost so far, and how often the
+    /// answer was the one before it: the measure of what a quiet room
+    /// spends to learn nothing. Kept only while diagnostics are on: it
+    /// holds and compares a whole snapshot each poll.
+    struct Traffic: Sendable {
+        public private(set) var polls = 0
+        /// Answers equal to the one before in everything they say.
+        public private(set) var unchanged = 0
+        /// The size of the answers' bodies.
+        public private(set) var bytes = 0
+        private var last: Snapshot?
+
+        public init() {}
+
+        public mutating func note(_ snapshot: Snapshot) {
+            polls += 1
+            bytes += snapshot.bytes
+            // what the room says, not how many bytes said it.
+            var said = snapshot
+            said.bytes = 0
+            if said == last {
+                unchanged += 1
+            } else {
+                last = said
+            }
+        }
+
+        public var summary: String {
+            "polls=\(polls) unchanged=\(unchanged) bytes=\(bytes)"
+        }
+    }
+
+    /// Which room of the session's journal the phone's room is: the first
+    /// `start` record is room 1, the next room 2.
+    ///
+    /// The journal does not name a room, and a room's snapshot does not
+    /// say where in the journal it starts: the two share no identity, and
+    /// both number their lines from `t1`. What they do share is order: a
+    /// room is recorded after every room the thread already shows, and
+    /// after every room this phone joined before it. That places it, as
+    /// long as no room of another client started unseen in between.
+    ///
+    /// A room the phone asked for and never saw joined may have started
+    /// all the same: the server records the start before the phone hears
+    /// of it, and the person can end the room in between. The rooms after
+    /// it are then one of a span, `ordinal` to `ordinal + doubt`, and
+    /// nothing local says which: see `Recorded.records`. A server that
+    /// named the room in its start record would settle it.
+    struct Opening: Sendable {
+        /// The room the phone holds, or asked for last, at the earliest
+        /// it can be; 0 before any.
+        public private(set) var ordinal = 0
+        /// How many rooms later it may be.
+        public private(set) var doubt = 0
+        /// The last room the phone joined, at the earliest: its start is
+        /// in the journal, whether or not the thread shows it yet.
+        private var joined = 0
+        /// The latest room the phone asked for may be: no more starts of
+        /// its rooms can be in the journal.
+        private var latest = 0
+
+        public init() {}
+
+        /// The phone asks for a room, with `rooms` starts in the thread.
+        public mutating func begin(after rooms: Int) {
+            ordinal = max(rooms, joined) + 1
+            doubt = max(rooms, latest) + 1 - ordinal
+        }
+
+        /// The room was asked of the server: it may start from now on.
+        public mutating func asked() {
+            latest = max(latest, ordinal + doubt)
+        }
+
+        /// The room was joined, which the server records before it says so.
+        public mutating func join() {
+            asked()
+            joined = max(joined, ordinal)
+        }
+    }
+
+    /// Where each line of a room's voice stands among its finished ones,
+    /// counted from 1. The server records a line in the journal as it
+    /// finishes, and its window keeps the room's finished lines in the
+    /// order they began, so the n-th the phone sees finish is the n-th
+    /// the thread records: what places a line for a server that names
+    /// none, without guessing by its words.
+    ///
+    /// A finished line is also held until rows with its record show
+    /// (see `Tail`): the room's window soon moves on to the person's next
+    /// words, and the journal can be slower than both.
+    struct Finals: Sendable {
+        /// A finished line of the voice, and where it stands.
+        public struct Said: Sendable, Equatable {
+            public var id: String
+            public var text: String
+            public var order: Int
+            /// Which room of the journal said it, at the earliest, and how
+            /// many rooms later it may be (see `Opening`).
+            public var room: Int
+            public var doubt = 0
+        }
+
+        private var places: [String: Int] = [:]
+
+        public init() {}
+
+        /// The voice's lines the window shows finished for the first
+        /// time, said in `room` or up to `doubt` rooms later, oldest first.
+        @discardableResult
+        public mutating func note(_ window: [Line], room: Int, doubt: Int = 0) -> [Said] {
+            var said: [Said] = []
+            for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
+                let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                // as the thread, which records no line without words.
+                guard !text.isEmpty else { continue }
+                places[line.id] = places.count + 1
+                said.append(Said(id: line.id, text: text, order: places.count, room: room, doubt: doubt))
+            }
+            return said
+        }
+
+        /// A line's place: its own once it finished, else the next.
+        public func place(of id: String) -> Int {
+            places[id] ?? places.count + 1
+        }
+    }
+}
+
+public extension LiveRoom {
+    /// How the page that starts a session offers a room, where there is
+    /// no session yet to hold one.
+    enum Offer: Equatable, Sendable {
+        /// No way in is drawn.
+        case absent
+        /// Drawn, and not to be tapped now.
+        case held
+        case ready
+    }
+
+    /// The offer for a machine that lists `capabilities`; nil is one that
+    /// has not answered yet. Only a server that holds rooms is offered
+    /// one: a session made for a conversation that cannot start would be
+    /// an empty session. A conversation starts from an empty field, as in
+    /// a session: once words are typed the way in steps aside, and the
+    /// card is about them. `busy` is another microphone listening, or a
+    /// session already on its way.
+    static func offer(capabilities: [String]?, draft: String, busy: Bool) -> Offer {
+        guard capabilities?.contains(capability) == true, draft.isEmpty else { return .absent }
+        return busy ? .held : .ready
+    }
+
+    /// What becomes of a request for a room made away from the page, by
+    /// a link.
+    enum Request: Equatable, Sendable {
+        /// The machine has not said what it can do: its answer decides.
+        case waits
+        case starts
+        /// No room can be had: said, and the request is over.
+        case refused
+    }
+
+    /// `capabilities` as in `offer`. `unreachable` is a machine that
+    /// failed to answer, or none to ask: a request that waited on it, or
+    /// tried it on what it said before, could open a microphone long
+    /// after the tap, when it answers.
+    static func request(capabilities: [String]?, unreachable: Bool) -> Request {
+        if unreachable {
+            return .refused
+        }
+        guard let capabilities else { return .waits }
+        return capabilities.contains(capability) ? .starts : .refused
+    }
+}
+
 /// A room held on a server: what names it in every request about it.
 public struct RoomKey: Sendable, Equatable {
     public var session: String
@@ -208,7 +387,9 @@ public extension EvClient {
 
     func room(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
         let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt))
-        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
+        snapshot.bytes = data.count
+        return snapshot
     }
 
     /// `mute`, `unmute` or `interrupt`.

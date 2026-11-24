@@ -2,6 +2,42 @@
 import Foundation
 import Testing
 
+// MARK: the way in from the new session page
+
+/// The page offers a room only on a machine that holds rooms, only from
+/// an empty field, and not to a tap while something else is under way.
+@Test func aRoomIsOfferedWhereOneCanStart() {
+    let rooms = ["other", LiveRoom.capability]
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: false) == .ready)
+    // dictation listens, or a session is being made: shown, not tappable.
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: true) == .held)
+    // words are typed: the card is about them, whatever else goes on.
+    #expect(LiveRoom.offer(capabilities: rooms, draft: "fix it", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: rooms, draft: " ", busy: true) == .absent)
+    // an older server, and one that has not answered yet.
+    #expect(LiveRoom.offer(capabilities: ["other"], draft: "", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: [], draft: "", busy: false) == .absent)
+    #expect(LiveRoom.offer(capabilities: nil, draft: "", busy: false) == .absent)
+}
+
+/// A link's request waits for the machine's first answer and for nothing
+/// else: it starts on a server with rooms, and is over where there is
+/// none or where nobody answers.
+@Test func aRequestForARoomWaitsOnlyForTheMachinesAnswer() {
+    #expect(LiveRoom.request(capabilities: nil, unreachable: false) == .waits)
+    #expect(LiveRoom.request(capabilities: nil, unreachable: true) == .refused)
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: false) == .starts)
+    #expect(LiveRoom.request(capabilities: ["other"], unreachable: false) == .refused)
+    #expect(LiveRoom.request(capabilities: [], unreachable: true) == .refused)
+}
+
+/// A machine that held rooms when it last answered, and does not answer
+/// now, is not tried: a start against it could open a microphone long
+/// after the tap, when it comes back.
+@Test func aRememberedRoomDoesNotOutweighAMachineThatIsAway() {
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: true) == .refused)
+}
+
 // MARK: the room's media
 
 @Test func aPacketIsWhatTheProtocolSays() throws {
@@ -56,4 +92,46 @@ import Testing
     #expect(late == [.drop, .drop])
     let fresh = gate.admit(packet(4, 2))
     #expect(fresh == .flushThenPlay)
+}
+
+@Test func aPollThatSaysNothingNewIsCounted() throws {
+    func answer(_ state: String, _ text: String, epoch: Int = 1) throws -> LiveRoom.Snapshot {
+        let json = #"{"room":"r","generation":1,"state":"\#(state)","muted":false,"epoch":\#(epoch),"capture_epoch":0,"#
+            + #""transcripts":[{"id":"t1","role":"user","text":"\#(text)","final":false}]}"#
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        // as the client notes it when the answer comes off the wire.
+        snapshot.bytes = json.utf8.count
+        return snapshot
+    }
+    var traffic = LiveRoom.Traffic()
+    // the first answer is news; the same again is not, twice.
+    for _ in 0 ..< 3 {
+        try traffic.note(answer("listening", "hel"))
+    }
+    let size = try answer("listening", "hel").bytes
+    #expect(traffic.polls == 3 && traffic.unchanged == 2 && traffic.bytes == 3 * size)
+    // a word more, another state, a cut-in's epoch: each is a change.
+    try traffic.note(answer("listening", "hello"))
+    try traffic.note(answer("speaking", "hello"))
+    try traffic.note(answer("speaking", "hello", epoch: 2))
+    #expect(traffic.polls == 6 && traffic.unchanged == 2)
+    #expect(traffic.summary == "polls=6 unchanged=2 bytes=\(traffic.bytes)")
+}
+
+/// The same status, written another way: a key order or a space more
+/// changes the size of the answer, not what the room is doing.
+@Test func aStatusWrittenAnotherWayIsNotNews() throws {
+    func answer(_ json: String) throws -> LiveRoom.Snapshot {
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        snapshot.bytes = json.utf8.count
+        return snapshot
+    }
+    let tight = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"transcripts":[]}"#
+    let loose = #"{"state": "listening", "room": "r", "generation": 1, "epoch": 1, "muted": false, "transcripts": []}"#
+    var traffic = LiveRoom.Traffic()
+    try traffic.note(answer(tight))
+    try traffic.note(answer(loose))
+    #expect(traffic.polls == 2 && traffic.unchanged == 1)
+    // what was read is still counted, at its own size.
+    #expect(traffic.bytes == tight.utf8.count + loose.utf8.count)
 }

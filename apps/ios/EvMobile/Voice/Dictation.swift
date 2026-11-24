@@ -301,24 +301,19 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
             }
         } else {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try VoiceTrace.during("listen: category") {
+                try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            }
             let engine = AVAudioEngine()
             // owned from here: whatever fails next, `cancel` finds the
             // engine and gives back all that was taken, the tap and the
             // audio session with it.
             self.engine = engine
             do {
-                try session.setActive(true, options: .notifyOthersOnDeactivation)
-                let input = engine.inputNode
-                // appending to a request is safe from the audio thread.
-                nonisolated(unsafe) let sink = request
-                input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-                    sink.append(buffer)
-                    // how loud it is, for whoever shows the microphone at work.
-                    Loudness.shared.hear(buffer)
+                try VoiceTrace.during("listen: activate") {
+                    try session.setActive(true, options: .notifyOthersOnDeactivation)
                 }
-                engine.prepare()
-                try engine.start()
+                try hear(with: engine, into: request)
             } catch {
                 cancel()
                 throw error
@@ -329,6 +324,24 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
                 result?.bestTranscription.formattedString, result?.isFinal == true,
                 error.map { "\($0.localizedDescription) (\(($0 as NSError).domain) \(($0 as NSError).code))" }
             )
+        }
+    }
+
+    /// Taps the microphone into the request and starts the engine.
+    private func hear(with engine: AVAudioEngine, into request: SFSpeechAudioBufferRecognitionRequest) throws {
+        let input = engine.inputNode
+        // appending to a request is safe from the audio thread.
+        nonisolated(unsafe) let sink = request
+        let first = VoiceTrace.Once("listen: first sound")
+        try VoiceTrace.during("listen: engine") {
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                first.mark()
+                sink.append(buffer)
+                // how loud it is, for whoever shows the microphone at work.
+                Loudness.shared.hear(buffer)
+            }
+            engine.prepare()
+            try engine.start()
         }
     }
 
@@ -343,13 +356,18 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
         task = nil
         request = nil
         // the microphone is released, and whatever played before resumes.
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        VoiceTrace.during("listen: deactivate") {
+            _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func stopEngine() {
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
+        guard let engine else { return }
+        VoiceTrace.during("listen: stop") {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        self.engine = nil
     }
 }
 

@@ -30,7 +30,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 mimalloc = { version = "0.1", default-features = false, optional = true }
 
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 ev-vm = { path = "../ev-vm" }
 
 [features]

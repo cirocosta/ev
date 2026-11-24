@@ -2,7 +2,8 @@ import SwiftUI
 import WidgetKit
 
 /// The widget: ev's first page, on the Home Screen. A place to say what
-/// to do, and two shortcuts under it. Nothing in it is live: it shows no
+/// to do, and shortcuts under it: dictate, talk in a live voice room,
+/// compose, see the sessions. Nothing in it is live: it shows no
 /// session and asks no server, so it is never stale and costs nothing.
 /// Each part is a link into the app (see `Launch` there).
 @main

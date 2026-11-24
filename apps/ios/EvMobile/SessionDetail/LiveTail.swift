@@ -14,7 +14,7 @@ struct LiveTail: View {
         // a message on its way is what the tail follows, when there is one.
         let before = model.outgoing.contains { $0.failure == nil } ? .message : model.lines.last.map(Space.kind(of:))
         if !model.streamedText.isEmpty {
-            MarkdownText(source: model.streamedText, streaming: true)
+            MarkdownText(source: model.streamedText, streaming: true, stream: model.transcript.streamed.generation)
                 .padding(.top, Space.between(before, .prose))
                 .transition(.opacity)
             // also while a tool runs: taking the line away for the length of a

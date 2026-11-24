@@ -50,8 +50,11 @@ struct StartView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Paper.raised, in: .capsule)
                 }
+                // four equal parts: the two ways to speak side by side,
+                // then the two that open a page.
                 HStack(spacing: 10) {
                     shortcut("mic", "Dictate a task", to: "ev://new?speak=1")
+                    shortcut("waveform", "Live Voice", to: "ev://new?live=1")
                     shortcut("square.and.pencil", "New session", to: "ev://new")
                     shortcut("tray.full", "Sessions", to: "ev://sessions")
                 }

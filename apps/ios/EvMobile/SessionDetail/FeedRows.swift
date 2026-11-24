@@ -30,10 +30,9 @@ struct FeedRow: View {
             QuestionRow(item: q)
         case let .turnEnd(summary):
             TurnEndRow(
-                summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id),
+                summary: summary,
                 // once: a message on its way is the try already made.
-                retry: model.state.failedLast == summary.end.id && model.outgoing.isEmpty
-                    ? { model.send("Try again.", mode: .queue) } : nil
+                retry: model.canTryAgain(summary.end.id) ? { model.tryAgain(summary.end.id) } : nil
             )
         case let .notice(text):
             // a live room opening or closing is marked with its sign.
@@ -251,8 +250,8 @@ struct ApprovalCard: View {
 
 struct ToolState: View {
     let tool: ToolItem
-    /// The result as the row decoded it, so this does not decode again.
-    let outcome: ToolOutcome
+    /// How the call went, as the row read it from the result.
+    let outcome: ToolStatus
 
     var body: some View {
         Group {
@@ -275,30 +274,56 @@ struct ToolState: View {
 
 struct ToolDetails: View {
     let tool: ToolItem
-    /// The output the row already decoded from the result.
-    let output: String?
+    /// The output decoded from the result, and the result it is of.
+    @State private var decoded: (of: String, output: String?)?
+    /// The input as indented JSON, and the call it is of.
+    @State private var encoded: (of: String, input: String)?
 
     var body: some View {
+        // a result that is its own output is shown at once. one that is
+        // json is decoded here, for the call that was opened, and not on
+        // the main actor: a line of a run decodes nothing.
+        let output = ToolOutcome.plainOutput(tool.result) ?? decoded.flatMap { $0.of == tool.result ? $0.output : nil }
+        // so is the input: a shell command at once, as the command itself;
+        // any other encoded off the main actor, once for the call. sorted
+        // and indented, an edit's arguments are as long as the edit.
+        let input = Self.command(of: tool.call) ?? encoded.flatMap { $0.of == tool.call.id ? $0.input : nil }
         VStack(alignment: .leading, spacing: 8) {
             if let effect = tool.approval?.effect, !effect.isEmpty {
                 Text(effect).font(.caption).foregroundStyle(Theme.inkDim)
             }
-            if tool.call.arguments != .null {
-                MonoBox(title: "Input", text: argumentsText)
+            if let input {
+                MonoBox(title: "Input", text: input)
             }
             if let output, !output.isEmpty {
                 MonoBox(title: "Output", text: output)
             }
         }
         .padding(.leading, 24)
+        .task(id: tool.result) {
+            guard let result = tool.result, ToolOutcome.plainOutput(result) == nil else { return }
+            decoded = await (result, Self.output(of: result))
+        }
+        .task(id: tool.call.id) {
+            let call = tool.call
+            guard call.arguments != .null, Self.command(of: call) == nil else { return }
+            encoded = await (call.id, Self.input(of: call.arguments))
+        }
     }
 
-    private var argumentsText: String {
-        // a shell command reads better as the command itself.
-        if tool.call.name == "shell", let command = tool.call.arguments["command"]?.string {
-            return "$ " + command
-        }
-        return tool.call.arguments.prettyText
+    @concurrent private nonisolated static func output(of result: String) async -> String? {
+        ToolOutcome(result).output
+    }
+
+    @concurrent private nonisolated static func input(of arguments: JSONValue) async -> String {
+        arguments.prettyText
+    }
+
+    /// A shell command, which reads better as the command itself than as
+    /// its arguments: nil for any other call.
+    nonisolated static func command(of call: ToolCall) -> String? {
+        guard call.name == "shell", let command = call.arguments["command"]?.string else { return nil }
+        return "$ " + command
     }
 }
 
@@ -309,46 +334,32 @@ struct MonoBox: View {
     let text: String
     @State private var showingAll = false
 
-    private static let inlineLines = 8
+    nonisolated static let inlineLines = 8
+    /// And as much text at most: a result of one-line JSON is one line of
+    /// 64 KiB, which is neither a few lines nor light to draw.
+    nonisolated static let inlineBytes = 2048
 
-    /// How many lines the text has, and where its last few begin: a scan
-    /// of its bytes rather than a split, which would copy every line of a
-    /// long log on each body.
-    private static func lines(of text: String) -> (count: Int, tail: String.Index) {
-        let bytes = text.utf8
-        var count = 1
-        var tail = text.startIndex
-        var i = bytes.endIndex
-        while i > bytes.startIndex {
-            let newline = bytes.index(before: i)
-            i = newline
-            // "\r\n" is one Character, which a split on "\n" keeps whole.
-            guard bytes[newline] == 0x0A,
-                  newline == bytes.startIndex || bytes[bytes.index(before: newline)] != 0x0D
-            else { continue }
-            if count == inlineLines {
-                tail = bytes.index(after: newline)
-            }
-            count += 1
-        }
-        return (count, tail)
+    /// The last lines of `text`, where a command says how it went; nil
+    /// when it is short enough to show whole. It reads the text's end
+    /// only: a body is evaluated often, and a log is long.
+    nonisolated static func tail(of text: String) -> String? {
+        Excerpt.tail(of: text, lines: inlineLines, bytes: inlineBytes)
     }
 
     var body: some View {
-        let lines = Self.lines(of: text)
-        let long = lines.count > Self.inlineLines
+        let tail = Self.tail(of: text)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.faint)
                 Spacer()
-                if long {
-                    ShowAllButton(lines: lines.count) { showingAll = true }
+                if tail != nil {
+                    ShowAllButton { showingAll = true }
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(long ? String(text[lines.tail...]) : text)
+                Text(tail ?? text)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -450,7 +461,6 @@ struct FullText: View {
     }
 }
 
-/// Approve or deny inline, where the call is.
 /// The step-in card for a call that waits: what it would do, and the
 /// two answers, in the bottom bar where they cannot scroll away.
 struct ApprovalPrompt: View {

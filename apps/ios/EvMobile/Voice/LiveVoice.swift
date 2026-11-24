@@ -14,9 +14,8 @@ extension Dictation: Listening {}
 
 /// What a voice conversation needs to say an answer aloud.
 protocol Speaking: AnyObject, Sendable {
-    /// Says `text`; `progress` is told how many characters are said so
-    /// far, `done` when all are.
-    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void)
+    /// Says `text`; `done` is told when all of it is said.
+    func speak(_ text: String, done: @escaping @Sendable () -> Void)
     func stop()
 }
 
@@ -62,8 +61,6 @@ final class LiveVoice {
     /// What was said in this conversation, by whom, newest last: the room
     /// shows it while it lasts. The session's feed is the record.
     private(set) var exchange: [Line] = []
-    /// How much of the answer being spoken is said, in characters.
-    private(set) var spoken = 0
     private(set) var startedAt: Date?
     /// The microphone is held shut: the room neither hears nor sends.
     private(set) var muted = false
@@ -94,6 +91,13 @@ final class LiveVoice {
     /// The room held with Codex through the session's server, when the
     /// server has one: then nothing below listens or speaks on the phone.
     @ObservationIgnored private var room: CodexRoom?
+    /// Which room of the session's journal that room is.
+    @ObservationIgnored private var opening = LiveRoom.Opening()
+    /// Where the room's voice lines stand among its finished ones.
+    @ObservationIgnored private var finals = LiveRoom.Finals()
+    /// Hands the voice's finished lines to the session, which shows them
+    /// until their rows do, after this room has ended if need be.
+    @ObservationIgnored private var hold: ([LiveRoom.Finals.Said]) -> Void = { _ in }
     @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
@@ -116,9 +120,18 @@ final class LiveVoice {
 
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
-    /// answered there, and the session's feed records it.
-    func start(room client: EvClient, session id: String, report: @escaping (String) -> Void) {
+    /// answered there, and the session's feed records it. This room comes
+    /// after the `rooms` the feed's thread shows the start of; `hold`
+    /// takes the voice's finished lines, which stay at the feed's end
+    /// until rows with their records show.
+    func start(
+        room client: EvClient, session id: String, after rooms: Int,
+        hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
+    ) {
         guard phase == .off else { return }
+        opening.begin(after: rooms)
+        self.hold = hold
+        finals = LiveRoom.Finals()
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
@@ -133,13 +146,24 @@ final class LiveVoice {
         repeats = false
         startedAt = .now
         phase = .connecting
-        room.changed = { [weak self] in self?.adopt($0, speaking: $1) }
-        room.ended = { [weak self] reason in
-            guard let self, self.room === room else { return }
+        // the room holds these closures: naming the room strongly here
+        // would have it hold itself, and never be let go. a snapshot of a
+        // room that is no longer the one held, come late, is not shown as
+        // the words of the room that is.
+        room.changed = { [weak self, weak room] snapshot, speaking in
+            guard let self, let room, self.room === room else { return }
+            adopt(snapshot, speaking: speaking)
+        }
+        // still the room held: one that is over asks nothing.
+        room.asking = { [weak self] in self?.opening.asked() }
+        room.ended = { [weak self, weak room] reason in
+            guard let self, let room, self.room === room else { return }
             self.room = nil
             isRoom = false
             phase = .off
             said = Turn()
+            // the lines it finished are the session's now, not the room's.
+            self.hold = { _ in }
             if let reason {
                 report(reason)
             }
@@ -181,12 +205,26 @@ final class LiveVoice {
         if phase != now {
             phase = now
         }
-        let turn = Self.turn(snapshot.transcripts)
+        if snapshot.state.isJoined {
+            opening.join()
+        }
+        // a line that finished is held by the session before the turn
+        // that shows it moves on: one update.
+        let finished = finals.note(snapshot.transcripts, room: opening.ordinal, doubt: opening.doubt)
+        if !finished.isEmpty {
+            hold(finished)
+        }
+        var turn = Self.turn(snapshot.transcripts)
+        if !turn.line.isEmpty {
+            (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
+            turn.order = finals.place(of: turn.line)
+        }
         if turn != said {
             said = turn
             saidAt = .now
         } else if turn.settled, !speaking, Date.now.timeIntervalSince(saidAt) > Self.linger {
-            // said, heard and recorded: the thread has it now.
+            // said and heard: the person's words leave the room. the
+            // voice's line, when its record is late, is held.
             said = Turn()
         }
     }
@@ -194,42 +232,6 @@ final class LiveVoice {
     /// How long a finished exchange stays in the room before the thread
     /// alone holds it.
     static let linger: TimeInterval = 5
-
-    /// What the room shows of a conversation: the person's last words and,
-    /// once it answers, the voice's. Both grow a word at a time.
-    struct Turn: Equatable {
-        var mine = ""
-        var voice = ""
-        /// Nothing in it is still being said.
-        var settled = true
-
-        var isEmpty: Bool {
-            mine.isEmpty && voice.isEmpty
-        }
-    }
-
-    /// The current exchange in a server's transcript window. Lines are
-    /// numbered in the order they began (`t1`, `t2`, ...), whatever order
-    /// the window lists them in. The voice's line shows only while it is
-    /// the answer to the person's last words: once they speak again, their
-    /// new words stand alone.
-    nonisolated static func turn(_ window: [LiveRoom.Line]) -> Turn {
-        func order(_ line: LiveRoom.Line) -> Int {
-            Int(line.id.drop { !$0.isNumber }) ?? 0
-        }
-        let clean = { (line: LiveRoom.Line?) in line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let mine = window.filter(\.mine).max { order($0) < order($1) }
-        let voice = window.filter { !$0.mine }.max { order($0) < order($1) }
-        let answered = if let mine, let voice {
-            order(voice) > order(mine)
-        } else {
-            voice != nil
-        }
-        return Turn(
-            mine: clean(mine), voice: answered ? clean(voice) : "",
-            settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true))
-        )
-    }
 
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
     /// the session says is still spoken.
@@ -387,21 +389,13 @@ final class LiveVoice {
             guard mine == epoch, phase == .speaking else { return }
             guard !words.isEmpty else { return listen() }
             note(mine: false, words)
-            spoken = 0
-            speaker.speak(words, progress: { [weak self] count in
+            speaker.speak(words) { [weak self] in
                 Task { @MainActor in
                     if let self, mine == self.epoch, self.phase == .speaking {
-                        self.spoken = count
-                    }
-                }
-            }, done: { [weak self] in
-                Task { @MainActor in
-                    if let self, mine == self.epoch, self.phase == .speaking {
-                        self.spoken = words.count
                         self.listen()
                     }
                 }
-            })
+            }
         }
     }
 
@@ -421,7 +415,7 @@ final class LiveVoice {
             case .visual: parts.append("There is a diagram on screen.")
             case .rule: break
             // a table read aloud is its rows, each cell after its column.
-            case let .table(header, rows, _):
+            case let .table(header, rows, _, _):
                 for row in rows {
                     parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
                         .joined(separator: ". "))
@@ -438,48 +432,39 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
     private var done: (@Sendable () -> Void)?
-    private var progress: (@Sendable (Int) -> Void)?
+    private var first: VoiceTrace.Once?
 
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void) {
+    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
         lock.withLock {
             self.done = done
-            self.progress = progress
+            first = VoiceTrace.Once("speak: first word")
         }
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
+        VoiceTrace.during("speak: session") {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio)
+            try? session.setActive(true)
+        }
         synthesizer.speak(AVSpeechUtterance(string: text))
     }
 
     func stop() {
         // its end is not reported: whoever stopped it knows.
-        lock.withLock {
-            done = nil
-            progress = nil
+        lock.withLock { done = nil }
+        VoiceTrace.during("speak: stop") {
+            synthesizer.stopSpeaking(at: .immediate)
+            _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-        synthesizer.stopSpeaking(at: .immediate)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
-    /// The characters of `text` before a place the synthesizer names. It
-    /// counts in UTF-16 units of the utterance's own string; what is
-    /// shown counts characters, and an emoji is one of these and several
-    /// of those.
-    nonisolated static func characters(upTo utf16: Int, in text: String) -> Int {
-        let units = text.utf16
-        let end = units.index(units.startIndex, offsetBy: max(0, utf16), limitedBy: units.endIndex) ?? units.endIndex
-        return text.distance(from: text.startIndex, to: end)
     }
 
     func speechSynthesizer(
-        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance
+        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
     ) {
-        lock.withLock { progress }?(Self.characters(upTo: range.upperBound, in: utterance.speechString))
+        lock.withLock { first }?.mark()
         // a beat for each word said: the synthesizer gives no level.
         Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
     }

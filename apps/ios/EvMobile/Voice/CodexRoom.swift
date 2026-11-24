@@ -24,15 +24,21 @@ final class CodexRoom {
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
+    /// What polling the room's status costs, for the diagnostics notes;
+    /// nil, and not collected, while they are off.
+    private(set) var traffic: LiveRoom.Traffic?
     /// The room as the server last described it, and whether its voice
     /// is being heard right now.
     var changed: (LiveRoom.Snapshot, _ speaking: Bool) -> Void = { _, _ in }
     /// The room is over; with why, when it was not the person's doing.
     var ended: (String?) -> Void = { _ in }
+    /// The room is about to be asked of the server: from then on it may
+    /// start there, and be recorded, whatever the phone hears of it.
+    var asking: () -> Void = {}
 
     init(
         link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
-        every: Duration = .milliseconds(150),
+        every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled,
         allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
     ) {
         self.link = link
@@ -40,6 +46,7 @@ final class CodexRoom {
         audio = sound
         self.every = every
         self.allowed = allowed
+        traffic = diagnosing ? LiveRoom.Traffic() : nil
     }
 
     /// Sends the microphone's packets one every 20 ms, however they come.
@@ -161,6 +168,9 @@ final class CodexRoom {
         guard await allowed() else {
             return finish("ev needs the microphone for live voice. Allow it in Settings.")
         }
+        // ended while the person was asked: the server never hears of it.
+        guard !over else { return }
+        asking()
         do {
             let (key, first) = try await link.open(session: session, attempt: UUID().uuidString.lowercased())
             guard !over else {
@@ -230,15 +240,18 @@ final class CodexRoom {
     private func watch(_ key: RoomKey) async {
         var misses = 0
         var last: LiveRoom.State?
-        var polls = 0
         while !Task.isCancelled, !over {
             do {
                 let snapshot = try await link.status(key)
                 misses = 0
-                polls += 1
-                if polls % 14 == 1 {
-                    // every two seconds: which half of the sound moves.
-                    HangWatch.note("room sound \(audio.summary) | \(media.counted) lines=\(snapshot.transcripts.count)")
+                traffic?.note(snapshot)
+                if let traffic, traffic.polls % 14 == 1 {
+                    // every two seconds: which half of the sound moves, and
+                    // how many of the answers so far said nothing new.
+                    HangWatch.note(
+                        "room sound \(audio.summary) | \(media.counted) lines=\(snapshot.transcripts.count)"
+                            + " | \(traffic.summary)"
+                    )
                 }
                 if snapshot.state != last {
                     last = snapshot.state
@@ -338,6 +351,11 @@ final class CodexRoom {
             // best effort: a closed socket ends the room there too.
             Task { [link] in await link.end(key) }
         }
+        // said once, and both let go: whatever they hold, the page or the
+        // room itself, is not kept by a room that is over.
+        let ended = ended
+        self.ended = { _ in }
+        changed = { _, _ in }
         ended(reason)
     }
 

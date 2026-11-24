@@ -27,6 +27,8 @@ mod peers;
 pub mod perf;
 mod planning;
 mod pods;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use pods::UnselectableMicrovmPools;
 mod prompts;
 mod questions;
 mod read_budget;

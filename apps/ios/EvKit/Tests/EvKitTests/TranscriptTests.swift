@@ -133,6 +133,7 @@ func fold(_ name: String) throws -> Transcript {
 
 @Test func streamedTextFollowsByteOffsets() {
     var s = Streamed()
+    let first = s.generation
     func extend(_ offset: Int, _ delta: String) -> Bool {
         s.extend(TextDelta(turn: "t", offset: offset, delta: delta))
     }
@@ -146,6 +147,11 @@ func fold(_ name: String) throws -> Transcript {
     #expect(!extend(100, "x"))
     #expect(s.gap)
     #expect(s.text == "héllo wörld")
+    // added to, the text kept its name; replaced, or made anew, it has
+    // another: a parse that trusted it to grow starts over.
+    #expect(s.generation == first)
+    s.clear()
+    #expect(s.generation != first && Streamed().generation != s.generation)
 }
 
 @Test func liveFrameSetsTextAndController() throws {
@@ -309,7 +315,7 @@ func fold(_ name: String) throws -> Transcript {
 }
 
 /// Folds wire lines given as (type, payload key, payload json).
-private func folded(_ lines: [String]) throws -> Transcript {
+func folded(_ lines: [String]) throws -> Transcript {
     var t = Transcript()
     for (i, line) in lines.enumerated() {
         let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:0\#(i % 10)Z",\#(line)}"#
@@ -322,9 +328,7 @@ private func input(_ id: String) -> String {
     #""type":"input","input":{"id":"\#(id)","text":"said","mode":"queue"}"#
 }
 
-private func taken(_ id: String)
-    -> String
-{
+func taken(_ id: String) -> String {
     #""type":"message","message":{"role":"user","text":"said","input":"\#(id)"}"#
 }
 
@@ -428,8 +432,8 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
             result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
         ),
     ]
-    let digest = try #require(ToolDigest(run, after: "The  client\nnow retries."))
-    #expect(digest.key == "a-d-5")
+    let digest = try #require(ToolDigest(run, after: "The  client\nnow retries.", scope: "s"))
+    #expect(digest.key == "s a-d-5")
     // the plan is the agent's bookkeeping; a pipeline is its first command.
     #expect(digest.lines == [
         "Read EvKit/Client.swift",
@@ -439,15 +443,16 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     ])
     #expect(digest.after == "The client now retries.")
     #expect(digest.prompt.hasSuffix("What the agent said afterwards: The client now retries.\n\nAnswer:"))
-    #expect(ToolDigest(run, after: "").map(\.prompt)?.contains("afterwards: (nothing)") == true)
+    #expect(ToolDigest(run, after: "", scope: "s").map(\.prompt)?.contains("afterwards: (nothing)") == true)
     // nothing follows the run yet: its account is still to come.
-    #expect(ToolDigest(run, after: nil) == nil)
-    #expect(ToolDigest(Array(run.prefix(2)), after: "") == nil)
-    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)], after: "") == nil)
+    #expect(ToolDigest(run, after: nil, scope: "s") == nil)
+    #expect(ToolDigest(Array(run.prefix(2)), after: "", scope: "s") == nil)
+    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)], after: "", scope: "s") ==
+        nil)
 
     // a long run is its start and its end; the same call repeated reads once.
     let long = try (0 ..< 200).map { try call("n\($0)", "read_file", #"{"path":"/a/f\#($0 / 2).swift"}"#) }
-    let lines = try #require(ToolDigest(long, after: "")).lines
+    let lines = try #require(ToolDigest(long, after: "", scope: "s")).lines
     #expect(lines.count == 10)
     #expect(lines.first == "Read a/f0.swift")
     #expect(lines.last == "Read a/f99.swift")
@@ -518,6 +523,36 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     #expect(try t.apply(event(#"{"seq":5,"type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)) == .rows)
 }
 
+/// A record that changes no item says so, and the rows are not made
+/// again for it: a child's relayed messages, which advance the cursor
+/// and belong to the child's feed, and a decision, an answer, a discard
+/// or a result for nothing the feed holds.
+@Test func aRecordThatTouchesNoItemChangesNoRow() throws {
+    var t = try folded([starts("t1"), says("one"), says("two"), ends("t1")])
+    let before = t.items.count
+    let ignored = [
+        #""type":"message","message":{"role":"assistant","text":"child","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"user","text":"child","input":"x","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"tool","text":"ok","tool_call_id":"c9","delegation":"d1"}"#,
+        #""type":"message","message":{"role":"tool","text":"ok","tool_call_id":"nowhere"}"#,
+        #""type":"decision","decision":{"approval":"nowhere","approved":true}"#,
+        #""type":"answer","answer":{"question":"nowhere","answers":[]}"#,
+        #""type":"discard","discard":{"input":"nowhere","reason":"gone"}"#,
+    ]
+    for (i, line) in ignored.enumerated() {
+        let seq = t.cursor + 1
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:0\#(i)Z",\#(line)}"#
+        let change = try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+        #expect(!change.contains(.rows), "\(line)")
+        #expect(t.touched == nil)
+        #expect(t.cursor == seq)
+    }
+    #expect(t.items.count == before)
+    // a record that does change one still says so.
+    let json = #"{"seq":\#(t.cursor + 1),"time":"2026-11-22T10:00:09Z",\#(says("three"))}"#
+    #expect(try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8))).contains(.rows))
+}
+
 /// A failure can be tried again only where the session stopped at it:
 /// not while its turn still ran, and not once something came after.
 @Test func onlyTheFailureASessionStoppedAtCanBeTriedAgain() throws {
@@ -539,4 +574,25 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
         line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#)
     )
     #expect(t.failedLast == nil)
+}
+
+/// Work already waiting is the next try: a failure with an input queued
+/// behind it offers no other, whoever queued it (#1389).
+@Test func aFailureWithWorkWaitingBehindItIsNotTriedAgain() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    let failed = #"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.end","#
+        + #""turn_end":{"id":"t1","status":"error","error":"provider (server_is_overloaded)"}}"#
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    // another client queues work while the turn runs.
+    try t.apply(line(
+        #"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"input","input":{"id":"i1","text":"next","mode":"queue"}}"#
+    ))
+    try t.apply(line(failed))
+    #expect(t.waiting == 1 && t.failedLast == nil)
+    // withdrawn while the failure stands: now the failure can be tried.
+    try t.apply(line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"discard","discard":{"input":"i1"}}"#))
+    #expect(t.waiting == 0 && t.failedLast == "t1")
 }

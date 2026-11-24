@@ -3,43 +3,6 @@ import EvKit
 import Foundation
 import Testing
 
-/// Stands in for each server's list route: records every request and
-/// holds its response until the test answers or fails it.
-@MainActor
-final class Lists {
-    private(set) var requests: [URL] = []
-    private var waiting: [Int: CheckedContinuation<SessionsModel.Fetched, Error>] = [:]
-
-    func fetch(_ client: EvClient, info _: Bool, known _: [String: String]?) async throws -> SessionsModel.Fetched {
-        let n = requests.count
-        requests.append(client.endpoint.baseURL)
-        return try await withCheckedThrowingContinuation { waiting[n] = $0 }
-    }
-
-    /// Answers request `n` with one session titled `title`.
-    func answer(_ n: Int, title: String) throws {
-        let line = #"{"id":"42","title":"\#(title)","status":"idle","updated":"2026-11-21T20:00:00Z"}"#
-        let s = try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
-        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [s], projects: [:]))
-    }
-
-    /// Answers request `n` with no session at all.
-    func answerEmpty(_ n: Int) {
-        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [], projects: [:]))
-    }
-
-    func fail(_ n: Int) {
-        waiting.removeValue(forKey: n)?.resume(throwing: URLError(.cannotConnectToHost))
-    }
-
-    /// Lets the model's refresh tasks run until `count` requests arrived.
-    func settle(requests count: Int) async {
-        while requests.count < count {
-            await Task.yield()
-        }
-    }
-}
-
 /// Each machine shows its own newest answer: A updates while B is
 /// offline, and an older answer from A arriving late does not undo it.
 @MainActor
@@ -160,16 +123,20 @@ func aLongListIsSeveralLines() throws {
     #expect(Set(feed.map(\.id)).count == feed.count)
 }
 
-/// A long block of code shows its first lines and says how many it has.
+/// A long block of code shows its first lines, and one line as long as
+/// a page shows its start: neither is whole in the feed.
 @Test
 func aLongBlockOfCodeStartsFolded() {
     let short = (1 ... 30).map { "line \($0)" }.joined(separator: "\n")
     #expect(CodeBlock.head(of: short) == nil)
     let long = (1 ... 200).map { "line \($0)" }.joined(separator: "\n")
     let head = CodeBlock.head(of: long)
-    #expect(head?.count == 200)
-    #expect(head?.text.split(separator: "\n").count == 30)
-    #expect(head?.text.hasSuffix("line 30") == true)
+    #expect(head?.split(separator: "\n").count == 30)
+    #expect(head?.hasSuffix("line 30") == true)
+    let line = String(repeating: "x", count: 64 << 10)
+    #expect(CodeBlock.head(of: line)?.utf8.count == CodeBlock.inlineBytes + 3)
+    #expect(MonoBox.tail(of: line)?.utf8.count == MonoBox.inlineBytes + 3)
+    #expect(MonoBox.tail(of: short) == (23 ... 30).map { "line \($0)" }.joined(separator: "\n"))
 }
 
 /// A paragraph of a page or more is several lines, cut after it is styled:
@@ -442,7 +409,8 @@ func oneMachineThatAnswersIsNotAnOutage() async throws {
 func keptPhrasesAreReadBeforeTheModelIsAsked() async throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "phrases-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: file) }
-    try JSONEncoder().encode(["a": "Read the first files"]).write(to: file)
+    let kept = PhraseFile.Entry(text: "Read the first files", prompt: run("a").fingerprint)
+    try #require(PhraseFile.data(["a": kept])).write(to: file)
     let engine = Scripted()
     let phrases = ToolSummaries(engine: engine, file: file)
     // asked at once, before the file can have been read.
@@ -534,12 +502,14 @@ func aFailedActionOutlivesTheNextRefresh() async throws {
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
     let first = Task { await model.refresh() }
     await lists.settle(requests: 1)
-    try lists.answer(0, title: "kept")
+    try lists.answer(0, title: "kept", tag: "v1")
     await first.value
     let session = try #require(model.sessions.first)
 
     let archive = Task { await model.archive(session) }
     await lists.settle(requests: 2)
+    // asked in full: "unchanged since v1" would not bring the row back.
+    #expect(lists.tags == [nil, nil])
     try lists.answer(1, title: "kept")
     await archive.value
     #expect(model.failure?.hasPrefix("Could not archive the session") == true)
@@ -567,20 +537,16 @@ func aLongTableIsSeveralLines() throws {
     let feed = FeedLine.lines(of: transcript.blocks)
     var seen: [String] = []
     var firsts: [Bool] = []
-    for case let .prose(.table(header, part, first)) in feed.map(\.content) {
+    for case let .prose(.table(header, part, first, plan)) in feed.map(\.content) {
         #expect(header == ["#", "Evidence", "Change"])
         #expect(part.count <= FeedLine.tableRows)
+        // the whole table's plan, whatever the part holds: its long cells
+        // make it records.
+        #expect(!plan.isGrid && plan.weights.isEmpty)
         seen += part.map { $0[0] }
         firsts.append(first)
     }
     #expect(seen == (1 ... 8).map(String.init))
     #expect(firsts == [true, false, false])
     #expect(Set(feed.map(\.id)).count == feed.count)
-
-    #expect(TableBlock.isGrid(header: ["Name", "Port"], rows: [["xps", "7448"], ["studio", "7449"]]))
-    #expect(!TableBlock.isGrid(
-        header: ["#", "Evidence", "Change"],
-        rows: [["1", String(repeating: "x", count: 60), "c"]]
-    ))
-    #expect(!TableBlock.isGrid(header: ["a", "b", "c", "d"], rows: []))
 }

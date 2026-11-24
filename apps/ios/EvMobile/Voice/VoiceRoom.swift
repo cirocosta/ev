@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A conversation by voice, where the composer was: what is being said
+/// A conversation by voice, where the composer was: what the person says
 /// above, and under it the microphone, a word for what the room is doing,
 /// and the way out. Quiet: the one thing that moves is a soft ring around
 /// the microphone, which breathes while the room listens and quickens when
@@ -8,23 +8,23 @@ import SwiftUI
 /// stays the record of what was asked and answered.
 struct VoiceRoom: View {
     let live: LiveVoice
-    /// What the session is doing, while it works: in a room with codex the
-    /// voice hands work to the session and waits for it, and the room says
-    /// so in the session's own words.
-    var working: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.block) {
             if live.isRoom {
-                if !live.said.isEmpty || handoff != nil {
+                if !live.said.mine.isEmpty {
                     conversation
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.tight)
                         .transition(.opacity)
                 }
-            } else if !live.exchange.isEmpty || !live.heard.isEmpty {
-                words
+            } else if let mine = LiveVoice.mine(of: live.exchange, heard: live.heard) {
+                Text(mine)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.tight)
                     .transition(.opacity)
@@ -82,100 +82,47 @@ struct VoiceRoom: View {
         .sensoryFeedback(.selection, trigger: live.phase)
         .animation(Motion.arrive(reduceMotion), value: live.exchange)
         .animation(Motion.arrive(reduceMotion), value: live.said.isEmpty)
-        .animation(Motion.arrive(reduceMotion), value: live.said.voice.isEmpty)
-        .animation(Motion.arrive(reduceMotion), value: handoff)
         .animation(Motion.arrive(reduceMotion), value: status)
         .modifier(NetworkDictationChoice())
     }
 
-    /// The exchange under way with codex, as it is said: the person's
-    /// words quieter, growing as they are recognized; under them the
-    /// voice's, each word easing in as it is spoken; and, while the voice
-    /// waits on the session, what the session is doing. When all of it is
-    /// said it leaves: the thread above is the record.
+    /// The person's side of the exchange under way with codex: their
+    /// words, growing as they are recognized. What the voice says, and
+    /// what the session does for it, are in the feed above: the session's
+    /// work comes and goes without this panel changing its size.
     private var conversation: some View {
-        VStack(alignment: .leading, spacing: Space.close) {
-            if !live.said.mine.isEmpty {
-                Text(live.said.mine)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(3, reservesSpace: false)
-                    .truncationMode(.head)
-                    .contentTransition(.interpolate)
-                    .animation(.smooth(duration: 0.2), value: live.said.mine)
-            }
-            if !live.said.voice.isEmpty {
-                RevealText(text: Text(live.said.voice).foregroundStyle(Theme.ink), key: live.said.voice)
-                    .lineLimit(5, reservesSpace: false)
-                    .truncationMode(.head)
-            }
-            if let handoff {
-                Label(handoff, systemImage: "arrow.turn.down.right")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(1)
-                    .shimmering()
-                    .transition(.opacity)
-            }
-        }
-        .font(.subheadline)
-        .multilineTextAlignment(.leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// What the session is doing for the voice, while it does it.
-    private var handoff: String? {
-        guard live.isRoom, let working else { return nil }
-        return working.isEmpty ? "Working in the session" : working
-    }
-
-    /// The last of what was said: the person's words quieter, the session's
-    /// in full ink as far as they are spoken, and what is heard now.
-    private var words: some View {
-        VStack(alignment: .leading, spacing: Space.close) {
-            ForEach(live.exchange.suffix(2)) { line in
-                if line.mine {
-                    Text(line.text).foregroundStyle(Theme.inkDim)
-                } else if line.id == live.exchange.last?.id, live.phase == .speaking {
-                    Text(said(line.text, upTo: live.spoken))
-                } else {
-                    Text(line.text).foregroundStyle(Theme.ink)
-                }
-            }
-            if live.phase == .listening, !live.heard.isEmpty {
-                Text(live.heard).foregroundStyle(Theme.inkDim)
-            }
-        }
-        .font(.subheadline)
-        .lineLimit(4)
-        .multilineTextAlignment(.leading)
-    }
-
-    /// An answer with the part already spoken in ink and the rest faint.
-    private func said(_ text: String, upTo count: Int) -> AttributedString {
-        var out = AttributedString(text)
-        out.foregroundColor = Theme.faint
-        let end = out.characters.index(out.startIndex, offsetBy: min(max(count, 0), out.characters.count))
-        out[out.startIndex ..< end].foregroundColor = Theme.ink
-        return out
+        Text(live.said.mine)
+            .font(.subheadline)
+            .foregroundStyle(Theme.inkDim)
+            .lineLimit(3, reservesSpace: false)
+            .truncationMode(.head)
+            .multilineTextAlignment(.leading)
+            .contentTransition(.interpolate)
+            .animation(.smooth(duration: 0.2), value: live.said.mine)
     }
 
     private var status: String {
-        if live.muted {
+        Self.status(
+            live.phase, muted: live.muted, room: live.isRoom,
+            quiet: live.isRoom ? live.said.isEmpty : live.exchange.isEmpty && live.heard.isEmpty,
+            repeats: live.repeats && live.heard.isEmpty
+        )
+    }
+
+    /// What the room is doing, in a word. The room's own state only: what
+    /// the session does meanwhile is told in the feed, so a turn that
+    /// starts or ends changes nothing here. `quiet`: nothing was said yet.
+    nonisolated static func status(
+        _ phase: LiveVoice.Phase, muted: Bool, room: Bool, quiet: Bool, repeats: Bool = false
+    ) -> String {
+        if muted {
             return "Muted"
         }
-        switch live.phase {
+        switch phase {
         case .off: return ""
         case .connecting: return "Connecting"
-        case .listening where live.isRoom:
-            if handoff != nil {
-                return "Working"
-            }
-            return live.said.isEmpty ? "Say something" : "Listening"
-        case .listening:
-            if live.repeats, live.heard.isEmpty {
-                return "Say that again"
-            }
-            return live.exchange.isEmpty && live.heard.isEmpty ? "Say something" : "Listening"
+        case .listening where !room && repeats: return "Say that again"
+        case .listening: return quiet ? "Say something" : "Listening"
         case .working: return "Working"
         case .speaking: return "Speaking"
         }

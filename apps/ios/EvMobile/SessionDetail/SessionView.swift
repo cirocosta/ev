@@ -1,6 +1,4 @@
 import EvKit
-import ImageIO
-import PhotosUI
 import SwiftUI
 
 struct SessionView: View {
@@ -34,12 +32,18 @@ struct SessionView: View {
     /// The question to the server that precedes a room: taken back when
     /// the page is left.
     @State private var asking: Task<Void, Never>?
+    /// The session was started to talk to: its room starts as the page
+    /// arrives, once.
+    @State private var entersLive: Bool
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
-        let model = SessionModel(client: client, id: id, info: initial, first: first)
+    /// `live` is a session made a moment ago by asking for live voice: it
+    /// has no first message, and its room starts with the page.
+    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, live: Bool = false) {
+        let model = SessionModel(client: client, id: id, info: initial, first: first, fresh: live)
         _model = State(initialValue: model)
+        _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
         _anchor = State(initialValue: model.sent?.id)
     }
@@ -77,12 +81,7 @@ struct SessionView: View {
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(ConnectionSubtitle(model: model))
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model)
-            }
-        }
+        .modifier(SessionHeader(model: model))
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
@@ -109,7 +108,15 @@ struct SessionView: View {
         .task { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
-        .onAppear { forks.shown = true }
+        .onAppear {
+            forks.shown = true
+            // only the first arrival: a page come back to, after its room
+            // ended with leaving it, waits for a tap like any other.
+            if entersLive {
+                entersLive = false
+                startLive()
+            }
+        }
         .onDisappear {
             forks.shown = false
             asking?.cancel()
@@ -134,14 +141,19 @@ struct SessionView: View {
                 return
             }
             if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
-                live.start(room: model.client, session: model.id) { model.error = $0 }
+                live.start(
+                    room: model.client, session: model.id, after: model.transcript.rooms,
+                    hold: { model.hold($0) }, report: { model.error = $0 }
+                )
             } else {
                 startLocalVoice()
             }
         }
     }
 
-    private static var demoRoom: Bool {
+    /// A recorded room stands in for a server's, for looking at one where
+    /// nobody can speak; the page that starts a session offers it too.
+    static var demoRoom: Bool {
         #if DEBUG
             RoomDemo.isOn
         #else
@@ -244,6 +256,9 @@ struct SessionView: View {
                         .padding(.top, first ? 0 : Space.passage)
                         .modifier(mark(item.id == pending))
                 }
+                // what a room's voice says now: here, not where the
+                // composer was.
+                VoiceTail(model: model, live: live)
                 LiveTail(model: model)
             }
             .modifier(DrawAside())
@@ -453,11 +468,6 @@ extension AnyTransition {
     static func rise(reduced: Bool) -> AnyTransition {
         reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity)
     }
-
-    /// A round control growing into place.
-    static func grow(reduced: Bool) -> AnyTransition {
-        reduced ? .opacity : .scale.combined(with: .opacity)
-    }
 }
 
 /// A message on its way, drawn as the bubble it is about to become.
@@ -471,74 +481,5 @@ struct PendingBubble: View {
             // message does not change height when its record arrives.
             MessageBubble(text: text)
         }
-    }
-}
-
-/// The bar's subtitle: where the session runs and on what model, or how
-/// its connection fares. a modifier, so a status frame re-runs this body
-/// alone and not the session view's.
-private struct ConnectionSubtitle: ViewModifier {
-    let model: SessionModel
-
-    func body(content: Content) -> some View {
-        content
-            .navigationSubtitle(subtitle)
-            .background(alignment: .top) {
-                // the session's state for UI tests and VoiceOver: what it
-                // does now and how many turns ended, which lazy feed rows
-                // cannot tell. the bar draws the subtitle, so this is clear.
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityElement()
-                    .accessibilityLabel("Session state")
-                    .accessibilityIdentifier("session-state")
-                    .accessibilityValue("\(state) \(model.state.endedTurns)")
-            }
-    }
-
-    private var subtitle: String {
-        switch model.connection {
-        case .live: detail
-        case .connecting: "Connecting"
-        case .reconnecting: "Reconnecting"
-        case let .failed(message): message
-        }
-    }
-
-    private var state: String {
-        let t = model.state
-        if t.pendingApproval != nil {
-            return "approval"
-        }
-        if t.pendingQuestion != nil {
-            return "question"
-        }
-        return t.isRunning ? "running" : "idle"
-    }
-
-    private var detail: String {
-        guard let info = model.info else { return "" }
-        return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-}
-
-struct SessionMenu: View {
-    let model: SessionModel
-
-    var body: some View {
-        Menu {
-            if model.state.isRunning {
-                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                    Task { await model.interrupt() }
-                }
-            }
-            // one menu for the session: a second one beside it, under the
-            // title, was two places to look for one thing.
-            SessionDetails(model: model)
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        // found by tests, whatever the system calls the glyph.
-        .accessibilityIdentifier("session-menu")
     }
 }

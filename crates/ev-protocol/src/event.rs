@@ -2291,7 +2291,7 @@ pub fn overlaps(a: &str, b: &str) -> bool {
 
 /// A request to run a session's tools in a pod: in the pool `context`
 /// names, or in the first pool, by name, whose labels have the values `on`
-/// asks for; with an optional image.
+/// asks for; with an optional explicit image or a checkout-derived hint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodRequest {
@@ -2301,11 +2301,25 @@ pub struct PodRequest {
     pub context: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Best-effort devcontainer image, supported only with `POD_IMAGE_HINT`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_hint: String,
     /// Labels the chosen pool must have, as `--on key=value`. Servers
     /// without the `compute` capability refuse the field; a request
     /// without it keeps the bytes, and so the identity, it had before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub on: BTreeMap<String, String>,
+}
+
+impl PodRequest {
+    /// Image precedence for providers that accept checkout hints.
+    pub fn effective_image(&self) -> &str {
+        if self.image.is_empty() {
+            &self.image_hint
+        } else {
+            &self.image
+        }
+    }
 }
 
 /// One input, copied to a named directory below the session volume. Recorded

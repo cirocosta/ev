@@ -5,7 +5,6 @@ import SwiftUI
 struct SessionsView: View {
     let model: SessionsModel
     let scope: Scope
-    let open: (SessionRef) -> Void
     let new: () -> Void
     @State private var search = ""
     /// Whether the list rests; the order is released a moment after.
@@ -41,12 +40,10 @@ struct SessionsView: View {
             section("Needs you", filtered(model.attention), prominent: true)
             section("Running", filtered(model.running), prominent: true)
             // by day, as Mail and Messages date what is behind you.
-            let rest = filtered(model.rest)
-            let day = { (s: SessionInfo) in s.updatedDate.map(Calendar.current.startOfDay) ?? .distantPast }
-            let today = Calendar.current.startOfDay(for: .now)
-            section("Today", rest.filter { day($0) == today })
-            section("Yesterday", rest.filter { Calendar.current.isDateInYesterday(day($0)) })
-            section("Earlier", rest.filter { day($0) < today && !Calendar.current.isDateInYesterday(day($0)) })
+            let rest = Days().sections(of: filtered(model.rest))
+            section("Today", rest.today)
+            section("Yesterday", rest.yesterday)
+            section("Earlier", rest.earlier)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -284,7 +281,7 @@ struct SessionRow: View {
                 // what a session at work does changes every few seconds:
                 // it has one line and changes in place, so the row keeps
                 // its height and the rows under it their places.
-                if isAtWork {
+                if session.isAtWork {
                     Text(detail ?? "Working")
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkDim)
@@ -327,10 +324,6 @@ struct SessionRow: View {
         case "budget_limited": "Goal out of budget"
         default: nil
         }
-    }
-
-    private var isAtWork: Bool {
-        session.status == "running" || session.status == "provisioning"
     }
 
     private var place: String {

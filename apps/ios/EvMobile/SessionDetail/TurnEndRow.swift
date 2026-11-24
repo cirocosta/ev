@@ -5,8 +5,6 @@ import SwiftUI
 /// and why. A turn that ended well has no line; see `FeedLine.stamp`.
 struct TurnEndRow: View {
     let summary: TurnSummary
-    /// The session the turn belongs to, on its server.
-    var session: SessionRef?
     /// Asks for the failed turn again; set only on the failure a session
     /// stopped at, where trying again is the next thing to do.
     var retry: (() -> Void)?

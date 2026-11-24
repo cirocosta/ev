@@ -40,15 +40,17 @@ struct PlanBar: View {
 /// The plan, to read and to accept. It shows the draft as the server has
 /// it now. Accepting sends back the very revision and text that were
 /// read, so what is implemented is what was reviewed; a draft that changed
-/// since the model presented it cannot be accepted, and says so.
+/// since the model presented it cannot be accepted, and says so. The
+/// session keeps the handoff: one whose answer was lost shows here, in
+/// this sheet or one opened later, to be sent again as the same input.
 struct PlanSheet: View {
     let model: SessionModel
     /// The revision the model presented.
     let presented: String
     @Environment(\.dismiss) private var dismiss
     @State private var draft: Draft = .loading
-    @State private var accepting = false
-    @State private var refusal: String?
+    /// This sheet asked: a refusal an earlier one got is not shown again.
+    @State private var asked = false
 
     enum Draft {
         case loading
@@ -92,40 +94,41 @@ struct PlanSheet: View {
         }
         .presentationDetents([.large])
         .task { await load() }
-        .interactiveDismissDisabled(accepting)
+        .interactiveDismissDisabled(model.handoff?.phase == .sending)
+        // taken, by the server's answer or by the journal's record,
+        // whichever comes first: the sheet closes once.
+        .onChange(of: model.handoff?.phase) { _, phase in
+            if phase == .settled {
+                dismiss()
+            }
+        }
     }
 
     @ViewBuilder
     private var footer: some View {
         if case let .loaded(file) = draft {
+            let phase = model.handoff?.phase
             let current = file.version == presented
+            let unconfirmed = phase == .unconfirmed
             VStack(spacing: Space.close) {
-                if let refusal {
-                    Text(refusal)
-                        .font(.meta)
-                        .foregroundStyle(Theme.failed)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else if !current {
-                    Text("The draft changed after it was presented. Ask for it to be presented again.")
-                        .font(.meta)
-                        .foregroundStyle(Theme.inkDim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                PlanNotice(phase: phase, refusal: model.handoff?.refusal, asked: asked, current: current)
                 Button {
                     accept(file)
                 } label: {
                     Group {
-                        if accepting {
+                        if phase == .sending {
                             ProgressView()
                         } else {
-                            Text("Implement")
+                            Text(unconfirmed ? "Try Again" : "Implement")
                         }
                     }
                     .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 28)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(!current || accepting)
+                // an unconfirmed handoff goes again as it was read, even
+                // when the draft has changed since.
+                .disabled(phase == .sending || !(current || unconfirmed))
                 Text("It works turn after turn until the plan is done.")
                     .font(.meta)
                     .foregroundStyle(Theme.faint)
@@ -144,14 +147,55 @@ struct PlanSheet: View {
     }
 
     private func accept(_ file: FileContent) {
-        accepting = true
-        refusal = nil
+        asked = true
         Task {
-            refusal = await model.accept(plan: file)
-            accepting = false
-            if refusal == nil {
-                dismiss()
+            await model.accept(plan: file)
+            // refused: the draft may be why. read it again, so a changed
+            // one says so and asks for a fresh review.
+            if case .refused = model.handoff?.phase {
+                await load()
             }
+        }
+    }
+}
+
+/// What stands between the plan and its implementation, above the button:
+/// a handoff that could not be confirmed, a refusal, or a changed draft.
+private struct PlanNotice: View {
+    let phase: PlanHandoff.Phase?
+    /// The server refused a retry: said, though the first send may stand.
+    let refusal: String?
+    let asked: Bool
+    let current: Bool
+
+    var body: some View {
+        if let text {
+            Text(text)
+                .font(.meta)
+                .foregroundStyle(refused ? Theme.failed : Theme.inkDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var refused: Bool {
+        if case .refused = phase {
+            return asked
+        }
+        return false
+    }
+
+    private static let unconfirmed =
+        "Couldn't confirm that the plan was taken. Trying again sends the same request, so it can't start twice."
+
+    private var text: String? {
+        switch phase {
+        case .unconfirmed:
+            // calm: nothing failed for certain, and trying again is safe.
+            [refusal, Self.unconfirmed].compactMap(\.self).joined(separator: " ")
+        case let .refused(reason) where asked:
+            reason
+        default:
+            current ? nil : "The draft changed after it was presented. Ask for it to be presented again."
         }
     }
 }

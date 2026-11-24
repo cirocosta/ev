@@ -29,7 +29,8 @@ struct Library: View {
                 Section("Projects") {
                     ForEach(model.projectNamesAcross, id: \.self) { name in
                         NavigationLink(value: Route.sessions(.project(name))) {
-                            ProjectRow(name: name, sessions: model.sessions.count { $0.projectName == name })
+                            // a project the catalog knows and no session has: none.
+                            ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
                         }
                         .listRowBackground(Theme.raised)
                     }
@@ -78,7 +79,9 @@ struct Library: View {
             presenting: removing
         ) { url in
             Button("Remove Machine", role: .destructive) {
-                do { try app.remove(url) } catch { removeError = error.localizedDescription }
+                Task {
+                    do { try await app.remove(url) } catch { removeError = error.localizedDescription }
+                }
             }
         } message: { _ in
             Text("Its sessions keep running there. To add it again you may need its token.")

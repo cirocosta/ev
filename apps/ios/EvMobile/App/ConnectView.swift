@@ -13,10 +13,10 @@ struct ConnectView: View {
     /// Called once a server is added, as when this is a sheet.
     var added: (() -> Void)?
 
-    /// What is typed. It starts empty: a machine to add is another one
-    /// than the last, and what was typed and failed is not worth keeping.
-    @State private var address = ""
-    @State private var token = ""
+    /// What is typed, and the machine a pairing code chose. It starts
+    /// empty: a machine to add is another one than the last, and what was
+    /// typed and failed is not worth keeping.
+    @State private var form = ConnectForm()
     @State private var connecting = false
     @State private var error: String?
     @State private var more = false
@@ -28,6 +28,8 @@ struct ConnectView: View {
     @State private var looking = true
     /// The fields were filled from a pairing code.
     @State private var paired = false
+    /// The attempt under way: one at a time, and none after the page closed.
+    @State private var work: Task<Void, Never>?
     @FocusState private var focus: Field?
 
     enum Field { case address, token }
@@ -49,14 +51,14 @@ struct ConnectView: View {
                 }
                 found
                 Section {
-                    TextField("Name or address", text: $address, prompt: Text("xps"))
+                    TextField("Name or address", text: $form.address, prompt: Text("xps"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focus, equals: .address)
                         .submitLabel(.go)
-                        .onSubmit { Task { await connect() } }
+                        .onSubmit { begin() }
                         .accessibilityIdentifier("connect-address")
                     // the easy way: the machine shows a code, the phone
                     // reads it, and nothing is typed.
@@ -73,12 +75,12 @@ struct ConnectView: View {
                 .listRowBackground(Theme.raised)
                 Section {
                     DisclosureGroup("More Options", isExpanded: $more) {
-                        SecureField("Token", text: $token, prompt: Text("Token"))
+                        SecureField("Token", text: $form.token, prompt: Text("Token"))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($focus, equals: .token)
                             .submitLabel(.go)
-                            .onSubmit { Task { await connect() } }
+                            .onSubmit { begin() }
                     }
                 } footer: {
                     if more {
@@ -109,7 +111,7 @@ struct ConnectView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button { Task { await connect() } } label: {
+                Button { begin() } label: {
                     Group {
                         if connecting {
                             ProgressView().tint(Theme.onAccent)
@@ -121,24 +123,20 @@ struct ConnectView: View {
                     .padding(.vertical, Space.tight)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(connecting || form.address.trimmingCharacters(in: .whitespaces).isEmpty)
                 .padding(.horizontal, Space.card)
                 .padding(.vertical, Space.close)
                 .background { Theme.background.ignoresSafeArea() }
             }
             .onAppear {
-                // a refused token is the reason to show its field again.
                 focus = .address
                 finder.known = Set(model.clients.map(\.endpoint.baseURL))
                 finder.start()
             }
-            .onDisappear { finder.stop() }
-            .background {
-                // read by tests: whether the phone lets the page look.
-                Color.clear
-                    .accessibilityElement()
-                    .accessibilityIdentifier("finder-status")
-                    .accessibilityValue(finder.status)
+            .onDisappear {
+                // a page that closed adds nothing: the attempt ends with it.
+                work?.cancel()
+                finder.stop()
             }
             .task {
                 try? await Task.sleep(for: .seconds(12))
@@ -161,7 +159,7 @@ struct ConnectView: View {
                     // scanning the code was the person's act: it connects
                     // without a second tap. a link from outside the app
                     // only fills the fields.
-                    Task { await connect() }
+                    begin()
                 }, failed: { reason in
                     scanning = false
                     error = reason
@@ -191,7 +189,7 @@ struct ConnectView: View {
                     .listRowBackground(Color.clear)
             }
             ForEach(finder.offers) { offer in
-                Button { Task { await add(offer) } } label: {
+                Button { add(offer) } label: {
                     HStack(spacing: Space.block) {
                         Image(systemName: offer.place == .tailnet ? "network" : "wifi")
                             .foregroundStyle(.tint)
@@ -216,47 +214,96 @@ struct ConnectView: View {
     }
 
     /// Adds a machine that was found. One that asks for nothing is added
-    /// at once; one that asks for a token is put in the field, with the
-    /// token's field open under it.
-    private func add(_ offer: MachineFinder.Offer) async {
-        address = offer.url.absoluteString
+    /// at once, with no token; one that asks for a token is put in the
+    /// field, with the token's field open, emptied of another machine's.
+    private func add(_ offer: MachineFinder.Offer) {
+        form.choose(offer.url, open: !offer.wantsToken)
         guard !offer.wantsToken else {
             more = true
             focus = .token
             return
         }
-        await connect()
+        begin()
     }
 
     private func take(_ pairing: Pairing) {
-        address = pairing.url.absoluteString
-        token = pairing.token
+        form.take(pairing)
         paired = true
         error = nil
     }
+}
+
+/// Connecting: a bare name is searched for, an address is connected to.
+extension ConnectView {
+    private func begin() {
+        guard !connecting else { return }
+        work = Task { await connect() }
+    }
 
     private func connect() async {
-        // a name alone, such as a machine of the tailnet, is searched
-        // for on the ports a server takes there.
-        let candidates = Address.candidates(address)
-        guard !candidates.isEmpty else {
+        guard let target = form.target else {
             error = "That is not a machine's name or address."
             return
         }
         connecting = true
         error = nil
         defer { connecting = false }
+        switch target {
+        case let .exact(url, token): await connect(to: url, token: token)
+        case let .search(candidates): await search(candidates)
+        }
+    }
+
+    /// A name alone, such as a machine of the tailnet, is searched for on
+    /// the ports a server takes there, with no token: what was typed as
+    /// one goes only to an address the person has seen.
+    private func search(_ candidates: [URL]) async {
+        let name = candidates.first?.host ?? form.address
+        let entered = form.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch await Discovery.search(candidates) {
+        case let .found(url):
+            // it let this device in with no token: kept as it answered.
+            form.address = url.absoluteString
+            do {
+                try await model.keep(Endpoint(baseURL: url, token: ""))
+                added?()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        case let .needsToken(url):
+            // the address stays in the field, so the token typed next
+            // goes there and the name is not searched for again.
+            form.address = url.absoluteString
+            error = entered.isEmpty
+                ? "This server asks for a token."
+                : "Found \(name) at port \(url.port ?? 0). Connect to send it the token."
+            more = true
+            focus = .token
+        case let .unusable(url, reason):
+            form.address = url.absoluteString
+            error = reason
+        case .noMatch:
+            error = "No ev server answered at \(name)."
+        case .deadline:
+            error = "\(name) did not answer in time."
+        case .canceled:
+            break
+        }
+    }
+
+    /// Connects to one exact address, as typed, scanned, or found.
+    private func connect(to url: URL, token: String) async {
         do {
-            let url = try await model.add(
-                candidates: candidates, token: token.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            address = url.absoluteString
+            try await model.add(url: url, token: token)
+            form.address = url.absoluteString
             added?()
         } catch let e as EvError where e.status == 401 {
             error = token.isEmpty ? "This server asks for a token." : "The server refused the token."
             more = true
             focus = .token
         } catch {
+            // the page closed while it was asked: there is no one to tell.
+            guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
     }

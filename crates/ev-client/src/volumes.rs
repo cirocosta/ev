@@ -158,14 +158,29 @@ impl Client {
         &self,
         inputs: Vec<VolumeInput>,
     ) -> Result<VolumeSessionCreate, Error> {
+        self.volume_session_request_with_image_hint(inputs)
+            .map(|(request, _)| request)
+    }
+
+    /// Reports image-hint support from the same defaults response, without
+    /// a second request before preparing the volume session.
+    pub fn volume_session_request_with_image_hint(
+        &self,
+        inputs: Vec<VolumeInput>,
+    ) -> Result<(VolumeSessionCreate, bool), Error> {
         let info = self.info()?;
-        Ok(VolumeSessionCreate {
+        let supports_image_hint = info
+            .capabilities
+            .iter()
+            .any(|cap| cap == ev_protocol::POD_IMAGE_HINT);
+        let request = VolumeSessionCreate {
             project_id: None,
             id: crate::new_input_id(),
             inputs,
             settings: info.defaults,
             pod: None,
-        })
+        };
+        Ok((request, supports_image_hint))
     }
 
     /// One attempt. A lost answer does not prove failure: resend the same
@@ -321,6 +336,23 @@ mod tests {
             requests[0].1["pod"],
             serde_json::json!({"context":"","on":{"gpu":"l4"}})
         );
+    }
+
+    #[test]
+    fn volume_session_negotiates_pod_image_hints_in_the_defaults_request() {
+        for capabilities in [Vec::new(), vec![ev_protocol::POD_IMAGE_HINT]] {
+            let info = serde_json::json!({"api":ev_protocol::API,"build":"","name":"",
+                "defaults":{"provider":"test"},"capabilities":capabilities});
+            let (client, task) = crate::tests::server(vec![info.to_string()]);
+            let (request, supported) = client
+                .volume_session_request_with_image_hint(Vec::new())
+                .unwrap();
+            assert_eq!(request.settings.provider, "test");
+            assert_eq!(supported, !capabilities.is_empty());
+            let requests = task.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].0.starts_with("GET /v1/info "));
+        }
     }
 
     #[test]

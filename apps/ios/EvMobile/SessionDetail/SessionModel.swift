@@ -17,6 +17,9 @@ final class SessionModel {
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
     @ObservationIgnored private var projection = FeedProjection()
+    /// A room's finished lines, shown at the feed's end until `lines` has
+    /// their rows: they leave in the update that installs those.
+    private(set) var spoken = LiveRoom.Tail()
     /// What the session's server can run it on, once asked for.
     private(set) var catalog: Catalog?
     /// The message this page last sent, and a count that goes up with each
@@ -28,43 +31,25 @@ final class SessionModel {
         var revision = 0
     }
 
-    /// The text the current model call streamed so far.
-    private(set) var streamedText = ""
-    /// Bumps with each change to `streamedText`, a cheap scroll trigger.
+    /// Bumps with each change of the streamed text: what a view observes.
     private(set) var streamRevision = 0
+    /// The streamed text as it was last read, and the revision it is of.
+    @ObservationIgnored private var lastRead = (revision: 0, text: "")
+    /// The bytes decoded to read the streamed text, for a test to count.
+    @ObservationIgnored private(set) var decodedBytes = 0
     private(set) var state = State()
 
-    /// What the session is doing now, published only when it changes.
-    struct State: Equatable {
-        var runningTurn: String?
-        var startedAt: Date?
-        var pendingApproval: Approval?
-        var pendingQuestion: Question?
-        var activity = ""
-        /// The call that runs now, in words: "Running gh pr view 1268".
-        /// The status line says this in place of a general "Working".
-        var runningTool: String?
-        var endedTurns = 0
-        /// Inputs withdrawn before a turn took them.
-        var discards = 0
-        var itemCount = 0
-        /// The goal the session works toward, when it has one.
-        var goal: Goal?
-        /// Plan mode is on.
-        var planning = false
-        /// The revision of the plan presented for review, while it stands.
-        var proposal: String?
-        /// The turn that failed, when the session stopped at it: nothing
-        /// came after, and nothing runs. It can be tried again.
-        var failedLast: String?
-        /// The steps the session keeps of its work: a goal's milestones.
-        var checklist: Checklist?
-        /// What the goal has achieved so far.
-        var milestones: [Milestone] = []
-
-        var isRunning: Bool {
-            runningTurn != nil
+    /// The text the current model call streamed so far, decoded when it
+    /// is read, once for each change. Deltas come in bursts between two
+    /// frames: decoded as each came, the whole text so far was decoded
+    /// for each one, on the main actor, and drawn once.
+    var streamedText: String {
+        if lastRead.revision != streamRevision {
+            let text = transcript.streamed.text
+            decodedBytes += text.utf8.count
+            lastRead = (streamRevision, text)
         }
+        return lastRead.text
     }
 
     private(set) var connection: Connection = .connecting
@@ -76,6 +61,13 @@ final class SessionModel {
     /// The stream has replayed what it missed since it last connected;
     /// before that, a waiting approval may already be decided.
     private(set) var caughtUp = false
+    /// Counts the followers started: the view starts one each time it
+    /// appears, and the one before may not have ended yet.
+    @ObservationIgnored private(set) var follower = 0
+    /// A replay changed rows that are not shown yet.
+    @ObservationIgnored private var unpublished = false
+    /// How often the rows were made anew, for tests.
+    @ObservationIgnored private(set) var projections = 0
     /// Messages sent but not yet acknowledged, and those that failed.
     private(set) var outgoing: [Outgoing] = []
 
@@ -101,6 +93,9 @@ final class SessionModel {
         var acknowledged = false
     }
 
+    /// The last handoff of a reviewed plan. The session holds it, not the
+    /// sheet: one whose answer was lost is sent again as the same input.
+    private(set) var handoff: PlanHandoff?
     private var infoRefresh: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
@@ -126,13 +121,21 @@ final class SessionModel {
     /// SwiftUI may build models it then discards, which must send nothing.
     @ObservationIgnored private var first: Outgoing?
     @ObservationIgnored private var firstSent = false
+    /// Made a moment ago with no first message, as one begun by voice is.
+    @ObservationIgnored private let fresh: Bool
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
-    init(client: EvClient, id: String, info: SessionInfo?, first: String? = nil, submit: Submit? = nil) {
+    /// `fresh` says the session was only now made, when it has no first
+    /// message to say so.
+    init(
+        client: EvClient, id: String, info: SessionInfo?, first: String? = nil, fresh: Bool = false,
+        submit: Submit? = nil
+    ) {
         self.client = client
         self.id = id
         self.info = info
+        self.fresh = fresh
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
@@ -150,34 +153,19 @@ final class SessionModel {
             Task { await deliver(first) }
         }
         scheduleInfoRefresh(delay: .zero)
+        let mine = beginFollowing()
+        // on every way out: an early return is this follower's end too,
+        // and a newer follower's is left to it.
+        defer { endFollowing(mine) }
         for await element in client.follow(id, after: transcript.cursor) {
-            receive(element)
-        }
-        // the session left the screen: nothing waits for its messages.
-        preparation?.cancel()
-    }
-
-    /// Folds one element of the event stream into the session.
-    func receive(_ element: EvClient.StreamElement) {
-        switch element {
-        case .connected:
-            // the stream is open, but live only once it has caught up.
-            break
-        case .disconnected:
-            connection = .reconnecting
-            caughtUp = false
-        case .reset:
-            transcript = Transcript()
-            // the log starts over, and may not hold what the last replay
-            // recorded: those sends stay until this one records them.
-            recorded = []
-            preparation?.cancel()
-            caughtUp = false
-            publish(rows: true)
-        case let .event(e):
-            apply(e)
-        case let .failed(e):
-            connection = .failed(e.localizedDescription)
+            // the view came back and follows anew: what this follower
+            // still holds of its stream, the new one asked for too.
+            guard mine == follower else { return }
+            guard case let .events(kept) = element else {
+                receive(element)
+                continue
+            }
+            guard await fold(kept: kept, as: mine) else { return }
         }
     }
 
@@ -187,9 +175,12 @@ final class SessionModel {
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
             // fold per replayed record made opening a long session cost
-            // the square of its length, on the main actor, mid-push.
-            publish(rows: !caughtUp, text: true)
-        } else if caughtUp {
+            // the square of its length, on the main actor, mid-push. a
+            // replay that brought no row leaves the rows shown as they are.
+            publish(rows: unpublished, text: true)
+        } else if !caughtUp {
+            unpublished = unpublished || change.contains(.rows)
+        } else {
             // only what the event changed: a setting, a ping or a record
             // already held projects no row and decodes no text.
             // all lines anew, not from `transcript.touched`: with the lines
@@ -218,6 +209,7 @@ final class SessionModel {
         case let .input(input):
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
+            handoff?.recorded(input.id)
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id }
             } else if outgoing.contains(where: { $0.id == input.id }) {
@@ -243,19 +235,19 @@ final class SessionModel {
     private func publish(rows: Bool, text: Bool = true, touched: Int? = nil) {
         if rows {
             FrameMeter.note("rows")
+            (unpublished, projections) = (false, projections + 1)
             blocks = transcript.blocks
             // the lines before the turn that changed are kept.
             projection.update(blocks, touched: touched)
             lines = projection.lines
+            if transcript.recorded != spoken.shown {
+                spoken.show(transcript.recorded)
+            }
             HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
         if text {
-            // decoded once, and only when the fold said it changed.
-            let now = transcript.streamed.text
-            if now != streamedText {
-                streamedText = now
-                streamRevision += 1
-            }
+            // only said: the text is decoded when a view reads it.
+            streamRevision += 1
         }
         var next = State(
             runningTurn: transcript.runningTurn,
@@ -384,57 +376,6 @@ final class SessionModel {
             }
         }
     }
-
-    /// Answers a question. Nil when the server took it; otherwise why not,
-    /// for the sheet that asked to show: the failure is the sheet's alone
-    /// and is not left in the session's bar after it closes.
-    @discardableResult
-    func answer(_ question: Question, replies: [Reply]) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: replies))
-    }
-
-    func withdraw(_ question: Question) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
-    }
-
-    /// A sheet opened earlier may outlive its question: another client
-    /// answered it or the stream dropped. Checked before anything is
-    /// sent, the control claim included.
-    private func respond(to question: Question, _ command: Command) async -> String? {
-        guard caughtUp else { return "Reconnecting; try again in a moment." }
-        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
-        do {
-            try await client.commandClaiming(id, command)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    func discard(_ input: Input) async {
-        await run(.discard(input: input.id))
-    }
-
-    func upload(_ data: Data, mime: String, name: String) async -> Attachment? {
-        do {
-            return try await client.uploadBlob(id, data: data, mime: mime, name: name)
-        } catch {
-            self.error = error.localizedDescription
-            return nil
-        }
-    }
-
-    @discardableResult
-    func run(_ command: Command) async -> Bool {
-        do {
-            try await client.commandClaiming(id, command)
-            error = nil
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
-    }
 }
 
 private extension SessionModel {
@@ -449,9 +390,77 @@ private extension SessionModel {
 }
 
 extension SessionModel {
+    /// Starts a follower, and names it. Its stream replays what the feed
+    /// missed while nobody followed, so the feed is not caught up, though
+    /// the follower before left it so: the records that come are held
+    /// until the replay is in and become rows once, not once each. The
+    /// rows shown and the messages on their way stay as they are.
+    func beginFollowing() -> Int {
+        follower += 1
+        caughtUp = false
+        return follower
+    }
+
+    /// The follower `mine` ended: the session left the screen, and
+    /// nothing waits for its messages. Nobody follows now, so the feed is
+    /// no longer known to be caught up, and what needs that, such as
+    /// trying a failed turn again, waits for the next follower's replay.
+    /// Not when a newer follower took over: all this is that one's.
+    func endFollowing(_ mine: Int) {
+        guard mine == follower else { return }
+        preparation?.cancel()
+        caughtUp = false
+    }
+
+    /// Folds one element of the event stream into the session.
+    func receive(_ element: EvClient.StreamElement) {
+        switch element {
+        case .connected:
+            // the stream is open, but live only once it has caught up:
+            // a connection made anew replays what the last one missed.
+            caughtUp = false
+        case .disconnected:
+            connection = .reconnecting
+            caughtUp = false
+        case .reset:
+            transcript = Transcript()
+            // the log starts over, and may not hold what the last replay
+            // recorded: those sends stay until this one records them.
+            recorded = []
+            preparation?.cancel()
+            caughtUp = false
+            ToolSummaries.shared.startedOver(phraseScope)
+            publish(rows: true)
+        case let .event(e):
+            apply(e)
+        case let .events(kept):
+            kept.forEach(apply)
+        case let .failed(e):
+            // nothing follows the session any more.
+            connection = .failed(e.localizedDescription)
+            caughtUp = false
+        }
+    }
+
+    /// Whether the failed turn `turn` can be tried again: it is the
+    /// failure the session stopped at, the feed is caught up with the
+    /// server, and nothing is on its way or waiting, from here or from
+    /// another client. A plan handed over whose answer is not in yet is
+    /// on its way too: it may already have started the work.
+    func canTryAgain(_ turn: String) -> Bool {
+        caughtUp && state.failedLast == turn && outgoing.isEmpty && handoff?.isPending != true
+    }
+
+    /// Asks for the failed turn again, if that still holds when tapped:
+    /// the feed may have moved on, or gone stale, since the button drew.
+    func tryAgain(_ turn: String) {
+        guard canTryAgain(turn), transcript.failedLast == turn else { return }
+        send("Try again.", mode: .queue)
+    }
+
     /// A new session holds nothing to replay: its feed can show at once.
     var isNew: Bool {
-        first != nil
+        first != nil || fresh
     }
 
     /// Styles the replayed messages before their rows exist, in the
@@ -494,6 +503,11 @@ extension SessionModel {
             self.error = "Could not fork: \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// A room's voice finished `lines`: see `spoken`.
+    func hold(_ lines: [LiveRoom.Finals.Said]) {
+        spoken.hold(lines)
     }
 
     /// What the session answered to the input `id`, or to the input that
@@ -541,40 +555,19 @@ extension SessionModel {
     }
 }
 
-/// What is asked of the session beyond a message.
+/// The handoff of a reviewed plan: here, beside the state it keeps.
 extension SessionModel {
-    func interrupt() async {
-        await run(.interrupt(turn: transcript.runningTurn))
-    }
-
-    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
-        await run(.decide(approval: approval.id, approved: approved, reason: reason))
-    }
-
-    /// Sets, pauses, resumes or clears the goal; the server's refusal,
-    /// such as a machine with no way to check a goal, shows as the error.
-    @discardableResult
-    func goal(_ command: Command) async -> Bool {
-        await run(command)
-    }
-
-    /// Turns Plan mode on or off.
-    func plan(_ on: Bool) async {
-        await run(.setPlanning(on))
-    }
-
-    /// Accepts the plan as read: the session leaves Plan mode and works on
-    /// it as its goal. Nil when the server took it; otherwise why not, for
-    /// the sheet that asked.
-    func accept(plan file: FileContent) async -> String? {
+    /// Accepts the plan as read; how it went is in `handoff`. While an
+    /// earlier handoff is unresolved, that one is sent again in its place.
+    func accept(plan file: FileContent) async {
+        guard handoff?.phase != .sending else { return } // one request at a time.
+        let attempt = PlanHandoff.attempt(after: handoff, version: file.version, content: file.content)
+        handoff = attempt
         do {
-            try await client.commandClaiming(
-                id,
-                .implementPlan(id: EvID.make(), version: file.version, content: file.content)
-            )
-            return nil
+            try await submit(attempt.command)
+            handoff?.answered(attempt.id)
         } catch {
-            return error.localizedDescription
+            handoff?.answered(attempt.id, error: error)
         }
     }
 }
