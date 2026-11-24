@@ -256,17 +256,8 @@ impl Transport {
 
     /// Posts a command body once and returns the server's answer.
     async fn post_answer(&self, session: &str, body: Bytes) -> Result<Bytes, Error> {
-        let path = commands(session);
-        let request = self
-            .request(reqwest::Method::POST, &path)
-            .header("Content-Type", "application/json")
-            .body(body);
-        let reply = self.exchange(request, 16 << 20).await?;
-        if reply.status == 200 {
-            Ok(reply.body)
-        } else {
-            Err(refusal(reply.status, &reply.body))
-        }
+        self.exchange_json(reqwest::Method::POST, &commands(session), body)
+            .await
     }
 
     /// Sends `command` to `session` once and answers its acceptance, as
@@ -355,15 +346,10 @@ impl Transport {
         path: &str,
         body: &impl serde::Serialize,
     ) -> Result<T, Error> {
-        let request = self
-            .request(method, path)
-            .header("Content-Type", "application/json")
-            .body(encode(body)?);
-        let reply = self.exchange(request, 16 << 20).await?;
-        if reply.status != 200 {
-            return Err(refusal(reply.status, &reply.body));
-        }
-        decode_off_worker(path, reply.body).await
+        let reply = self
+            .exchange_json(method, path, encode(body)?.into())
+            .await?;
+        decode_off_worker(path, reply).await
     }
 
     /// [`Transport::send_json`] for an answer the caller drops, which may
@@ -374,13 +360,24 @@ impl Transport {
         path: &str,
         body: &impl serde::Serialize,
     ) -> Result<(), Error> {
+        self.exchange_json(method, path, encode(body)?.into())
+            .await
+            .map(drop)
+    }
+
+    async fn exchange_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Bytes,
+    ) -> Result<Bytes, Error> {
         let request = self
             .request(method, path)
             .header("Content-Type", "application/json")
-            .body(encode(body)?);
+            .body(body);
         let reply = self.exchange(request, 16 << 20).await?;
         if reply.status == 200 {
-            Ok(())
+            Ok(reply.body)
         } else {
             Err(refusal(reply.status, &reply.body))
         }
@@ -469,14 +466,8 @@ impl Transport {
     /// Takes control of a session; claiming again is harmless, so a cut
     /// request is sent again as [`Client::claim`] does.
     pub async fn claim(&self, session: &str) -> Result<(), Error> {
-        let body = Bytes::from(encode(&Command::Claim(command::Empty {}))?);
-        let mut tries = 0u32;
-        loop {
-            match self.post(session, body.clone()).await {
-                Err(Error::Io(_)) if tries < 2 => tries += 1,
-                result => return result,
-            }
-        }
+        let body = encode(&Command::Claim(command::Empty {}))?.into();
+        self.retry_command_io(session, body).await
     }
 
     /// Answers an approval, once: a lost answer is reported, not resent.
@@ -499,9 +490,14 @@ impl Transport {
     /// [`Client::discard`]: input already delivered or discarded succeeds
     /// and changes nothing, so a cut request is sent again.
     pub async fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
-        let body = Bytes::from(encode(&Command::Discard(command::Discard {
+        let body = encode(&Command::Discard(command::Discard {
             input: input.to_owned(),
-        }))?);
+        }))?
+        .into();
+        self.retry_command_io(session, body).await
+    }
+
+    async fn retry_command_io(&self, session: &str, body: Bytes) -> Result<(), Error> {
         let mut tries = 0u32;
         loop {
             match self.post(session, body.clone()).await {
