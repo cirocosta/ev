@@ -1457,15 +1457,16 @@ pub struct Session {
     me: std::sync::Weak<Session>,
 }
 /// Count a full queue's loss and decide whether the subscriber stays. A
-/// follower needs a fresh snapshot after a missed text delta or live reset,
+/// follower needs a fresh snapshot after a missed text delta, live reset,
+/// or actual controller change,
 /// even if the model stops streaming. Off the path of a frame queued.
 #[cold]
-fn full(fanout: &timing::Fanout, lag: &Lag, frame: &Published) -> bool {
+fn full(fanout: &timing::Fanout, lag: &Lag, frame: &Published, control_changed: bool) -> bool {
     let kind = text(frame, "type");
     if frame["seq"].as_u64().unwrap_or(0) == 0 && kind != TYPE_LIVE {
         timing::bump(&lag.missed, 1);
         timing::bump(&fanout.dropped, 1);
-        if !lag.passive || kind != TYPE_TEXT {
+        if !lag.passive || !(kind == TYPE_TEXT || control_changed) {
             return true;
         }
     }
@@ -1813,14 +1814,19 @@ impl Session {
         if !claimable(&owner) {
             return Err(SessionError::closed());
         }
+        self.claim_locked(&mut owner, client);
+        Ok(())
+    }
+    fn claim_locked(&self, owner: &mut Inner, client: &str) {
+        let changed = owner.controller != client;
         client.clone_into(&mut owner.controller);
         owner.active = std::time::Instant::now();
         self.summary_changed();
-        self.broadcast(
-            &mut owner,
+        self.broadcast_live(
+            owner,
             frame("control", "control", json!({"client":client})),
+            changed,
         );
-        Ok(())
     }
     pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
         self.subscribe_as(after, false)
@@ -2518,6 +2524,9 @@ impl Session {
     }
     /// Publish a transient frame, encoded once for every subscriber.
     fn broadcast(&self, owner: &mut Inner, frame: Value) {
+        self.broadcast_live(owner, frame, false);
+    }
+    fn broadcast_live(&self, owner: &mut Inner, frame: Value, control_changed: bool) {
         if owner.subscribers.is_empty() {
             return;
         }
@@ -2526,11 +2535,20 @@ impl Session {
         let Ok(line) = journal::encode(&frame) else {
             return;
         };
-        self.publish(owner, Arc::new(frame), line);
+        self.publish_frame(owner, Arc::new(frame), line, control_changed);
     }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.
     fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: bytes::Bytes) {
+        self.publish_frame(owner, event, line, false);
+    }
+    fn publish_frame(
+        &self,
+        owner: &mut Inner,
+        event: Arc<Value>,
+        line: bytes::Bytes,
+        control_changed: bool,
+    ) {
         if owner.subscribers.is_empty() {
             return;
         }
@@ -2540,7 +2558,9 @@ impl Session {
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
-                Err(flume::TrySendError::Full(frame)) => full(fanout, &subscriber.lag, &frame),
+                Err(flume::TrySendError::Full(frame)) => {
+                    full(fanout, &subscriber.lag, &frame, control_changed)
+                }
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
