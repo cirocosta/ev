@@ -370,7 +370,10 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
             // the status of the write is withheld, then not found: neither
             // says GitHub refused the write.
             return await lookups.next() == 1
-                ? (403, Data(#"{"error":"o/r is not a repository this server is configured for","code":"forbidden"}"#.utf8))
+                ? (
+                    403,
+                    Data(#"{"error":"o/r is not a repository this server is configured for","code":"forbidden"}"#.utf8)
+                )
                 : (404, Data(#"{"error":"no such operation","code":"not_found"}"#.utf8))
         }
         let client = stubClient()
