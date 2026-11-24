@@ -15,8 +15,13 @@ struct PullChangesPage: View {
     @State private var threads: [GitHub.Thread] = []
     @State private var folded: Set<String> = []
     @State private var next: Int?
+    /// The first page: the pull request's totals, and the head the diff
+    /// was read at, which a comment on a line names.
+    @State private var first: GitHub.PullFiles?
     @State private var loaded = false
     @State private var error: String?
+    /// A comment on a line, being written.
+    @State private var writing: GitHub.DraftTarget?
 
     var body: some View {
         ScrollViewReader { reader in
@@ -28,7 +33,11 @@ struct PullChangesPage: View {
                     ForEach(files) { file in
                         Section {
                             if !folded.contains(file.id) {
-                                DiffFileBody(file: file, rows: rows[file.id], threads: threads(for: file))
+                                DiffFileBody(
+                                    file: file, rows: rows[file.id], threads: threads(for: file),
+                                    comment: first
+                                        .map { page in { row in comment(on: row, in: file, at: page.headSha) } }
+                                )
                             }
                         } header: {
                             DiffFileHeader(file: file, folded: folded.contains(file.id)) {
@@ -59,7 +68,7 @@ struct PullChangesPage: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             ForEach(files) { file in
-                                Button((file.filename as NSString).lastPathComponent) {
+                                Button((file.path as NSString).lastPathComponent) {
                                     withAnimation { reader.scrollTo(file.id, anchor: .top) }
                                 }
                             }
@@ -75,13 +84,40 @@ struct PullChangesPage: View {
                 await load()
             }
         }
+        .sheet(item: $writing) { target in
+            WriteSheet(client: client, repository: repository, target: target) { _ in
+                Task { await reloadThreads() }
+            }
+        }
+    }
+
+    /// Starts a review comment on `row`: an added or unchanged line by its
+    /// new number on the right, a removed one by its old number on the left.
+    private func comment(on row: Diff.Row, in file: GitHub.PullFile, at head: String) {
+        let anchor: GitHub.Anchor? = switch row.kind {
+        case .removed: row.old.map { GitHub.Anchor(path: file.path, side: "LEFT", line: $0, commit: head) }
+        case .added, .context: row.new.map { GitHub.Anchor(path: file.path, side: "RIGHT", line: $0, commit: head) }
+        default: nil
+        }
+        guard let anchor else { return }
+        writing = GitHub.DraftTarget(
+            server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
+            number: number, anchor: anchor
+        )
+    }
+
+    private func reloadThreads() async {
+        if let detail = try? await client.githubDetail(repository, kind: .pull, number: number) {
+            threads = detail.threads ?? []
+        }
     }
 
     private var summary: some View {
-        let added = files.reduce(0) { $0 + $1.additions }
-        let removed = files.reduce(0) { $0 + $1.deletions }
+        let count = first?.changedFiles ?? files.count
+        let added = first?.additions ?? files.reduce(0) { $0 + $1.additions }
+        let removed = first?.deletions ?? files.reduce(0) { $0 + $1.deletions }
         return HStack(spacing: Space.close) {
-            Text("\(files.count) \(files.count == 1 ? "file" : "files")\(next == nil ? "" : "+")")
+            Text("\(count) \(count == 1 ? "file" : "files") changed")
                 .foregroundStyle(Theme.ink)
             Text("+\(added)").foregroundStyle(Theme.running)
             Text("−\(removed)").foregroundStyle(Theme.failed)
@@ -112,7 +148,7 @@ struct PullChangesPage: View {
     }
 
     private func threads(for file: GitHub.PullFile) -> [GitHub.Thread] {
-        threads.filter { $0.path == file.filename }
+        threads.filter { $0.path == file.path }
     }
 
     private func load() async {
@@ -120,11 +156,12 @@ struct PullChangesPage: View {
             async let page = client.githubPullFiles(repository, pull: number)
             async let detail = client.githubDetail(repository, kind: .pull, number: number)
             let first = try await page
-            files = first.files
+            files = first.items
             next = first.next
+            self.first = first
             threads = await (try? detail)?.threads ?? []
             error = nil
-            await parse(first.files)
+            await parse(first.items)
         } catch {
             self.error = error.localizedDescription
         }
@@ -139,7 +176,7 @@ struct PullChangesPage: View {
             return
         }
         let known = Set(files.map(\.id))
-        let fresh = more.files.filter { !known.contains($0.id) }
+        let fresh = more.items.filter { !known.contains($0.id) }
         files += fresh
         next = more.next
         await parse(fresh)
@@ -174,12 +211,12 @@ struct DiffFileHeader: View {
                     .foregroundStyle(Theme.inkDim)
                     .rotationEffect(.degrees(folded ? 0 : 90))
                 VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(file.filename)
+                    Text(file.path)
                         .font(.footnote.monospaced())
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
                         .truncationMode(.head)
-                    if let previous = file.previousFilename, file.status == "renamed" {
+                    if let previous = file.previousPath, file.status == "renamed" {
                         Text("from \(previous)")
                             .font(.caption.monospaced())
                             .foregroundStyle(Theme.inkDim)
@@ -200,7 +237,7 @@ struct DiffFileHeader: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(file.filename), \(file.additions) added, \(file.deletions) removed")
+        .accessibilityLabel("\(file.path), \(file.additions) added, \(file.deletions) removed")
         .accessibilityValue(folded ? "Folded" : "Shown")
     }
 }
@@ -210,17 +247,21 @@ struct DiffFileBody: View {
     let file: GitHub.PullFile
     let rows: [Diff.Row]?
     let threads: [GitHub.Thread]
+    /// Starts a comment on a line; nil where none can be written.
+    var comment: ((Diff.Row) -> Void)?
 
     var body: some View {
         if file.patch == nil {
-            Text(file.status == "removed" ? "File removed." : "No diff to show: binary, or too large.")
+            Text(file
+                .patchState == "too_large" ? "This file's diff is too large to show." :
+                "No diff to show for this file.")
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
                 .padding(.horizontal, Space.block + 4)
                 .padding(.vertical, Space.block)
         } else if let rows {
             ForEach(rows) { row in
-                DiffLineRow(row: row)
+                DiffLineRow(row: row, comment: comment.map { start in { start(row) } })
                 ForEach(threads(at: row)) { thread in
                     DiffThread(thread: thread)
                 }
@@ -248,6 +289,8 @@ struct DiffFileBody: View {
 /// tinted as added or removed. A hunk's header reads as a quiet band.
 struct DiffLineRow: View {
     let row: Diff.Row
+    /// Starts a review comment on this line; nil where none can be written.
+    var comment: (() -> Void)?
     @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 30
 
     var body: some View {
@@ -277,6 +320,9 @@ struct DiffLineRow: View {
             .padding(.trailing, Space.block)
             .background(tint.map { $0.opacity(0.12) } ?? .clear)
             .contextMenu {
+                if let comment, let line = row.new ?? row.old {
+                    Button("Comment on Line \(line)", systemImage: "text.bubble", action: comment)
+                }
                 Button("Copy Line", systemImage: "doc.on.doc") { UIPasteboard.general.string = row.text }
             }
             .accessibilityElement(children: .ignore)

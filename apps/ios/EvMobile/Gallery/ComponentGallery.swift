@@ -236,14 +236,14 @@
              init(client: EvClient, route: JobRoute) {
         """
         static let file = GitHub.PullFile(
-            filename: "apps/ios/EvMobile/GitHub/CheckPages.swift", status: "modified", additions: 3, deletions: 1,
+            path: "apps/ios/EvMobile/GitHub/CheckPages.swift", status: "modified", additions: 3, deletions: 1,
             patch: patch
         )
         static let renamed = GitHub.PullFile(
-            filename: "apps/ios/EvMobile/GitHub/PullChanges.swift", status: "renamed", additions: 12, deletions: 4,
-            previousFilename: "apps/ios/EvMobile/GitHub/Diff.swift", patch: ""
+            path: "apps/ios/EvMobile/GitHub/PullChanges.swift", status: "renamed", additions: 12, deletions: 4,
+            previousPath: "apps/ios/EvMobile/GitHub/Diff.swift", patch: ""
         )
-        static let binary = GitHub.PullFile(filename: "docs/shot.png", status: "added", additions: 0, deletions: 0)
+        static let binary = GitHub.PullFile(path: "docs/shot.png", status: "added", additions: 0, deletions: 0)
         static var thread: GitHub.Thread {
             let comment = #"{"id":1,"author":{"login":"dot"},"body":"Should this default to the error line instead?"}"#
             let path = "apps/ios/EvMobile/GitHub/CheckPages.swift"

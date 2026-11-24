@@ -240,6 +240,7 @@ struct WriteSheet: View {
         switch target.purpose {
         case "comment": "Comment"
         case "reply": "Reply"
+        case "line-comment": target.anchor.map { "Comment on Line \($0.line)" } ?? "Comment"
         case "edit-comment": "Edit Comment"
         case "edit-item": "Edit"
         case "new-issue": "New Issue"
@@ -300,6 +301,14 @@ struct WriteSheet: View {
             o.number = target.number
             o.commentId = target.commentId
             o.body = draft.body
+        case "line-comment":
+            o = GitHub.Operation(id: id, kind: "review_comment.create")
+            o.number = target.number
+            o.body = draft.body
+            o.path = target.anchor?.path
+            o.side = target.anchor?.side
+            o.line = target.anchor?.line
+            o.commitId = target.anchor?.commit
         case "edit-comment":
             o = GitHub.Operation(id: id, kind: "comment.update")
             o.commentId = target.commentId
