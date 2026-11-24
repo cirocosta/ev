@@ -612,9 +612,12 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let (journal, state) = match open_journal(&self.path(id)) {
+        let path = self.path(id);
+        let (journal, state) = match open_journal(&path) {
             Ok(opened) => opened,
-            Err(_error) if !self.path(id).exists() => return Err(SessionError::not_found()),
+            Err(_) if matches!(path.try_exists(), Ok(false)) => {
+                return Err(SessionError::not_found());
+            }
             Err(error) => return Err(error),
         };
         if journal.is_empty() {
@@ -1374,6 +1377,8 @@ struct Inner {
     resource_cleanup: ResourceCleanup,
     saving: bool,
     broken: Option<SessionError>,
+    /// A refused opening has no worker, even if its prefix needs repair.
+    opening_refusal: Option<SessionError>,
     partial: String,
     thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
@@ -1647,6 +1652,7 @@ impl Session {
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
                 broken: None,
+                opening_refusal: None,
                 partial: String::new(),
                 thinking: None,
                 recovery_usage: ev_protocol::model::Usage::default(),
@@ -1962,10 +1968,7 @@ impl Session {
             self.repair_storage(&mut owner)?;
         }
         if let Some(seq) = owner.state.view.input_source(&input.id) {
-            resubmitted(&owner, seq, &input)?;
-            drop(owner);
-            self.start_turn();
-            return Ok(());
+            return resubmitted(&owner, seq, &input);
         }
         // any input clears a pause, so a resume may find its turn no longer
         // paused; a retry of the one that cleared it returned above.
@@ -2494,6 +2497,14 @@ impl Session {
             Ok(lines) => lines,
             Err(error) => {
                 self.write_failed(owner, &error);
+                if owner.journal.pending()
+                    && admitted
+                        .first()
+                        .is_some_and(|(kind, _)| *kind == "turn.start")
+                    && refused.is_some()
+                {
+                    owner.opening_refusal = refused;
+                }
                 // the state again holds only durable records; repair applies
                 // the group once it is.
                 Self::restore_durable(owner, &error);
@@ -2608,6 +2619,17 @@ impl Session {
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
         let retried = owner.journal.retry()?;
+        // a shell receipt is not model work, even when it is the only
+        // admitted record of a refused opening.
+        let queued_input = match retried.as_slice() {
+            [(event, _)]
+                if text(event, "type") == "input"
+                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
+            {
+                Some(text(&event["input"], "id").to_owned())
+            }
+            _ => None,
+        };
         let mut kinds = Vec::with_capacity(retried.len());
         for (event, line) in retried {
             owner.state.apply_line(&event, &line)?;
@@ -2626,13 +2648,25 @@ impl Session {
             }
         }
         owner.broken = None;
-        // a turn whose opening was the uncertain write never ran: run it.
+        if let Some(refusal) = &owner.opening_refusal {
+            // retain the refusal if finalizing also fails. On the next repair
+            // this still isn't an interrupted worker, so leave its queue alone.
+            let refusal = refusal.clone();
+            self.end_turn(
+                owner,
+                ev_protocol::model::Usage::default(),
+                Some(&refusal.message),
+                false,
+            )?;
+            owner.opening_refusal = None;
+            return Ok(());
+        }
+        // a fully admitted opening never ran before repair: run it now.
         if !interrupted_turn
             && kinds.first().is_some_and(|kind| kind == "turn.start")
             && let Some(id) = owner.state.turn.clone()
-            && !owner.stopping
+            && !owner.ending()
             && !owner.saving
-            && !owner.state.closed
             && let Some(session) = self.me.upgrade()
         {
             session.run_turn(owner, id);
@@ -2653,6 +2687,11 @@ impl Session {
         }
         if interrupted_turn {
             self.discard_pending(owner, "the session stopped after a storage failure")?;
+        } else if let Some(input) = queued_input
+            && owner.state.queue().iter().any(|queued| queued.id == input)
+            && let Some(session) = self.me.upgrade()
+        {
+            session.start_turn_locked(owner);
         }
         Ok(())
     }

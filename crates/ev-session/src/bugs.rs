@@ -72,6 +72,8 @@ struct Queue {
     jobs: VecDeque<Job>,
     scheduled: BTreeSet<(String, String)>,
     known: BTreeMap<String, Weak<Session>>,
+    pending_loads: BTreeSet<String>,
+    pending_summaries: BTreeMap<String, Instant>,
     attempts: BTreeMap<(String, String), Instant>,
     starts: VecDeque<Instant>,
     running: Option<(String, Arc<AtomicBool>)>,
@@ -99,6 +101,8 @@ impl BugService {
                     jobs: VecDeque::new(),
                     scheduled: BTreeSet::new(),
                     known: BTreeMap::new(),
+                    pending_loads: BTreeSet::new(),
+                    pending_summaries: BTreeMap::new(),
                     attempts: BTreeMap::new(),
                     starts: VecDeque::new(),
                     running: None,
@@ -738,6 +742,10 @@ pub(crate) fn pending(state: &AuthoritativeState) -> usize {
         .filter(|report| !finished(report))
         .count()
 }
+fn has_pending_reports(summary: &Value) -> bool {
+    summary["pending_bug_reports"].as_u64().unwrap_or(0) > 0
+}
+
 impl Manager {
     /// Resume the reports sessions left pending. The first call finds
     /// them from listing summaries, which a listing at startup folds
@@ -747,25 +755,64 @@ impl Manager {
             return Ok(());
         };
         if !service.indexed.swap(true, Ordering::AcqRel) {
-            let scan = (|| -> Result<()> {
-                let (ids, described) = self.describe_journals()?;
-                for (id, summary) in ids.iter().zip(described) {
-                    // unrelated corrupt history must not disable reports.
-                    let Ok(summary) = summary else {
-                        continue;
-                    };
-                    if summary["pending_bug_reports"].as_u64().unwrap_or(0) > 0
-                        && let Ok(session) = self.get(id)
-                    {
-                        service.resume(&session)?;
-                    }
+            let (ids, described) = match self.describe_journals() {
+                Ok(described) => described,
+                Err(error) => {
+                    service.indexed.store(false, Ordering::Release);
+                    return Err(error);
                 }
-                Ok(())
-            })();
-            if let Err(error) = scan {
-                service.indexed.store(false, Ordering::Release);
-                return Err(error);
+            };
+            let now = Instant::now();
+            let mut queue = lock(&service.shared.queue);
+            for (id, summary) in ids.iter().zip(described) {
+                match summary {
+                    Ok(summary) if has_pending_reports(&summary) => {
+                        queue.pending_loads.insert(id.clone());
+                    }
+                    Err(error) if error.code == ErrorCode::Unavailable => {
+                        queue.pending_summaries.insert(id.clone(), now);
+                    }
+                    // unrelated corrupt or missing history must not disable reports.
+                    _ => (),
+                }
             }
+        }
+        let due = {
+            let now = Instant::now();
+            lock(&service.shared.queue)
+                .pending_summaries
+                .iter_mut()
+                .filter_map(|(id, last)| {
+                    if now.saturating_duration_since(*last) < service.shared.options.retry {
+                        return None;
+                    }
+                    *last = now;
+                    Some(id.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        for id in due {
+            // retry the summary without opening a writer for unrelated history.
+            let pending = match self.describe(&id) {
+                Ok(summary) => has_pending_reports(&summary),
+                Err(error) if error.code == ErrorCode::Unavailable => continue,
+                Err(_) => false,
+            };
+            let mut queue = lock(&service.shared.queue);
+            queue.pending_summaries.remove(&id);
+            if pending {
+                queue.pending_loads.insert(id);
+            }
+        }
+        let pending_loads = lock(&service.shared.queue).pending_loads.clone();
+        for id in pending_loads {
+            // loading registers the live owner; never hold the queue lock across it.
+            match self.get(&id) {
+                Ok(_) => (),
+                Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed) => (),
+                Err(_) => continue,
+            }
+            lock(&service.shared.queue).pending_loads.remove(&id);
         }
         let known = {
             let mut queue = lock(&service.shared.queue);

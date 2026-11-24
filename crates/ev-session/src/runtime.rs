@@ -73,14 +73,16 @@ const THINKING_WINDOW: Duration = Duration::from_millis(200);
 
 impl Session {
     pub(crate) fn start_turn(self: &Arc<Self>) {
-        let mut owner = lock(&self.inner);
+        self.start_turn_locked(&mut lock(&self.inner));
+    }
+
+    pub(crate) fn start_turn_locked(self: &Arc<Self>, owner: &mut Inner) {
         if owner.cancel.is_some()
             || owner.state.turn.is_some()
-            || owner.state.closed
-            || owner.stopping
+            || owner.ending()
             || owner.saving
             || owner.broken.is_some()
-            || (owner.state.queue().is_empty() && !Self::has_delegation_result(&owner))
+            || (owner.state.queue().is_empty() && !Self::has_delegation_result(owner))
             || owner.state.view.compaction_paused.is_some()
         {
             return;
@@ -96,7 +98,7 @@ impl Session {
             let input = input.id.clone();
             if self
                 .append(
-                    &mut owner,
+                    owner,
                     "discard",
                     "discard",
                     json!({
@@ -109,7 +111,7 @@ impl Session {
                 return;
             }
         }
-        if owner.state.queue().is_empty() && !Self::has_delegation_result(&owner) {
+        if owner.state.queue().is_empty() && !Self::has_delegation_result(owner) {
             return;
         }
         let id = new_id();
@@ -132,7 +134,7 @@ impl Session {
                 json!({"input":input.id,"reason":ev_protocol::COMPACT_REQUESTED}),
             ));
             owner.compact_turn = true;
-            return self.open_turn(&mut owner, id, opening);
+            return self.open_turn(owner, id, opening);
         }
         let voice_context = owner.state.voice_context();
         if !voice_context.is_empty() {
@@ -150,11 +152,11 @@ impl Session {
             ));
         }
         opening.extend(
-            Self::delegation_messages(&owner)
+            Self::delegation_messages(owner)
                 .into_iter()
                 .map(|message| ("message", "message", message)),
         );
-        self.open_turn(&mut owner, id, opening);
+        self.open_turn(owner, id, opening);
     }
     /// Append the opening records of turn `id` and run it.
     fn open_turn(
