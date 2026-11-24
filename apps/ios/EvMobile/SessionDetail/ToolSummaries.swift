@@ -180,10 +180,27 @@ final class ToolSummaries {
     private static func engine() -> any PhraseEngine {
         // for driving the row where the device has no model: a stand-in
         // phrase after a model's kind of wait. Never set in a release.
-        if ProcessInfo.processInfo.environment["EV_PHRASES"] == "standin" {
+        let environment = ProcessInfo.processInfo.environment
+        if environment["EV_PHRASES"] == "standin" {
             return StandIn()
         }
+        // unit tests host the app; each run on each simulator would load
+        // the system's model, which holds gigabytes of the Mac's memory.
+        if environment["EV_PHRASES"] == "off" || environment["XCTestConfigurationFilePath"] != nil {
+            return Off()
+        }
         return OnDevice()
+    }
+}
+
+/// No model: rows keep their plain lines.
+struct Off: PhraseEngine {
+    var ready: Bool {
+        false
+    }
+
+    func phrase(for _: ToolDigest) async -> String? {
+        nil
     }
 }
 
