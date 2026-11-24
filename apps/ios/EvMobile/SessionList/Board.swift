@@ -16,6 +16,15 @@ enum Route: Hashable {
     case new(Scope)
     /// The new session page on a machine, with a pull request as its input.
     case pull(URL, String)
+
+    /// The route is a new session page, which a widget launch leaves as
+    /// it is, with its draft.
+    var composes: Bool {
+        switch self {
+        case .sessions: false
+        case .new, .pull: true
+        }
+    }
 }
 
 /// A session just started from the new session page, with the message
@@ -50,29 +59,17 @@ struct Board: View {
         NavigationStack(path: $path) {
             Library(model: model, showSessions: { path.append(Route.sessions(.all)) }, open: { path.append($0) })
                 .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case let .sessions(scope):
-                        SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
-                    case let .new(scope):
-                        NewSessionView(
-                            opening: $opening,
-                            model: model, scope: scope, hero: hero,
-                            // the page stays beneath, so back returns the
-                            // session into the composer it came from.
-                            open: { path.append($0) },
-                            showSessions: { path.removeLast() }
-                        )
-                        .onAppear { composing = true }
-                        .onDisappear { composing = false }
-                    case let .pull(server, url):
-                        NewSessionView(
-                            opening: $opening,
-                            model: model, scope: .machine(server), hero: hero,
-                            open: { path.append($0) },
-                            showSessions: { path.removeLast() },
-                            preset: EvClient.Repository(pullRequest: url)
-                        )
-                    }
+                    destination(route)
+                        .onAppear {
+                            if route.composes {
+                                composing = true
+                            }
+                        }
+                        .onDisappear {
+                            if route.composes {
+                                composing = false
+                            }
+                        }
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
                     GitHubDestination(route: route, model: model) { server, url in
@@ -131,6 +128,31 @@ struct Board: View {
             if let id = ProcessInfo.processInfo.environment["EV_OPEN"], let first = model.machines.first {
                 path.append(SessionRef(server: first.id, id: id))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: Route) -> some View {
+        switch route {
+        case let .sessions(scope):
+            SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
+        case let .new(scope):
+            NewSessionView(
+                opening: $opening,
+                model: model, scope: scope, hero: hero,
+                // the page stays beneath, so back returns the
+                // session into the composer it came from.
+                open: { path.append($0) },
+                showSessions: { path.removeLast() }
+            )
+        case let .pull(server, url):
+            NewSessionView(
+                opening: $opening,
+                model: model, scope: .machine(server), hero: hero,
+                open: { path.append($0) },
+                showSessions: { path.removeLast() },
+                preset: EvClient.Repository(pullRequest: url)
+            )
         }
     }
 }
