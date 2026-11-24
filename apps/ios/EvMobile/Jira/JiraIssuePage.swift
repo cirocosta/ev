@@ -9,6 +9,11 @@ struct JiraIssuePage: View {
     let key: String
     @State private var issue: Jira.Issue?
     @State private var error: EvError?
+    /// The description's blocks, parsed away from the main actor.
+    @State private var blocks: [MarkdownBlock]?
+    /// The whole description is shown, not its first blocks.
+    @State private var whole = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         List {
@@ -17,11 +22,7 @@ struct JiraIssuePage: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: Space.block, bottom: 0, trailing: Space.block))
                 if let description = issue.description, !description.isEmpty {
-                    Section("Description") {
-                        JiraDescription(source: description)
-                            .padding(.vertical, Space.tight)
-                            .listRowBackground(Theme.raised)
-                    }
+                    Section("Description") { describe(description) }
                 }
                 if let parent = issue.item.parent {
                     Section("Parent") {
@@ -101,6 +102,47 @@ struct JiraIssuePage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The description as rows of its blocks, so the list lays out only
+    /// those in view. A long one shows its first blocks, within about a
+    /// screenful, then a way to read the rest: the parent and children
+    /// stay a short scroll away, and only what is shown is read aloud.
+    @ViewBuilder private func describe(_: String) -> some View {
+        if let blocks {
+            let shown = whole ? blocks : Self.preview(blocks)
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, block in
+                MarkdownText.row(block)
+                    .listRowBackground(Theme.raised)
+                    .listRowSeparator(.hidden)
+            }
+            // a preview that holds every block needs no button.
+            if blocks.count > Self.preview(blocks).count {
+                Button(whole ? "Show Less" : "Show More") {
+                    withAnimation(Motion.toggle(reduceMotion)) { whole.toggle() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .listRowBackground(Theme.raised)
+                .listRowSeparator(.hidden)
+            }
+        } else {
+            ProgressView().listRowBackground(Theme.raised)
+        }
+    }
+
+    /// The first blocks of a description, within about a screenful of text.
+    nonisolated static func preview(_ blocks: [MarkdownBlock], budget: Int = 600) -> [MarkdownBlock] {
+        var used = 0
+        var kept: [MarkdownBlock] = []
+        for block in blocks {
+            let size = block.textLength
+            if !kept.isEmpty, used + size > budget {
+                break
+            }
+            kept.append(block)
+            used += size
+        }
+        return kept
+    }
+
     @ViewBuilder private func details(_ issue: Jira.Issue) -> some View {
         let rows: [(String, String)] = [
             ("Assignee", issue.assignee?.displayName), ("Reporter", issue.reporter?.displayName),
@@ -134,7 +176,10 @@ struct JiraIssuePage: View {
 
     private func load() async {
         do {
-            issue = try await client.jiraIssue(key)
+            let fetched = try await client.jiraIssue(key)
+            let source = fetched.description ?? ""
+            blocks = await Task.detached(priority: .userInitiated) { MarkdownBlock.cached(source) }.value
+            issue = fetched
             error = nil
         } catch {
             self.error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
@@ -150,43 +195,15 @@ struct JiraIssuePage: View {
     }
 }
 
-/// A ticket's description: whole when short; a long one shows its first
-/// part, fading out, with a way to read the rest, so the ticket's parent
-/// and children stay a short scroll away, as Jira's View More does.
-struct JiraDescription: View {
-    let source: String
-    @State private var whole = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// About a screenful of prose; a shorter one is shown whole.
-    private static let long = 700
-    private static let shown: CGFloat = 240
-
-    var body: some View {
-        let folds = source.count > Self.long && !whole
-        VStack(alignment: .leading, spacing: Space.close) {
-            // laid out whole, then cut: a height cap alone would squeeze
-            // each line to one and centre what is left.
-            MarkdownText(source: source)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(height: folds ? Self.shown : nil, alignment: .top)
-                .clipped()
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0.7),
-                            .init(color: folds ? .clear : .black, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
-            if source.count > Self.long {
-                Button(whole ? "Show Less" : "Show More") {
-                    withAnimation(Motion.toggle(reduceMotion)) { whole.toggle() }
-                }
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.borderless)
-            }
+extension MarkdownBlock {
+    /// About how much text the block shows, for a preview's budget.
+    var textLength: Int {
+        switch self {
+        case let .heading(_, text), let .paragraph(text), let .quote(text): text.count
+        case let .list(items): items.reduce(0) { $0 + $1.text.count }
+        case let .code(_, text), let .visual(_, text, _): text.count
+        case .rule: 1
+        case let .table(header, rows, _, _): header.joined().count + rows.joined().joined().count
         }
     }
 }

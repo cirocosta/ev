@@ -5,15 +5,16 @@ import SwiftUI
 /// by status category: in progress, to do, done recently.
 struct JiraMine: View {
     let client: EvClient
-    @State private var items: [Jira.Item] = []
-    @State private var cursor: String?
-    @State private var loaded = false
-    @State private var error: EvError?
-    @State private var paging = false
+    @State private var model: JiraMineModel
+
+    init(client: EvClient) {
+        self.client = client
+        _model = State(initialValue: JiraMineModel(client: client))
+    }
 
     var body: some View {
         List {
-            ForEach(Jira.sections(items), id: \.category) { section in
+            ForEach(Jira.sections(model.items), id: \.category) { section in
                 Section {
                     ForEach(section.items) { item in
                         NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, item.key)) {
@@ -29,66 +30,57 @@ struct JiraMine: View {
                     }
                 }
             }
-            if cursor != nil {
-                // the next page comes when the end of this one shows.
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .onAppear { Task { await more() } }
+            if model.cursor != nil {
+                footer.listRowBackground(Color.clear)
             }
         }
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay { placeholder }
         .navigationTitle("My Tickets")
-        .refreshable { await load() }
+        .refreshable { await model.load() }
         .task {
-            if !loaded {
-                await load()
+            if !model.loaded {
+                await model.load()
             }
         }
     }
 
+    /// The next page: on its way when the end shows, or why it is not.
+    @ViewBuilder private var footer: some View {
+        if model.pageFailed {
+            HStack {
+                Text("More tickets could not be loaded.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.inkDim)
+                Spacer()
+                Button("Try Again") { Task { await model.retry() } }
+                    .font(.footnote.weight(.semibold))
+            }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .onAppear { Task { await model.more() } }
+        }
+    }
+
     @ViewBuilder private var placeholder: some View {
-        if let error, items.isEmpty {
+        if let error = model.error, model.items.isEmpty {
             ContentUnavailableView {
                 Label(Self.title(error), systemImage: "exclamationmark.triangle")
             } description: {
                 Text(Self.explanation(error))
             } actions: {
-                Button("Try Again") { Task { await load() } }
+                Button("Try Again") { Task { await model.load() } }
             }
-        } else if !loaded {
+        } else if !model.loaded {
             ProgressView()
-        } else if items.isEmpty {
+        } else if model.items.isEmpty {
             ContentUnavailableView(
                 "No Tickets",
                 systemImage: "checkmark.circle",
                 description: Text("Nothing is assigned to you.")
             )
-        }
-    }
-
-    private func load() async {
-        do {
-            let page = try await client.jiraMine()
-            items = page.items
-            cursor = page.cursor
-            error = nil
-        } catch {
-            self.error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
-        }
-        loaded = true
-    }
-
-    private func more() async {
-        guard let next = cursor, !paging else { return }
-        paging = true
-        defer { paging = false }
-        if let page = try? await client.jiraMine(cursor: next) {
-            let known = Set(items.map(\.key))
-            items += page.items.filter { !known.contains($0.key) }
-            cursor = page.cursor
         }
     }
 
