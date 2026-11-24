@@ -233,6 +233,7 @@ final class LiveVoice {
         var turn = Self.turn(snapshot.transcripts)
         // either side's line is named by its room, to match it to its row.
         turn.identity = turn.line.isEmpty && turn.mineLine.isEmpty ? nil : identity
+        turn.mineFinals = Self.finals(snapshot.transcripts, identity: identity)
         if !turn.line.isEmpty {
             (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
             turn.order = finals.place(of: turn.line)
@@ -246,10 +247,6 @@ final class LiveVoice {
             said = Turn()
         }
     }
-
-    /// How long a finished exchange stays in the room before the thread
-    /// alone holds it.
-    static let linger: TimeInterval = 5
 
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
     /// the session says is still spoken.

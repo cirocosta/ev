@@ -320,6 +320,42 @@ func anAbandonedPartialLeavesNoBubble() {
     #expect(backlog.count == 8 && backlog.last?.key.id == "t20")
 }
 
+/// An older line finishes in the same snapshot where a newer one is
+/// being said: the older stays held while the newer grows, and its row
+/// publishing takes away only that line.
+@Test
+func anOlderFinalStaysWhileANewerLineGrows() throws {
+    let room = LiveRoom.Identity(room: "r1", generation: 1)
+    var published: Set<LiveRoom.LineKey> = []
+    let named = { (key: LiveRoom.LineKey) in published.contains(key) }
+    func said(_ lines: [String]) throws -> LiveVoice.Turn {
+        let lines = try window(lines)
+        var turn = LiveVoice.turn(lines)
+        turn.identity = room
+        turn.mineFinals = LiveVoice.finals(lines, identity: room)
+        return turn
+    }
+
+    // snapshot 1: t1 is being said.
+    var held = try LiveVoice.holding([], said: said(["t1 user:Open the"]), named: named)
+    #expect(held.isEmpty)
+
+    // snapshot 2: t1 is final and t3 already grows.
+    var turn = try said(["t1 user final:Open the diff", "t3 user:and"])
+    held = LiveVoice.holding(held, said: turn, named: named)
+    #expect(LiveVoice.speaking(held: held, said: turn, named: named).map(\.key.id) == ["t1", "t3"])
+
+    // t3 grows; t1 stays.
+    turn = try said(["t1 user final:Open the diff", "t3 user:and comment"])
+    held = LiveVoice.holding(held, said: turn, named: named)
+    #expect(LiveVoice.speaking(held: held, said: turn, named: named).map(\.text) == ["Open the diff", "and comment"])
+
+    // t1's row publishes: only t1 goes.
+    published.insert(LiveRoom.LineKey(room: room, id: "t1"))
+    held = LiveVoice.holding(held, said: turn, named: named)
+    #expect(LiveVoice.speaking(held: held, said: turn, named: named).map(\.key.id) == ["t3"])
+}
+
 /// A room that does not name its lines shows no bubble: words alone
 /// cannot tell a repeat from the line already shown.
 @Test
