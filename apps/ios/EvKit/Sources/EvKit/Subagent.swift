@@ -22,15 +22,19 @@ public struct SubagentCall: Equatable, Sendable {
     /// The first line of what it came back with, for a wait that ended.
     public var result: String?
 
-    /// Nil for a call that is not to a subagent.
+    /// Nil for a call that is not to a subagent, and for one that stops a
+    /// child or lists models: those read as ordinary calls.
     public init?(_ tool: ToolItem) {
         guard tool.call.name == "subagent" else { return nil }
         let arg = { (key: String) in tool.call.arguments[key]?.string ?? "" }
+        guard arg("action").isEmpty else { return nil }
         task = arg("task")
         machine = arg("machine")
         let output = tool.result ?? ""
+        // the child as the server recorded it with the result; before the
+        // result, a wait's own `session`. never a reference in its prose.
         let named = arg("session")
-        session = named.isEmpty ? Self.id(in: output) : named
+        session = !tool.child.isEmpty ? tool.child : (named.isEmpty ? nil : named)
         let waits = task.isEmpty
         if tool.failed || tool.interrupted {
             phase = .failed
@@ -42,10 +46,28 @@ public struct SubagentCall: Equatable, Sendable {
         result = waits && !tool.isRunning ? Self.result(in: output) : nil
     }
 
-    /// The 32 hex digits after "subagent " in a call's output.
-    static func id(in output: String) -> String? {
-        guard let range = output.range(of: #"subagent [0-9a-f]{32}"#, options: .regularExpression) else { return nil }
-        return String(output[range].dropFirst("subagent ".count))
+    /// Where each child scheduled in `tools` runs: its machine, or empty
+    /// for the parent's own. A wait names no machine, so only a child
+    /// scheduled here can be placed.
+    public static func places(in tools: [ToolItem]) -> [String: String] {
+        var places: [String: String] = [:]
+        for tool in tools {
+            guard let agent = SubagentCall(tool), agent.phase != .failed, !agent.task.isEmpty,
+                  let child = agent.session else { continue }
+            places[child] = agent.machine
+        }
+        return places
+    }
+
+    /// The child, when it is known to be a session of the parent's own
+    /// machine: a scheduled one that names no machine, or one waited for
+    /// that `places` put here. Nil wherever that is not certain.
+    public func localChild(places: [String: String]) -> String? {
+        guard let session else { return nil }
+        if !task.isEmpty {
+            return machine.isEmpty ? session : nil
+        }
+        return places[session] == "" ? session : nil
     }
 
     /// What a wait's output says the child came back with: its first line

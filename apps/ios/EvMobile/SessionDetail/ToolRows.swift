@@ -88,6 +88,7 @@ struct ToolGroupRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
                 }
+                .environment(\.subagentPlaces, SubagentCall.places(in: tools))
                 .padding(.leading, Space.block)
                 .overlay(alignment: .leading) { TraceRule() }
                 .padding(.leading, 7)

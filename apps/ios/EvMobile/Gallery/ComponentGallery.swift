@@ -84,6 +84,13 @@
                 state("A run of agent calls") {
                     ToolGroupRow(tools: [Fixture.agent(scheduled: true), Fixture.wait(done: true)], scope: "gallery")
                 }
+                state("Launched elsewhere, then waited for: no links") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
+                        ToolLine(tool: Fixture.wait(done: true))
+                    }
+                    .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
+                }
             case .voice:
                 state("The voice") { SpokenRow(line: SpokenItem(
                     mine: false,
@@ -203,11 +210,18 @@
             if !machine.isEmpty {
                 args["machine"] = machine
             }
-            return item(call("subagent", args), result: "subagent \(child): scheduled")
+            var tool = item(call("subagent", args), result: "subagent \(child): scheduled; status running")
+            tool.child = child
+            return tool
         }
 
         static func wait(done: Bool) -> ToolItem {
-            item(call("subagent", ["session": child]), result: done ? "subagent \(child): result: /home/ev/work" : nil)
+            var tool = item(
+                call("subagent", ["session": child]),
+                result: done ? "subagent \(child): result: /home/ev/work" : nil
+            )
+            tool.child = done ? child : ""
+            return tool
         }
     }
 #endif

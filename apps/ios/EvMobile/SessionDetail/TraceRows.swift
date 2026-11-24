@@ -99,6 +99,7 @@ struct SubagentLine: View {
     @ScaledMetric(relativeTo: .footnote) private var glyph: CGFloat = 16
     @Environment(\.openSession) private var openSession
     @Environment(\.sessionServer) private var server
+    @Environment(\.subagentPlaces) private var places
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -155,9 +156,9 @@ struct SubagentLine: View {
         }
     }
 
-    /// The child session, when this machine holds it.
+    /// The child session, when this machine is known to hold it.
     private var target: SessionRef? {
-        guard let server, let id = agent.session, agent.machine.isEmpty else { return nil }
+        guard let server, let id = agent.localChild(places: places) else { return nil }
         return SessionRef(server: server, id: id)
     }
 

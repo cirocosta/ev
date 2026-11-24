@@ -79,6 +79,9 @@ public struct ToolItem: Sendable {
     public var approved: Bool?
     /// How a shell call went, as the server recorded it with the result.
     public var recorded: ToolStatus?
+    /// The child session a subagent call was about, as the server recorded
+    /// it with the result; empty until then, and for any other call.
+    public var child = ""
 
     public var isRunning: Bool {
         result == nil && !interrupted && !skipped
@@ -427,6 +430,7 @@ public struct Transcript: Sendable {
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text
                 $0.recorded = m.shell
+                $0.child = m.subagentChild
                 $0.failed = m.failed
                 $0.interrupted = m.interrupted
                 $0.skipped = m.skipped
