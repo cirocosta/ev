@@ -21,7 +21,9 @@ const LOGIN: &str =
 pub fn open(session: &SessionInfo, remote: bool) -> Result<()> {
     let provider = session.pod.as_ref().map(|pod| pod.provider.as_str());
     if provider == Some(ev_protocol::MICROVM_PROVIDER) {
-        return Err(Error::Usage("ev pod login is not supported for MicroVM pools".into()));
+        return Err(Error::Usage(
+            "ev pod login is not supported for MicroVM pools".into(),
+        ));
     }
     if provider == Some(ev_remote::compute::DOCKER) {
         let docker = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());

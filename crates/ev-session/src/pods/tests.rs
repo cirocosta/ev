@@ -2353,7 +2353,6 @@ fn removed_ordinary_pool_retry_does_not_replay_dormant_session() {
     assert!(fixture.manager.loaded(&id).is_none());
 }
 
-
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn missing_microvm_owner_refuses_roots_and_never_falls_back() {
@@ -2364,7 +2363,10 @@ fn missing_microvm_owner_refuses_roots_and_never_falls_back() {
     }});
     let pod = session_pod(&recorded).unwrap();
     let check = compute.check(&pod).unwrap_err();
-    assert!(check.contains("recorded microVM pool is unavailable"), "{check}");
+    assert!(
+        check.contains("recorded microVM pool is unavailable"),
+        "{check}"
+    );
     let start = compute.start(&pod, &|_| {}, &|| false).err().unwrap();
     assert_eq!(check, start);
     let connection = compute.connect(&pod).err().unwrap().to_string();

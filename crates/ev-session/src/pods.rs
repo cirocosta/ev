@@ -35,7 +35,9 @@ pub trait Pods: Send + Sync {
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn admit_microvm(&self, _pool: &str, _definition: &Value) -> Result<ev_protocol::MicrovmSpec> {
-        Err(SessionError::unavailable("MicroVM pool has no configured owner"))
+        Err(SessionError::unavailable(
+            "MicroVM pool has no configured owner",
+        ))
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -158,12 +160,16 @@ impl Pods for Compute {
         uid: &str,
         commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
     ) -> Result<()> {
-        self.vm(pod).map_err(SessionError::unavailable)?.finish_microvm(pod, uid, commit)
+        self.vm(pod)
+            .map_err(SessionError::unavailable)?
+            .finish_microvm(pod, uid, commit)
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn microvm_final_pending(&self, pod: &Pod, uid: &str) -> Result<bool> {
-        self.vm(pod).map_err(SessionError::unavailable)?.microvm_final_pending(pod, uid)
+        self.vm(pod)
+            .map_err(SessionError::unavailable)?
+            .microvm_final_pending(pod, uid)
     }
 
     fn unpack_with_cancel(
@@ -496,9 +502,7 @@ impl Manager {
         if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
             && !request.on.is_empty()
         {
-            return Err(SessionError::invalid(
-                "MicroVM requires a named pool",
-            ));
+            return Err(SessionError::invalid("MicroVM requires a named pool"));
         }
         let image = if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
             &request.image
@@ -538,10 +542,14 @@ impl Manager {
                 if let Some(spec) = self.config.pods.microvm_spec(&pool.name) {
                     return microvm::placement(id, image, pool, &spec);
                 }
-                return Err(SessionError::invalid("named MicroVM pool requires a pinned definition"));
+                return Err(SessionError::invalid(
+                    "named MicroVM pool requires a pinned definition",
+                ));
             }
             #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            return Err(SessionError::unavailable("MicroVM pools require a Linux x86-64 EV server"));
+            return Err(SessionError::unavailable(
+                "MicroVM pools require a Linux x86-64 EV server",
+            ));
         }
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();

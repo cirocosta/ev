@@ -18,7 +18,11 @@ pub(super) fn placement(
     validate_microvm_image(image)?;
     if !spec.valid()
         || pool.context != pool.name
-        || pool.settings.idle.as_deref().is_some_and(|idle| duration(idle).is_none())
+        || pool
+            .settings
+            .idle
+            .as_deref()
+            .is_some_and(|idle| duration(idle).is_none())
         || (pool.microvm.is_some() && !pool.labels.is_empty())
         || (PodSettings {
             idle: None,
@@ -237,7 +241,11 @@ impl Microvm {
         // the archive or accepting completion. The guest has already sealed.
         let limit = ev_vm::pool::wire::EXPORT_LIMIT;
         #[cfg(test)]
-        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) { 0 } else { limit };
+        let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
+            0
+        } else {
+            limit
+        };
         self.runtime()
             .block_on(self.pool.export_workspace(admission, final_copy, limit))
             .map_err(string)

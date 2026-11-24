@@ -681,7 +681,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 #[test]
 fn microvm_pool_never_matches_labels() {
@@ -693,7 +692,10 @@ fn microvm_pool_never_matches_labels() {
     });
     let named = place(&settings, "first", true).unwrap();
     assert!(named.explicit);
-    assert_eq!(named.valid_provider().unwrap(), ev_protocol::MICROVM_PROVIDER);
+    assert_eq!(
+        named.valid_provider().unwrap(),
+        ev_protocol::MICROVM_PROVIDER
+    );
     let labels = BTreeMap::from([("provider".into(), "microvm".into())]);
     assert!(select(&settings, &labels).is_err());
     let labels = BTreeMap::from([("os".into(), "linux".into())]);
