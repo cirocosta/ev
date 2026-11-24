@@ -339,6 +339,10 @@ hexadecimal characters.
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
 | `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. Streams progress; the limit is 20 minutes. |
 
+For an unpinned Git input, omit `branch` to use the remote's default
+branch. Preparation resolves that branch and records its name and commit.
+A request that supplies `commit` must also name a branch.
+
 Over the network, `POST /v1/volume-sessions` refuses an input that
 copies the server's own files (a `directory`, or a `repository` given as
 an absolute path or a `file://` URL) with `403`, and ignores `env`. The

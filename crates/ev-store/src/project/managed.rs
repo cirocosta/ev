@@ -181,6 +181,39 @@ impl Provisioner {
         .await
     }
 
+    /// Resolve the remote's symbolic HEAD, not the acquisition cache's HEAD.
+    pub async fn default_branch(
+        &self,
+        repository: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        Definition::validate_repository(repository)?;
+        let output = run_git(
+            &self.root,
+            &[
+                "ls-remote",
+                "--exit-code",
+                "--symref",
+                "--",
+                repository,
+                "HEAD",
+            ],
+            false,
+            cancellation,
+        )
+        .await?;
+        let branch = output
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+            })
+            .ok_or_else(|| {
+                invalid("Git repository has no default branch; select a branch explicitly")
+            })?;
+        Ok(branch.to_owned())
+    }
+
     /// Resolve a definition's branch to its current commit, fetching it into
     /// the shared acquisition cache.
     pub async fn resolve(
