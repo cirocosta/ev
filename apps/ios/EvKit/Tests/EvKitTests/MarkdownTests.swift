@@ -67,6 +67,12 @@ import Testing
         // them is still inside the code.
         "\(fence)\n~~~\n\nhello\n\(fence)\n\nafter",
         "~~~\ntext\n\nmore\n~~~\n\nend",
+        // tables: a grid that a long cell makes records, a row wider and
+        // one narrower than the header, pipes with no rule under them,
+        // and a table cut short by text.
+        "| a | b |\n| :-: | --- |\n| 1 | 2 | 3 |\n| x |\n| \(String(repeating: "y", count: 30)) | z |\nafter",
+        "| a | b | c | d |\n| - | - | - | - |\n| 1 | 2 |\n\n| no | rule |\n| here |\n> quote",
+        "|\n| - |\n|\n\n| a |\n|\n| - |",
     ]
     for doc in docs {
         // every moment of a stream: each prefix, as tokens would leave it,
@@ -112,6 +118,38 @@ func aGrowingFenceParsesEachLineOnce(step: Int) {
     }
     // a line once when it is whole, and the unfinished one once a call.
     #expect(stream.parsed <= 1024 + 4 + calls, "\(stream.parsed) lines for \(calls) calls")
+    #expect(stream.blocks(of: source).blocks == MarkdownBlock.parse(source))
+}
+
+/// A table that is still being written is split into cells a line at a
+/// time, each line once when it is whole and the unfinished one once a
+/// call: 500 rows streamed a row at a time, or a few bytes at a time.
+/// Splitting all its lines again with each call was 126,000 splits for
+/// the rows. Its blocks are the one-shot parse's along the way and at
+/// the end, a grid until a long cell makes it records.
+@Test(arguments: [0, 5])
+func aGrowingTableSplitsEachLineOnce(step: Int) {
+    var source = "Intro.\n\n| Name | Port |\n| --- | --- |\n"
+    let rows = (1 ... 500).map { "| host\($0) | \($0 == 400 ? String(repeating: "p", count: 30) : "\($0)") |\n" }
+    let table = rows.joined()
+    var stream = GrowingMarkdown()
+    var calls = 0
+    var at = table.startIndex
+    while at < table.endIndex {
+        let end = step == 0
+            ? table[at...].firstIndex(of: "\n").map(table.index(after:)) ?? table.endIndex
+            : table.index(at, offsetBy: step, limitedBy: table.endIndex) ?? table.endIndex
+        source += table[at ..< end]
+        at = end
+        let grown = stream.blocks(of: source).blocks
+        calls += 1
+        if calls % 97 == 0 {
+            #expect(grown == MarkdownBlock.parse(source), "at \(calls) calls")
+        }
+    }
+    #expect(stream.scanned <= 2 + 500 + calls, "\(stream.scanned) lines split for \(calls) calls")
+    #expect(stream.blocks(of: source).blocks == MarkdownBlock.parse(source))
+    source += "\nafter"
     #expect(stream.blocks(of: source).blocks == MarkdownBlock.parse(source))
 }
 

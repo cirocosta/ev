@@ -95,6 +95,8 @@ public struct GrowingMarkdown: Sendable {
     /// Bytes of text fed before a call that the call compared or copied,
     /// over all calls.
     private(set) var walked = 0
+    /// Lines of tables split into cells, over all calls.
+    private(set) var scanned = 0
 
     /// `shown` is how much of an open fence's code a reader shows. Past
     /// it, the line still being written is left out of the fence, where
@@ -122,8 +124,11 @@ public struct GrowingMarkdown: Sendable {
         return source.withUTF8 { utf8 in
             while let end = utf8[fed...].firstIndex(of: UInt8(ascii: "\n")) {
                 let line = Self.line(utf8[fed ..< end])
+                let scans = parser.scans
                 parser.feed(line, at: fed)
                 parsed += 1
+                // a table's line is split as it is fed, never again.
+                scanned += parser.scans - scans
                 fed = end + 1
                 // a blank line that another line follows: what came before
                 // it cannot change, unless a fence is open across it. a
@@ -140,6 +145,7 @@ public struct GrowingMarkdown: Sendable {
             walked += parser.fenceBytes < shown ? parser.fenceBytes : 0
             rest.feed(Self.line(utf8[fed...]), at: fed, shown: shown)
             parsed += 1
+            scanned += rest.scans - parser.scans
             return (settled + rest.finish(), settled.count)
         }
     }
@@ -196,25 +202,32 @@ public struct TablePlan: Equatable, Sendable {
     /// than a grid's ends the weighing: a wide or long table is records,
     /// and its cells' lengths would go unused.
     static func measured(header: [String], rows: [[String]]) -> (plan: TablePlan, weighed: Int) {
-        let records = TablePlan(widths: Array(repeating: 0, count: gridColumns + 1))
         guard header.count <= gridColumns else { return (records, 0) }
         var widths = Array(repeating: 0, count: header.count)
         var weighed = 0
-        // whether every cell of `row` fits a grid's.
-        func fits(_ row: [String]) -> Bool {
-            for (i, cell) in row.prefix(header.count).enumerated() {
-                weighed += 1
-                // counted no further than a grid's cell is long.
-                let width = cell.prefix(gridCell + 1).count
-                if width > gridCell {
-                    return false
-                }
-                widths[i] = max(widths[i], width)
-            }
-            return true
-        }
-        guard fits(header), rows.allSatisfy(fits) else { return (records, weighed) }
+        guard fits(header, into: &widths, weighed: &weighed),
+              rows.allSatisfy({ fits($0, into: &widths, weighed: &weighed) })
+        else { return (records, weighed) }
         return (TablePlan(widths: widths), weighed)
+    }
+
+    /// The plan of a table that is not a grid.
+    static let records = TablePlan(widths: Array(repeating: 0, count: gridColumns + 1))
+
+    /// Whether every cell of `row` fits a grid's, its columns' longest
+    /// cells so far `widths` long, which it widens; `weighed` counts the
+    /// cells weighed.
+    static func fits(_ row: [String], into widths: inout [Int], weighed: inout Int) -> Bool {
+        for (i, cell) in row.prefix(widths.count).enumerated() {
+            weighed += 1
+            // counted no further than a grid's cell is long.
+            let width = cell.prefix(gridCell + 1).count
+            if width > gridCell {
+                return false
+            }
+            widths[i] = max(widths[i], width)
+        }
+        return true
     }
 
     /// The width of each column of a grid `width` wide, `spacing` between
@@ -235,8 +248,10 @@ struct MarkdownParser {
     private var items: [MarkdownBlock.ListItem] = []
     private var quote: [String] = []
     /// Lines that start with a pipe: a table, if the second rules it.
-    private var table: [String] = []
+    private var table = TableLines()
     private var fence: Fence?
+    /// How many lines of tables were split into cells.
+    private(set) var scans = 0
 
     private struct Fence {
         let language: String
@@ -324,7 +339,9 @@ struct MarkdownParser {
             if !paragraph.isEmpty || !items.isEmpty || !quote.isEmpty {
                 flush()
             }
-            table.append(line)
+            if table.append(line) {
+                scans += 1
+            }
             return
         }
         if !table.isEmpty {
@@ -381,32 +398,12 @@ struct MarkdownParser {
             blocks.append(.quote(quote.joined(separator: "\n")))
         }
         if !table.isEmpty {
-            blocks.append(Self.table(table))
+            blocks.append(table.block)
         }
         paragraph = []
         items = []
         quote = []
-        table = []
-    }
-
-    /// Lines of pipes as a table, when the second is the rule under a
-    /// header (`| --- | :-: |`); as the paragraph they are otherwise, which
-    /// is also what a table still being written is until its rule arrives.
-    private static func table(_ lines: [String]) -> MarkdownBlock {
-        let rows = lines.map(cells)
-        guard rows.count >= 2, !rows[1].isEmpty,
-              rows[1].allSatisfy({ cell in
-                  cell.contains("-") && cell.allSatisfy { "-: ".contains($0) }
-              })
-        else { return .paragraph(lines.joined(separator: "\n")) }
-        let header = rows[0]
-        // no row wider than the header: long ones are cut. a short one
-        // stays short, its missing cells blank to whoever draws it; padded,
-        // a wide table of short rows held rows times columns of nothing.
-        let body = rows.dropFirst(2).map { Array($0.prefix(header.count)) }
-        // planned here, once for a text: the feed's rows are made again
-        // far more often than a table changes.
-        return .table(header: header, rows: body, first: true, plan: TablePlan(header: header, rows: body))
+        table = TableLines()
     }
 
     /// The cells of one line of a table: between its pipes, a pipe that
