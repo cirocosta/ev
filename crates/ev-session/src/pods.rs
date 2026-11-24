@@ -29,11 +29,13 @@ const PACK_LIMIT: u64 = 64 << 30;
 /// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
     fn microvm_spec(&self, _pool: &str) -> Option<ev_protocol::MicrovmSpec> {
         None
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
     fn finish_microvm(
         &self,
         _pod: &Pod,
@@ -44,6 +46,7 @@ pub trait Pods: Send + Sync {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
     fn microvm_final_pending(&self, _pod: &Pod, _uid: &str) -> Result<bool> {
         Ok(false)
     }

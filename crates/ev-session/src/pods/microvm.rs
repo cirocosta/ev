@@ -1,9 +1,21 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
-use super::*;
+// startup holds this adapter only for its recovery lease; the final export
+// path stays unreachable outside tests until named pools dispatch to it.
+#![cfg_attr(not(test), allow(dead_code))]
+use super::{
+    BTreeMap, BufReader, Duration, Link, Path, Pod, Pods, Read, Result, SessionError, Started,
+    Value, io, lock,
+};
+#[cfg(test)]
+use super::{PodSettings, Pool, session_pod, validate_microvm_image};
 #[cfg(test)]
 use ev_protocol::SessionPod;
 use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
+#[cfg(test)]
+use serde_json::json;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;

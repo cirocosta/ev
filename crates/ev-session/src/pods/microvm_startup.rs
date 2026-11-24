@@ -1,4 +1,4 @@
-//! Private startup ownership for administrator-configured MicroVM pools.
+//! Private startup ownership for administrator-configured `microvm` pools.
 //! This registry is deliberately not a Pods dispatcher.
 use super::microvm::Microvm;
 use ev_protocol::MICROVM_PROVIDER;
@@ -120,7 +120,9 @@ fn recoverable(
 /// or making an entry visible to CLI/Desk.
 #[derive(Default)]
 pub struct UnselectableMicrovmPools {
-    _pools: BTreeMap<String, Arc<Microvm>>,
+    // held for the recovery leases the adapters own, not read.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pools: BTreeMap<String, Arc<Microvm>>,
 }
 
 impl UnselectableMicrovmPools {
@@ -192,7 +194,7 @@ impl UnselectableMicrovmPools {
                 Err(error) => eprintln!("ev: microVM pool {name:?}: {error}"),
             }
         }
-        Self { _pools: pools }
+        Self { pools }
     }
 }
 
@@ -257,7 +259,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let compute = json!({"docker":{"provider":"docker"}});
         let pools = UnselectableMicrovmPools::open(&root, Some(&compute));
-        assert!(pools._pools.is_empty());
+        assert!(pools.pools.is_empty());
         assert!(!root.join("mv").exists());
         fs::remove_dir(root).unwrap();
     }
