@@ -11,6 +11,8 @@ use tower::ServiceExt;
 
 use crate::api::tests::fixture;
 
+mod perf;
+
 const TOKEN: &str = "jira-fixture-secret";
 const AUTH: &str = "Basic Zml4dHVyZUBleGFtcGxlLmNvbTpqaXJhLWZpeHR1cmUtc2VjcmV0";
 const MINE: &str = "assignee = currentUser() AND statusCategory != Done OR assignee = currentUser() AND resolved >= -14d ORDER BY updated DESC";
@@ -43,21 +45,25 @@ impl Jira {
     }
 
     fn configure(&self, app: &crate::App, token: &str, mode: u32) {
-        let path = app.config.config_dir.join("jira.json");
-        std::fs::create_dir_all(&app.config.config_dir).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(mode)
-            .open(path)
-            .unwrap();
-        serde_json::to_writer(
-            file,
-            &json!({"site": self.site,"email":"fixture@example.com","token":token}),
-        )
-        .unwrap();
+        configure_site(app, &self.site, token, mode);
     }
+}
+
+fn configure_site(app: &crate::App, site: &str, token: &str, mode: u32) {
+    let path = app.config.config_dir.join("jira.json");
+    std::fs::create_dir_all(&app.config.config_dir).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(mode)
+        .open(path)
+        .unwrap();
+    serde_json::to_writer(
+        file,
+        &json!({"site": site,"email":"fixture@example.com","token":token}),
+    )
+    .unwrap();
 }
 
 impl Drop for Jira {
