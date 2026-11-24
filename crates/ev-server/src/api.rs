@@ -196,11 +196,13 @@ pub(crate) fn info(call: &Call) -> Reply {
                 "goal-milestones-v1",
                 ev_protocol::voice_room::CAPABILITY,
                 ev_protocol::POD_IMAGE_HINT,
+                ev_protocol::ARCHIVE_TURN_PRECONDITION,
             ]
         } else {
             &[
                 ev_protocol::voice_room::CAPABILITY,
                 ev_protocol::POD_IMAGE_HINT,
+                ev_protocol::ARCHIVE_TURN_PRECONDITION,
             ]
         },
         sessions_directory: app.config.state_dir.join("sessions"),
