@@ -92,6 +92,7 @@ private final class Server: Sendable {
         let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
             s.detailHeld = false
             s.detail = nil
+            defer { s.detailWaiter = nil }
             return s.detailWaiter
         }
         waiter?.resume()
@@ -152,6 +153,16 @@ private final class Server: Sendable {
         guard let d = state.withLock({ $0.detail }) else { throw EvError(status: 404, code: "", message: "") }
         return d
     }
+}
+
+/// True once `done` holds, false after five seconds.
+@MainActor
+private func eventually(_ done: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !done(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return done()
 }
 
 @MainActor
@@ -252,11 +263,14 @@ struct PullChangesTests {
         #expect(!model.threads.isEmpty)
 
         try server.answer(1, files(["a.swift"], head: "h2", base: "b2"))
+        // the discussion is asked first and held; then page 1 lands.
         server.holdDetail()
+        server.hold(1)
         let reload = Task { await model.load() }
-        while !server.detailWaits() {
-            await Task.yield()
-        }
+        defer { server.failDetail() }
+        #expect(await eventually { server.detailWaits() && server.waits(1) })
+        server.release(1)
+        #expect(await eventually { model.first?.headSha == "h2" }, "page 1 was not published")
         #expect(model.threads.isEmpty, "no h1 threads under h2 rows while the discussion is held")
         server.failDetail()
         await reload.value
