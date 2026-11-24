@@ -862,6 +862,7 @@ impl Session {
                 }
                 self.progress(progress);
             });
+            let elapsed = start.elapsed();
             drop(model);
             if let Err(error) =
                 self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
@@ -941,7 +942,7 @@ impl Session {
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
             recorded["call"] = model_call(
                 &started,
-                start,
+                elapsed,
                 provider.model(),
                 &response.stats,
                 response.usage,
@@ -1028,7 +1029,9 @@ impl Session {
         // project only summary text, never the opaque replay item or raw reasoning.
         let mut summary = String::new();
         for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
-            if let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty()) {
+            if part["type"] == "summary_text"
+                && let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty())
+            {
                 let room = ev_protocol::THINKING_BYTES - summary.len();
                 let separator = if summary.is_empty() { "" } else { "\n\n" };
                 let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
@@ -1258,7 +1261,7 @@ impl Session {
         };
         usage.add(spent);
         let stats = result.as_ref().ok().cloned().unwrap_or_default();
-        let call = model_call(&started, clock, provider.model(), &stats, spent);
+        let call = model_call(&started, clock.elapsed(), provider.model(), &stats, spent);
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
         self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
@@ -2103,15 +2106,15 @@ impl Drop for ToolTurn {
         self.0.end_turn();
     }
 }
-/// The `call` of a provider request started at `started`, which `clock` timed.
+/// The `call` of a provider request started at `started`, which ran for `elapsed`.
 pub(crate) fn model_call(
     started: &str,
-    clock: Instant,
+    elapsed: Duration,
     model: &str,
     stats: &ev_provider::Stats,
     usage: Usage,
 ) -> Value {
-    let mut call = json!({"start":started,"duration_ms":clock.elapsed().as_millis(),
+    let mut call = json!({"start":started,"duration_ms":elapsed.as_millis(),
         "first_output_ms":stats.first_output.as_millis(),"retries":stats.retries,
         "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model});
     // an adapter that says nothing of the cache leaves these out: a

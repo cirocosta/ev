@@ -108,7 +108,7 @@ fn project_lines(piece: &[u8], view: EventView) -> Result<Option<Vec<u8>>, serde
     // escaped keys too, including in journals written by older versions.
     let may_project = |bytes: &[u8]| {
         matches!(view, EventView::Compact)
-            || memchr::memmem::find(bytes, b"\"encrypted_content\"").is_some()
+            || memchr::memmem::find(bytes, b"\"replay\"").is_some()
             || memchr::memmem::find(bytes, br"\u00").is_some()
     };
     if !may_project(piece) {
@@ -155,7 +155,7 @@ fn private_item(item: &Value) -> bool {
     matches!(
         item["type"].as_str(),
         Some("reasoning" | "compaction" | "compaction_summary")
-    ) && item.get("encrypted_content").is_some()
+    ) || item.get("encrypted_content").is_some()
 }
 
 fn project_event(event: &mut Value, view: EventView) {
@@ -167,15 +167,9 @@ fn project_event(event: &mut Value, view: EventView) {
         return;
     }
     if matches!(view, EventView::Full) {
-        if let Some(items) = event
-            .pointer_mut("/message/replay/items")
-            .and_then(Value::as_array_mut)
-        {
-            for item in items.iter_mut().filter(|item| private_item(item)) {
-                item.as_object_mut()
-                    .expect("item with named fields")
-                    .remove("encrypted_content");
-            }
+        if let Some(message) = event["message"].as_object_mut() {
+            // a partial native replay is not a faithful provider transcript.
+            message.remove("replay");
         }
         return;
     }
