@@ -172,7 +172,7 @@ struct Composer: View {
     /// At rest, one line: nothing typed, nothing attached, and the field
     /// not in use. It opens when it is.
     private var compact: Bool {
-        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil && !voice
+        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
     }
 
     /// A conversation by voice runs. The composer reads only this of the
@@ -187,18 +187,11 @@ struct Composer: View {
             compact: compact
         ) {
             adding
-            // the room beside the plus, as a call's pill: the field above
-            // stays the composer's, for what is typed meanwhile.
+        } speaking: {
+            // one microphone at a time: while the room holds it, it stands
+            // where dictation's was, alive, and nothing else is added.
             if voice {
                 VoiceRoom(live: live)
-                    .padding(.leading, Space.tight)
-                    .transition(.opacity)
-            }
-        } speaking: {
-            // one microphone at a time: while the room holds it, its way
-            // out stands where dictation's microphone was.
-            if voice {
-                EndLiveVoice(live: live)
                     .transition(.opacity)
             } else {
                 DictationButton(text: $draft) { model.error = $0 }
