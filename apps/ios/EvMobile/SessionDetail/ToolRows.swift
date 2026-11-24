@@ -88,7 +88,9 @@ struct ToolGroupRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
                 }
-                .padding(.leading, 2)
+                .padding(.leading, Space.block)
+                .overlay(alignment: .leading) { TraceRule() }
+                .padding(.leading, 7)
                 .transition(.opacity)
             }
         }
@@ -192,18 +194,30 @@ extension SessionModel {
 struct ToolLine: View {
     let tool: ToolItem
     @State private var expanded = false
+    /// The symbol's column grows with the text, so large type keeps it apart.
+    @ScaledMetric(relativeTo: .footnote) private var glyph: CGFloat = 16
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if tool.call.name == "plan", let plan = Checklist(tool.call.arguments) {
+            PlanLine(plan: plan)
+        } else if let agent = SubagentCall(tool) {
+            SubagentLine(tool: tool, agent: agent)
+        } else {
+            plain
+        }
+    }
+
+    private var plain: some View {
         let p = ToolPresentation(tool)
-        VStack(alignment: .leading, spacing: Space.item) {
+        return VStack(alignment: .leading, spacing: Space.item) {
             Button {
                 withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: p.symbol)
                         .font(.caption)
-                        .frame(width: 16)
+                        .frame(width: glyph)
                         .foregroundStyle(Theme.inkDim)
                     Text(p.verb)
                         .font(.footnote)
