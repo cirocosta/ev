@@ -1,7 +1,8 @@
 import XCTest
 
 /// Live Voice with the keyboard open, on a real phone: the composer keeps
-/// its text, focus and keyboard as a room starts and ends. Uses the demo
+/// its focus and keyboard as a room starts, and its text, focus and
+/// keyboard as it ends. Uses the demo
 /// room, so nothing is spoken to a server and nothing is sent. Point it at
 /// a session:
 ///
@@ -24,20 +25,22 @@ final class LiveKeyboardTests: XCTestCase {
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "no composer")
         composer.tap()
-        composer.typeText("typing with voice off")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        keep("1-voice-off-keyboard")
+        // the empty composer on the keyboard, for the keyboard-top match.
+        keep("1-voice-off-empty")
 
+        // a room starts from an empty field.
         app.buttons["Add"].firstMatch.tap()
         app.buttons["Live Voice"].firstMatch.tap()
         let live = app.buttons["live-voice"]
         XCTAssertTrue(live.waitForExistence(timeout: 10), "no live mic")
         sleep(3)
         keep("2-live-started")
-        composer.tap()
-        composer.typeText(" and with voice on")
-        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard went away")
-        XCTAssertEqual(composer.value as? String, "typing with voice off and with voice on")
+        // no tap: a tap would give back focus the room took away.
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "starting the room dismissed the keyboard")
+        XCTAssertTrue(focused(composer), "starting the room took the composer's focus")
+        app.typeText("typing with voice on")
+        XCTAssertEqual(composer.value as? String, "typing with voice on")
         sleep(3)
         keep("3-live-keyboard")
 
@@ -46,8 +49,16 @@ final class LiveKeyboardTests: XCTestCase {
         keep("4-live-menu")
         app.buttons["End Live Voice"].firstMatch.tap()
         XCTAssertTrue(live.waitForNonExistence(timeout: 5), "the room did not end")
-        XCTAssertEqual(composer.value as? String, "typing with voice off and with voice on", "ending lost the text")
+        XCTAssertEqual(composer.value as? String, "typing with voice on", "ending lost the text")
         keep("5-ended")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "ending the room dismissed the keyboard")
+        XCTAssertTrue(focused(composer), "ending the room took the composer's focus")
+    }
+
+    /// The element holds the keyboard's focus: what a tap would give it,
+    /// read without tapping.
+    private func focused(_ element: XCUIElement) -> Bool {
+        (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
     }
 
     private func keep(_ name: String) {
