@@ -10,7 +10,8 @@ protocol RoomLink: Sendable {
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot)
     func status(_ key: RoomKey) async throws -> LiveRoom.Snapshot
     func control(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot
-    func end(_ key: RoomKey) async
+    /// Ends the room; true once the server confirms it let the room go.
+    func end(_ key: RoomKey) async -> Bool
     func socket(_ key: RoomKey) -> any RoomSocket
 }
 
@@ -29,6 +30,11 @@ protocol RoomSocket: Sendable {
 protocol RoomSound: AnyObject, Sendable {
     var captured: (@Sendable (UInt64, Data) -> Void)? { get set }
     var failed: (@Sendable (String) -> Void)? { get set }
+    /// The system took the sound away: an interruption, or a reset of its
+    /// media services. Capture is already shut when this is said.
+    var interrupted: (@Sendable () -> Void)? { get set }
+    /// The system lets the room have its microphone and speaker.
+    var isAvailable: Bool { get }
     var captureEpoch: UInt64? { get set }
     var isSpeaking: Bool { get }
     /// What each half of the sound did so far, for the record.
@@ -64,8 +70,17 @@ struct ServerLink: RoomLink {
         try await client.controlRoom(key, action)
     }
 
-    func end(_ key: RoomKey) async {
-        try? await client.endRoom(key)
+    func end(_ key: RoomKey) async -> Bool {
+        do {
+            // the server answers once it has let the room go.
+            try await client.endRoom(key)
+            return true
+        } catch let e as EvError where e.status == 404 {
+            // already gone.
+            return true
+        } catch {
+            return false
+        }
     }
 
     func socket(_ key: RoomKey) -> any RoomSocket {
