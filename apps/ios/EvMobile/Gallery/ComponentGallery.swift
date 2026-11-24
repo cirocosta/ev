@@ -13,6 +13,7 @@
 
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice
+            case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             var id: String {
                 rawValue
             }
@@ -24,6 +25,9 @@
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
+                case .archiveBlocked: "Archive, Subagents Running"
+                case .archiveMoved: "Archive, Turn Changed"
+                case .archiveLegacy: "Archive, Older Session"
                 }
             }
         }
@@ -56,6 +60,10 @@
         @ViewBuilder private func content(_ section: Section) -> some View {
             switch section {
             case .tokens: Tokens()
+            case .archiveBlocked, .archiveMoved, .archiveLegacy:
+                if let part = ArchiveGallery.Part(rawValue: section.rawValue) {
+                    ArchiveGallery(part: part)
+                }
             case .tools:
                 state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
                 state("Collapsed, a run that peeks") {

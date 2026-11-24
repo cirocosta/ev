@@ -33,23 +33,7 @@ struct SessionBar: View {
                 .transition(.rise(reduced: reduceMotion))
             }
             if let error = model.error {
-                // a button, so that it can be reached and dismissed by
-                // VoiceOver and a keyboard too.
-                Button { model.error = nil } label: {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.meta)
-                        .foregroundStyle(Theme.failed)
-                        // a few lines at most, and not past the first
-                        // accessibility size: at the largest it took half
-                        // the screen from the feed it sits under.
-                        .lineLimit(3)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Space.block)
-                        .hitTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Dismisses the message")
+                SessionErrorLine(text: error) { model.error = nil }
             }
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
                 UnsentRow(
@@ -140,5 +124,31 @@ struct Reviewed: Identifiable {
 
     var id: String {
         revision
+    }
+}
+
+/// What went wrong, above the composer, until it is tapped away.
+struct SessionErrorLine: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        // a button, so that it can be reached and dismissed by VoiceOver
+        // and a keyboard too.
+        Button(action: dismiss) {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.meta)
+                .foregroundStyle(Theme.failed)
+                // a few lines at most, and not past the first
+                // accessibility size: at the largest it took half the
+                // screen from the feed it sits under.
+                .lineLimit(3)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.block)
+                .hitTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Dismisses the message")
     }
 }
