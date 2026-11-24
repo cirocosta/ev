@@ -380,13 +380,6 @@ public struct Catalog: Decodable, Sendable {
             modelEfforts[model] ?? efforts
         }
 
-        /// Whether `model` can run at `effort`. A model that names no
-        /// efforts takes any; a session with no effort has none to keep.
-        public func accepts(_ effort: String, for model: String) -> Bool {
-            let offered = efforts(for: model)
-            return effort.isEmpty || offered.isEmpty || offered.contains(effort)
-        }
-
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             name = c.lenient(.name, "")
