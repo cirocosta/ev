@@ -693,10 +693,6 @@ fn a_read_group_torn_after_some_results_pairs_every_call_once() {
     fs::remove_dir_all(root).unwrap();
 }
 
-fn kinds(events: &[Value], kind: &str) -> usize {
-    events.iter().filter(|e| text(e, "type") == kind).count()
-}
-
 #[test]
 fn a_read_group_records_its_results_with_one_sync() {
     let script = Script::new(vec![reads(0, &["a.txt", "b.txt", "c.txt"]), answer()]);
