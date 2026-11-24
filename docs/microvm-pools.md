@@ -23,6 +23,10 @@ not a guest API server. Before executing `ev worker microvm-supervisor`:
 - Use a guest kernel with working virtio-vsock support. Verify the supervisor
   can bind its vsock listener and complete the host readiness handshake; no
   guest TCP listener or network is required.
+- Make the guest `ev` binary world-executable (mode 0755). Tools run as
+  UID 1000, not as the root supervisor.
+- Name the supervisor's init script in `boot_args` with `init=` unless it
+  is `/sbin/init`. Without an initramfs, the kernel does not look for `/init`.
 
 An `ev vm up` image starts a guest server instead and is incompatible
 as-is.
@@ -54,7 +58,7 @@ shell access to the host is not needed:
         "vm": {
           "cpus": 1,
           "memory_mib": 256,
-          "boot_args": "console=ttyS0 root=/dev/vda rw",
+          "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/init",
           "firecracker": {"path": "/opt/pilot/firecracker", "sha256": "<sha256>"},
           "kernel": {"path": "/opt/pilot/vmlinux", "sha256": "<sha256>"},
           "rootfs": {"path": "/opt/pilot/supervisor.ext4", "sha256": "<sha256>"}
@@ -83,7 +87,8 @@ From a small scratch checkout that includes a devcontainer image hint:
    first tool only after the capacity result. Separately, explicit `--image not-supported` must be rejected; the
    checkout's devcontainer hint does not replace the administrator's image.
 3. Leave the first session idle beyond its configured timeout, confirm EV
-   reaped that generation, then `ev resume ID --remote NAME`. A second
+   reaped that generation, then `ev resume ID --remote NAME` (or, without
+   a terminal, `ev ask --id ID --remote NAME PROMPT`). A second
    approved tool must read back the same bytes from a fresh generation.
 4. `ev close ID --remote NAME`. On the Linux server inspect the session's
    committed volume and verify the bytes in `pilot-proof.txt`. Record
