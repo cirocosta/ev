@@ -43,8 +43,8 @@ final class FrameMeter: NSObject {
     private(set) var summary = "0 0 0 0 0"
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var last: CFTimeInterval = 0
-    /// The interval the previous frame was given.
-    @ObservationIgnored private var lastInterval: CFTimeInterval = 0
+    /// When each callback was due, which judges the next one.
+    @ObservationIgnored private var cadence = Cadence()
     @ObservationIgnored private var frames = 0
     @ObservationIgnored private var late = 0
     @ObservationIgnored private var lateTime = 0.0
@@ -83,16 +83,6 @@ final class FrameMeter: NSObject {
         fflush(stdout)
     }
 
-    /// How much later than it should a frame came, `gap` after the one
-    /// before it, or nil when it was on time. The display allowed
-    /// `interval` for the next frame and `previous` for this one; a frame
-    /// is judged by the longer, and is late only well over it, since a
-    /// callback's own timing wobbles a little.
-    nonisolated static func lateness(gap: Double, interval: Double, previous: Double) -> Double? {
-        let budget = max(interval, previous)
-        return gap > budget * 1.5 ? gap - budget : nil
-    }
-
     /// Says what the app just did, in measurement runs: a late frame is
     /// reported with what was noted shortly before it, which is how a
     /// hitch is traced to its cause.
@@ -115,7 +105,10 @@ final class FrameMeter: NSObject {
         NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.last = 0 }
+            MainActor.assumeIsolated {
+                self?.last = 0
+                self?.cadence.reset()
+            }
         }
     }
 
@@ -132,12 +125,7 @@ final class FrameMeter: NSObject {
         longest = max(longest, interval)
         frames += 1
         total += gap
-        // a display that speeds up hands out a short interval right after a
-        // long one: the gap since the last frame is then the old, longer
-        // interval, met on time. judged by the longer of the two.
-        let previous = lastInterval
-        lastInterval = interval
-        if let over = Self.lateness(gap: gap, interval: interval, previous: previous) {
+        if let over = cadence.lateness(at: link.timestamp, due: link.targetTimestamp) {
             late += 1
             lateTime += over
             if gap > worst {
@@ -251,5 +239,30 @@ struct MeasuredList<ID: Hashable>: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Judges each display-link callback against the deadline the one before
+/// it was given: its `targetTimestamp`, when the next frame was due. A
+/// callback that comes on that deadline is on time, whatever rate the
+/// display moves to; one that comes past it by half the slot it was given
+/// or more missed a refresh, whichever way the rate changed (#1296). The
+/// first callback, and the first after the app was inactive, only seed the
+/// deadline: nothing came before them to judge them by.
+struct Cadence {
+    private var previous: (at: Double, due: Double)?
+
+    /// How late the callback at `at`, due again at `due`, came, or nil
+    /// when it was on time or there was nothing to judge it by.
+    mutating func lateness(at: Double, due: Double) -> Double? {
+        defer { previous = (at, due) }
+        guard let previous, previous.due > previous.at else { return nil }
+        let over = at - previous.due
+        return over > (previous.due - previous.at) / 2 ? over : nil
+    }
+
+    /// Forgets the deadline: time spent inactive is no missed frame.
+    mutating func reset() {
+        previous = nil
     }
 }

@@ -65,22 +65,37 @@ func theRevealIsBoundedHoweverTextArrives() {
     #expect(small.fading == 40)
 }
 
-/// A display that goes from 60 to 120 Hz hands out an 8.3 ms interval
-/// right after a 16.7 ms one. The frame that follows came 16.7 ms after
-/// the last, on time for the interval it was given: not late. A frame
-/// that misses a whole refresh still is, by one refresh (#1296).
+/// Each callback is judged by the deadline the one before it was given,
+/// in both directions of a change of rate: on that deadline it is on time,
+/// past it by a slot it missed a refresh. The first callback, and the
+/// first after the app was inactive, are not judged (#1296).
 @Test
-func aFrameIsJudgedByTheIntervalItWasGiven() throws {
+func aFrameIsJudgedByTheDeadlineItWasGiven() throws {
     let slow = 1.0 / 60, fast = 1.0 / 120
-    // the frame after the change of rate: 16.7 ms since the last.
-    #expect(FrameMeter.lateness(gap: slow, interval: fast, previous: slow) == nil)
-    // steady rates: on time, and one refresh missed.
-    #expect(FrameMeter.lateness(gap: fast, interval: fast, previous: fast) == nil)
-    let missed = try #require(FrameMeter.lateness(gap: 2 * fast, interval: fast, previous: fast))
-    #expect(abs(missed - fast) < 1e-9)
-    #expect(FrameMeter.lateness(gap: 2 * slow, interval: slow, previous: slow) != nil)
-    // slowing down: 8.3 ms was allowed before, 16.7 ms now; a frame 16.7 ms on is on time.
-    #expect(FrameMeter.lateness(gap: slow, interval: slow, previous: fast) == nil)
+    func late(_ samples: [(Double, Double)]) -> [Double?] {
+        var cadence = Cadence()
+        return samples.map { cadence.lateness(at: $0.0, due: $0.1) }
+    }
+    // steady at either rate: on time.
+    #expect(late([(0, slow), (slow, 2 * slow), (2 * slow, 3 * slow)]).allSatisfy { $0 == nil })
+    #expect(late([(0, fast), (fast, 2 * fast), (2 * fast, 3 * fast)]).allSatisfy { $0 == nil })
+    // 60 -> 120 on schedule: the frame after the change came on its deadline.
+    #expect(late([(0, slow), (slow, slow + fast), (slow + fast, slow + 2 * fast)]).allSatisfy { $0 == nil })
+    // 120 -> 60 on schedule.
+    #expect(late([(0, fast), (fast, fast + slow), (fast + slow, fast + 2 * slow)]).allSatisfy { $0 == nil })
+    // 120 -> 60 with a 120 Hz slot missed: 16.7 ms after an 8.3 ms deadline.
+    let missedSlowing = try #require(late([(0, fast), (slow, 2 * slow)])[1])
+    #expect(abs(missedSlowing - fast) < 1e-9)
+    // 60 -> 120 with a 60 Hz slot missed, and a miss at a steady rate.
+    #expect(late([(0, slow), (2 * slow, 2 * slow + fast)])[1] != nil)
+    let missedSteady = try #require(late([(0, fast), (2 * fast, 3 * fast)])[1])
+    #expect(abs(missedSteady - fast) < 1e-9)
+    // the first callback after inactivity seeds the deadline, unjudged.
+    var cadence = Cadence()
+    _ = cadence.lateness(at: 0, due: fast)
+    cadence.reset()
+    #expect(cadence.lateness(at: 5, due: 5 + fast) == nil)
+    #expect(cadence.lateness(at: 5 + fast, due: 5 + 2 * fast) == nil)
 }
 
 /// A row's place is taken only when it can be one: inside its stack. The
