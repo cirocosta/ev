@@ -909,6 +909,9 @@ impl Session {
             failed_compaction = false;
             usage.add(response.usage);
             let message = response.message;
+            if let Err(error) = self.record_reasoning(&message, response.stats.first_output) {
+                return (usage, Some(error.to_string()));
+            }
             let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
                 false
             } else {
@@ -1003,6 +1006,57 @@ impl Session {
             return (usage, None);
         }
     }
+    fn record_reasoning(
+        &self,
+        message: &ev_protocol::model::Message,
+        first: Duration,
+    ) -> Result<()> {
+        let Some(replay) = &message.replay else {
+            return Ok(());
+        };
+        if !matches!(replay.provider.as_str(), "codex" | "codex-output") {
+            return Ok(());
+        }
+        let mut items = replay
+            .items
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .peekable();
+        if items.peek().is_none() {
+            return Ok(());
+        }
+        // project only summary text, never the opaque replay item or raw reasoning.
+        let mut summary = String::new();
+        for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
+            if let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty()) {
+                let room = ev_protocol::THINKING_BYTES - summary.len();
+                let separator = if summary.is_empty() { "" } else { "\n\n" };
+                let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
+                if end == 0 {
+                    break;
+                }
+                summary.push_str(separator);
+                summary.push_str(&text[..end]);
+                if end < text.len() {
+                    break;
+                }
+            }
+        }
+        let mut owner = lock(&self.inner);
+        let reasoning = ev_protocol::Reasoning {
+            turn: owner.state.turn.clone().expect("model call runs in a turn"),
+            duration_ms: u64::try_from(first.as_millis()).unwrap_or(u64::MAX),
+            text: (!summary.is_empty()).then_some(summary),
+        };
+        self.append(
+            &mut owner,
+            ev_protocol::TYPE_REASONING,
+            ev_protocol::TYPE_REASONING,
+            serde_json::to_value(reasoning).expect("reasoning serializes"),
+            AppendClass::Normal,
+        )
+    }
+
     /// Compact once, whatever the estimate, and end the turn without a
     /// model request. The hard refusals of `compact_inner` still apply.
     fn compact_on_request(
