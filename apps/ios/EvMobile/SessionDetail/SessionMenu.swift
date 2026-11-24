@@ -104,10 +104,10 @@ struct SessionMenu: View {
         }
     }
 
-    /// The session's machine checks an archive's turn under its lock.
-    private var guards: Bool {
-        let machine = sessions?.machines.first { $0.id == model.client.endpoint.baseURL }
-        return machine?.info?.capabilities.contains(EvClient.archiveTurnGuard) ?? false
+    /// The session's machine checks an archive's turn under its lock; nil
+    /// while that is not known, so the archive asks the machine first.
+    private var guards: Bool? {
+        sessions?.guards(for: model.client.endpoint.baseURL)
     }
 
     private func leave(problem: String?) {

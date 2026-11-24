@@ -10,6 +10,8 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var statuses: [String]
         /// The archive's answer: a status and a body.
         var archive: (Int, String) = (200, "{}")
+        /// What `GET /v1/info` lists as the server's capabilities.
+        var capabilities: [String] = []
     }
 
     private static let lock = NSLock()
@@ -51,6 +53,10 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         let (status, body) = Self.lock.withLock { () -> (Int, String) in
             Self.seen[host, default: []].append("\(method) \(url.path)")
             guard var script = Self.scripts[host] else { return (500, "{}") }
+            if url.path == "/v1/info" {
+                let listed = script.capabilities.map { "\"\($0)\"" }.joined(separator: ",")
+                return (200, #"{"api":\#(evAPIVersion),"name":"m","capabilities":[\#(listed)]}"#)
+            }
             if method == "PUT" {
                 Self.bodies[host, default: []].append(Self.body(of: request))
                 return script.archive
@@ -166,4 +172,27 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     let idle = ArchiveStub.client(.init(statuses: ["idle"]))
     #expect(try await idle.archive("s1", stoppingTurn: false) == .done)
     #expect(ArchiveStub.archives(idle) == ["{}"])
+}
+
+/// A machine whose capabilities are not known yet is asked before the
+/// archive, so the check is never dropped for want of an answer.
+@Test func anUnknownServerIsAskedWhetherItGuards() async throws {
+    let guarded = ArchiveStub.client(.init(statuses: ["idle"], capabilities: [EvClient.archiveTurnGuard]))
+    #expect(try await guarded.archive("s1", stoppingTurn: false, guards: nil) == .done)
+    #expect(ArchiveStub.requests(guarded) == ["GET /v1/info", read, archive])
+    #expect(ArchiveStub.archives(guarded) == [#"{"expected_turn":""}"#])
+
+    let legacy = ArchiveStub.client(.init(statuses: ["idle"]))
+    #expect(try await legacy.archive("s1", stoppingTurn: false, guards: nil) == .done)
+    #expect(ArchiveStub.archives(legacy) == ["{}"])
+}
+
+/// Asked about a running turn, a person who cancels sends nothing: the
+/// question is the whole of the first call.
+@Test func cancellingTheQuestionSendsNoArchive() async throws {
+    let running = ArchiveStub.client(.init(statuses: ["running"], capabilities: [EvClient.archiveTurnGuard]))
+    #expect(try await running.archive("s1", stoppingTurn: false, guards: true) == .wouldStopTurn(turn: "t7"))
+    // the person cancels: no second call.
+    #expect(ArchiveStub.archives(running).isEmpty)
+    #expect(!ArchiveStub.requests(running).contains(archive))
 }
