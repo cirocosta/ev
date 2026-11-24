@@ -100,6 +100,18 @@ struct Board: View {
                         .onDisappear { model.sessionClosed() }
                     }
                 }
+                .navigationDestination(for: JiraRoute.self) { route in
+                    switch route {
+                    case let .mine(server):
+                        if let client = model.client(for: server) {
+                            JiraMine(client: client)
+                        }
+                    case let .issue(server, key):
+                        if let client = model.client(for: server) {
+                            JiraIssuePage(client: client, key: key)
+                        }
+                    }
+                }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
                         SessionView(client: client, id: ref.id, initial: model.session(ref))
