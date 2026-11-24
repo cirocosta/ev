@@ -701,6 +701,7 @@ impl Desk {
 
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
+        let mut sync_picker = false;
         while self.labels_mail_remaining > 0 {
             let Some(mail) = self.inbox.pop() else { break };
             match mail {
@@ -779,7 +780,8 @@ impl Desk {
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;
-                    self.palette_sync_files();
+                    sync_picker |=
+                        self.palette.as_ref().and_then(|p| p.context.as_ref()) == Some(&key.key);
                 }
                 Mail::Status(key, path, answer) => {
                     self.git_status(&key, &path, answer);
@@ -812,6 +814,9 @@ impl Desk {
                 Mail::Archived(host, key, report) => self.archived(host, &key, &report),
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
+        }
+        if sync_picker {
+            self.palette_sync_files();
         }
         if self.labels_mail_remaining == 0 && self.inbox.waiting() {
             self.cx.waker.wake();

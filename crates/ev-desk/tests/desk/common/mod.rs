@@ -1168,6 +1168,10 @@ impl Bus {
     /// Answers the `n`th listing asked for: the names it holds (a
     /// trailing `/` marks a folder), or why there is none.
     pub fn answer_dir(&self, n: usize, answer: Result<&[&str], &str>) {
+        self.answer_dir_cut(n, answer, false);
+    }
+
+    pub fn answer_dir_cut(&self, n: usize, answer: Result<&[&str], &str>, truncated: bool) {
         let mut dirs = self.dirs.lock().expect("dirs");
         let (path, tx) = &mut dirs[n];
         let tx = tx.take().expect("answered once");
@@ -1182,7 +1186,7 @@ impl Bus {
                         git_status: String::new(),
                     })
                     .collect(),
-                truncated: false,
+                truncated,
                 git_deferred: false,
             })
             .map_err(ev_live::RequestError::new);
