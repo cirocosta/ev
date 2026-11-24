@@ -28,29 +28,7 @@ impl Session {
         {
             return Ok(());
         }
-        if matches!(action.as_str(), "set" | "resume") && !self.supports_goals(&owner) {
-            return Err(SessionError::conflict(UNSUPPORTED));
-        }
-        if action == "resume"
-            && let Some(goal) = &owner.state.view.goal
-            && let Some(reason) = budget_reason(goal, Usage::default())
-        {
-            return Err(SessionError::conflict(format!(
-                "{reason}; edit the budget before resuming"
-            )));
-        }
-        if matches!(action.as_str(), "set" | "resume")
-            && owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|p| p.enabled)
-        {
-            return Err(SessionError::conflict(
-                "leave planning mode before starting a goal",
-            ));
-        }
+        self.check_goal_start(&owner, &action)?;
         if action != "set" {
             change["id"] = json!(
                 owner
@@ -65,9 +43,9 @@ impl Session {
             );
         }
         if let Some(object) = change.as_object_mut() {
-            object.remove("verdict");
-            object.remove("reason");
-            object.remove("origin");
+            for field in ["verdict", "reason", "origin", "notification"] {
+                object.remove(field);
+            }
         }
         if action == "pause" {
             change["reason"] = json!("You paused it");
@@ -97,6 +75,119 @@ impl Session {
         };
         if let Some((prompt, from)) = prompt {
             self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
+        }
+        drop(owner);
+        self.start_turn();
+        Ok(())
+    }
+
+    fn check_goal_start(&self, owner: &Inner, action: &str) -> Result<()> {
+        if matches!(action, "set" | "resume") && !self.supports_goals(owner) {
+            return Err(SessionError::conflict(UNSUPPORTED));
+        }
+        if action == "resume"
+            && let Some(goal) = &owner.state.view.goal
+            && let Some(reason) = budget_reason(goal, Usage::default())
+        {
+            return Err(SessionError::conflict(format!(
+                "{reason}; edit the budget before resuming"
+            )));
+        }
+        if matches!(action, "set" | "resume")
+            && owner
+                .state
+                .view
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        {
+            return Err(SessionError::conflict(
+                "leave planning mode before starting a goal",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Apply a kept notification only to the revision it offered. A retry
+    /// can settle a durable receipt without claiming the session again.
+    pub fn goal_notification(
+        self: &Arc<Self>,
+        client: &str,
+        claim: bool,
+        state: &str,
+        action: &str,
+        key: &str,
+    ) -> Result<()> {
+        validate_id(key)?;
+        if !matches!(action, "resume" | "clear") {
+            return Err(SessionError::invalid("invalid goal notification action"));
+        }
+        let mut owner = lock(&self.inner);
+        crate::check_loaded(&owner)?;
+        let stale = || SessionError::conflict("the goal changed; act on its current notification");
+        if let Some(event) = owner.journal.mentioning(key).find(|event| {
+            text(event, "type") == "goal" && text(&event["goal"]["notification"], "key") == key
+        }) {
+            let change = &event["goal"];
+            if text(change, "action") != action
+                || text(&change["notification"], "state") != state
+                || !state.starts_with(&notification_prefix(&owner.state))
+            {
+                return Err(stale());
+            }
+            if change["notification"]["continuation"] == true {
+                // the append group can leave an admitted prefix after an
+                // error or a torn tail. Only the adjacent input proves success.
+                let seq = event["seq"].as_u64().expect("journal sequence");
+                let input = owner
+                    .journal
+                    .lines()
+                    .get(seq as usize)
+                    .map(|line| crate::journal::decode(line));
+                if !input.is_some_and(|event| {
+                    text(&event, "type") == "input"
+                        && text(&event["input"], "id") == key
+                        && text(&event["input"], "notification_state") == state
+                        && text(&event["input"], "from") == ev_protocol::INPUT_FROM_GOAL
+                }) {
+                    return Err(stale());
+                }
+            }
+            return Ok(());
+        }
+        if notification_state(&owner.state).as_deref() != Some(state) {
+            return Err(stale());
+        }
+        if !claim {
+            crate::check_controller(&owner, client)?;
+        }
+        Self::admit_action(&owner, client)?;
+        self.check_goal_start(&owner, action)?;
+        let goal = owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .expect("matched goal revision");
+        let input = (action == "resume" && owner.state.turn.is_none() && owner.state.queue().is_empty())
+            .then(|| json!({"id":key,"text":continuation(goal),"mode":"queue","from":ev_protocol::INPUT_FROM_GOAL,"notification_state":state}));
+        if input.is_some() && owner.state.view.seen(key) {
+            return Err(SessionError::conflict(
+                "the action key is already an input id; use a new key",
+            ));
+        }
+        let change = json!({"id":goal.id,"action":action,
+            "notification":{"key":key,"state":state,"continuation":input.is_some()}});
+        if action == "clear" {
+            self.discard_goal_prompts(&mut owner)?;
+        }
+        let mut records = vec![("goal", "goal", change)];
+        if let Some(input) = input {
+            records.push(("input", "input", input));
+        }
+        self.append_group(&mut owner, records, AppendClass::Normal)?;
+        if claim {
+            self.claim_locked(&mut owner, client);
         }
         drop(owner);
         self.start_turn();
@@ -541,14 +632,35 @@ fn repeated_stall(owner: &Inner, goal: &Goal, end: &Value) -> Option<&'static st
 }
 
 fn goal_revision(owner: &Inner) -> u64 {
-    owner
-        .journal
-        .mentioning("\"goal\"")
-        .rev()
-        .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
-        .and_then(|e| e["seq"].as_u64())
-        .unwrap_or(0)
-        .max(owner.state.view.goal.as_ref().map_or(0, |goal| goal.since))
+    owner.state.goal_revision()
+}
+
+fn notification_prefix(state: &ev_protocol::authority::AuthoritativeState) -> String {
+    let incarnation = state
+        .session
+        .get("incarnation")
+        .cloned()
+        .unwrap_or_else(|| json!(state.created));
+    format!("goal:v2:{}:{incarnation}:", text(&state.session, "id"))
+}
+
+pub(crate) fn notification_state(
+    state: &ev_protocol::authority::AuthoritativeState,
+) -> Option<String> {
+    let goal = state.view.goal.as_ref()?;
+    matches!(
+        goal.status.as_str(),
+        "paused" | "blocked" | "budget_limited"
+    )
+    .then(|| {
+        format!(
+            "{}{}:{}:{}",
+            notification_prefix(state),
+            state.goal_revision(),
+            goal.id,
+            goal.status
+        )
+    })
 }
 
 fn validate_change(change: &mut Value, action: &str) -> Result<()> {

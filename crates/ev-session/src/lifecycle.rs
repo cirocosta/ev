@@ -1481,6 +1481,7 @@ fn rewrite_fork_header(
         .as_object_mut()
         .ok_or_else(|| SessionError::invalid("fork source has no header"))?;
     object.insert("id".into(), json!(target));
+    object.insert("incarnation".into(), json!(crate::new_id()));
     object.insert(
         "cache_key".into(),
         json!(if text(&original.session, "cache_key").is_empty() {

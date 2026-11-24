@@ -6,7 +6,7 @@ use axum::response::Response;
 use ev_protocol::{Answer, Decision, Input, authority::text};
 use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::routes::{Call, Pending, Reply, done};
 use crate::{App, error::ServerError};
@@ -275,14 +275,15 @@ pub(crate) fn act(call: &Call) -> Reply {
 }
 /// Runs a kept action's command on its session, then records it done.
 /// Each command is safe to run again: decisions and answers by their
-/// journal records, inputs and resume prompts by the key as their id.
+/// journal records, inputs by the key as their id, and goal actions by an
+/// exact receipt in the session journal.
 fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
     let session = call.app.sessions.get(&acted.session)?;
-    if request.claim {
-        session.claim(&call.client)?;
-    }
     let client = &call.client;
     let action = &acted.action;
+    if request.claim && !matches!(action.effect.as_str(), "resume_goal" | "clear_goal") {
+        session.claim(client)?;
+    }
     match action.effect.as_str() {
         "approve" | "deny" => session.decide(
             client,
@@ -313,8 +314,13 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
                 ..Input::default()
             },
         )?,
-        "resume_goal" => session.goal(client, json!({"action":"resume","input":request.key}))?,
-        "clear_goal" => session.goal(client, json!({"action":"clear"}))?,
+        "resume_goal" | "clear_goal" => session.goal_notification(
+            client,
+            request.claim,
+            &acted.state,
+            &action.id,
+            &request.key,
+        )?,
         _ => {
             return Err(ServerError::invalid(
                 "the action has an effect this server does not run",
@@ -589,6 +595,7 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn queue_take_is_sorted_and_drains_pending_changes() {
         let queue = Queue::new();
