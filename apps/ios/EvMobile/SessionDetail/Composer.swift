@@ -300,15 +300,19 @@ extension Composer {
     /// A preview at most 156 pixels a side, decoded at that size rather
     /// than decoding the whole image and shrinking it.
     nonisolated static func thumbnail(_ data: Data) -> UIImage? {
+        decoded(data, within: 156).map(UIImage.init(cgImage:))
+    }
+
+    /// The image decoded straight to at most `size` pixels a side, the
+    /// right way up.
+    private nonisolated static func decoded(_ data: Data, within size: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 156,
+            kCGImageSourceThumbnailMaxPixelSize: size,
         ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
-        return UIImage(cgImage: cgImage)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     /// The server takes PNG, JPEG, or GIF, up to a size; photos are often
@@ -325,14 +329,9 @@ extension Composer {
         // decode straight to at most 4096 pixels a side, well inside the
         // server's 8192 limit; drawing through UIKit would size in points
         // and triple a photo's pixels on a 3x screen.
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 4096,
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { throw Unsendable(errorDescription: "This image could not be read as a PNG, JPEG, or GIF.") }
+        guard let cgImage = decoded(data, within: 4096) else {
+            throw Unsendable(errorDescription: "This image could not be read as a PNG, JPEG, or GIF.")
+        }
         guard let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85), Attachable.fits(jpeg) else {
             throw Unsendable(errorDescription: "This image \(Attachable.tooLarge)")
         }
