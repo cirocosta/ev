@@ -6,6 +6,9 @@ struct Composer: View {
     let model: SessionModel
     /// Starts a conversation by voice; nil where there is none to start.
     let startLive: () -> Void
+    /// The conversation by voice: while it runs, its controls join the
+    /// card's row and the field stays open for typing.
+    let live: LiveVoice
     @Binding var draft: String
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -102,7 +105,7 @@ struct Composer: View {
             // a conversation by voice starts from an empty field, and
             // not while the other microphone listens.
             Button("Live Voice", systemImage: "waveform", action: startLive)
-                .disabled(Dictation.shared.owner != nil || !draft.isEmpty)
+                .disabled(voice || Dictation.shared.owner != nil || !draft.isEmpty)
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
@@ -169,7 +172,13 @@ struct Composer: View {
     /// At rest, one line: nothing typed, nothing attached, and the field
     /// not in use. It opens when it is.
     private var compact: Bool {
-        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
+        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil && !voice
+    }
+
+    /// A conversation by voice runs. The composer reads only this of the
+    /// room: what the room does meanwhile redraws its own controls.
+    private var voice: Bool {
+        live.isOn
     }
 
     private func card(running: Bool) -> some View {
@@ -178,8 +187,22 @@ struct Composer: View {
             compact: compact
         ) {
             adding
+            // the room beside the plus, as a call's pill: the field above
+            // stays the composer's, for what is typed meanwhile.
+            if voice {
+                VoiceRoom(live: live)
+                    .padding(.leading, Space.tight)
+                    .transition(.opacity)
+            }
         } speaking: {
-            DictationButton(text: $draft) { model.error = $0 }
+            // one microphone at a time: while the room holds it, its way
+            // out stands where dictation's microphone was.
+            if voice {
+                EndLiveVoice(live: live)
+                    .transition(.opacity)
+            } else {
+                DictationButton(text: $draft) { model.error = $0 }
+            }
         } action: {
             if running, draft.isEmpty, attachments.isEmpty {
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
@@ -219,7 +242,7 @@ struct Composer: View {
     }
 
     private func placeholder(running: Bool) -> String {
-        if Dictation.shared.owner != nil {
+        if !voice, Dictation.shared.owner != nil {
             return "Listening"
         }
         if aim == .goal {

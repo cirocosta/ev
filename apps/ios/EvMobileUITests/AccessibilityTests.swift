@@ -66,9 +66,9 @@ final class AccessibilityTests: XCTestCase {
 
         app.buttons["Add"].firstMatch.tap()
         app.buttons["Live Voice"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["End"].waitForExistence(timeout: 10), "no live room")
+        XCTAssertTrue(app.buttons["End Live Voice"].waitForExistence(timeout: 10), "no live room")
         found += audit(app, page: "room")
-        app.buttons["End"].firstMatch.tap()
+        app.buttons["End Live Voice"].firstMatch.tap()
         XCTAssertTrue(found.isEmpty, "the audit found:\n" + found.joined(separator: "\n"))
     }
 

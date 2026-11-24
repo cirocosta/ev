@@ -75,15 +75,11 @@ struct SessionBar: View {
                 GoalBar(goal: goal, model: model)
                     .transition(.rise(reduced: reduceMotion))
             }
-            // the composer becomes the voice room and comes back: one
-            // place at the bottom, for typing or for talking.
-            if live.isOn {
-                VoiceRoom(live: live)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-            } else {
-                Composer(model: model, startLive: startLive, draft: $draft, attachments: $attachments)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-            }
+            // one composer, whether or not a conversation by voice runs:
+            // the room's controls join its row, and what is typed, its
+            // focus and its keyboard stay through the room's coming and
+            // going.
+            Composer(model: model, startLive: startLive, live: live, draft: $draft, attachments: $attachments)
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)
@@ -93,7 +89,6 @@ struct SessionBar: View {
         .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
         .sheet(item: $reviewing) { PlanSheet(model: model, presented: $0.revision) }
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
-        .animation(Motion.arrive(reduceMotion), value: live.isOn)
     }
 }
 
