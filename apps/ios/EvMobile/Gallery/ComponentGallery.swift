@@ -109,7 +109,10 @@
             state("A file with a review thread") {
                 VStack(spacing: 0) {
                     DiffFileHeader(file: Fixture.file, folded: false) {}
-                    DiffFileBody(file: Fixture.file, rows: Diff.rows(Fixture.patch), threads: [Fixture.thread])
+                    DiffFileBody(
+                        file: Fixture.file, rows: Diff.rows(Fixture.patch),
+                        threads: PullChangesModel.index([Fixture.thread])[Fixture.file.path] ?? [:]
+                    )
                 }
                 .padding(.horizontal, -(Space.block + 4))
             }
@@ -118,7 +121,7 @@
                     .padding(.horizontal, -(Space.block + 4))
             }
             state("No diff to show") {
-                DiffFileBody(file: Fixture.binary, rows: nil, threads: [])
+                DiffFileBody(file: Fixture.binary, rows: nil, threads: [:])
                     .padding(.horizontal, -(Space.block + 4))
             }
         }

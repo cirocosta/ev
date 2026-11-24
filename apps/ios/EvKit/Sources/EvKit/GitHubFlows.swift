@@ -174,12 +174,16 @@ public extension GitHub {
         public var line: Int
         /// The full head commit the diff was read at.
         public var commit: String
+        /// The base it was read against: at the same head, another base can
+        /// put other removed text at the same left-side line.
+        public var base: String?
 
-        public init(path: String, side: String, line: Int, commit: String) {
+        public init(path: String, side: String, line: Int, commit: String, base: String? = nil) {
             self.path = path
             self.side = side
             self.line = line
             self.commit = commit
+            self.base = base
         }
     }
 

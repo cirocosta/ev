@@ -10,33 +10,34 @@ struct PullChangesPage: View {
     let client: EvClient
     let repository: GitHub.Repository
     let number: Int
-    @State private var files: [GitHub.PullFile] = []
-    @State private var rows: [String: [Diff.Row]] = [:]
-    @State private var threads: [GitHub.Thread] = []
+    @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
-    @State private var next: Int?
-    /// The first page: the pull request's totals, and the head the diff
-    /// was read at, which a comment on a line names.
-    @State private var first: GitHub.PullFiles?
-    @State private var loaded = false
-    @State private var error: String?
     /// A comment on a line, being written.
     @State private var writing: GitHub.DraftTarget?
+
+    init(client: EvClient, repository: GitHub.Repository, number: Int, model: PullChangesModel? = nil) {
+        self.client = client
+        self.repository = repository
+        self.number = number
+        _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number))
+    }
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    if loaded, !files.isEmpty {
+                    if model.loaded, !model.files.isEmpty {
                         summary
                     }
-                    ForEach(files) { file in
+                    if model.threadsHidden {
+                        notice("The discussion changed since the files were read.", action: "Reload")
+                    }
+                    ForEach(model.files) { file in
                         Section {
                             if !folded.contains(file.id) {
                                 DiffFileBody(
-                                    file: file, rows: rows[file.id], threads: threads(for: file),
-                                    comment: first
-                                        .map { page in { row in comment(on: row, in: file, at: page.headSha) } }
+                                    file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
+                                    comment: commenting.map { pinned in { row in comment(on: row, in: file, pinned) } }
                                 )
                             }
                         } header: {
@@ -50,11 +51,13 @@ struct PullChangesPage: View {
                             .id(file.id)
                         }
                     }
-                    if next != nil {
+                    if model.stale {
+                        notice("The pull request changed while it was read.", action: "Reload from the Top")
+                    } else if model.next != nil {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .onAppear { Task { await more() } }
+                            .task(id: model.next) { await model.more() }
                     }
                 }
             }
@@ -63,11 +66,12 @@ struct PullChangesPage: View {
             .navigationTitle("Changes")
             .navigationSubtitle("\(repository.fullName) #\(String(number))")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable { await model.load() }
             .toolbar {
-                if files.count > 1 {
+                if model.files.count > 1 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            ForEach(files) { file in
+                            ForEach(model.files) { file in
                                 Button((file.path as NSString).lastPathComponent) {
                                     withAnimation { reader.scrollTo(file.id, anchor: .top) }
                                 }
@@ -80,42 +84,28 @@ struct PullChangesPage: View {
             }
         }
         .task {
-            if !loaded {
-                await load()
+            if !model.loaded {
+                await model.load()
             }
         }
         .sheet(item: $writing) { target in
             WriteSheet(client: client, repository: repository, target: target) { _ in
-                Task { await reloadThreads() }
+                Task { await model.reloadThreads() }
             }
         }
     }
 
-    /// Starts a review comment on `row`: an added or unchanged line by its
-    /// new number on the right, a removed one by its old number on the left.
-    private func comment(on row: Diff.Row, in file: GitHub.PullFile, at head: String) {
-        let anchor: GitHub.Anchor? = switch row.kind {
-        case .removed: row.old.map { GitHub.Anchor(path: file.path, side: "LEFT", line: $0, commit: head) }
-        case .added, .context: row.new.map { GitHub.Anchor(path: file.path, side: "RIGHT", line: $0, commit: head) }
-        default: nil
-        }
-        guard let anchor else { return }
-        writing = GitHub.DraftTarget(
-            server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
-            number: number, anchor: anchor
-        )
-    }
-
-    private func reloadThreads() async {
-        if let detail = try? await client.githubDetail(repository, kind: .pull, number: number) {
-            threads = detail.threads ?? []
-        }
+    /// The pair the diff was read at, while a comment can be anchored to
+    /// it: not once the pull request moved on.
+    private var commenting: GitHub.PullFiles? {
+        model.stale ? nil : model.first
     }
 
     private var summary: some View {
-        let count = first?.changedFiles ?? files.count
-        let added = first?.additions ?? files.reduce(0) { $0 + $1.additions }
-        let removed = first?.deletions ?? files.reduce(0) { $0 + $1.deletions }
+        let files = model.files
+        let count = model.first?.changedFiles ?? files.count
+        let added = model.first?.additions ?? files.reduce(0) { $0 + $1.additions }
+        let removed = model.first?.deletions ?? files.reduce(0) { $0 + $1.deletions }
         return HStack(spacing: Space.close) {
             Text("\(count) \(count == 1 ? "file" : "files") changed")
                 .foregroundStyle(Theme.ink)
@@ -127,18 +117,35 @@ struct PullChangesPage: View {
         .padding(.vertical, Space.block)
     }
 
+    /// A line that says the page and the pull request no longer agree, and
+    /// the way back to a consistent read.
+    private func notice(_ text: String, action: String) -> some View {
+        HStack(spacing: Space.close) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .foregroundStyle(Theme.inkDim)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Theme.inkDim)
+            Spacer(minLength: Space.close)
+            Button(action) { Task { await model.load() } }
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, Space.block + 4)
+        .padding(.vertical, Space.block)
+    }
+
     @ViewBuilder private var placeholder: some View {
-        if let error, files.isEmpty {
+        if let error = model.error, model.files.isEmpty {
             ContentUnavailableView {
                 Label("Could Not Load Changes", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(error)
             } actions: {
-                Button("Try Again") { Task { await load() } }
+                Button("Try Again") { Task { await model.load() } }
             }
-        } else if !loaded {
+        } else if !model.loaded {
             ProgressView()
-        } else if files.isEmpty {
+        } else if model.files.isEmpty {
             ContentUnavailableView(
                 "No Changes",
                 systemImage: "doc",
@@ -147,49 +154,23 @@ struct PullChangesPage: View {
         }
     }
 
-    private func threads(for file: GitHub.PullFile) -> [GitHub.Thread] {
-        threads.filter { $0.path == file.path }
-    }
-
-    private func load() async {
-        do {
-            async let page = client.githubPullFiles(repository, pull: number)
-            async let detail = client.githubDetail(repository, kind: .pull, number: number)
-            let first = try await page
-            files = first.items
-            next = first.next
-            self.first = first
-            threads = await (try? detail)?.threads ?? []
-            error = nil
-            await parse(first.items)
-        } catch {
-            self.error = error.localizedDescription
+    /// Starts a review comment on `row`: an added or unchanged line by its
+    /// new number on the right, a removed one by its old number on the left,
+    /// on the head and base the diff was read at.
+    private func comment(on row: Diff.Row, in file: GitHub.PullFile, _ pinned: GitHub.PullFiles) {
+        let at = { (side: String, line: Int) in
+            GitHub.Anchor(path: file.path, side: side, line: line, commit: pinned.headSha, base: pinned.baseSha)
         }
-        loaded = true
-    }
-
-    private func more() async {
-        guard let page = next else { return }
-        next = nil
-        guard let more = try? await client.githubPullFiles(repository, pull: number, page: page) else {
-            next = page
-            return
+        let anchor: GitHub.Anchor? = switch row.kind {
+        case .removed: row.old.map { at("LEFT", $0) }
+        case .added, .context: row.new.map { at("RIGHT", $0) }
+        default: nil
         }
-        let known = Set(files.map(\.id))
-        let fresh = more.items.filter { !known.contains($0.id) }
-        files += fresh
-        next = more.next
-        await parse(fresh)
-    }
-
-    /// Each file's patch as rows, parsed away from the main actor.
-    private func parse(_ files: [GitHub.PullFile]) async {
-        let parsed = await Task.detached(priority: .userInitiated) {
-            files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
-        }.value
-        for (id, lines) in parsed {
-            rows[id] = lines
-        }
+        guard let anchor else { return }
+        writing = GitHub.DraftTarget(
+            server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
+            number: number, anchor: anchor
+        )
     }
 }
 
@@ -246,7 +227,8 @@ struct DiffFileHeader: View {
 struct DiffFileBody: View {
     let file: GitHub.PullFile
     let rows: [Diff.Row]?
-    let threads: [GitHub.Thread]
+    /// The file's threads by place, indexed once per discussion read.
+    let threads: [PullChangesModel.Place: [GitHub.Thread]]
     /// Starts a comment on a line; nil where none can be written.
     var comment: ((Diff.Row) -> Void)?
 
@@ -275,12 +257,10 @@ struct DiffFileBody: View {
     /// unchanged line, on the old side for a removed one.
     private func threads(at row: Diff.Row) -> [GitHub.Thread] {
         guard !threads.isEmpty else { return [] }
-        return threads.filter { thread in
-            guard let line = thread.line, !thread.outdated else { return false }
-            if thread.side == "LEFT" {
-                return row.kind == .removed && row.old == line
-            }
-            return row.kind != .removed && row.kind != .hunk && row.new == line
+        switch row.kind {
+        case .removed: return row.old.flatMap { threads[.init(side: "LEFT", line: $0)] } ?? []
+        case .added, .context: return row.new.flatMap { threads[.init(side: "RIGHT", line: $0)] } ?? []
+        default: return []
         }
     }
 }
