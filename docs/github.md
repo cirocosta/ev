@@ -53,6 +53,13 @@ review threads apart. A thread has its file, side, line, the commit it
 was written on, `outdated` when its anchor is gone from the head, and
 `resolved` when GitHub's GraphQL API answered (`null` otherwise).
 
+`GET .../pulls/{n}` returns `head_sha` and `base_sha` alongside the
+discussion. The server checks both SHAs before and after collecting the
+discussion, including thread resolution. It answers `409` if the reads
+return different head or base SHAs. GitHub's discussion is live, not an
+atomic snapshot. Reload the detail on conflict, and place inline threads
+on a diff only when both SHAs match the files page.
+
 ## Changed files
 
 `GET .../pulls/{n}/files?page=1` lists up to 20 files in GitHub's order.

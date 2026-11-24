@@ -418,6 +418,61 @@ fn a_child_that_finishes_before_it_is_followed_delivers_without_the_sweep() {
 }
 
 #[test]
+fn an_idle_parent_delivers_a_recorded_child_result_on_reload() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:reload", 1);
+    let id = text(&parent.info(), "id").to_owned();
+    let child = child(&parent, 0);
+    until(
+        Duration::from_secs(10),
+        "parent idle with a running child",
+        || {
+            recorded(&parent, &child, "running").is_some()
+                && text(&parent.info(), "status") == "idle"
+        },
+    );
+    f.fanout.open("reload");
+    until(Duration::from_secs(10), "child result recorded", || {
+        recorded(&parent, &child, "done").is_some()
+    });
+    until(Duration::from_secs(10), "live delivery recorded", || {
+        delivered(&parent) == 1
+    });
+    f.manager.shutdown().unwrap();
+    drop(parent);
+
+    // keep the journal through the result, but not the ensuing delivery turn.
+    let path = f.manager.path(&id);
+    let journal = fs::read_to_string(&path).unwrap();
+    let mut end = 0;
+    for line in journal.split_inclusive('\n') {
+        end += line.len();
+        let event: Value = serde_json::from_str(line).unwrap();
+        if text(&event["delegation"], "child") == child
+            && text(&event["delegation"], "status") == "done"
+        {
+            break;
+        }
+    }
+    assert!(end < journal.len(), "expected a journal suffix to discard");
+    fs::write(path, &journal.as_bytes()[..end]).unwrap();
+
+    let manager = Fixture::open(&f.root, &f.fanout);
+    let reloaded = manager.get(&id).unwrap();
+    let deliveries = || {
+        reloaded
+            .events()
+            .iter()
+            .filter(|event| text(&event["message"], "delegation") == child)
+            .count()
+    };
+    assert_eq!(deliveries(), 1, "active load must open the delivery turn");
+    manager.shutdown().unwrap();
+    assert_eq!(deliveries(), 1);
+    f.close();
+}
+
+#[test]
 fn a_follower_panic_records_an_error_and_the_parent_settles() {
     let f = Fixture::new();
     let parent = f.idle_parent("gate:panic", 1);

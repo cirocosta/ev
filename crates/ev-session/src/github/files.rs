@@ -1,4 +1,4 @@
-use super::{Access, Answer, Service, next_page, refusal, text, transport_error};
+use super::{Access, Answer, Service, next_page, pull_pins, refusal, transport_error};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde::Deserialize;
@@ -50,20 +50,17 @@ impl Service {
         let pull = self
             .get(&access, &pull_path, &[], "the pull request")
             .await?;
-        let (head, base) = pins(&pull.body)?;
+        let (head, base) = pull_pins(&pull.body)?;
         let (next, items) = self
             .read_files(&access, &format!("{pull_path}/files"), page)
             .await?;
-        // the files endpoint is live, not pinned. do not label a page with
-        // either revision if GitHub reports a move during the read.
-        let after = self
-            .get(&access, &pull_path, &[], "the pull request")
-            .await?;
-        if pins(&after.body)? != (head, base) {
-            return Err(SessionError::conflict(
-                "the pull request changed while reading files; reload the diff",
-            ));
-        }
+        self.check_pull_pins(
+            &access,
+            &pull_path,
+            (head, base),
+            "the pull request changed while reading files; reload the diff",
+        )
+        .await?;
         Ok(json!({
             "repository": access.repository(),
             "number": number,
@@ -130,15 +127,4 @@ impl Service {
         .await
         .map_err(|_| SessionError::unavailable("GitHub's changed files could not be decoded"))?
     }
-}
-
-fn pins(pull: &Value) -> Result<(&str, &str)> {
-    let head = text(&pull["head"], "sha");
-    let base = text(&pull["base"], "sha");
-    if head.is_empty() || base.is_empty() {
-        return Err(SessionError::unavailable(
-            "GitHub did not name the pull request's head and base",
-        ));
-    }
-    Ok((head, base))
 }

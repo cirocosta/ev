@@ -10,6 +10,7 @@ pub struct ServerError {
     pub(crate) status: StatusCode,
     pub(crate) code: String,
     pub(crate) message: String,
+    children: Option<Vec<ev_protocol::ChildBlocker>>,
     /// The `Allow` header of a 405.
     pub(crate) allow: Option<String>,
 }
@@ -20,6 +21,7 @@ impl ServerError {
             code: code.into(),
             message: message.into(),
             allow: None,
+            children: None,
         }
     }
     pub(crate) fn method_not_allowed(allowed: &[&str]) -> Self {
@@ -91,6 +93,7 @@ impl From<ev_session::SessionError> for ServerError {
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::Closed => StatusCode::GONE,
             ErrorCode::ArchiveTurnMismatch
+            | ErrorCode::ChildBlockers
             | ErrorCode::Conflict
             | ErrorCode::NotController
             | ErrorCode::Cursor => StatusCode::CONFLICT,
@@ -99,7 +102,10 @@ impl From<ev_session::SessionError> for ServerError {
             ErrorCode::Forbidden => StatusCode::FORBIDDEN,
             ErrorCode::Cancelled | ErrorCode::Invalid => StatusCode::BAD_REQUEST,
         };
-        Self::new(status, e.code.as_str(), e.message)
+        Self {
+            children: e.children,
+            ..Self::new(status, e.code.as_str(), e.message)
+        }
     }
 }
 impl From<ev_provider::Error> for ServerError {
@@ -159,11 +165,11 @@ impl From<ev_mcp::Error> for ServerError {
 }
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
-        let mut response = (
-            self.status,
-            axum::Json(json!({"error":self.message,"code":self.code})),
-        )
-            .into_response();
+        let mut body = json!({"error":self.message,"code":self.code});
+        if let Some(children) = self.children {
+            body["children"] = json!(children);
+        }
+        let mut response = (self.status, axum::Json(body)).into_response();
         if let Some(allow) = self
             .allow
             .and_then(|allow| HeaderValue::from_str(&allow).ok())

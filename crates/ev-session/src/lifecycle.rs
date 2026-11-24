@@ -534,12 +534,17 @@ impl Manager {
     /// Confirm resource teardown for an existing archive, without changing its
     /// durable review, retention choice, or controller. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
-        let session = self.get(id)?;
+        self.confirm_archive_cleanup_loaded(&self.get(id)?)
+    }
+
+    /// Confirm cleanup for the same incarnation whose external owners drained.
+    pub fn confirm_archive_cleanup_loaded(&self, session: &Arc<Session>) -> Result<()> {
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
@@ -585,58 +590,98 @@ impl Manager {
         )
     }
 
-    pub fn archive_with(&self, id: &str, client: &str, mut archive: ArchiveRequest) -> Result<()> {
+    pub fn archive_with(&self, id: &str, client: &str, archive: ArchiveRequest) -> Result<()> {
+        self.archive_loaded(&self.get(id)?, client, archive, |_| {})
+    }
+
+    /// Archive exactly the loaded session, even if its ID is reused.
+    pub fn archive_loaded(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
+        mut archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        let finish_close = |result: Result<()>| {
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.code == ErrorCode::ArchiveTurnMismatch)
+                && session.is_closed()
+            {
+                drain(session);
+            }
+            result
+        };
         if let Some(review) = archive.review.take() {
             // a reviewed archive always removes the owned workspace.
             archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
-        validate_id(id)?;
-        let session = self.get(id)?;
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
+        let _cascade = if let Some(confirmation) = &archive.stop_children {
+            let fence = session.admit_cascade(
+                client,
+                archive.expected_turn.as_deref(),
+                confirmation,
+                Some(&archive),
+            )?;
+            if let Some(fence) = &fence {
+                if archive.keep_workspace
+                    && lock(&session.inner).state.session["workspace"].is_object()
+                {
+                    self.check_keep_workspace(session)?;
+                }
+                fence.stop_children()?;
+            }
+            fence
+        } else {
+            None
+        };
         session.preflight_subagent_close()?;
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
-        if lock(&session.inner).state.has_pod() {
-            return self.archive_pod(&session, operation, client, archive);
+        let (has_pod, owns_workspace) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.has_pod(),
+                owner.state.session["workspace"].is_object(),
+            )
+        };
+        if has_pod {
+            drop(operation);
+            if archive.keep_workspace {
+                return Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                ));
+            }
+            let force = archive.force;
+            finish_close(session.close_preflighted(client, Some(archive)))?;
+            self.finish_pod(session, force)?;
+            // cleanup completes an already committed close; do not recheck the turn.
+            return session.close_archived(client, None);
         }
-        let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if !owns_workspace {
             drop(operation);
-            return session.close_archived(client, Some(archive));
+            return finish_close(session.close_archived(client, Some(archive)));
         }
         if archive.keep_workspace {
-            return self.archive_leaving_workspace(&session, operation, client, archive);
+            return finish_close(
+                self.archive_leaving_workspace(session, operation, client, archive),
+            );
         }
-        // the header is immutable, so the workspace is still there after close.
-        self.archive_removing(&session, id, client, archive)
-    }
-
-    fn archive_pod(
-        &self,
-        session: &Arc<Session>,
-        operation: crate::operations::Operation<'_>,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
-        if archive.keep_workspace {
-            return Err(SessionError::invalid(
-                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-            ));
-        }
-        // close first so no tool writes while the pod's workspace comes
-        // back; the archive completes only after it has.
-        drop(operation);
         let force = archive.force;
-        session.close_preflighted(client, Some(archive))?;
-        self.finish_pod(session, force)?;
-        // cleanup completes an already committed close; do not recheck the turn.
-        session.close_archived(client, None)
+        let closed = session.close_preflighted(client, Some(archive));
+        drop(operation);
+        // the lifecycle guard binds this workspace while its owners drain.
+        finish_close(closed)?;
+        let _operation = self.operation();
+        self.archive_removing(session, &id, force)
     }
 
     /// Archive a session and keep the workspace it owns.
@@ -647,6 +692,12 @@ impl Manager {
         client: &str,
         archive: ArchiveRequest,
     ) -> Result<()> {
+        self.check_keep_workspace(session)?;
+        drop(operation);
+        session.close_archived(client, Some(archive))
+    }
+
+    fn check_keep_workspace(&self, session: &Session) -> Result<()> {
         let (intent, recipe) = {
             let owner = lock(&session.inner);
             (
@@ -665,21 +716,11 @@ impl Manager {
                 "workspace removal already started; retry archive without keep workspace to finish cleanup",
             ));
         }
-        drop(operation);
-        session.close_archived(client, Some(archive))
+        Ok(())
     }
 
-    /// Close a session and remove the workspace it owns. The caller holds
-    /// the operation fence throughout.
-    fn archive_removing(
-        &self,
-        session: &Arc<Session>,
-        id: &str,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
-        let force = archive.force;
-        session.close_preflighted(client, Some(archive))?;
+    /// Remove the workspace of a closed session under the operation fence.
+    fn archive_removing(&self, session: &Arc<Session>, id: &str, force: bool) -> Result<()> {
         let (description, recipe, complete) = {
             let owner = lock(&session.inner);
             (
@@ -723,6 +764,11 @@ impl Manager {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        self.delete_with(id, |_| {})
+    }
+
+    /// Drain external owners of the closed incarnation before removing its ID.
+    pub fn delete_with(&self, id: &str, drain: impl FnOnce(&Arc<Session>)) -> Result<()> {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
@@ -764,7 +810,15 @@ impl Manager {
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
         session.preflight_subagent_delete()?;
+        drain(&session);
         let operation = self.operation();
+        if lifecycle.is_some()
+            && !self
+                .loaded(id)
+                .is_some_and(|current| Arc::ptr_eq(&current, &session))
+        {
+            return Ok(());
+        }
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
@@ -1061,8 +1115,160 @@ impl Manager {
     }
 }
 
+/// Blocks new turns and delegation intents, but leaves child observers live.
+struct CascadeFence<'a> {
+    session: &'a Arc<Session>,
+}
+
+impl Drop for CascadeFence<'_> {
+    fn drop(&mut self) {
+        lock(&self.session.inner).cascading = false;
+        self.session.start_turn();
+    }
+}
+
+impl CascadeFence<'_> {
+    fn stop_children(&self) -> Result<()> {
+        let session = self.session;
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let cancel = session.observer_cancel.flag();
+        let mut requested = std::collections::HashSet::new();
+        loop {
+            let mut children = Session::child_blockers(&lock(&session.inner));
+            if children.is_empty() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= until || cancel.load(Ordering::Acquire) {
+                for child in &mut children {
+                    child.unverified = true;
+                }
+                return Err(SessionError::child_blockers(
+                    "owned subagents have no confirmed terminal outcome; refresh or reconnect before retrying",
+                    children,
+                ));
+            }
+            children.retain(|child| !requested.contains(&child.id));
+            let count = children.len();
+            for (index, child) in children.into_iter().enumerate() {
+                let now = std::time::Instant::now();
+                if now >= until {
+                    break;
+                }
+                // give each remaining child a chance even if a peer is slow.
+                let left = u32::try_from(count - index).unwrap_or(u32::MAX);
+                let deadline = now + ((until - now) / left).min(Duration::from_secs(1));
+                // a launch in flight may not have submitted its task yet.
+                if session
+                    .stop_child_before(
+                        &child.id,
+                        true,
+                        cancel,
+                        &std::time::Instant::now,
+                        Some(deadline),
+                    )
+                    .is_ok()
+                    && !child.unverified
+                {
+                    requested.insert(child.id);
+                }
+            }
+            let owner = lock(&session.inner);
+            if Session::child_blockers(&owner).is_empty() {
+                return Ok(());
+            }
+            drop(
+                session
+                    .changed
+                    .wait_timeout(owner, crate::RECHECK)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
+}
+
 impl Session {
+    pub fn interrupt_with_children(
+        self: &Arc<Self>,
+        client: &str,
+        expected_turn: Option<&str>,
+        confirmation: &ev_protocol::StopChildren,
+    ) -> Result<()> {
+        let _lifecycle = lock(&self.lifecycle);
+        let fence = self
+            .admit_cascade(client, expected_turn, confirmation, None)?
+            .ok_or_else(SessionError::closed)?;
+        self.cancel_work(&lock(&self.inner));
+        fence.stop_children()
+    }
+
+    fn admit_cascade<'a>(
+        self: &'a Arc<Self>,
+        client: &str,
+        expected_turn: Option<&str>,
+        confirmation: &ev_protocol::StopChildren,
+        archive: Option<&ArchiveRequest>,
+    ) -> Result<Option<CascadeFence<'a>>> {
+        let mut owner = lock(&self.inner);
+        crate::check_loaded(&owner)?;
+        check_controller(&owner, client)?;
+        let expected = expected_turn
+            .ok_or_else(|| SessionError::invalid("stop_children requires a turn precondition"))?;
+        let incarnation = text(&owner.state.session, "incarnation");
+        if incarnation.is_empty() {
+            return Err(SessionError::conflict(
+                "this older session has no incarnation and cannot stop children in a batch; stop each child through its immediate parent, then retry archive without stop_children",
+            ));
+        }
+        if confirmation.incarnation != incarnation {
+            return Err(SessionError::conflict(
+                "the session incarnation changed; refresh before stopping children",
+            ));
+        }
+        self.confirm_cascade_action(&owner, client, expected, archive)?;
+        if owner.state.closed {
+            return Ok(None);
+        }
+        let children = Self::child_blockers(&owner);
+        if children
+            .iter()
+            .any(|child| !confirmation.children.contains(&child.id))
+        {
+            return Err(SessionError::child_blockers(
+                "the owned subagents changed; refresh before stopping them",
+                children,
+            ));
+        }
+        owner.cascading = true;
+        Ok(Some(CascadeFence { session: self }))
+    }
+
+    fn confirm_cascade_action(
+        &self,
+        owner: &Inner,
+        client: &str,
+        expected: &str,
+        archive: Option<&ArchiveRequest>,
+    ) -> Result<()> {
+        if let Some(archive) = archive {
+            Self::admit_archive(owner, client, archive)?;
+            if archive.keep_workspace && owner.state.has_pod() {
+                return Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                ));
+            }
+            if owner.state.closed {
+                return Ok(());
+            }
+        } else if owner.state.turn.as_deref().unwrap_or_default() != expected {
+            return Err(SessionError::conflict(
+                "the turn changed; reload before interrupting",
+            ));
+        }
+        self.action(owner, client)
+    }
+
     pub fn close(&self, client: &str) -> Result<()> {
+        let _lifecycle = lock(&self.lifecycle);
         self.preflight_subagent_close()?;
         self.close_preflighted(client, None)
     }
@@ -1103,19 +1309,30 @@ impl Session {
     }
 
     fn check_owned_subagents(owner: &Inner) -> Result<()> {
-        if let Some(child) = owner
+        let children = Self::child_blockers(owner);
+        if children.is_empty() {
+            return Ok(());
+        }
+        Err(SessionError::child_blockers(
+            "owned subagents are not settled; stop them, wait, or reconnect before archiving",
+            children,
+        ))
+    }
+
+    fn child_blockers(owner: &Inner) -> Vec<ev_protocol::ChildBlocker> {
+        owner
             .state
             .view
             .delegations
             .iter()
-            .find(|child| !child.terminal())
-        {
-            return Err(SessionError::conflict(format!(
-                "subagent {} is {}; wait for it, stop it through its immediate parent, or reconnect before closing or archiving",
-                child.child, child.status
-            )));
-        }
-        Ok(())
+            .filter(|child| !child.terminal())
+            .map(|child| ev_protocol::ChildBlocker {
+                id: child.child.clone(),
+                machine: child.machine.clone(),
+                status: child.status.clone(),
+                unverified: child.status != "running",
+            })
+            .collect()
     }
 
     fn preflight_subagent_delete(&self) -> Result<()> {
@@ -1198,7 +1415,8 @@ impl Session {
             if let Some(turn) = &archive.expected_turn {
                 close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
             }
-            self.admit_archive(&mut owner, client, archive)?;
+            Self::admit_archive(&owner, client, &archive)?;
+            self.append_archive_review(&mut owner, client, archive.review)?;
         }
         if owner.state.closed {
             return Ok(owner);
@@ -1208,7 +1426,7 @@ impl Session {
                 return Err(SessionError::invalid("a client identity is required"));
             }
             check_controller(&owner, client)?;
-        } else {
+        } else if !owner.cascading {
             self.action(&owner, client)?;
         }
         Self::check_owned_subagents(&owner)?;
@@ -1270,12 +1488,7 @@ impl Session {
         })
     }
 
-    fn admit_archive(
-        &self,
-        owner: &mut Inner,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
+    fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
         check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
@@ -1294,7 +1507,8 @@ impl Session {
         } else {
             owner.state.turn.as_deref().unwrap_or_default()
         };
-        if let Some(expected) = archive.expected_turn.as_deref()
+        if !owner.cascading
+            && let Some(expected) = archive.expected_turn.as_deref()
             && expected != turn
         {
             return Err(SessionError::new(
@@ -1308,24 +1522,34 @@ impl Session {
             ));
         }
         check_workspace_choice(&owner.state, archive.keep_workspace)?;
-        if let Some(mut review) = archive.review {
-            if let Some(previous) = &owner.state.review {
-                if review_content(previous) != review_content(&review) {
-                    return Err(SessionError::invalid(
-                        "archive review is immutable; retry with the approved record",
-                    ));
-                }
-            } else {
-                review["client"] = json!(client);
-                review["time"] = json!(now());
-                self.append(
-                    owner,
-                    "archive.review",
-                    "review",
-                    review,
-                    AppendClass::Finalization,
-                )?;
-            }
+        if let (Some(review), Some(previous)) = (&archive.review, &owner.state.review)
+            && review_content(previous) != review_content(review)
+        {
+            return Err(SessionError::invalid(
+                "archive review is immutable; retry with the approved record",
+            ));
+        }
+        Ok(())
+    }
+
+    fn append_archive_review(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        review: Option<Value>,
+    ) -> Result<()> {
+        if let Some(mut review) = review
+            && owner.state.review.is_none()
+        {
+            review["client"] = json!(client);
+            review["time"] = json!(now());
+            self.append(
+                owner,
+                "archive.review",
+                "review",
+                review,
+                AppendClass::Finalization,
+            )?;
         }
         Ok(())
     }
@@ -2997,6 +3221,34 @@ mod tests {
         assert!(owner.state.archive.is_none());
         assert!(owner.state.review.is_none());
         assert_eq!(owner.state.turn.as_deref(), Some("new-turn"));
+    }
+
+    #[test]
+    fn a_stale_archive_retry_does_not_drain_a_closed_session() {
+        let fixture = Fixture::new();
+        let session = fixture.session();
+        let archive = ArchiveRequest {
+            expected_turn: Some(String::new()),
+            ..ArchiveRequest::default()
+        };
+        fixture
+            .manager
+            .archive_loaded(&session, "owner", archive, |closed| {
+                assert!(closed.is_closed());
+                assert!(Arc::ptr_eq(closed, &session));
+            })
+            .unwrap();
+        let stale = ArchiveRequest {
+            expected_turn: Some("different-turn".into()),
+            ..ArchiveRequest::default()
+        };
+        let error = fixture
+            .manager
+            .archive_loaded(&session, "owner", stale, |_| {
+                panic!("a stale archive must not drain terminals");
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ArchiveTurnMismatch);
     }
 
     #[test]

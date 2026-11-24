@@ -14,6 +14,23 @@ pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 /// The server accepts a turn precondition on session archive requests.
 pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
 
+/// A directly owned delegation that prevents a lifecycle operation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChildBlocker {
+    pub id: String,
+    pub machine: String,
+    pub status: String,
+    pub unverified: bool,
+}
+
+/// The parent incarnation and directly owned tasks the caller confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopChildren {
+    pub incarnation: String,
+    pub children: Vec<String>,
+}
+
 /// Options for `PUT /v1/sessions/{id}/archive`.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +41,7 @@ pub struct ArchiveRequest {
     /// The session entry's turn id, or an empty string for no active turn.
     #[serde(deserialize_with = "archive_expected_turn")]
     pub expected_turn: Option<String>,
+    pub stop_children: Option<StopChildren>,
 }
 
 fn archive_expected_turn<'de, D: serde::Deserializer<'de>>(

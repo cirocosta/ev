@@ -53,7 +53,10 @@ struct Started: Hashable {
 struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()
+    /// What waits on the person in sessions other than the one on screen.
+    @State private var alerts = Alerts()
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
     /// How a link asked the new session page to open: it starts listening,
     /// or a session to talk to.
     @State private var opening = Launch.Opening.typing
@@ -96,25 +99,39 @@ struct Board: View {
                             initial: model.session(started.ref), first: started.message, live: started.live
                         )
                         .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
-                        .onAppear { model.sessionOpened() }
-                        .onDisappear { model.sessionClosed() }
+                        .onAppear { opened(started.ref) }
+                        .onDisappear { closed(started.ref) }
                     }
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
                         SessionView(client: client, id: ref.id, initial: model.session(ref))
-                            .onAppear { model.sessionOpened() }
-                            .onDisappear { model.sessionClosed() }
+                            .onAppear { opened(ref) }
+                            .onDisappear { closed(ref) }
                     }
                 }
         }
+        .alertBanner(alerts, machines: model.machines) { app.arrive(.session($0)) }
+        // only while the app is in front: a stream held in the background
+        // is cut by the system anyway, and following again brings a
+        // snapshot that raises only what is new.
+        .task(id: phase == .active) {
+            guard phase == .active else { return }
+            await alerts.follow(model.machines.map(\.client))
+        }
         // a session reaches the others through it, to hand them an answer.
         .environment(model)
+        // and a link asks its page to open what it waits on through this.
+        .environment(alerts)
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
         .task { await model.poll() }
         .onChange(of: app.launch, initial: true) {
             guard let launch = app.takeLaunch() else { return }
+            if case let .session(link) = launch {
+                go(to: link)
+                return
+            }
             if case let .new(asked) = launch {
                 opening = asked
                 // already there, perhaps with a draft: it stays as it is.
@@ -142,6 +159,34 @@ struct Board: View {
                 path.append(SessionRef(server: first.id, id: id))
             }
         }
+    }
+
+    private func opened(_ ref: SessionRef) {
+        model.sessionOpened()
+        alerts.appeared(ref)
+    }
+
+    private func closed(_ ref: SessionRef) {
+        model.sessionClosed()
+        alerts.disappeared(ref)
+    }
+
+    /// Opens a session from a link or a banner, over whatever is open, so
+    /// back returns to it with its draft. A session already on screen
+    /// stays, and is only asked to open what the link names.
+    private func go(to link: SessionLink) {
+        let ref = SessionRef(server: link.server, id: link.id)
+        guard model.client(for: ref.server) != nil else {
+            // a machine no longer paired here: its sessions are not either.
+            path = NavigationPath([Route.sessions(.all)])
+            return
+        }
+        alerts.ask(link)
+        guard alerts.onScreen != ref else { return }
+        if path.isEmpty {
+            path.append(Route.sessions(.all))
+        }
+        path.append(ref)
     }
 
     @ViewBuilder

@@ -561,6 +561,132 @@ fn deleting_source_removes_its_private_investigation_receipt() {
 }
 
 #[test]
+fn restart_retries_a_pending_source_when_its_writer_releases_the_journal() {
+    restart_retries_a_pending_source(false);
+}
+
+#[test]
+fn restart_retries_a_pending_source_when_its_summary_becomes_readable() {
+    restart_retries_a_pending_source(true);
+}
+
+fn restart_retries_a_pending_source(summary_blocked: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let backend = Backend::new();
+    let mut fixture = Fixture::new(backend, 0);
+    let blocked = fixture.session.id();
+    let blocked_report = fixture.queue();
+    fixture.session.close("user").unwrap();
+    let other = new_id();
+    fixture.session = fixture
+        .manager
+        .create(
+            &other,
+            fixture.root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "fixture".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    fixture.session.claim("user").unwrap();
+    let other_report = fixture.queue();
+    let mut config = (*fixture.manager.config).clone();
+    let path = fixture.manager.path(&blocked);
+    fixture.manager.shutdown().unwrap();
+
+    let writer = (!summary_blocked).then(|| Journal::open(&path).unwrap());
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    if summary_blocked {
+        // force a reader open, not a hit on the kept startup summaries.
+        std::fs::remove_file(fixture.root.join("sessions/.summaries.json")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&path).is_ok() {
+            // a privileged runner may be able to read it despite the mode.
+            std::fs::set_permissions(&path, permissions).unwrap();
+            return;
+        }
+    }
+    let backend = Backend::new();
+    let service = BugService::new(backend.clone());
+    config.bugs = Some(service.clone());
+    let manager = Manager::open(config).unwrap();
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    assert!(manager.loaded(&blocked).is_none());
+    assert_eq!(lock(&backend.publications)[0].id, other_report);
+    assert_eq!(lock(&backend.publications).len(), 1);
+
+    assert!(lock(&manager.listing).last.take().is_some());
+    drop(writer);
+    if summary_blocked {
+        std::fs::set_permissions(&path, permissions).unwrap();
+        manager.resume_bug_reports().unwrap();
+        assert!(manager.loaded(&blocked).is_none(), "retry is not due yet");
+        let mut queue = lock(&service.shared.queue);
+        *queue.pending_summaries.get_mut(&blocked).unwrap() = Instant::now()
+            .checked_sub(service.shared.options.retry)
+            .unwrap();
+    }
+    // the fake backend only remembers the last URL, not its report ID.
+    *lock(&backend.found) = None;
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(
+        lock(&backend.publications).len(),
+        2,
+        "the blocked report was not retried"
+    );
+    assert_eq!(lock(&backend.publications)[1].id, blocked_report);
+    assert_eq!(
+        manager.loaded(&blocked).unwrap().info()["pending_bug_reports"],
+        0
+    );
+    assert!(
+        lock(&manager.listing).last.is_none(),
+        "retried without a new listing"
+    );
+    assert!(lock(&service.shared.queue).pending_loads.is_empty());
+    assert!(lock(&service.shared.queue).pending_summaries.is_empty());
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(lock(&backend.publications).len(), 2);
+    manager.shutdown().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_lookup_denied_by_an_ancestor_is_not_not_found() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = Fixture::new(Backend::new(), 0);
+    let dir = fixture.manager.config.directory.clone();
+    let id = fixture.session.id();
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let lookup = fixture.manager.path(&id).try_exists();
+    let opened = fixture.manager.open_session(&id);
+    std::fs::set_permissions(&dir, original).unwrap();
+    if lookup.is_ok() {
+        // a privileged runner can traverse the directory without search permission.
+        return;
+    }
+    assert_eq!(
+        lookup.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(opened.err().unwrap().code, ErrorCode::Unavailable);
+    assert_eq!(
+        fixture.manager.open_session(&new_id()).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
 fn restart_loads_only_sessions_with_pending_reports() {
     let backend = Backend::new();
     let mut fixture = Fixture::new(backend.clone(), 1);

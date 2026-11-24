@@ -73,14 +73,17 @@ const THINKING_WINDOW: Duration = Duration::from_millis(200);
 
 impl Session {
     pub(crate) fn start_turn(self: &Arc<Self>) {
-        let mut owner = lock(&self.inner);
+        self.start_turn_locked(&mut lock(&self.inner));
+    }
+
+    pub(crate) fn start_turn_locked(self: &Arc<Self>, owner: &mut Inner) {
         if owner.cancel.is_some()
             || owner.state.turn.is_some()
-            || owner.state.closed
-            || owner.stopping
+            || owner.ending()
+            || owner.cascading
             || owner.saving
             || owner.broken.is_some()
-            || (owner.state.queue().is_empty() && !Self::has_delegation_result(&owner))
+            || (owner.state.queue().is_empty() && !Self::has_delegation_result(owner))
             || owner.state.view.compaction_paused.is_some()
         {
             return;
@@ -96,7 +99,7 @@ impl Session {
             let input = input.id.clone();
             if self
                 .append(
-                    &mut owner,
+                    owner,
                     "discard",
                     "discard",
                     json!({
@@ -109,7 +112,7 @@ impl Session {
                 return;
             }
         }
-        if owner.state.queue().is_empty() && !Self::has_delegation_result(&owner) {
+        if owner.state.queue().is_empty() && !Self::has_delegation_result(owner) {
             return;
         }
         let id = new_id();
@@ -132,7 +135,7 @@ impl Session {
                 json!({"input":input.id,"reason":ev_protocol::COMPACT_REQUESTED}),
             ));
             owner.compact_turn = true;
-            return self.open_turn(&mut owner, id, opening);
+            return self.open_turn(owner, id, opening);
         }
         let voice_context = owner.state.voice_context();
         if !voice_context.is_empty() {
@@ -150,11 +153,11 @@ impl Session {
             ));
         }
         opening.extend(
-            Self::delegation_messages(&owner)
+            Self::delegation_messages(owner)
                 .into_iter()
                 .map(|message| ("message", "message", message)),
         );
-        self.open_turn(&mut owner, id, opening);
+        self.open_turn(owner, id, opening);
     }
     /// Append the opening records of turn `id` and run it.
     fn open_turn(
@@ -862,6 +865,7 @@ impl Session {
                 }
                 self.progress(progress);
             });
+            let elapsed = start.elapsed();
             drop(model);
             if let Err(error) =
                 self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
@@ -909,6 +913,7 @@ impl Session {
             failed_compaction = false;
             usage.add(response.usage);
             let message = response.message;
+            let summary = response_reasoning(&message, response.stats.first_output);
             let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
                 false
             } else {
@@ -918,6 +923,9 @@ impl Session {
                 }
             };
             if message.text.trim().is_empty() && message.tool_calls.is_empty() {
+                if let Err(error) = self.record_provider_response(None, summary) {
+                    return (usage, Some(error.to_string()));
+                }
                 if wrap_up {
                     return (usage, None);
                 }
@@ -938,14 +946,14 @@ impl Session {
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
             recorded["call"] = model_call(
                 &started,
-                start,
+                elapsed,
                 provider.model(),
                 &response.stats,
                 response.usage,
             );
             // the records the request was built from end here.
             recorded["call"]["record_end"] = json!(record_end);
-            let message_seq = match self.record_with_sequence(recorded) {
+            let message_seq = match self.record_provider_response(Some(recorded), summary) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
             };
@@ -1003,6 +1011,94 @@ impl Session {
             return (usage, None);
         }
     }
+    fn record_provider_response(
+        &self,
+        message: Option<Value>,
+        reasoning: Option<ev_protocol::Reasoning>,
+    ) -> Result<u64> {
+        let Some(mut reasoning) = reasoning else {
+            return message.map_or(Ok(0), |message| self.record_with_sequence(message));
+        };
+        let mut owner = lock(&self.inner);
+        reasoning.turn = owner.state.turn.clone().expect("model call runs in a turn");
+        let advisory = (
+            ev_protocol::TYPE_REASONING,
+            ev_protocol::TYPE_REASONING,
+            serde_json::to_value(reasoning).expect("reasoning serializes"),
+        );
+        let class = AppendClass::Normal;
+        let result = if let Some(message) = &message {
+            // do not commit the advisory prefix unless the response fits too.
+            self.append_group_with_policy(
+                &mut owner,
+                vec![advisory, ("message", "message", message.clone())],
+                class,
+                false,
+            )
+        } else {
+            self.append(&mut owner, advisory.0, advisory.1, advisory.2, class)
+        };
+        if let Err(error) = result {
+            // only a clean capacity refusal may drop the advisory record.
+            // uncertain bytes are left for the ordinary journal repair path.
+            if error.code != crate::ErrorCode::Conflict
+                || owner.broken.is_some()
+                || owner.journal.pending()
+            {
+                return Err(error);
+            }
+            if let Some(message) = message {
+                self.append(&mut owner, "message", "message", message, class)?;
+                owner.partial.clear();
+            }
+        } else if message.is_some() {
+            owner.partial.clear();
+        }
+        Ok(owner.state.last_seq)
+    }
+}
+
+fn response_reasoning(
+    message: &ev_protocol::model::Message,
+    first: Duration,
+) -> Option<ev_protocol::Reasoning> {
+    let replay = message.replay.as_ref()?;
+    if !matches!(replay.provider.as_str(), "codex" | "codex-output") {
+        return None;
+    }
+    let mut items = replay
+        .items
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .peekable();
+    items.peek()?;
+    // project only summary text, never the opaque replay item or raw reasoning.
+    let mut summary = String::new();
+    for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
+        if part["type"] == "summary_text"
+            && let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty())
+        {
+            let room = ev_protocol::THINKING_BYTES - summary.len();
+            let separator = if summary.is_empty() { "" } else { "\n\n" };
+            let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
+            if end == 0 {
+                break;
+            }
+            summary.push_str(separator);
+            summary.push_str(&text[..end]);
+            if end < text.len() {
+                break;
+            }
+        }
+    }
+    Some(ev_protocol::Reasoning {
+        turn: String::new(),
+        duration_ms: u64::try_from(first.as_millis()).unwrap_or(u64::MAX),
+        text: (!summary.is_empty()).then_some(summary),
+    })
+}
+
+impl Session {
     /// Compact once, whatever the estimate, and end the turn without a
     /// model request. The hard refusals of `compact_inner` still apply.
     fn compact_on_request(
@@ -1204,7 +1300,7 @@ impl Session {
         };
         usage.add(spent);
         let stats = result.as_ref().ok().cloned().unwrap_or_default();
-        let call = model_call(&started, clock, provider.model(), &stats, spent);
+        let call = model_call(&started, clock.elapsed(), provider.model(), &stats, spent);
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
         self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
@@ -2049,15 +2145,15 @@ impl Drop for ToolTurn {
         self.0.end_turn();
     }
 }
-/// The `call` of a provider request started at `started`, which `clock` timed.
+/// The `call` of a provider request started at `started`, which ran for `elapsed`.
 pub(crate) fn model_call(
     started: &str,
-    clock: Instant,
+    elapsed: Duration,
     model: &str,
     stats: &ev_provider::Stats,
     usage: Usage,
 ) -> Value {
-    let mut call = json!({"start":started,"duration_ms":clock.elapsed().as_millis(),
+    let mut call = json!({"start":started,"duration_ms":elapsed.as_millis(),
         "first_output_ms":stats.first_output.as_millis(),"retries":stats.retries,
         "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model});
     // an adapter that says nothing of the cache leaves these out: a

@@ -4,6 +4,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     ArchiveTurnMismatch,
+    ChildBlockers,
     Cancelled,
     Closed,
     Conflict,
@@ -23,6 +24,7 @@ impl ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ArchiveTurnMismatch => "archive_turn_mismatch",
+            Self::ChildBlockers => "child_blockers",
             Self::Cancelled => "cancelled",
             Self::Closed => "closed",
             Self::Conflict => "conflict",
@@ -41,6 +43,7 @@ impl ErrorCode {
 pub struct SessionError {
     pub code: ErrorCode,
     pub message: String,
+    pub children: Option<Vec<ev_protocol::ChildBlocker>>,
 }
 
 impl SessionError {
@@ -48,6 +51,13 @@ impl SessionError {
         Self {
             code,
             message: message.into(),
+            children: None,
+        }
+    }
+    pub(crate) fn child_blockers(message: &str, children: Vec<ev_protocol::ChildBlocker>) -> Self {
+        Self {
+            children: Some(children),
+            ..Self::new(ErrorCode::ChildBlockers, message)
         }
     }
     pub fn unavailable(message: impl Into<String>) -> Self {
