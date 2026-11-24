@@ -72,27 +72,28 @@ async fn attach(
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut attached = sessions.attach(&id, after)?;
-        if let EventView::Compact = view {
-            compact_replay(&mut attached).map_err(|error| {
-                ServerError::internal(format!("cannot compact session replay: {error}"))
-            })?;
-        }
+        project_replay(&mut attached, view).map_err(|error| {
+            ServerError::internal(format!("cannot project session replay: {error}"))
+        })?;
         Ok(attached)
     })
     .await?
 }
 
-fn compact_replay(attached: &mut ev_session::Attached) -> Result<(), serde_json::Error> {
+fn project_replay(
+    attached: &mut ev_session::Attached,
+    view: EventView,
+) -> Result<(), serde_json::Error> {
     match attached {
         ev_session::Attached::Live(subscription) => {
             for piece in &mut subscription.replay {
-                if let Some(bytes) = compact_lines(piece)? {
+                if let Some(bytes) = project_lines(piece, view)? {
                     *piece = Bytes::from(bytes);
                 }
             }
         }
         ev_session::Attached::Dormant(dormant) => {
-            if let Some(bytes) = compact_lines(&dormant.replay)? {
+            if let Some(bytes) = project_lines(&dormant.replay, view)? {
                 dormant.replay = bytes;
             }
         }
@@ -102,13 +103,25 @@ fn compact_replay(attached: &mut ev_session::Attached) -> Result<(), serde_json:
 
 /// Build a new piece only when a record changes. The logged bytes of
 /// unaffected records, including their field order and escaping, pass through.
-fn compact_lines(piece: &[u8]) -> Result<Option<Vec<u8>>, serde_json::Error> {
+fn project_lines(piece: &[u8], view: EventView) -> Result<Option<Vec<u8>>, serde_json::Error> {
+    // most full replay pieces cannot contain a private field. recognize
+    // escaped keys too, including in journals written by older versions.
+    let may_project = |bytes: &[u8]| {
+        matches!(view, EventView::Compact)
+            || memchr::memmem::find(bytes, b"\"encrypted_content\"").is_some()
+            || memchr::memmem::find(bytes, br"\u00").is_some()
+    };
+    if !may_project(piece) {
+        return Ok(None);
+    }
     let mut output = None;
     let mut offset = 0;
     for bytes in piece.split_inclusive(|&b| b == b'\n') {
-        let mut event: Value = serde_json::from_slice(bytes)?;
-        if is_compactable(&event) {
-            compact_message(&mut event);
+        if may_project(bytes)
+            && let mut event = serde_json::from_slice(bytes)?
+            && needs_projection(&event, view)
+        {
+            project_event(&mut event, view);
             let out = output.get_or_insert_with(|| piece[..offset].to_vec());
             serde_json::to_writer(&mut *out, &event)?;
             out.push(b'\n');
@@ -120,15 +133,52 @@ fn compact_lines(piece: &[u8]) -> Result<Option<Vec<u8>>, serde_json::Error> {
     Ok(output)
 }
 
-fn is_compactable(event: &Value) -> bool {
-    event["type"] == "message"
-        && (event["message"].get("replay").is_some()
-            || event["message"]["facts"]["edit"]
-                .as_object()
-                .is_some_and(|edit| edit.keys().any(|key| key != "path")))
+fn needs_projection(event: &Value, view: EventView) -> bool {
+    match event["type"].as_str() {
+        Some("compact") => event["compact"]["replay"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(private_item)),
+        Some("message") if matches!(view, EventView::Compact) => {
+            event["message"].get("replay").is_some()
+                || event["message"]["facts"]["edit"]
+                    .as_object()
+                    .is_some_and(|edit| edit.keys().any(|key| key != "path"))
+        }
+        Some("message") => event["message"]["replay"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(private_item)),
+        _ => false,
+    }
 }
 
-fn compact_message(event: &mut Value) {
+fn private_item(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("reasoning" | "compaction" | "compaction_summary")
+    ) && item.get("encrypted_content").is_some()
+}
+
+fn project_event(event: &mut Value, view: EventView) {
+    if event["type"] == "compact" {
+        // a native checkpoint without its ciphertext is not valid replay.
+        if let Some(compact) = event["compact"].as_object_mut() {
+            compact.remove("replay");
+        }
+        return;
+    }
+    if matches!(view, EventView::Full) {
+        if let Some(items) = event
+            .pointer_mut("/message/replay/items")
+            .and_then(Value::as_array_mut)
+        {
+            for item in items.iter_mut().filter(|item| private_item(item)) {
+                item.as_object_mut()
+                    .expect("item with named fields")
+                    .remove("encrypted_content");
+            }
+        }
+        return;
+    }
     if let Some(message) = event["message"].as_object_mut() {
         message.remove("replay");
     }
@@ -473,9 +523,9 @@ fn forward(
             *next = seq;
         }
         in_order.then(|| {
-            if matches!(view, EventView::Compact) && is_compactable(&published.event) {
+            if needs_projection(&published.event, view) {
                 let mut event = std::sync::Arc::unwrap_or_clone(published.event);
-                compact_message(&mut event);
+                project_event(&mut event, view);
                 Bytes::from(line(&event).expect("a JSON value serializes to a vector"))
             } else {
                 published.line
