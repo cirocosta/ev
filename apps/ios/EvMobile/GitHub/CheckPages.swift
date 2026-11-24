@@ -82,7 +82,7 @@ struct ChecksPage: View {
             }
         }
         .navigationTitle("Checks")
-        .navigationSubtitle("\(repository.fullName)#\(pull)")
+        .navigationSubtitle("\(repository.fullName)#\(String(pull))")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
@@ -239,7 +239,7 @@ struct JobPage: View {
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(route.name)
-        .navigationSubtitle("\(route.repository.fullName)#\(route.pull)")
+        .navigationSubtitle("\(route.repository.fullName)#\(String(route.pull))")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let url = log.job?.htmlUrl.flatMap(URL.init(string:)) {

@@ -116,7 +116,7 @@ struct ItemRow: View {
                 Spacer(minLength: 8)
                 StateChip(state: item.state)
             }
-            Text("#\(item.number) · \(item.author?.login ?? "someone")\(comments)")
+            Text("#\(String(item.number)) · \(item.author?.login ?? "someone")\(comments)")
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
         }
@@ -211,7 +211,7 @@ struct ItemPage: View {
                 ProgressView()
             }
         }
-        .navigationTitle("#\(number)")
+        .navigationTitle("#\(String(number))")
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
@@ -261,7 +261,7 @@ struct ItemPage: View {
                 Text(detail.item.title).font(.title3.weight(.semibold))
                 HStack(spacing: 8) {
                     StateChip(state: detail.item.state)
-                    Text("#\(detail.item.number) by \(detail.item.author?.login ?? "someone")")
+                    Text("#\(String(detail.item.number)) by \(detail.item.author?.login ?? "someone")")
                         .font(.footnote)
                         .foregroundStyle(Theme.inkDim)
                 }

@@ -64,12 +64,23 @@ struct WriteSheet: View {
     var base: GitHub.Expect?
     /// Called with the receipt once GitHub has it.
     let done: (GitHub.OperationStatus) -> Void
-    @State private var draft: GitHub.Draft?
     @State private var busy = false
     @State private var confirmingResend = false
     @Environment(\.dismiss) private var dismiss
     private var drafts: Drafts {
         Drafts.shared
+    }
+
+    /// The draft as kept. Every sheet of a target shows and changes the
+    /// same one, so a sheet never acts on a copy another has outdated.
+    private var draft: GitHub.Draft? {
+        drafts.all[target]
+    }
+
+    private func change(_ edit: (inout GitHub.Draft) -> Void) {
+        var kept = drafts.draft(target, base: base)
+        edit(&kept)
+        drafts.put(kept)
     }
 
     var body: some View {
@@ -98,8 +109,7 @@ struct WriteSheet: View {
                 "Send as a new write?", isPresented: $confirmingResend, titleVisibility: .visible
             ) {
                 Button("Send Again", role: .destructive) {
-                    draft?.abandon()
-                    save()
+                    change { $0.abandon() }
                     Task { await send() }
                 }
             } message: {
@@ -107,10 +117,18 @@ struct WriteSheet: View {
             }
         }
         .task {
-            draft = drafts.draft(target, base: base)
+            if draft == nil {
+                drafts.put(drafts.draft(target, base: base))
+            }
             // a write in flight when the app last stopped: observe it.
             if draft?.submission != nil {
                 await resume()
+            }
+        }
+        .onDisappear {
+            // nothing typed and nothing sent: nothing to keep.
+            if let draft, draft.submission == nil, draft.revision == 0 {
+                drafts.remove(target)
             }
         }
     }
@@ -120,7 +138,7 @@ struct WriteSheet: View {
         if isStateChange {
             Section {
                 Text(target.purpose == "state-closed"
-                    ? "Close #\(target.number ?? 0)?" : "Reopen #\(target.number ?? 0)?")
+                    ? "Close #\(String(target.number ?? 0))?" : "Reopen #\(String(target.number ?? 0))?")
             }
             .listRowBackground(Theme.raised)
         } else {
@@ -174,9 +192,10 @@ struct WriteSheet: View {
                 }
                 Text(current.body ?? "").font(.footnote)
                 Button("Edit From This Version") {
-                    self.draft?.base = current
-                    self.draft?.abandon()
-                    save()
+                    change {
+                        $0.base = current
+                        $0.abandon()
+                    }
                 }
                 Text("GitHub checks no version on edits: a change made just before yours can still be replaced.")
                     .font(.caption)
@@ -227,18 +246,13 @@ struct WriteSheet: View {
         Binding {
             draft?[keyPath: path] ?? ""
         } set: { value in
-            if path == \.title {
-                draft?.edit(title: value)
-            } else {
-                draft?.edit(body: value)
+            change { kept in
+                if path == \.title {
+                    kept.edit(title: value)
+                } else {
+                    kept.edit(body: value)
+                }
             }
-            save()
-        }
-    }
-
-    private func save() {
-        if let draft {
-            drafts.put(draft)
         }
     }
 
@@ -285,7 +299,6 @@ struct WriteSheet: View {
         let snapshot = current
         let operation = current.send { operation($0, snapshot) }
         drafts.put(current)
-        draft = current
         await deliver(operation)
     }
 
@@ -317,16 +330,13 @@ struct WriteSheet: View {
         }
     }
 
-    /// Answers land on the kept draft, fenced by the write's id; this
-    /// sheet then shows the draft as kept.
+    /// Answers land on the kept draft, fenced by the write's id.
     private func fail(_ id: String, _ error: Error) {
         drafts.failed(target, operation: id, error)
-        draft = drafts.all[target] ?? draft
     }
 
     private func settle(_ status: GitHub.OperationStatus) {
         let finished = drafts.settle(target, status)
-        draft = drafts.all[target] ?? draft
         if status.phase == "applied" {
             done(status)
         }
