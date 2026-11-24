@@ -40,6 +40,7 @@ struct VoiceRoom: View {
                         .background { Breath(liveliness: liveliness) }
                 }
                 .buttonStyle(.plain)
+                .disabled(live.phase == .interrupted)
                 .accessibilityLabel(live.muted ? "Unmute" : "Mute")
                 // what the room is doing, in a word; while the session
                 // speaks, a tap here cuts in.
@@ -53,7 +54,12 @@ struct VoiceRoom: View {
                     .accessibilityHint(live.phase == .speaking ? "Cuts in" : "")
                     .accessibilityAddTraits(live.phase == .speaking ? .isButton : [])
                     .accessibilityIdentifier("live-voice")
-                if let started = live.startedAt {
+                if live.phase == .interrupted {
+                    // the way back in, where the clock was: a new room.
+                    Button("Rejoin") { live.rejoin() }
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("live-voice-rejoin")
+                } else if let started = live.startedAt {
                     // how long the room has been open.
                     TimelineView(.periodic(from: started, by: 1)) { context in
                         let seconds = max(0, Int(context.date.timeIntervalSince(started)))
@@ -79,7 +85,7 @@ struct VoiceRoom: View {
         }
         .padding(Space.block)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .sensoryFeedback(.selection, trigger: live.phase)
+        .sensoryFeedback(trigger: live.phase) { _, now in now == .interrupted ? .warning : .selection }
         .animation(Motion.arrive(reduceMotion), value: live.exchange)
         .animation(Motion.arrive(reduceMotion), value: live.said.isEmpty)
         .animation(Motion.arrive(reduceMotion), value: status)
@@ -115,7 +121,7 @@ struct VoiceRoom: View {
     nonisolated static func status(
         _ phase: LiveVoice.Phase, muted: Bool, room: Bool, quiet: Bool, repeats: Bool = false
     ) -> String {
-        if muted {
+        if muted, phase != .interrupted {
             return "Muted"
         }
         switch phase {
@@ -125,6 +131,7 @@ struct VoiceRoom: View {
         case .listening: return quiet ? "Say something" : "Listening"
         case .working: return "Working"
         case .speaking: return "Speaking"
+        case .interrupted: return "Interrupted"
         }
     }
 
@@ -135,7 +142,7 @@ struct VoiceRoom: View {
             return .still
         }
         switch live.phase {
-        case .off, .working, .connecting: return .still
+        case .off, .working, .connecting, .interrupted: return .still
         case .listening where live.isRoom: return .lively
         case .listening: return live.heard.isEmpty ? .calm : .lively
         case .speaking: return .lively

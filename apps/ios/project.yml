@@ -58,7 +58,11 @@ targets:
         # links at 60 hz even on a 120 hz screen: the shimmer, the text
         # reveal, the start transition and every spring.
         CADisableMinimumFrameDurationOnPhone: true
-        NSMicrophoneUsageDescription: ev listens while you dictate a message.
+        NSMicrophoneUsageDescription: ev listens while you dictate a message or talk in Live Voice.
+        # a live voice room the person started keeps its microphone and
+        # speaker through an app switch or a locked screen; nothing else
+        # plays or records in the background.
+        UIBackgroundModes: [audio]
         NSCameraUsageDescription: ev reads the pairing code a machine shows.
         # ev://connect?url=…&token=… adds a machine: the link a server
         # shows as a QR code.

@@ -1,0 +1,190 @@
+@testable import ev
+import EvKit
+import Foundation
+import os
+
+/// A room's server, microphone and speaker as stand-ins: they answer when
+/// the test says, so an answer can arrive after what should have
+/// overtaken it, and they count what was really captured and played.
+final class FakeSound: RoomSound, @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (
+        epoch: UInt64?.none,
+        played: 0,
+        flushed: 0,
+        available: true
+    ))
+    var captured: (@Sendable (UInt64, Data) -> Void)?
+    var failed: (@Sendable (String) -> Void)?
+    var interrupted: (@Sendable () -> Void)?
+    var isAvailable: Bool {
+        state.withLock { $0.available }
+    }
+
+    var isSpeaking: Bool {
+        false
+    }
+
+    var summary: String {
+        ""
+    }
+
+    var captureEpoch: UInt64? {
+        get { state.withLock { $0.epoch } }
+        set { state.withLock { $0.epoch = newValue } }
+    }
+
+    var played: Int {
+        state.withLock { $0.played }
+    }
+
+    var flushed: Int {
+        state.withLock { $0.flushed }
+    }
+
+    func start() throws {}
+    func stop() {}
+
+    func play(_: Data) {
+        state.withLock { $0.played += 1 }
+    }
+
+    func flush() {
+        state.withLock { $0.flushed += 1 }
+    }
+
+    /// The system takes the sound away, as `RoomAudio` does on an
+    /// interruption: the tap shuts before the room is told, if it is.
+    func interrupt(telling: Bool = true) {
+        state.withLock {
+            $0.available = false
+            $0.epoch = nil
+        }
+        if telling {
+            interrupted?()
+        }
+    }
+
+    /// The microphone hears a packet's worth, as its tap would.
+    func hear() {
+        guard let captureEpoch else { return }
+        captured?(captureEpoch, Data(count: LiveRoom.samples * 2))
+    }
+}
+
+final class FakeSocket: RoomSocket, @unchecked Sendable {
+    private let sent = OSAllocatedUnfairLock(initialState: [UInt64]())
+    private let (stream, feed) = AsyncStream<Data>.makeStream()
+    var closing: String {
+        ""
+    }
+
+    var sends: Int {
+        epochs.count
+    }
+
+    var epochs: [UInt64] {
+        sent.withLock { $0 }
+    }
+
+    func send(_ packet: Data, done: @escaping @Sendable (Bool) -> Void) {
+        if let epoch = LiveRoom.Packet(packet)?.epoch {
+            sent.withLock { $0.append(epoch) }
+        }
+        done(false)
+    }
+
+    func receive() async throws -> Data? {
+        for await data in stream {
+            return data
+        }
+        throw CancellationError()
+    }
+
+    func close() {
+        feed.finish()
+    }
+
+    /// The server sends a packet of the given epoch.
+    func deliver(sequence: UInt64, epoch: UInt64) {
+        if let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: Data(count: 960)).data {
+            feed.yield(data)
+        }
+    }
+}
+
+final class FakeLink: RoomLink, @unchecked Sendable {
+    let socket = FakeSocket()
+    private let state = OSAllocatedUnfairLock(initialState: (
+        status: "ready",
+        muted: false,
+        epoch: UInt64(1),
+        capture: UInt64(0)
+    ))
+    let reply = AsyncStream<Bool>.makeStream()
+    var heldAction: String?
+    /// While set, an end waits for the test's word, which says whether
+    /// the server let the room go; unset, it did at once.
+    let heldEnd = AsyncStream<Bool>.makeStream()
+    var holdsEnds = false
+    private let counts = OSAllocatedUnfairLock(initialState: (opens: 0, ends: 0))
+
+    var opened: Int {
+        counts.withLock { $0.opens }
+    }
+
+    var ended: Int {
+        counts.withLock { $0.ends }
+    }
+
+    private let controls = OSAllocatedUnfairLock(initialState: [String]())
+
+    var asked: [String] {
+        controls.withLock { $0 }
+    }
+
+    /// What the server will answer to a status from now on.
+    func answers(muted: Bool, epoch: UInt64 = 1, capture: UInt64 = 0) {
+        state.withLock { ($0.muted, $0.epoch, $0.capture) = (muted, epoch, capture) }
+    }
+
+    private func snapshot() throws -> LiveRoom.Snapshot {
+        let now = state.withLock { $0 }
+        let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
+            + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture)}"#
+        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+    }
+
+    func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
+        counts.withLock { $0.opens += 1 }
+        return try (RoomKey(session: session, room: "r", generation: 1, attempt: attempt), snapshot())
+    }
+
+    func status(_: RoomKey) async throws -> LiveRoom.Snapshot {
+        try snapshot()
+    }
+
+    func control(_: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
+        controls.withLock { $0.append(action) }
+        if action == heldAction {
+            var replies = reply.stream.makeAsyncIterator()
+            guard await replies.next() == true else { throw CancellationError() }
+        }
+        return try snapshot()
+    }
+
+    func end(_: RoomKey) async -> Bool {
+        counts.withLock { $0.ends += 1 }
+        guard holdsEnds else { return true }
+        var answers = heldEnd.stream.makeAsyncIterator()
+        return await answers.next() ?? false
+    }
+
+    func socket(_: RoomKey) -> any RoomSocket {
+        socket
+    }
+}
+
+/// Lets what was scheduled happen: the pacer's 20 ms, a poll, a hop.
+func settle(_ milliseconds: Int = 120) async {
+    try? await Task.sleep(for: .milliseconds(milliseconds))
+}
