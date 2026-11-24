@@ -11,11 +11,12 @@ extension SessionModel {
     /// there does not suspend. False when a newer follower took over
     /// meanwhile, as the rest is that one's, or when the task was
     /// cancelled: the yield does not throw, and the session left the
-    /// screen, so nobody would see the rest.
-    func fold(kept: [Event], as mine: Int) async -> Bool {
+    /// screen, so nobody would see the rest. Tests pass their own `pause`
+    /// to act at an exact slice boundary.
+    func fold(kept: [Event], as mine: Int, pause: () async -> Void = { await Task.yield() }) async -> Bool {
         for start in stride(from: 0, to: kept.count, by: Self.slice) {
             if start > 0 {
-                await Task.yield()
+                await pause()
                 guard mine == follower, !Task.isCancelled else { return false }
             }
             for e in kept[start ..< min(start + Self.slice, kept.count)] {
