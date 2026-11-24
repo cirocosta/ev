@@ -16,8 +16,16 @@ final class FakeSound: RoomSound, @unchecked Sendable {
     var captured: (@Sendable (UInt64, Data) -> Void)?
     var failed: (@Sendable (String) -> Void)?
     var interrupted: (@Sendable () -> Void)?
+    /// Runs once, right after the next read of `isAvailable`: what
+    /// happens between a poll's read and its write.
+    var afterAvailabilityRead: (() -> Void)?
     var isAvailable: Bool {
-        state.withLock { $0.available }
+        let available = state.withLock { $0.available }
+        if let after = afterAvailabilityRead {
+            afterAvailabilityRead = nil
+            after()
+        }
+        return available
     }
 
     var isSpeaking: Bool {
