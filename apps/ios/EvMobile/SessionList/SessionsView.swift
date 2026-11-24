@@ -281,7 +281,7 @@ struct SessionRow: View {
                 // what a session at work does changes every few seconds:
                 // it has one line and changes in place, so the row keeps
                 // its height and the rows under it their places.
-                if isAtWork {
+                if session.isAtWork {
                     Text(detail ?? "Working")
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkDim)
@@ -324,10 +324,6 @@ struct SessionRow: View {
         case "budget_limited": "Goal out of budget"
         default: nil
         }
-    }
-
-    private var isAtWork: Bool {
-        session.status == "running" || session.status == "provisioning"
     }
 
     private var place: String {

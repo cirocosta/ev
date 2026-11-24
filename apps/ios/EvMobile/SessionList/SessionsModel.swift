@@ -9,6 +9,7 @@ struct Machine: Identifiable {
     var error: String?
     /// The last answer before the machine stopped answering.
     var lastSeen: Date?
+    /// Its sessions at work (`SessionInfo.isAtWork`), provisioning ones too.
     var running = 0
     var waiting = 0
 
@@ -276,11 +277,11 @@ final class SessionsModel {
     }
 
     var running: [SessionInfo] {
-        sessions.filter { $0.status == "running" || $0.status == "provisioning" }
+        sessions.filter(\.isAtWork)
     }
 
     var rest: [SessionInfo] {
-        sessions.filter { !$0.needsAttention && $0.status != "running" && $0.status != "provisioning" }
+        sessions.filter { !$0.needsAttention && !$0.isAtWork }
     }
 
     /// The projects a machine's server knows, by name.
@@ -430,7 +431,7 @@ extension SessionsModel {
             s.projectName = labels.projects[s.projectID] ?? ""
             return s
         }
-        let running = mine.count { $0.status == "running" }
+        let running = mine.count(where: \.isAtWork)
         let waiting = mine.count(where: \.needsAttention)
         if machines[i].running != running {
             machines[i].running = running
