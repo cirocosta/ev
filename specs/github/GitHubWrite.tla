@@ -8,8 +8,9 @@
 \* once GitHub lists it (the index lags).
 \*
 \* Promise: GitHub holds at most one copy of the write; a write reported
-\* applied exists; a write reported rejected does not; a write recorded under
-\* one credential is never sent under another.
+\* applied exists; a write reported rejected does not, and never will, also
+\* when the client was told so; a write recorded under one credential is
+\* never sent under another.
 \*
 \* Bug selects a broken policy, to show each guard matters:
 \*   "none"     the implemented protocol
@@ -18,10 +19,12 @@
 \*   "recover"  a claim found after a crash is treated as queued
 \*   "cred"     a queued write is sent without comparing credentials
 \*   "reread"   the request reads the token again after the comparison
+\*   "abort"    a refused pre-send read answers the client with the refusal
+\*              and leaves the record queued (found by independent review)
 EXTENDS Naturals, FiniteSets
 CONSTANTS Handlers, Bug, MaxCrashes
-VARIABLES phase, pc, seen, token, effects, listed, cred, opcred, sentcred, crashes
-vars == <<phase, pc, seen, token, effects, listed, cred, opcred, sentcred, crashes>>
+VARIABLES phase, pc, seen, token, effects, listed, cred, opcred, sentcred, crashes, told
+vars == <<phase, pc, seen, token, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 Phases == {"none", "queued", "claimed", "applied", "rejected", "unknown"}
 
@@ -32,6 +35,8 @@ Init == /\ phase = "none"
         /\ effects = 0 /\ listed = FALSE
         /\ cred = 1 /\ opcred = 0 /\ sentcred = {}
         /\ crashes = 0
+        \* the last definitive verdict a client heard: "none" or "rejected".
+        /\ told = "none"
 
 Free == \A g \in Handlers : pc[g] = "idle"
 
@@ -41,18 +46,19 @@ Acquire(h) == /\ pc[h] = "idle" /\ (Bug = "nolock" \/ Free)
               /\ pc' = [pc EXCEPT ![h] = "held"]
               /\ seen' = [seen EXCEPT ![h] = phase]
               /\ token' = [token EXCEPT ![h] = cred]
-              /\ UNCHANGED <<phase, effects, listed, cred, opcred, sentcred, crashes>>
+              /\ UNCHANGED <<phase, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 \* the first request records the intent and the submitting credential.
 Record(h) == /\ pc[h] = "held" /\ seen[h] = "none"
              /\ phase' = "queued" /\ opcred' = token[h]
              /\ seen' = [seen EXCEPT ![h] = "queued"]
-             /\ UNCHANGED <<pc, token, effects, listed, cred, sentcred, crashes>>
+             /\ UNCHANGED <<pc, token, effects, listed, cred, sentcred, crashes, told>>
 
 \* a new credential never sends a queued write; nothing was sent.
 RejectCredential(h) == /\ pc[h] = "held" /\ seen[h] = "queued"
                        /\ token[h] # opcred /\ Bug # "cred"
                        /\ phase' = "rejected" /\ pc' = [pc EXCEPT ![h] = "idle"]
+                       /\ told' = "rejected"
                        /\ UNCHANGED <<seen, token, effects, listed, cred, opcred, sentcred, crashes>>
 
 \* the claim is durable before anything leaves. It acts on the record as the
@@ -61,13 +67,13 @@ Claim(h) == /\ pc[h] = "held" /\ seen[h] = "queued"
             /\ (token[h] = opcred \/ Bug = "cred")
             /\ phase' = "claimed" /\ pc' = [pc EXCEPT ![h] = "claimed"]
             /\ seen' = [seen EXCEPT ![h] = "claimed"]
-            /\ UNCHANGED <<token, effects, listed, cred, opcred, sentcred, crashes>>
+            /\ UNCHANGED <<token, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 \* the one request to GitHub, never repeated by the dispatcher.
 Send(h) == /\ pc[h] = "claimed"
            /\ pc' = [pc EXCEPT ![h] = "sent"]
            /\ sentcred' = sentcred \cup {IF Bug = "reread" THEN cred ELSE token[h]}
-           /\ UNCHANGED <<phase, seen, token, effects, listed, cred, opcred, crashes>>
+           /\ UNCHANGED <<phase, seen, token, effects, listed, cred, opcred, crashes, told>>
 
 \* GitHub answers: applied, refused, or the reply is lost after or before
 \* GitHub applied it. Effects are bounded only to keep the model finite.
@@ -77,32 +83,43 @@ Reply(h) == /\ pc[h] = "sent" /\ effects < 3
                \/ /\ phase' = "unknown" /\ effects' \in {effects, effects + 1}
             /\ pc' = [pc EXCEPT ![h] = "held"]
             /\ seen' = [seen EXCEPT ![h] = phase']
-            /\ UNCHANGED <<token, listed, cred, opcred, sentcred, crashes>>
+            /\ UNCHANGED <<token, listed, cred, opcred, sentcred, crashes, told>>
 
 \* a claim loaded by a holder of the lock: its dispatcher died.
 Recover(h) == /\ pc[h] = "held" /\ seen[h] = "claimed"
               /\ LET next == IF Bug = "recover" THEN "queued" ELSE "unknown" IN
                  /\ phase' = next /\ seen' = [seen EXCEPT ![h] = next]
-              /\ UNCHANGED <<pc, token, effects, listed, cred, opcred, sentcred, crashes>>
+              /\ UNCHANGED <<pc, token, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 \* look for the marker by the same account; only positive evidence counts.
 Reconcile(h) == /\ pc[h] = "held" /\ seen[h] = "unknown"
                 /\ phase' = IF effects >= 1 /\ listed THEN "applied"
                             ELSE IF Bug = "requeue" THEN "queued" ELSE "unknown"
                 /\ pc' = [pc EXCEPT ![h] = "idle"]
-                /\ UNCHANGED <<seen, token, effects, listed, cred, opcred, sentcred, crashes>>
+                /\ UNCHANGED <<seen, token, effects, listed, cred, opcred, sentcred, crashes, told>>
+
+\* the read before an edit is sent fails. A refusal rejects the record and
+\* tells the client; anything else leaves it queued and answers 503, which
+\* the client does not take for a refusal. It follows the credential check.
+CheckRefused(h) == /\ pc[h] = "held" /\ seen[h] = "queued" /\ token[h] = opcred
+                   /\ phase' = IF Bug = "abort" THEN phase ELSE "rejected"
+                   /\ pc' = [pc EXCEPT ![h] = "idle"] /\ told' = "rejected"
+                   /\ UNCHANGED <<seen, token, effects, listed, cred, opcred, sentcred, crashes>>
+CheckFailed(h) == /\ pc[h] = "held" /\ seen[h] = "queued" /\ token[h] = opcred
+                  /\ pc' = [pc EXCEPT ![h] = "idle"]
+                  /\ UNCHANGED <<phase, seen, token, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 Release(h) == /\ pc[h] = "held" /\ seen[h] \in {"applied", "rejected"}
               /\ pc' = [pc EXCEPT ![h] = "idle"]
-              /\ UNCHANGED <<phase, seen, token, effects, listed, cred, opcred, sentcred, crashes>>
+              /\ UNCHANGED <<phase, seen, token, effects, listed, cred, opcred, sentcred, crashes, told>>
 
 \* GitHub's list starts to show what it applied.
 Index == /\ effects >= 1 /\ ~listed /\ listed' = TRUE
-         /\ UNCHANGED <<phase, pc, seen, token, effects, cred, opcred, sentcred, crashes>>
+         /\ UNCHANGED <<phase, pc, seen, token, effects, cred, opcred, sentcred, crashes, told>>
 
 \* the operator replaces the token, once.
 Rotate == /\ cred = 1 /\ cred' = 2
-          /\ UNCHANGED <<phase, pc, seen, token, effects, listed, opcred, sentcred, crashes>>
+          /\ UNCHANGED <<phase, pc, seen, token, effects, listed, opcred, sentcred, crashes, told>>
 
 \* the server dies: every handler is gone, the disk stays, and a request on
 \* the wire may still be applied.
@@ -111,11 +128,12 @@ Crash == LET onWire == Cardinality({h \in Handlers : pc[h] = "sent"}) IN
          /\ crashes' = crashes + 1
          /\ pc' = [h \in Handlers |-> "idle"]
          /\ effects' \in effects .. (effects + onWire)
-         /\ UNCHANGED <<phase, seen, token, listed, cred, opcred, sentcred>>
+         /\ UNCHANGED <<phase, seen, token, listed, cred, opcred, sentcred, told>>
 
 Next == \/ \E h \in Handlers : \/ Acquire(h) \/ Record(h) \/ RejectCredential(h)
                                \/ Claim(h) \/ Send(h) \/ Reply(h) \/ Recover(h)
                                \/ Reconcile(h) \/ Release(h)
+                               \/ CheckRefused(h) \/ CheckFailed(h)
         \/ Index \/ Rotate \/ Crash
 
 Spec == Init /\ [][Next]_vars
@@ -128,12 +146,15 @@ Safe == /\ effects <= 1
         /\ (phase = "applied" => effects = 1)
         /\ (phase = "rejected" => effects = 0)
         /\ sentcred \subseteq {opcred}
+        /\ (told = "rejected" => effects = 0 /\ phase = "rejected")
 
 \* progress needs requests to keep arriving (a client looking again, or
-\* recovery), GitHub to answer each request, and the index to catch up.
+\* recovery), GitHub to answer each request, and the index to catch up. The
+\* read before an edit may fail again and again; strong fairness on Claim
+\* says that a check retried forever does not fail forever.
 Fairness == /\ \A h \in Handlers :
                  /\ WF_vars(Acquire(h)) /\ WF_vars(Record(h))
-                 /\ WF_vars(RejectCredential(h)) /\ WF_vars(Claim(h))
+                 /\ WF_vars(RejectCredential(h)) /\ SF_vars(Claim(h))
                  /\ WF_vars(Send(h)) /\ WF_vars(Reply(h)) /\ WF_vars(Recover(h))
                  /\ WF_vars(Reconcile(h)) /\ WF_vars(Release(h))
             /\ WF_vars(Index)
