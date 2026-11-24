@@ -4,6 +4,57 @@
 use super::*;
 use ev_protocol::{THINKING_BYTES, THINKING_DELTA_BYTES, THINKING_EVENTS, THINKING_TURN_BYTES};
 
+#[test]
+fn reasoning_cannot_displace_the_assistant_response_at_the_log_limit() {
+    for with_reasoning in [false, true] {
+        let fixture = Fixture::new();
+        let message = json!({"role":"assistant","text":"The completed response."});
+        {
+            let mut owner = lock(&fixture.session.inner);
+            let event = Session::next_event(&owner, "message", "message", message.clone());
+            let length = crate::journal::encode(&event).unwrap().len() as u64;
+            // spare bytes cover a different timestamp length, but not a reasoning record.
+            owner.journal.limit = Some(owner.journal.size + length + 16);
+        }
+        let reasoning = with_reasoning.then(|| ev_protocol::Reasoning {
+            turn: String::new(),
+            duration_ms: 4321,
+            text: Some("Optional summary".into()),
+        });
+        fixture
+            .session
+            .record_provider_response(Some(message), reasoning)
+            .unwrap();
+        assert_eq!(fixture.shape(), ["message"]);
+    }
+}
+
+#[test]
+fn reasoning_and_response_share_an_uncertain_write() {
+    let fixture = Fixture::new();
+    let message = json!({"role":"assistant","text":"The completed response."});
+    let reasoning = ev_protocol::Reasoning {
+        turn: String::new(),
+        duration_ms: 4321,
+        text: Some("Optional summary".into()),
+    };
+    lock(&fixture.session.inner).journal.fail_next_sync();
+    assert!(
+        fixture
+            .session
+            .record_provider_response(Some(message), Some(reasoning))
+            .is_err()
+    );
+    assert_eq!(fixture.shape(), [] as [String; 0]);
+    let mut owner = lock(&fixture.session.inner);
+    let repaired = owner.journal.retry().unwrap();
+    let kinds: Vec<_> = repaired
+        .iter()
+        .map(|(event, _)| text(event, "type"))
+        .collect();
+    assert_eq!(kinds, ["reasoning", "message"]);
+}
+
 struct Fixture {
     root: PathBuf,
     manager: crate::Manager,

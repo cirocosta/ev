@@ -910,9 +910,7 @@ impl Session {
             failed_compaction = false;
             usage.add(response.usage);
             let message = response.message;
-            if let Err(error) = self.record_reasoning(&message, response.stats.first_output) {
-                return (usage, Some(error.to_string()));
-            }
+            let summary = response_reasoning(&message, response.stats.first_output);
             let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
                 false
             } else {
@@ -922,6 +920,9 @@ impl Session {
                 }
             };
             if message.text.trim().is_empty() && message.tool_calls.is_empty() {
+                if let Err(error) = self.record_provider_response(None, summary) {
+                    return (usage, Some(error.to_string()));
+                }
                 if wrap_up {
                     return (usage, None);
                 }
@@ -949,7 +950,7 @@ impl Session {
             );
             // the records the request was built from end here.
             recorded["call"]["record_end"] = json!(record_end);
-            let message_seq = match self.record_with_sequence(recorded) {
+            let message_seq = match self.record_provider_response(Some(recorded), summary) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
             };
@@ -1007,59 +1008,94 @@ impl Session {
             return (usage, None);
         }
     }
-    fn record_reasoning(
+    fn record_provider_response(
         &self,
-        message: &ev_protocol::model::Message,
-        first: Duration,
-    ) -> Result<()> {
-        let Some(replay) = &message.replay else {
-            return Ok(());
+        message: Option<Value>,
+        reasoning: Option<ev_protocol::Reasoning>,
+    ) -> Result<u64> {
+        let Some(mut reasoning) = reasoning else {
+            return message.map_or(Ok(0), |message| self.record_with_sequence(message));
         };
-        if !matches!(replay.provider.as_str(), "codex" | "codex-output") {
-            return Ok(());
-        }
-        let mut items = replay
-            .items
-            .iter()
-            .filter(|item| item["type"] == "reasoning")
-            .peekable();
-        if items.peek().is_none() {
-            return Ok(());
-        }
-        // project only summary text, never the opaque replay item or raw reasoning.
-        let mut summary = String::new();
-        for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
-            if part["type"] == "summary_text"
-                && let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty())
-            {
-                let room = ev_protocol::THINKING_BYTES - summary.len();
-                let separator = if summary.is_empty() { "" } else { "\n\n" };
-                let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
-                if end == 0 {
-                    break;
-                }
-                summary.push_str(separator);
-                summary.push_str(&text[..end]);
-                if end < text.len() {
-                    break;
-                }
-            }
-        }
         let mut owner = lock(&self.inner);
-        let reasoning = ev_protocol::Reasoning {
-            turn: owner.state.turn.clone().expect("model call runs in a turn"),
-            duration_ms: u64::try_from(first.as_millis()).unwrap_or(u64::MAX),
-            text: (!summary.is_empty()).then_some(summary),
-        };
-        self.append(
-            &mut owner,
+        reasoning.turn = owner.state.turn.clone().expect("model call runs in a turn");
+        let advisory = (
             ev_protocol::TYPE_REASONING,
             ev_protocol::TYPE_REASONING,
             serde_json::to_value(reasoning).expect("reasoning serializes"),
-            AppendClass::Normal,
-        )
+        );
+        let class = AppendClass::Normal;
+        let result = if let Some(message) = &message {
+            // do not commit the advisory prefix unless the response fits too.
+            self.append_group_with_policy(
+                &mut owner,
+                vec![advisory, ("message", "message", message.clone())],
+                class,
+                false,
+            )
+        } else {
+            self.append(&mut owner, advisory.0, advisory.1, advisory.2, class)
+        };
+        if let Err(error) = result {
+            // only a clean capacity refusal may drop the advisory record.
+            // uncertain bytes are left for the ordinary journal repair path.
+            if error.code != crate::ErrorCode::Conflict
+                || owner.broken.is_some()
+                || owner.journal.pending()
+            {
+                return Err(error);
+            }
+            if let Some(message) = message {
+                self.append(&mut owner, "message", "message", message, class)?;
+                owner.partial.clear();
+            }
+        } else if message.is_some() {
+            owner.partial.clear();
+        }
+        Ok(owner.state.last_seq)
     }
+}
 
+fn response_reasoning(
+    message: &ev_protocol::model::Message,
+    first: Duration,
+) -> Option<ev_protocol::Reasoning> {
+    let replay = message.replay.as_ref()?;
+    if !matches!(replay.provider.as_str(), "codex" | "codex-output") {
+        return None;
+    }
+    let mut items = replay
+        .items
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .peekable();
+    items.peek()?;
+    // project only summary text, never the opaque replay item or raw reasoning.
+    let mut summary = String::new();
+    for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
+        if part["type"] == "summary_text"
+            && let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty())
+        {
+            let room = ev_protocol::THINKING_BYTES - summary.len();
+            let separator = if summary.is_empty() { "" } else { "\n\n" };
+            let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
+            if end == 0 {
+                break;
+            }
+            summary.push_str(separator);
+            summary.push_str(&text[..end]);
+            if end < text.len() {
+                break;
+            }
+        }
+    }
+    Some(ev_protocol::Reasoning {
+        turn: String::new(),
+        duration_ms: u64::try_from(first.as_millis()).unwrap_or(u64::MAX),
+        text: (!summary.is_empty()).then_some(summary),
+    })
+}
+
+impl Session {
     /// Compact once, whatever the estimate, and end the turn without a
     /// model request. The hard refusals of `compact_inner` still apply.
     fn compact_on_request(
