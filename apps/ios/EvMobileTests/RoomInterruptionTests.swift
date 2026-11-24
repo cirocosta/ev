@@ -228,3 +228,33 @@ import Testing
     await settle()
     #expect(room.interrupted)
 }
+
+/// A room the person ends, then starts again at once: the new room is
+/// asked for only once the server let the old one go, not into the
+/// one-room-per-session lease it still holds.
+@MainActor @Test func aNewRoomWaitsForTheEndedOneToBeLetGo() async throws {
+    let links = [FakeLink(), FakeLink()]
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let start = {
+        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    }
+    start()
+    await settle()
+    links[0].holdsEnds = true
+    live.end()
+    #expect(live.phase == .off)
+    start()
+    await settle()
+    #expect(links[0].ended == 1 && links[1].opened == 0, "asked before the old room was let go")
+    links[0].heldEnd.continuation.yield(true)
+    await settle()
+    #expect(links[1].opened == 1)
+    live.end()
+}
