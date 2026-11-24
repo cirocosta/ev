@@ -655,6 +655,9 @@ impl Manager {
         if let Some(service) = &self.config.bugs {
             service.resume(session)?;
         }
+        // a terminal result can survive a crash before its follower opens
+        // the delivery turn; reload does not start followers for those children.
+        session.start_turn();
         Ok(())
     }
     /// The loaded session `id`. The map's lock is released before this
