@@ -85,6 +85,7 @@ struct SessionView: View {
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
+        .modifier(AskedOpen(model: model, answering: $answering))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
         .environment(\.forkFrom) { seq in
@@ -104,6 +105,7 @@ struct SessionView: View {
         .sensoryFeedback(.success, trigger: forked)
         .sheet(item: $reading) { ReadingSheet(reading: $0) }
         .environment(\.readWhole) { reading = $0 }
+        .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
         // for the title's menu, which is built before it is opened.
@@ -143,6 +145,7 @@ struct SessionView: View {
             if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
                 live.start(
                     room: model.client, session: model.id, after: model.transcript.rooms,
+                    journalIdentity: !Self.demoRoom && info.capabilities.contains(LiveRoom.journalIdentityCapability),
                     hold: { model.hold($0) }, report: { model.error = $0 }
                 )
             } else {

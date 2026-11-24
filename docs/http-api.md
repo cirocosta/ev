@@ -308,19 +308,18 @@ curl -N --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
   "http://localhost/v1/sessions/$id/events?after=0"
 ```
 
-Clients that only display events can add `view=compact` to the events URL.
-In both replayed and newly published `message` records, this omits
-`message.replay` (provider replay data) and keeps only `path` in
-`message.facts.edit`. Other facts, including `message.facts.proposal`, are
-unchanged. The option does not change sequence numbers, ordering, transient
-frames, or the journal. Use it on each reconnect if desired. Without
-`view=compact`, the response still forwards the original record bytes.
+Both views omit private reasoning and checkpoint replay from live and replayed
+records. The default view preserves record bytes unless redaction is needed.
+Use the journal for lossless replay. For display, add `view=compact` on each
+connect: it also omits `message.replay` and keeps only `path` in
+`message.facts.edit`. Other facts, sequence numbers, ordering, transient
+frames, and the journal are unchanged.
 
 Each line has a `type` and a `time`. Two kinds of line arrive:
 
 | Kind | Has `seq` | Types | Use |
 | --- | --- | --- | --- |
-| Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
+| Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `reasoning`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
 | Frame | No | `live`, `text`, `status`, `control`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
 
 After the replay, the server sends one `live` frame with the current
@@ -375,6 +374,7 @@ they usually appear:
 | `input` | `id`, `text`, `mode`, optional `attachments` | An input the server accepted. `id` is the one the client chose. |
 | `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
 | `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
+| `reasoning` | `turn`, `duration_ms`, optional `text` | Both views normally include one per successful Codex turn request that returns reasoning. The server may omit it to make room for the response. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
 | `message`, `role` `assistant` | `text`, `tool_calls` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). |
 | `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
 | `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |

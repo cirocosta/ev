@@ -506,10 +506,12 @@ func aFailedActionOutlivesTheNextRefresh() async throws {
     await first.value
     let session = try #require(model.sessions.first)
 
-    let archive = Task { await model.archive(session) }
+    let archive = Task { await model.archive(session, stoppingTurn: false, turn: nil) }
     await lists.settle(requests: 2)
-    // asked in full: "unchanged since v1" would not bring the row back.
-    #expect(lists.tags == [nil, nil])
+    // the row stays until an archive succeeds, so the list is asked as it
+    // was: nothing went missing that "unchanged since v1" would not bring.
+    #expect(lists.tags == [nil, "v1"])
+    #expect(model.sessions.map(\.displayTitle) == ["kept"], "the row never left")
     try lists.answer(1, title: "kept")
     await archive.value
     #expect(model.failure?.hasPrefix("Could not archive the session") == true)

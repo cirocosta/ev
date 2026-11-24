@@ -126,6 +126,7 @@ fn decodes_alike(e: &Event) -> bool {
         mail,
         message,
         thinking: _,
+        reasoning: _,
         prompt,
         approval,
         decision: _,

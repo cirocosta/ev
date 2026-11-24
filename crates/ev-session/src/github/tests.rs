@@ -2,6 +2,8 @@
 //! comments, pull requests, checks and logs, which can apply a write and
 //! then drop or hold its reply. Every test here is fixture evidence.
 use super::*;
+
+mod review_comment;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Condvar;

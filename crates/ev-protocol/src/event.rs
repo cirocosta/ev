@@ -99,6 +99,7 @@ pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";
 pub const TYPE_PROMPT: &str = "prompt";
 pub const TYPE_MESSAGE: &str = "message";
+pub const TYPE_REASONING: &str = "reasoning";
 pub const TYPE_APPROVAL: &str = "approval";
 pub const TYPE_DECISION: &str = "decision";
 pub const TYPE_QUESTION: &str = "question";
@@ -233,6 +234,8 @@ pub struct Event {
     pub message: Option<Message>,
     #[serde(default)]
     pub thinking: Option<Box<crate::Thinking>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Box<Reasoning>>,
     #[serde(default)]
     pub prompt: Option<Box<Prompt>>,
     #[serde(default)]
@@ -801,6 +804,12 @@ pub struct Voice {
     pub role: String,
     pub text: String,
     pub by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<String>,
 }
 
 /// An image a user sent, named by `ref`, the hex SHA-256 of its bytes,
@@ -871,6 +880,16 @@ pub struct TurnStart {
     /// A harness boundary delivered with this turn; absent in legacy journals.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notice: String,
+}
+
+/// Client-visible reasoning from one model request, independent of native replay.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Reasoning {
+    pub turn: String,
+    /// Wall time from the start of the request to the first output item.
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// One conversation message: a user message names the input it

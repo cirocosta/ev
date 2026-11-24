@@ -10,11 +10,14 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var statuses: [String]
         /// The archive's answer: a status and a body.
         var archive: (Int, String) = (200, "{}")
+        /// What `GET /v1/info` lists as the server's capabilities.
+        var capabilities: [String] = []
     }
 
     private static let lock = NSLock()
     private nonisolated(unsafe) static var scripts: [String: Script] = [:]
     private nonisolated(unsafe) static var seen: [String: [String]] = [:]
+    private nonisolated(unsafe) static var bodies: [String: [String]] = [:]
 
     /// Scripts are kept by host, so tests that run at once do not share one.
     static func client(_ script: Script) -> EvClient {
@@ -32,6 +35,11 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         lock.withLock { seen[client.endpoint.baseURL.host ?? ""] ?? [] }
     }
 
+    /// The bodies of the archives sent, in order.
+    static func archives(_ client: EvClient) -> [String] {
+        lock.withLock { bodies[client.endpoint.baseURL.host ?? ""] ?? [] }
+    }
+
     override static func canInit(with _: URLRequest) -> Bool {
         true
     }
@@ -45,16 +53,20 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         let (status, body) = Self.lock.withLock { () -> (Int, String) in
             Self.seen[host, default: []].append("\(method) \(url.path)")
             guard var script = Self.scripts[host] else { return (500, "{}") }
+            if url.path == "/v1/info" {
+                let listed = script.capabilities.map { "\"\($0)\"" }.joined(separator: ",")
+                return (200, #"{"api":\#(evAPIVersion),"name":"m","capabilities":[\#(listed)]}"#)
+            }
             if method == "PUT" {
+                Self.bodies[host, default: []].append(Self.body(of: request))
                 return script.archive
             }
             let now = script.statuses.count > 1 ? script.statuses.removeFirst() : script.statuses[0]
             Self.scripts[host] = script
             let archive = now == "closed" ? #","archive":{}"# : ""
-            return (
-                200,
-                #"{"id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z"\#(archive)}"#
-            )
+            let turn = ["running", "approval", "question"].contains(now) ? #","turn":"t7""# : ""
+            let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""#
+            return (200, "{\(fields)\(archive)\(turn)}")
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -63,6 +75,24 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+
+    /// A request's body, which reaches a protocol as a stream.
+    private static func body(of request: URLRequest) -> String {
+        if let data = request.httpBody {
+            return String(bytes: data, encoding: .utf8) ?? ""
+        }
+        guard let stream = request.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            guard n > 0 else { break }
+            data.append(buffer, count: n)
+        }
+        return String(bytes: data, encoding: .utf8) ?? ""
+    }
 }
 
 private let read = "GET /v1/sessions/s1"
@@ -77,7 +107,7 @@ private let archive = "PUT /v1/sessions/s1/archive"
 
     // the server is asked, not the page: nothing is sent to archive.
     let running = ArchiveStub.client(.init(statuses: ["running"]))
-    #expect(try await running.archive("s1", stoppingTurn: false) == .wouldStopTurn)
+    #expect(try await running.archive("s1", stoppingTurn: false) == .wouldStopTurn(turn: "t7"))
     #expect(ArchiveStub.requests(running) == [read])
 
     // agreed: archived, with no second question.
@@ -91,7 +121,7 @@ private let archive = "PUT /v1/sessions/s1/archive"
 @Test(arguments: ["running", "approval", "question"])
 func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     let active = ArchiveStub.client(.init(statuses: [status]))
-    #expect(try await active.archive("s1", stoppingTurn: false) == .wouldStopTurn)
+    #expect(try await active.archive("s1", stoppingTurn: false) == .wouldStopTurn(turn: "t7"))
     #expect(ArchiveStub.requests(active) == [read])
     #expect(try await active.archive("s1", stoppingTurn: true) == .done)
     #expect(ArchiveStub.requests(active) == [read, archive])
@@ -112,4 +142,57 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     ))
     #expect(try await closed.archive("s1", stoppingTurn: false)
         == .doneWith(problem: "could not remove the workspace"))
+}
+
+/// On a server that checks the turn, the archive carries the turn the
+/// person agreed to stop, or none for a session seen idle, and a turn
+/// that moved meanwhile is a refusal that archives nothing.
+@Test func aGuardedArchiveSendsTheTurnItMayStop() async throws {
+    let idle = ArchiveStub.client(.init(statuses: ["idle"]))
+    #expect(try await idle.archive("s1", stoppingTurn: false, guards: true) == .done)
+    #expect(ArchiveStub.archives(idle) == [#"{"expected_turn":""}"#])
+
+    let running = ArchiveStub.client(.init(statuses: ["running"]))
+    guard case let .wouldStopTurn(turn) = try await running.archive("s1", stoppingTurn: false, guards: true) else {
+        Issue.record("a running session asks first")
+        return
+    }
+    #expect(try await running.archive("s1", stoppingTurn: true, turn: turn, guards: true) == .done)
+    #expect(ArchiveStub.archives(running) == [#"{"expected_turn":"t7"}"#])
+
+    let moved = ArchiveStub.client(.init(
+        statuses: ["running"], archive: (409, #"{"error":"the turn changed","code":"archive_turn_mismatch"}"#)
+    ))
+    #expect(try await moved.archive("s1", stoppingTurn: true, turn: "t6", guards: true) == .turnMoved)
+    #expect(ArchiveStub.requests(moved) == [archive], "a moved turn is not read back as a closed session")
+}
+
+/// A server without the check gets the archive as before: no turn in it.
+@Test func anUnguardedArchiveSendsNoTurn() async throws {
+    let idle = ArchiveStub.client(.init(statuses: ["idle"]))
+    #expect(try await idle.archive("s1", stoppingTurn: false) == .done)
+    #expect(ArchiveStub.archives(idle) == ["{}"])
+}
+
+/// A machine whose capabilities are not known yet is asked before the
+/// archive, so the check is never dropped for want of an answer.
+@Test func anUnknownServerIsAskedWhetherItGuards() async throws {
+    let guarded = ArchiveStub.client(.init(statuses: ["idle"], capabilities: [EvClient.archiveTurnGuard]))
+    #expect(try await guarded.archive("s1", stoppingTurn: false, guards: nil) == .done)
+    #expect(ArchiveStub.requests(guarded) == ["GET /v1/info", read, archive])
+    #expect(ArchiveStub.archives(guarded) == [#"{"expected_turn":""}"#])
+
+    let legacy = ArchiveStub.client(.init(statuses: ["idle"]))
+    #expect(try await legacy.archive("s1", stoppingTurn: false, guards: nil) == .done)
+    #expect(ArchiveStub.archives(legacy) == ["{}"])
+}
+
+/// Asked about a running turn, a person who cancels sends nothing: the
+/// question is the whole of the first call.
+@Test func cancellingTheQuestionSendsNoArchive() async throws {
+    let running = ArchiveStub.client(.init(statuses: ["running"], capabilities: [EvClient.archiveTurnGuard]))
+    #expect(try await running.archive("s1", stoppingTurn: false, guards: true) == .wouldStopTurn(turn: "t7"))
+    // the person cancels: no second call.
+    #expect(ArchiveStub.archives(running).isEmpty)
+    #expect(!ArchiveStub.requests(running).contains(archive))
 }

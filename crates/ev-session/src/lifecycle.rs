@@ -534,12 +534,17 @@ impl Manager {
     /// Confirm resource teardown for an existing archive, without changing its
     /// durable review, retention choice, or controller. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
-        let session = self.get(id)?;
+        self.confirm_archive_cleanup_loaded(&self.get(id)?)
+    }
+
+    /// Confirm cleanup for the same incarnation whose external owners drained.
+    pub fn confirm_archive_cleanup_loaded(&self, session: &Arc<Session>) -> Result<()> {
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
@@ -585,14 +590,34 @@ impl Manager {
         )
     }
 
-    pub fn archive_with(&self, id: &str, client: &str, mut archive: ArchiveRequest) -> Result<()> {
+    pub fn archive_with(&self, id: &str, client: &str, archive: ArchiveRequest) -> Result<()> {
+        self.archive_loaded(&self.get(id)?, client, archive, |_| {})
+    }
+
+    /// Archive exactly the loaded session, even if its ID is reused.
+    pub fn archive_loaded(
+        &self,
+        session: &Arc<Session>,
+        client: &str,
+        mut archive: ArchiveRequest,
+        drain: impl FnOnce(&Arc<Session>),
+    ) -> Result<()> {
+        let finish_close = |result: Result<()>| {
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.code == ErrorCode::ArchiveTurnMismatch)
+                && session.is_closed()
+            {
+                drain(session);
+            }
+            result
+        };
         if let Some(review) = archive.review.take() {
             // a reviewed archive always removes the owned workspace.
             archive.keep_workspace = false;
             archive.review = Some(normalize_review(review)?);
         }
-        validate_id(id)?;
-        let session = self.get(id)?;
+        let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
         let _cascade = if let Some(confirmation) = &archive.stop_children {
             let fence = session.admit_cascade(
@@ -605,7 +630,7 @@ impl Manager {
                 if archive.keep_workspace
                     && lock(&session.inner).state.session["workspace"].is_object()
                 {
-                    self.check_keep_workspace(&session)?;
+                    self.check_keep_workspace(session)?;
                 }
                 fence.stop_children()?;
             }
@@ -616,46 +641,47 @@ impl Manager {
         session.preflight_subagent_close()?;
         let operation = self.operation();
         if !lock(&self.sessions)
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, &session))
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, session))
         {
             return Err(SessionError::not_found());
         }
-        if lock(&session.inner).state.has_pod() {
-            return self.archive_pod(&session, operation, client, archive);
+        let (has_pod, owns_workspace) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.has_pod(),
+                owner.state.session["workspace"].is_object(),
+            )
+        };
+        if has_pod {
+            drop(operation);
+            if archive.keep_workspace {
+                return Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                ));
+            }
+            let force = archive.force;
+            finish_close(session.close_preflighted(client, Some(archive)))?;
+            self.finish_pod(session, force)?;
+            // cleanup completes an already committed close; do not recheck the turn.
+            return session.close_archived(client, None);
         }
-        let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if !owns_workspace {
             drop(operation);
-            return session.close_archived(client, Some(archive));
+            return finish_close(session.close_archived(client, Some(archive)));
         }
         if archive.keep_workspace {
-            return self.archive_leaving_workspace(&session, operation, client, archive);
+            return finish_close(
+                self.archive_leaving_workspace(session, operation, client, archive),
+            );
         }
-        // the header is immutable, so the workspace is still there after close.
-        self.archive_removing(&session, id, client, archive)
-    }
-
-    fn archive_pod(
-        &self,
-        session: &Arc<Session>,
-        operation: crate::operations::Operation<'_>,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
-        if archive.keep_workspace {
-            return Err(SessionError::invalid(
-                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-            ));
-        }
-        // close first so no tool writes while the pod's workspace comes
-        // back; the archive completes only after it has.
-        drop(operation);
         let force = archive.force;
-        session.close_preflighted(client, Some(archive))?;
-        self.finish_pod(session, force)?;
-        // cleanup completes an already committed close; do not recheck the turn.
-        session.close_archived(client, None)
+        let closed = session.close_preflighted(client, Some(archive));
+        drop(operation);
+        // the lifecycle guard binds this workspace while its owners drain.
+        finish_close(closed)?;
+        let _operation = self.operation();
+        self.archive_removing(session, &id, force)
     }
 
     /// Archive a session and keep the workspace it owns.
@@ -693,17 +719,8 @@ impl Manager {
         Ok(())
     }
 
-    /// Close a session and remove the workspace it owns. The caller holds
-    /// the operation fence throughout.
-    fn archive_removing(
-        &self,
-        session: &Arc<Session>,
-        id: &str,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
-        let force = archive.force;
-        session.close_preflighted(client, Some(archive))?;
+    /// Remove the workspace of a closed session under the operation fence.
+    fn archive_removing(&self, session: &Arc<Session>, id: &str, force: bool) -> Result<()> {
         let (description, recipe, complete) = {
             let owner = lock(&session.inner);
             (
@@ -747,6 +764,11 @@ impl Manager {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        self.delete_with(id, |_| {})
+    }
+
+    /// Drain external owners of the closed incarnation before removing its ID.
+    pub fn delete_with(&self, id: &str, drain: impl FnOnce(&Arc<Session>)) -> Result<()> {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
@@ -788,7 +810,15 @@ impl Manager {
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
         session.preflight_subagent_delete()?;
+        drain(&session);
         let operation = self.operation();
+        if lifecycle.is_some()
+            && !self
+                .loaded(id)
+                .is_some_and(|current| Arc::ptr_eq(&current, &session))
+        {
+            return Ok(());
+        }
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
@@ -3191,6 +3221,34 @@ mod tests {
         assert!(owner.state.archive.is_none());
         assert!(owner.state.review.is_none());
         assert_eq!(owner.state.turn.as_deref(), Some("new-turn"));
+    }
+
+    #[test]
+    fn a_stale_archive_retry_does_not_drain_a_closed_session() {
+        let fixture = Fixture::new();
+        let session = fixture.session();
+        let archive = ArchiveRequest {
+            expected_turn: Some(String::new()),
+            ..ArchiveRequest::default()
+        };
+        fixture
+            .manager
+            .archive_loaded(&session, "owner", archive, |closed| {
+                assert!(closed.is_closed());
+                assert!(Arc::ptr_eq(closed, &session));
+            })
+            .unwrap();
+        let stale = ArchiveRequest {
+            expected_turn: Some("different-turn".into()),
+            ..ArchiveRequest::default()
+        };
+        let error = fixture
+            .manager
+            .archive_loaded(&session, "owner", stale, |_| {
+                panic!("a stale archive must not drain terminals");
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ArchiveTurnMismatch);
     }
 
     #[test]

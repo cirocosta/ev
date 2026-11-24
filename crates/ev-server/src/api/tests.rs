@@ -1,5 +1,7 @@
 use super::*;
 use crate::sessions::expand_home;
+
+mod github_files;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
@@ -1718,6 +1720,118 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     app.sessions.shutdown().unwrap();
 }
 
+fn github_files_upstream() -> axum::Router {
+    use axum::{Json, Router, extract::Query, http::HeaderMap, routing::get};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pins = std::sync::Arc::new(AtomicUsize::new(0));
+    Router::new()
+        .route("/user", get(|| async { Json(json!({"login": "owner"})) }))
+        .route("/repos/o/r/pulls/3", get(move || {
+            let pins = pins.clone();
+            async move {
+                let head = if pins.fetch_add(1, Ordering::Relaxed) < 5 { "1" } else { "2" };
+                Json(json!({"head": {"sha": head.repeat(40)}, "base": {"sha": "3".repeat(40)},
+                    "changed_files": 5, "additions": 10, "deletions": 4}))
+            }
+        }))
+        .route("/repos/o/r/pulls/3/files", get(|headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-token");
+            assert_eq!(q["per_page"], "20");
+            let patch = "@@ -1 +1 @@\n-old\n+new";
+            if q["page"] == "1" {
+                ([("link", "<https://example.invalid/?page=2>; rel=\"next\"")], Json(json!([
+                    {"filename":"new.txt","previous_filename":"old.txt","status":"renamed","additions":1,"deletions":1,"patch":patch,"raw_url":"not returned"},
+                    {"filename":"image.png","status":"added","additions":0,"deletions":0},
+                    {"filename":"large.txt","status":"modified","additions":8,"deletions":3,"patch":"é".repeat(16_385)},
+                    {"filename":"limit.txt","status":"modified","additions":1,"deletions":0,"patch":"é".repeat(16_384)}
+                ])))
+            } else {
+                assert_eq!(q["page"], "2");
+                ([("link", "<https://example.invalid/?page=1>; rel=\"prev\"")], Json(json!([
+                    {"filename":"empty.txt","status":"removed","additions":0,"deletions":0,"patch":""}
+                ])))
+            }
+        }))
+}
+
+#[tokio::test]
+async fn github_pull_files_pages_and_bounds_patches() {
+    let upstream = github_files_upstream();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
+    let (root, mut app) = fixture(false);
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    std::fs::write(
+        root.path().join("home/github.json"),
+        json!({
+            "api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let path = "/v1/github/repos/o/r/pulls/3/files";
+    assert_eq!(
+        request(app.clone(), "GET", path, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    app.trusted = true;
+    assert_eq!(
+        request(
+            app.clone(),
+            "GET",
+            "/v1/github/repos/o/other/pulls/3/files",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    for bad in ["0", "", "bad", "4294967296"] {
+        let response = request(app.clone(), "GET", &format!("{path}?page={bad}"), "").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "page={bad}");
+    }
+    let response = request(app.clone(), "GET", path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = value(response).await;
+    assert_eq!(first["repository"], "o/r");
+    assert_eq!(first["number"], 3);
+    assert_eq!(first["page"], 1);
+    assert_eq!(first["next"], 2);
+    assert_eq!(first["head_sha"], "1".repeat(40));
+    assert_eq!(first["base_sha"], "3".repeat(40));
+    assert_eq!(first["changed_files"], 5);
+    assert_eq!(first["additions"], 10);
+    assert_eq!(first["deletions"], 4);
+    assert_eq!(
+        first["items"][0],
+        json!({
+            "path":"new.txt","previous_path":"old.txt","status":"renamed","additions":1,"deletions":1,
+            "patch":"@@ -1 +1 @@\n-old\n+new","patch_state":"available"
+        })
+    );
+    let files = first["items"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    assert_eq!(files[1]["path"], "image.png");
+    assert_eq!(files[1]["patch_state"], "unavailable");
+    assert!(files[1]["previous_path"].is_null());
+    assert!(files[1]["patch"].is_null());
+    assert_eq!(files[2]["patch_state"], "too_large");
+    assert!(files[2]["patch"].is_null());
+    assert_eq!(files[3]["patch"].as_str().unwrap().len(), 32 << 10);
+    let second = value(request(app.clone(), "GET", &format!("{path}?page=2"), "").await).await;
+    assert_eq!(second["page"], 2);
+    assert!(second["next"].is_null());
+    assert_eq!(second["items"][0]["path"], "empty.txt");
+    assert_eq!(second["items"][0]["patch_state"], "unavailable");
+    let moved = request(app.clone(), "GET", path, "").await;
+    assert_eq!(moved.status(), StatusCode::CONFLICT);
+    upstream.abort();
+    app.sessions.shutdown().unwrap();
+}
+
 pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
@@ -1917,6 +2031,12 @@ async fn info_advertises_route_capabilities() {
     assert!(
         capabilities
             .iter()
+            .any(|c| c == "voice-room-journal-identity-v1"),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
             .any(|c| c == "archive-turn-precondition-v1"),
         "{info}"
     );
@@ -1932,6 +2052,7 @@ async fn info_advertises_route_capabilities() {
                     | "goals-v2"
                     | "goal-milestones-v1"
                     | "voice-room-v1"
+                    | "voice-room-journal-identity-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
             )
@@ -3028,6 +3149,7 @@ async fn info_keeps_the_provider_row_schema() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
@@ -3082,6 +3204,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
@@ -3109,6 +3232,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
@@ -3128,6 +3252,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
@@ -3146,6 +3271,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
@@ -3167,6 +3293,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1"
         ])
