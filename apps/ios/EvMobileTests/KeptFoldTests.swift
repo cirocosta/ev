@@ -52,3 +52,23 @@ func aFoldStopsWhenANewerFollowerTakesOver() async throws {
     #expect(!whole)
     #expect(model.transcript.cursor == UInt64(SessionModel.slice))
 }
+
+/// Leaving the session cancels the follower's task while its fold waits
+/// between slices, and no newer follower starts: the fold stops at the
+/// slice it was at rather than fold the rest with nobody looking.
+@MainActor
+@Test
+func aFoldStopsWhenItsTaskIsCancelled() async throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { _ in })
+    let mine = model.beginFollowing()
+    let kept = try keptLog(1000)
+    let fold = Task { @MainActor in await model.fold(kept: kept, as: mine) }
+    // runs while the fold yields after its first slice.
+    let leave = Task { @MainActor in fold.cancel() }
+    let whole = await fold.value
+    await leave.value
+    #expect(!whole)
+    #expect(model.transcript.cursor == UInt64(SessionModel.slice))
+    #expect(model.follower == mine)
+}
