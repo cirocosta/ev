@@ -21,6 +21,7 @@ ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
 fs2 = "0.4"
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
+memchr = "2"
 flate2 = { version = "1", features = ["zlib-rs"] }
 crc32fast = "1"
 http-body = "1"

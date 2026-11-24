@@ -38,7 +38,7 @@ pub(crate) async fn replay(app: &App, id: &str, query: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn compact_replay_preserves_journal_order_and_default_bytes() {
+async fn compact_replay_keeps_order_and_redacts_full_replay() {
     let root = tempfile::tempdir().unwrap();
     let app = test_app(&root);
     let fixture = include_bytes!("../../../../ev-protocol/tests/fixtures/multiturn.jsonl");
@@ -50,7 +50,20 @@ async fn compact_replay_preserves_journal_order_and_default_bytes() {
 
     let full = replay(&app, id, "").await;
     let compact = replay(&app, id, "?view=compact").await;
-    assert_eq!(full, fixture);
+    let original: Vec<_> = records(fixture).collect();
+    let mut expected_full = original.clone();
+    for event in &mut expected_full {
+        if let Some(items) = event
+            .pointer_mut("/message/replay/items")
+            .and_then(Value::as_array_mut)
+        {
+            for item in items.iter_mut().filter(|item| item["type"] == "reasoning") {
+                item.as_object_mut().unwrap().remove("encrypted_content");
+            }
+        }
+    }
+    assert_ne!(expected_full, original);
+    assert_eq!(records(&full).collect::<Vec<_>>(), expected_full);
     let mut edits = 0;
     let mut replays = 0;
     let mut expected: Vec<_> = records(&full).collect();
@@ -84,6 +97,185 @@ async fn compact_replay_preserves_journal_order_and_default_bytes() {
     assert_eq!(replay(&app, id, "?view=compact").await, compact);
     drop(loaded);
     app.sessions.shutdown().unwrap();
+}
+
+const CIPHERTEXT: &str = "encrypted-reasoning-fixture-sentinel";
+
+#[derive(Clone)]
+struct ReasoningFixture(Option<&'static str>);
+
+impl ev_session::RuntimeFactory for ReasoningFixture {
+    fn provider(&self, _: &Settings) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl ev_provider::Provider for ReasoningFixture {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+
+    fn complete(
+        &self,
+        _: &ev_provider::Request,
+        _: &std::sync::atomic::AtomicBool,
+        _: &mut dyn FnMut(ev_provider::Progress),
+    ) -> Result<ev_provider::Response, ev_provider::Error> {
+        let summary = self.0.map_or_else(Vec::new, |text| {
+            vec![json!({"type":"summary_text","text":text})]
+        });
+        let message = serde_json::from_value(json!({
+            "role":"assistant", "text":"Done.", "replay":{
+                "provider":"codex-output", "model":self.model(), "items":[
+                    {"type":"reasoning", "summary":summary, "encrypted_content":CIPHERTEXT},
+                    {"type":"message", "role":"assistant", "content":[{"type":"output_text","text":"Done."}]}
+                ]
+            }
+        }))
+        .unwrap();
+        Ok(ev_provider::Response {
+            message,
+            stats: ev_provider::Stats {
+                first_output: Duration::from_millis(4321),
+                ..ev_provider::Stats::default()
+            },
+            ..ev_provider::Response::default()
+        })
+    }
+}
+
+async fn reasoning_turn(summary: Option<&'static str>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = test_app(&root);
+    let journals = root.path().join("sessions");
+    let mut config = ev_session::Config::new(journals.clone());
+    config.user_home = root.path().into();
+    config.config_directory = root.path().join("home");
+    config.runtime = Some(std::sync::Arc::new(ReasoningFixture(summary)));
+    app.shared_mut().sessions = std::sync::Arc::new(ev_session::Manager::open(config).unwrap());
+    let id = session_id();
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            Vec::new(),
+            Settings {
+                provider: "test".into(),
+                model: "test-model".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    let body = events(app.clone(), id.clone(), 0, EventView::Compact)
+        .await
+        .unwrap()
+        .into_body();
+    let full_body = events(app.clone(), id.clone(), 0, EventView::Full)
+        .await
+        .unwrap()
+        .into_body();
+    session
+        .submit(
+            "client",
+            ev_protocol::Input {
+                id: ev_session::new_id(),
+                text: "Answer this.".into(),
+                mode: "queue".into(),
+                ..ev_protocol::Input::default()
+            },
+        )
+        .unwrap();
+    let (live, full_live) = tokio::join!(through_turn(body), through_turn(full_body));
+    let full = replay(&app, &id, "").await;
+    let journal = std::fs::read(journals.join(format!("{id}.jsonl"))).unwrap();
+    let compact = replay(&app, &id, "?view=compact").await;
+    for (live, replay) in [(&live, &compact), (&full_live, &full)] {
+        assert_eq!(
+            records(live)
+                .filter(|event| event["seq"].is_u64())
+                .collect::<Vec<_>>(),
+            records(replay).collect::<Vec<_>>()
+        );
+    }
+    app.sessions.shutdown().unwrap();
+    (journal, compact, full)
+}
+
+async fn through_turn(mut body: Body) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut live = Vec::new();
+        while !records(&live).any(|event| event["type"] == "turn.end") {
+            let frame = body.frame().await.unwrap().unwrap();
+            live.extend_from_slice(&frame.into_data().unwrap());
+        }
+        live
+    })
+    .await
+    .unwrap()
+}
+
+fn assert_reasoning(bytes: &[u8], summary: Option<&str>) {
+    let events: Vec<_> = records(bytes).collect();
+    let start = events
+        .iter()
+        .find(|event| event["type"] == "turn.start")
+        .unwrap();
+    let message = events
+        .iter()
+        .find(|event| event["message"]["role"] == "assistant")
+        .unwrap();
+    let reasoning: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "reasoning")
+        .collect();
+    assert_eq!(reasoning.len(), 1, "one reasoning item per call");
+    let mut expected = json!({"turn":start["turn_start"]["id"], "duration_ms":4321});
+    if let Some(text) = summary {
+        expected["text"] = json!(text);
+    }
+    assert_eq!(reasoning[0]["reasoning"], expected);
+    assert!(reasoning[0]["seq"].as_u64() < message["seq"].as_u64());
+}
+
+#[tokio::test]
+async fn reasoning_summary_and_time_are_journaled_and_compact() {
+    let summary = Some("I checked the fixture.");
+    let (journal, compact, _) = reasoning_turn(summary).await;
+    assert_reasoning(&journal, summary);
+    assert_reasoning(&compact, summary);
+}
+
+#[tokio::test]
+async fn reasoning_without_summary_still_has_time() {
+    let (journal, compact, _) = reasoning_turn(None).await;
+    assert_reasoning(&journal, None);
+    assert_reasoning(&compact, None);
+}
+
+#[tokio::test]
+async fn encrypted_reasoning_stays_in_the_journal() {
+    let (journal, compact, full) = reasoning_turn(Some("Readable summary.")).await;
+    assert!(str::from_utf8(&journal).unwrap().contains(CIPHERTEXT));
+    assert!(!str::from_utf8(&compact).unwrap().contains(CIPHERTEXT));
+    assert!(!str::from_utf8(&full).unwrap().contains(CIPHERTEXT));
+}
+
+#[test]
+fn replay_omits_encrypted_checkpoints_without_changing_other_lines() {
+    let record = br#"{"type":"compact","seq":2,"compact":{"start":1,"replay":{"items":[{"type":"compaction","encrypted_\u0063ontent":"private checkpoint"}]}}}
+{ "type": "meta", "seq": 3 }
+"#;
+    for view in [EventView::Full, EventView::Compact] {
+        let projected = project_lines(record, view).unwrap().unwrap();
+        assert_eq!(
+            records(&projected).next().unwrap(),
+            json!({"type":"compact","seq":2,"compact":{"start":1}})
+        );
+        assert!(projected.ends_with(b"{ \"type\": \"meta\", \"seq\": 3 }\n"));
+    }
 }
 
 #[tokio::test]
