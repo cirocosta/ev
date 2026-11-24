@@ -72,6 +72,7 @@ struct Queue {
     jobs: VecDeque<Job>,
     scheduled: BTreeSet<(String, String)>,
     known: BTreeMap<String, Weak<Session>>,
+    pending_loads: BTreeSet<String>,
     attempts: BTreeMap<(String, String), Instant>,
     starts: VecDeque<Instant>,
     running: Option<(String, Arc<AtomicBool>)>,
@@ -99,6 +100,7 @@ impl BugService {
                     jobs: VecDeque::new(),
                     scheduled: BTreeSet::new(),
                     known: BTreeMap::new(),
+                    pending_loads: BTreeSet::new(),
                     attempts: BTreeMap::new(),
                     starts: VecDeque::new(),
                     running: None,
@@ -747,25 +749,31 @@ impl Manager {
             return Ok(());
         };
         if !service.indexed.swap(true, Ordering::AcqRel) {
-            let scan = (|| -> Result<()> {
-                let (ids, described) = self.describe_journals()?;
-                for (id, summary) in ids.iter().zip(described) {
-                    // unrelated corrupt history must not disable reports.
-                    let Ok(summary) = summary else {
-                        continue;
-                    };
-                    if summary["pending_bug_reports"].as_u64().unwrap_or(0) > 0
-                        && let Ok(session) = self.get(id)
-                    {
-                        service.resume(&session)?;
-                    }
+            let (ids, described) = match self.describe_journals() {
+                Ok(described) => described,
+                Err(error) => {
+                    service.indexed.store(false, Ordering::Release);
+                    return Err(error);
                 }
-                Ok(())
-            })();
-            if let Err(error) = scan {
-                service.indexed.store(false, Ordering::Release);
-                return Err(error);
+            };
+            let mut queue = lock(&service.shared.queue);
+            queue
+                .pending_loads
+                .extend(ids.iter().zip(described).filter_map(|(id, summary)| {
+                    // unrelated corrupt history must not disable reports.
+                    let summary = summary.ok()?;
+                    (summary["pending_bug_reports"].as_u64().unwrap_or(0) > 0).then(|| id.clone())
+                }));
+        }
+        let pending_loads = lock(&service.shared.queue).pending_loads.clone();
+        for id in pending_loads {
+            // loading registers the live owner; never hold the queue lock across it.
+            match self.get(&id) {
+                Ok(_) => (),
+                Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed) => (),
+                Err(_) => continue,
             }
+            lock(&service.shared.queue).pending_loads.remove(&id);
         }
         let known = {
             let mut queue = lock(&service.shared.queue);

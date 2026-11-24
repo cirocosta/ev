@@ -609,9 +609,12 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let (journal, state) = match open_journal(&self.path(id)) {
+        let path = self.path(id);
+        let (journal, state) = match open_journal(&path) {
             Ok(opened) => opened,
-            Err(_error) if !self.path(id).exists() => return Err(SessionError::not_found()),
+            Err(_) if matches!(path.try_exists(), Ok(false)) => {
+                return Err(SessionError::not_found());
+            }
             Err(error) => return Err(error),
         };
         if journal.is_empty() {
