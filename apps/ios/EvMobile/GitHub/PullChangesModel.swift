@@ -136,7 +136,8 @@ final class PullChangesModel {
         case let .failure(error as EvError) where error.status == 409:
             hide(.moved)
         case .failure:
-            // no discussion: the lines show without threads, as before.
+            // not read this time: the threads last checked for this same
+            // pair stay; a changed pair already cleared them on load.
             return
         case let .success(discussion):
             guard let head = discussion.headSha, let base = discussion.baseSha else { return hide(.unchecked) }
