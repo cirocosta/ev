@@ -53,14 +53,6 @@ public enum JSONValue: Codable, Hashable, Sendable {
         return nil
     }
 
-    /// Compact JSON text, with sorted keys so it reads the same each time.
-    public var compactText: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(self) else { return "" }
-        return String(bytes: data, encoding: .utf8) ?? ""
-    }
-
     /// Indented JSON text for a detail view.
     public var prettyText: String {
         let encoder = JSONEncoder()
