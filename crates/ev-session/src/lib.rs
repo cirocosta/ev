@@ -1683,6 +1683,11 @@ impl Session {
             generation: manager.generation.clone(),
         })
     }
+    /// Inject a one-shot journal sync failure in cross-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn fail_next_journal_sync(&self) {
+        lock(&self.inner).journal.fail_next_sync();
+    }
     /// The log's length, which only grows.
     pub fn last_seq(&self) -> u64 {
         lock(&self.inner).state.last_seq
@@ -2410,6 +2415,15 @@ impl Session {
         records: Vec<(&str, &str, Value)>,
         class: AppendClass,
     ) -> Result<()> {
+        self.append_group_with_policy(owner, records, class, true)
+    }
+    fn append_group_with_policy(
+        &self,
+        owner: &mut Inner,
+        records: Vec<(&str, &str, Value)>,
+        class: AppendClass,
+        keep_prefix: bool,
+    ) -> Result<()> {
         if records.len() < 2 {
             for (kind, payload, value) in records {
                 self.append(owner, kind, payload, value, class)?;
@@ -2460,6 +2474,12 @@ impl Session {
             before += line.len() as u64;
             encoded.push(line);
             admitted.push((kind, event));
+        }
+        if !keep_prefix && let Some(error) = refused.take() {
+            if damaged || !admitted.is_empty() {
+                Self::restore_durable(owner, &error);
+            }
+            return Err(error);
         }
         if admitted.is_empty() {
             let refused = refused.expect("a refused record");
