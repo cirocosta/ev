@@ -12,8 +12,6 @@ struct NewSessionView: View {
     /// Where the page was opened from: its machine or project become the
     /// defaults.
     let scope: Scope
-    /// The session that starts here grows out of the composer.
-    let hero: Namespace.ID
     let open: (Started) -> Void
     let showSessions: () -> Void
     /// An input chosen where the page was opened from, such as a pull
@@ -53,7 +51,6 @@ struct NewSessionView: View {
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
-    static let composerID = "composer"
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -65,12 +62,10 @@ struct NewSessionView: View {
                 .padding(.horizontal, 32)
             // where it will run, right under the question, and then the
             // words: the page is one thing to answer, read top to bottom,
-            // held together in the middle of the screen. the session that
-            // starts grows out of the card and takes it down to its place.
+            // held together in the middle of the screen.
             chips
                 .padding(.top, Space.block)
             composer
-                .matchedTransitionSource(id: Self.composerID, in: hero)
                 // the page centers its lines; what is typed starts at the edge.
                 .multilineTextAlignment(.leading)
                 .padding(.top, Space.close)
