@@ -1,0 +1,90 @@
+import UIKit
+import XCTest
+
+/// Pasting into a session's composer: an image joins the draft's images,
+/// as one picked from Photos does, and text still goes into the words.
+/// Point it at a server and a session through the test runner's
+/// environment:
+///
+///     TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN=... \
+///     TEST_RUNNER_EV_OPEN=<session id> xcodebuild test ...
+///
+/// It uploads two small images to that session and sends nothing.
+@MainActor
+final class PasteTests: XCTestCase {
+    func testPastingAnImageAttachesItAndTextStillPastes() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_OPEN to run against a server")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20), "no composer")
+        composer.tap()
+        composer.typeText("look")
+        let removes = app.buttons.matching(identifier: "Remove image")
+
+        // a hardware keyboard's command-V.
+        UIPasteboard.general.image = Self.image(.systemTeal)
+        composer.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(removes.firstMatch.waitForExistence(timeout: 20), "command-V attached no image")
+        XCTAssertEqual(composer.value as? String, "look", "pasting an image changed the words")
+        attach(app, "1-command-v")
+
+        // the edit menu's Paste.
+        UIPasteboard.general.image = Self.image(.systemOrange)
+        composer.press(forDuration: 1)
+        let paste = app.menuItems["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "no Paste in the edit menu")
+        paste.tap()
+        XCTAssertTrue(waitFor(removes, count: 2), "the edit menu's Paste attached no image")
+        attach(app, "2-edit-menu")
+
+        // text is pasted as text, and attaches nothing.
+        UIPasteboard.general.string = " here"
+        composer.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(waitForValue(composer, "look here"), "text did not paste; got \(composer.value ?? "")")
+        XCTAssertEqual(removes.count, 2)
+    }
+
+    private static func image(_ color: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48), format: format).image { context in
+            color.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        }
+    }
+
+    private func waitFor(_ query: XCUIElementQuery, count: Int) -> Bool {
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if query.count == count {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    private func waitForValue(_ element: XCUIElement, _ value: String) -> Bool {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if element.value as? String == value {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    private func attach(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

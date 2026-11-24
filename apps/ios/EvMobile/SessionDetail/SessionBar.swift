@@ -13,9 +13,15 @@ struct SessionBar: View {
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
+    /// Images the composer is uploading into the draft.
+    @State private var uploads = 0
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var canTakeBack: Bool {
+        Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -38,10 +44,11 @@ struct SessionBar: View {
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
                 UnsentRow(
                     item: item,
-                    canEdit: draft.isEmpty && attachments.isEmpty,
+                    canEdit: canTakeBack,
                     retry: { model.retry(item) },
                     edit: {
                         // whole, into an empty draft: its images with its words.
+                        guard canTakeBack else { return }
                         if let taken = model.takeBack(item) {
                             draft = taken.text
                             attachments = taken.attachments
@@ -59,15 +66,18 @@ struct SessionBar: View {
                 GoalBar(goal: goal, model: model)
                     .transition(.rise(reduced: reduceMotion))
             }
-            // the composer becomes the voice room and comes back: one
-            // place at the bottom, for typing or for talking.
-            if live.isOn {
-                VoiceRoom(live: live)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-            } else {
-                Composer(model: model, startLive: startLive, draft: $draft, attachments: $attachments)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-            }
+            // one composer, whether or not a conversation by voice runs:
+            // the room's controls join its row, and what is typed, its
+            // focus and its keyboard stay through the room's coming and
+            // going.
+            Composer(
+                model: model,
+                startLive: startLive,
+                live: live,
+                draft: $draft,
+                attachments: $attachments,
+                pending: $uploads
+            )
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)
@@ -77,7 +87,6 @@ struct SessionBar: View {
         .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
         .sheet(item: $reviewing) { PlanSheet(model: model, presented: $0.revision) }
         .animation(Motion.arrive(reduceMotion), value: model.state.pendingApproval?.id)
-        .animation(Motion.arrive(reduceMotion), value: live.isOn)
     }
 }
 

@@ -1,5 +1,4 @@
 import EvKit
-import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -7,6 +6,9 @@ struct Composer: View {
     let model: SessionModel
     /// Starts a conversation by voice; nil where there is none to start.
     let startLive: () -> Void
+    /// The conversation by voice: while it runs, its controls join the
+    /// card's row and the field stays open for typing.
+    let live: LiveVoice
     @Binding var draft: String
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,7 +24,14 @@ struct Composer: View {
     /// The draft's images; the session view owns them, so a refused
     /// message can hand its own back with its text.
     @Binding var attachments: [Attachment]
-    @State private var uploading = false
+    /// Images on their way, picked or pasted: their places in the draft
+    /// are held from the moment they are asked for. The bar owns the
+    /// count, as Edit on a refused message must wait for them too.
+    @Binding var pending: Int
+    private var uploading: Bool {
+        pending > 0
+    }
+
     @State private var sent = 0
     @State private var stops = 0
     /// Small previews of uploaded images, by blob ref, for the draft.
@@ -54,7 +63,7 @@ struct Composer: View {
                                 attachments.removeAll { $0.ref == a.ref }
                             }
                         }
-                        if uploading {
+                        ForEach(0 ..< pending, id: \.self) { _ in
                             ProgressView()
                                 .frame(width: 52, height: 52)
                                 .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
@@ -81,7 +90,8 @@ struct Composer: View {
         }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
-            Task { await upload(items) }
+            photos = []
+            Task { await add(items.map { item in { try? await item.loadTransferable(type: Data.self) } }) }
         }
     }
 
@@ -92,11 +102,11 @@ struct Composer: View {
         // the card stays a field and a microphone.
         Menu {
             Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
-                .disabled(uploading || attachments.count >= 8)
+                .disabled(room == 0)
             // a conversation by voice starts from an empty field, and
             // not while the other microphone listens.
             Button("Live Voice", systemImage: "waveform", action: startLive)
-                .disabled(Dictation.shared.owner != nil || !draft.isEmpty)
+                .disabled(voice || Dictation.shared.owner != nil || !draft.isEmpty)
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
@@ -121,7 +131,7 @@ struct Composer: View {
         .accessibilityLabel("Add")
         .photosPicker(
             isPresented: $picking, selection: $photos,
-            maxSelectionCount: max(1, 8 - attachments.count), matching: .images
+            maxSelectionCount: max(1, room), matching: .images
         )
     }
 
@@ -166,6 +176,12 @@ struct Composer: View {
         !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
     }
 
+    /// A conversation by voice runs. The composer reads only this of the
+    /// room: what the room does meanwhile redraws its own controls.
+    private var voice: Bool {
+        live.isOn
+    }
+
     private func card(running: Bool) -> some View {
         ComposerCard(
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
@@ -173,7 +189,14 @@ struct Composer: View {
         ) {
             adding
         } speaking: {
-            DictationButton(text: $draft) { model.error = $0 }
+            // one microphone at a time: while the room holds it, it stands
+            // where dictation's was, alive, and nothing else is added.
+            if voice {
+                VoiceRoom(live: live)
+                    .transition(.opacity)
+            } else {
+                DictationButton(text: $draft) { model.error = $0 }
+            }
         } action: {
             if running, draft.isEmpty, attachments.isEmpty {
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
@@ -196,6 +219,9 @@ struct Composer: View {
                 }
             }
         }
+        .modifier(PasteImages { images in
+            Task { await add(images.map { image in { image } }) }
+        })
     }
 
     /// The previews worth holding: those of the draft, and those of the
@@ -210,7 +236,7 @@ struct Composer: View {
     }
 
     private func placeholder(running: Bool) -> String {
-        if Dictation.shared.owner != nil {
+        if !voice, Dictation.shared.owner != nil {
             return "Listening"
         }
         if aim == .goal {
@@ -247,16 +273,38 @@ struct Composer: View {
         model.send(text, mode: mode, attachments: images)
     }
 
-    private func upload(_ items: [PhotosPickerItem]) async {
-        guard !uploading else { return }
-        uploading = true
-        defer {
-            uploading = false
-            photos = []
+    /// How many more images the draft can take: the server takes eight
+    /// per message, counting those still on their way.
+    private var room: Int {
+        Self.room(attached: attachments.count, pending: pending)
+    }
+
+    nonisolated static func room(attached: Int, pending: Int) -> Int {
+        max(0, 8 - attached - pending)
+    }
+
+    /// Edit puts a refused message whole into the draft, so only into an
+    /// empty one: no words, no images, and none still uploading, which
+    /// would land on top of the eight it can give back.
+    nonisolated static func canTakeBack(draft: String, attached: Int, pending: Int) -> Bool {
+        draft.isEmpty && attached == 0 && pending == 0
+    }
+
+    /// Picked and pasted images, one queue: their places are held before
+    /// anything is awaited, so a paste while a pick uploads, or two quick
+    /// pastes, never take more than eight between them.
+    private func add(_ loads: [() async -> Data?]) async {
+        let taken = min(loads.count, room)
+        if taken < loads.count {
+            model.error = "A message can have up to 8 images."
         }
-        // the server takes eight images per message, across the draft.
-        for (i, item) in items.prefix(max(0, 8 - attachments.count)).enumerated() {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+        pending += taken
+        for (i, load) in loads.prefix(taken).enumerated() {
+            defer { pending -= 1 }
+            guard let data = await load() else {
+                model.error = "This image could not be read."
+                continue
+            }
             let photo: Photo
             do {
                 photo = try await Self.prepare(data)
@@ -274,68 +322,24 @@ struct Composer: View {
     }
 }
 
-/// A picked photo, made ready to upload.
-extension Composer {
-    /// A photo ready to upload: its bytes, their type, and a preview.
-    struct Photo {
-        var bytes: Data
-        var mime: String
-        var preview: UIImage?
+/// An image on the pasteboard, as its bytes.
+struct PastedImage: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .image) { PastedImage(data: $0) }
     }
+}
 
-    /// Why a picked image is not sent, in words for the person.
-    struct Unsendable: LocalizedError {
-        var errorDescription: String?
-    }
-
-    /// Decoding and encoding a photo takes hundreds of milliseconds, so
-    /// it runs off the main actor, where it would freeze the keyboard and
-    /// the stream. An image the server would refuse throws here, before
-    /// a preview is made of it.
-    @concurrent nonisolated static func prepare(_ data: Data) async throws -> Photo {
-        let (bytes, mime) = try normalize(data)
-        return Photo(bytes: bytes, mime: mime, preview: thumbnail(bytes))
-    }
-
-    /// A preview at most 156 pixels a side, decoded at that size rather
-    /// than decoding the whole image and shrinking it.
-    nonisolated static func thumbnail(_ data: Data) -> UIImage? {
-        decoded(data, within: 156).map(UIImage.init(cgImage:))
-    }
-
-    /// The image decoded straight to at most `size` pixels a side, the
-    /// right way up.
-    private nonisolated static func decoded(_ data: Data, within size: Int) -> CGImage? {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: size,
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-    }
-
-    /// The server takes PNG, JPEG, or GIF, up to a size; photos are often
-    /// HEIC. One it takes goes byte for byte. A still image it would not
-    /// take, for its format or its size, is decoded smaller and encoded
-    /// as a JPEG, and checked again. A GIF too large is refused: made
-    /// smaller it would stop moving.
-    nonisolated static func normalize(_ data: Data) throws -> (Data, String) {
-        switch Attachable.plan(for: data) {
-        case let .original(mime): return (data, mime)
-        case let .refuse(reason): throw Unsendable(errorDescription: reason)
-        case .shrink: break
+/// Paste, from the edit menu or a hardware keyboard's command-V, hands
+/// images to `perform`; text still pastes into the field.
+struct PasteImages: ViewModifier {
+    let perform: ([Data]) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content.pasteDestination(for: PastedImage.self) { perform($0.map(\.data)) }
+        } else {
+            content
         }
-        // decode straight to at most 4096 pixels a side, well inside the
-        // server's 8192 limit; drawing through UIKit would size in points
-        // and triple a photo's pixels on a 3x screen.
-        guard let cgImage = decoded(data, within: 4096) else {
-            throw Unsendable(errorDescription: "This image could not be read as a PNG, JPEG, or GIF.")
-        }
-        guard let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85), Attachable.fits(jpeg) else {
-            throw Unsendable(errorDescription: "This image \(Attachable.tooLarge)")
-        }
-        return (jpeg, "image/jpeg")
     }
 }
 
