@@ -346,13 +346,12 @@ fn panel_body(
         out.changed = true;
     }
     // the count line
-    palette.count_line();
     palette.footer_line();
     let line = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(popup.inset, 0.0));
     ui.container(Id::new("count"), &line, |ui| {
-        ui.label_truncated(Id::new("l"), &palette.count.1, &styles.caption);
+        ui.label_truncated(Id::new("l"), palette.count_line(), &styles.caption);
     });
     popup.rule(ui, Id::new("count-rule"));
     // the rows

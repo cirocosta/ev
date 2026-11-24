@@ -352,6 +352,8 @@ pub enum Files {
     Loading,
     /// The listing is in.
     Ready,
+    /// At least one reachable listing was truncated.
+    Partial,
     /// The listing failed.
     Failed(String),
     /// No session is open.
@@ -415,6 +417,7 @@ pub struct Palette {
     pub(crate) origin: Option<(crate::panes::PaneId, Option<crate::panes::Resource>)>,
     /// Where the workspace's files stand.
     pub files: Files,
+    pub(crate) names_ticket: Option<u64>,
     /// The first row in view.
     top: usize,
     /// Where the keyboard returns to.
@@ -435,8 +438,7 @@ struct Catalog {
     others: Arc<[Arc<Item>]>,
     machines: Option<Arc<[MachineSnap]>>,
     files: Arc<[Arc<Item>]>,
-    /// The paths the file items were asked for.
-    file_paths: usize,
+    files_building: bool,
     /// The newest corpus, until something changes.
     corpus: Option<Arc<Corpus>>,
     /// Scratch for the directory's change list.
@@ -495,8 +497,8 @@ impl Palette {
                 building: false,
                 others,
                 machines: None,
-                file_paths: files.len(),
                 files,
+                files_building: false,
                 corpus: None,
                 changes: Vec::new(),
             },
@@ -518,6 +520,7 @@ impl Palette {
             context: None,
             origin: None,
             files: Files::NotRequested,
+            names_ticket: None,
             top: 0,
             back: Return::Nowhere,
             focus: true,
@@ -706,20 +709,21 @@ impl Palette {
     }
 
     /// The workspace's files came in as paths: the worker makes their
-    /// items. A listing with no new path changes nothing.
+    /// items, replacing the previous catalogue even at the same count.
     pub fn set_file_paths(&mut self, files: Result<Vec<String>, String>) {
-        match files {
+        let paths = match files {
             Ok(paths) => {
                 self.files = Files::Ready;
-                if paths.len() == self.catalog.file_paths && self.catalog.file_paths > 0 {
-                    return;
-                }
-                self.catalog.file_paths = paths.len();
-                self.ranker.files(paths);
-                self.take();
+                paths
             }
-            Err(error) => self.files = Files::Failed(error),
-        }
+            Err(error) => {
+                self.files = Files::Failed(error);
+                Vec::new()
+            }
+        };
+        self.catalog.files_building = true;
+        self.ranker.files(paths);
+        self.take();
     }
 
     /// Filters for `query` and selects the first row once the list for
@@ -814,6 +818,7 @@ impl Palette {
             changed = true;
         }
         if let Some(files) = taken.files {
+            self.catalog.files_building = false;
             self.catalog.files = files;
             self.catalog.corpus = None;
             if self.effective_scope == Scope::Files || self.fresh {
@@ -918,7 +923,14 @@ impl Palette {
         if self.disarmed {
             return None;
         }
-        self.selected_target()
+        self.selected_target().filter(|target| self.can_run(target))
+    }
+
+    // The old rows stay visible during a rebuild, but no longer authorize opens.
+    fn can_run(&self, target: &Target) -> bool {
+        !matches!(target, Target::File(_))
+            || (!self.catalog.files_building
+                && Arc::ptr_eq(&self.ranked.corpus.files, &self.catalog.files))
     }
 
     /// Whether an Enter waited for the list and the list is in.
@@ -928,6 +940,9 @@ impl Palette {
 
     /// Selects the row of `target` and returns it, for a click.
     pub fn pick(&mut self, target: &Target) -> Option<Target> {
+        if !self.can_run(target) {
+            return None;
+        }
         let row =
             (0..self.len()).find(|&at| self.row(at).is_some_and(|item| item.target == *target))?;
         self.selected = Some(row);
@@ -958,6 +973,9 @@ impl Palette {
     /// The count line over the list, made again when the selection or the
     /// count moves.
     pub(crate) fn count_line(&mut self) -> &str {
+        if self.effective_scope == Scope::Files && self.files == Files::Partial {
+            return "Partial results: a folder listing was truncated.";
+        }
         let key = (self.selected, self.len());
         if self.count.0 != Some(key) {
             let tail =
@@ -998,7 +1016,8 @@ impl Palette {
                 Files::Loading | Files::NotRequested => return "Loading workspace files...",
                 Files::Failed(error) => return error,
                 Files::Unavailable => return "Open a session to search its workspace files.",
-                Files::Ready => {}
+                Files::Partial if !self.fresh => return "No matches in partial results.",
+                Files::Ready | Files::Partial => {}
             }
         }
         if self.fresh {
