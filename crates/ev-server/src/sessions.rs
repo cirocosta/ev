@@ -335,11 +335,21 @@ pub(crate) fn changes(call: &Call) -> Reply {
 }
 
 pub(crate) fn read_file(call: &Call) -> Reply {
-    let session = workspace(call)?;
+    let session = session(call)?;
     Ok(json_response(crate::files::read_session(
         &session,
         call.query("path"),
+        call.query("git_head") == "defer",
     )?))
+}
+pub(crate) fn read_file_head(call: &Call) -> Reply {
+    let session = session(call)?;
+    let version = call.query("version");
+    if version.is_empty() {
+        return Err(ServerError::invalid("file version is required"));
+    }
+    let head = crate::files::read_session_head(&session, call.query("path"), version)?;
+    Ok(json_response(json!({"git_head": head})))
 }
 pub(crate) fn save_file(call: &Call) -> Reply {
     let session = workspace(call)?;

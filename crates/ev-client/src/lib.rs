@@ -14,7 +14,7 @@ mod ids;
 pub use ids::{new_client_id, new_input_id};
 
 mod file;
-pub use file::WorkspaceFiles;
+pub use file::{WorkingFile, WorkspaceFiles};
 mod follow;
 mod http;
 mod management;

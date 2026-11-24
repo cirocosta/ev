@@ -36,6 +36,7 @@ tokio-tungstenite = "0.28"
 rustix = { version = "1", features = ["fs", "param", "process", "system"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 subtle = "2"
 socket2 = { version = "0.6", features = ["all"] }
 sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
@@ -60,7 +61,6 @@ opus = "0.4"
 ev-voice = { path = "../ev-voice", features = ["test-support"] }
 ev-store = { path = "../ev-store", features = ["test-support"] }
 tempfile = "3"
-sha2 = "0.10"
 # a paused clock reaches stream heartbeats without waiting for them.
 tokio = { version = "1", features = ["test-util"] }
 

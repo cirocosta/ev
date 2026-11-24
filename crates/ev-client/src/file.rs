@@ -132,7 +132,22 @@ impl Client {
     /// Read existing server-accessible text; relative paths use the session cwd.
     /// Pod snapshots retain confined relative paths.
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json_with_timeout(&file_path(session, path), crate::HEAD_TIMEOUT)
+        self.get_json_with_timeout(&file_path(session, path, false), crate::HEAD_TIMEOUT)
+    }
+
+    /// Read working text and its save version without Git on servers that
+    /// advertise `file-head-defer-v1`.
+    pub fn file_working(&self, session: &str, path: &str) -> Result<WorkingFile, Error> {
+        self.get_json_with_timeout(&file_path(session, path, true), crate::HEAD_TIMEOUT)
+    }
+
+    /// Fetch HEAD using the `head_version` from [`Client::file_working`], not
+    /// the save version. An empty string is a known empty baseline; `None`
+    /// means unavailable or stale.
+    pub fn file_head(&self, session: &str, working: &WorkingFile) -> Result<Option<String>, Error> {
+        let reply: FileHead =
+            self.get_json_with_timeout(&file_head_path(session, working), crate::HEAD_TIMEOUT)?;
+        Ok(reply.git_head)
     }
 
     /// Versioned native save, following symlinks without replacing them.
@@ -178,12 +193,35 @@ pub(crate) fn files_path(session: &str, path: &str) -> String {
     )
 }
 
-pub(crate) fn file_path(session: &str, path: &str) -> String {
+pub(crate) fn file_path(session: &str, path: &str, defer_head: bool) -> String {
+    let suffix = if defer_head { "&git_head=defer" } else { "" };
     format!(
-        "/v1/sessions/{}/file?path={}",
+        "/v1/sessions/{}/file?path={}{suffix}",
         escape(session),
         escape(path)
     )
+}
+
+pub(crate) fn file_head_path(session: &str, working: &WorkingFile) -> String {
+    format!(
+        "/v1/sessions/{}/file/head?path={}&version={}",
+        escape(session),
+        escape(&working.file.path),
+        escape(&working.head_version)
+    )
+}
+
+/// Working text, its save version, and the token for a separate HEAD lookup.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct WorkingFile {
+    #[serde(flatten)]
+    pub file: FileContent,
+    head_version: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FileHead {
+    pub git_head: Option<String>,
 }
 
 #[cfg(test)]
@@ -354,7 +392,7 @@ mod tests {
     #[test]
     fn paths_encode_query_delimiters_and_utf8() {
         assert_eq!(
-            file_path("s", "src/a b?#&é.rs"),
+            file_path("s", "src/a b?#&é.rs", false),
             "/v1/sessions/s/file?path=src%2Fa%20b%3F%23%26%C3%A9.rs"
         );
     }
@@ -497,6 +535,39 @@ mod async_tests {
             ("v1", "fn main() {}\n")
         );
         assert_eq!(read.git_head.as_deref(), Some("old"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn deferred_read_and_head_use_distinct_routes_and_preserve_empty() {
+        let (transport, mut seen, task) = serve(vec![
+            ok(r#"{"path":"a b","content":"working","version":"save","head_version":"v&1"}"#),
+            ok(r#"{"git_head":""}"#),
+            ok(r#"{"git_head":null}"#),
+        ])
+        .await;
+        let working = transport.file_working("s/1", "a b").await.unwrap();
+        assert_eq!(working.file.content, "working");
+        assert_eq!(working.file.version, "save");
+        assert_eq!(working.file.git_head, None);
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .starts_with("GET /v1/sessions/s%2F1/file?path=a%20b&git_head=defer HTTP/1.1")
+        );
+        for expected in [Some(String::new()), None] {
+            assert_eq!(
+                transport.file_head("s/1", &working).await.unwrap(),
+                expected
+            );
+            assert!(
+                seen.recv().await.unwrap().head.starts_with(
+                    "GET /v1/sessions/s%2F1/file/head?path=a%20b&version=v%261 HTTP/1.1"
+                )
+            );
+        }
         task.await.unwrap();
     }
 

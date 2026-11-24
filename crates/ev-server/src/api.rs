@@ -182,7 +182,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(8);
+    let mut capabilities = Vec::with_capacity(9);
     if providers.goals {
         capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
     }
@@ -192,6 +192,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::POD_IMAGE_HINT,
         ev_protocol::ARCHIVE_TURN_PRECONDITION,
         ev_protocol::INTERRUPT_TAKE_CONTROL,
+        "file-head-defer-v1",
     ]);
     if app.jira.configured() {
         capabilities.push(ev_session::jira::CAPABILITY);
