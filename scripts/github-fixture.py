@@ -6,7 +6,8 @@ It serves one repository, fixture/app, with two issues and pull request
 The log of attempt 1 (job 501) answers after --slow seconds, so a test can
 select the rerun while that answer is still on its way. Writes are kept in
 memory; with --lag, a created comment is listed only after that many
-seconds, as GitHub's index lags.
+seconds, as GitHub's index lags, and with --drop the first one is created
+and its reply is never sent.
 
 Point an ev server at it with $EV_HOME/github.json:
 
@@ -28,7 +29,7 @@ HEAD = "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912"
 BASE = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 REPO = "/repos/fixture/app"
 
-state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0}
+state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0, "drop": False}
 lock = threading.Lock()
 
 
@@ -212,6 +213,11 @@ class Handler(BaseHTTPRequestHandler):
                            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "_at": time.time(),
                            "html_url": f"https://github.com/fixture/app/issues/{m.group(1)}#issuecomment-{state['next']}"}
                 state["comments"][int(m.group(1))].append(comment)
+                drop, state["drop"] = state["drop"], False
+            if drop:
+                # applied, and the reply is lost.
+                self.close_connection = True
+                return None
             return self.reply(201, {k: v for k, v in comment.items() if k != "_at"})
         return self.reply(404, {"message": "Not Found"})
 
@@ -221,8 +227,9 @@ def main():
     parser.add_argument("--port", type=int, default=7470)
     parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
     parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
+    parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
     args = parser.parse_args()
-    state["slow"], state["lag"] = args.slow, args.lag
+    state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"fixture GitHub on http://127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
