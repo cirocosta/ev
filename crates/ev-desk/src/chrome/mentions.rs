@@ -26,8 +26,9 @@ pub struct Line {
     pub machine: String,
     /// The project's name, or "No project".
     pub project: String,
-    /// The directory, or "Own folder" for a General session.
+    /// The selected repository or directory, or "+ directory".
     pub place: String,
+    pub repository: bool,
     /// The machine can be changed: there is more than one.
     pub machines: bool,
     pub remove: [Option<usize>; 3],
@@ -189,8 +190,16 @@ pub fn line(
                 live,
             ),
             (
-                Kind::Directory,
-                "Change directory",
+                if words.repository {
+                    Kind::Repository
+                } else {
+                    Kind::Directory
+                },
+                if words.repository {
+                    "Change repository"
+                } else {
+                    "Change directory"
+                },
                 words.place.as_str(),
                 live,
             ),
@@ -205,7 +214,12 @@ pub fn line(
             }
             if let Some(at) = words.remove[n] {
                 let remove = Id::new("remove").with(n as u64);
-                let name = ["Remove machine", "Remove project", "Remove directory"][n];
+                let name = match kind {
+                    Kind::Machine => "Remove machine",
+                    Kind::Project => "Remove project",
+                    Kind::Directory => "Remove directory",
+                    Kind::Repository => "Remove repository",
+                };
                 let x = Style::row()
                     .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
                     .radius(radius::CONTROL)

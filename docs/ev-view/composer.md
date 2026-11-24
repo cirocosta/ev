@@ -219,7 +219,7 @@ the affected field; Esc closes setup and retains its typed values.
 | Group | Mention | What it adds |
 | --- | --- | --- |
 | **Projects** | `@project:NAME` | The project that organizes the session. It implies no repository. |
-| **Repositories (copies)** | `@repo:OWNER/NAME#BRANCH` | A copy of a Git repository. |
+| **Repositories (copies)** | `@repo:OWNER/NAME` or `@repo:OWNER/NAME#BRANCH` | A writable copy of a GitHub repository. |
 | **Folders (copies)** | `@folder:NAME` | A copy of a folder. |
 | **Directory (in place)** | `@dir:PATH` | An existing directory on the selected machine; the session works in it directly. |
 
@@ -227,6 +227,13 @@ The picker offers **Copy a folder...** (only for the local server),
 **Use existing directory...**, and **Add repository...** when they match
 the query. Repository setup asks for a repository and branch. Expand
 **Pin to commit** to enter a full 40-character commit hash.
+
+In Desk, type `@repo:OWNER/NAME` or append `#BRANCH`, then accept the
+picker row to add a chip. Without a branch, the executing server reads the
+repository's default branch. When you submit, Desk waits for a writable
+checkout in a named subdirectory of the session volume. If preparation
+fails, Desk shows the error and keeps the prompt instead of sending it to an
+empty workspace. A repository copy cannot be combined with `@dir:`.
 
 In Desk, `@dir:` offers recent working directories on the selected machine
 and starts browsing in its home folder. Type an absolute path or a path

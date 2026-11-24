@@ -1051,21 +1051,189 @@ async fn composer_shell_reaches_the_selected_worker_with_a_duplicate_local_id() 
 /// Both of the server's native readers are held while the last path is
 /// typed. Releasing one settles that path with no further input, and the
 /// window never shows an older one's rows.
+// a failed assertion must not wait for the server's threads
+struct Background(Option<tokio::runtime::Runtime>);
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+#[test]
+fn github_repository_mentions_prepare_writable_branch_checkouts() {
+    use std::process::Command;
+
+    // Re-exec so Git's HOME and URL rewrites don't affect other tests.
+    const CHILD: &str = "EV_DESK_REPOSITORY_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let scratch = Scratch::new();
+        let home = scratch.path("git-home");
+        let repo = scratch.path("remotes/acme/widget.git");
+        std::fs::create_dir_all(&home).expect("Git home");
+        std::fs::create_dir_all(&repo).expect("fixture repository");
+        std::fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[url \"{}/\"]\n\tinsteadOf = https://github.com/\n",
+                scratch.path("remotes").display()
+            ),
+        )
+        .expect("Git URL rewrite");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").expect("PATH"))
+                .env("HOME", &home)
+                .output()
+                .expect("Git fixture command");
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "--initial-branch=trunk"]);
+        for (content, branch) in [("trunk", None), ("release", Some("release"))] {
+            if let Some(branch) = branch {
+                git(&["switch", "-c", branch]);
+            }
+            std::fs::write(repo.join("version.txt"), content).unwrap();
+            git(&["add", "version.txt"]);
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "-m",
+                content,
+            ]);
+        }
+        git(&["switch", "trunk"]);
+        let status = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "real_server::github_repository_mentions_prepare_writable_branch_checkouts",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .status()
+            .expect("isolated fixture test");
+        assert!(status.success(), "isolated fixture test failed");
+        return;
+    }
+    let scratch = Scratch::new();
+    let background = Background(Some(tokio::runtime::Runtime::new().expect("runtime")));
+    let runtime = background.0.as_ref().expect("runtime");
+    let mut server = runtime.block_on(Server::start(&scratch, false));
+    let viewer = server.client("repo-viewer");
+    for (spec, branch) in [
+        ("acme/missing", None),
+        ("acme/widget#missing", None),
+        ("acme/widget", Some("trunk")),
+        ("acme/widget#release", Some("release")),
+    ] {
+        check_repository_mention(&server.socket, &viewer, spec, branch);
+    }
+    runtime.block_on(server.stop());
+    let repo = PathBuf::from(std::env::var_os(CHILD).expect("fixture repository"));
+    assert_eq!(
+        std::fs::read_to_string(repo.join("version.txt")).unwrap(),
+        "trunk"
+    );
+}
+
+fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: Option<&str>) {
+    use crate::common::{Rig, calm};
+    use ev_desk::app::Setup;
+    use ev_host::{Key, Modifiers, code};
+    use ev_live::Firehose;
+
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
+        Endpoint::Socket(socket.to_path_buf()),
+        "repo-viewer",
+    ))));
+    setup.config.client = "repo-viewer".into();
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.settle("the machine is known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 1
+    });
+    let before = client.list().expect("sessions before submitting");
+    rig.type_text(&format!("@repo:{spec}"));
+    rig.key(Key::Tab, Modifiers::default(), code::TAB);
+    assert_eq!(rig.desk().start_mentions(), [spec]);
+    rig.pump();
+    assert!(
+        rig.center_of(spec).is_some(),
+        "repository selection is drawn"
+    );
+    assert_eq!(rig.desk().start_message(), Some(""));
+    assert_eq!(client.list().unwrap().len(), before.len());
+    let draft = if branch.is_some() {
+        "!cat widget/version.txt; printf edited > widget/version.txt"
+    } else {
+        "Fix the failing test."
+    };
+    rig.type_text(draft);
+    rig.enter(false);
+    let Some(branch) = branch else {
+        let expected = if spec.contains('#') {
+            "project fetch failed"
+        } else {
+            "Git operation failed"
+        };
+        rig.settle("Desk shows the Git preparation error", |desk| {
+            desk.start_failure().is_some()
+        });
+        let error = rig.desk().start_failure().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(rig.desk().start_message(), Some(draft));
+        assert!(rig.desk().active_key().is_none());
+        assert_eq!(
+            client.list().unwrap().len(),
+            before.len(),
+            "no fallback session"
+        );
+        return;
+    };
+    rig.settle("the prepared session is open", |desk| {
+        assert_eq!(desk.start_failure(), None, "could not prepare {spec}");
+        desk.active_key().is_some()
+            && desk
+                .feed()
+                .is_some_and(|feed| feed.snapshot().status == Status::Live)
+    });
+    let key = rig.desk().active_key().unwrap().clone();
+    let session = client.session(&key.id).expect("prepared session");
+    let checkout = Path::new(&session.cwd).join("widget");
+    assert_eq!(session.volume.unwrap().inputs[0].branch, branch);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("version.txt")).unwrap(),
+        branch
+    );
+    // Desk intentionally requires an explicit Enter in the session for shell drafts.
+    rig.enter(false);
+    rig.settle("the session reads and edits its checkout", |desk| {
+        std::fs::read_to_string(checkout.join("version.txt")).is_ok_and(|text| text == "edited")
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().rows.iter().any(|row| {
+                matches!(&*row.body, RowBody::Output(output) if output.text().contains(branch))
+            })
+            })
+    });
+}
+
 #[test]
 fn the_last_typed_folder_settles_when_the_server_frees_a_reader() {
     use crate::common::{Rig, calm};
     use ev_desk::app::Setup;
     use ev_live::{Firehose, Params};
-
-    // a failed assertion must not wait for the server's threads
-    struct Background(Option<tokio::runtime::Runtime>);
-    impl Drop for Background {
-        fn drop(&mut self) {
-            if let Some(runtime) = self.0.take() {
-                runtime.shutdown_background();
-            }
-        }
-    }
 
     let scratch = Scratch::new();
     let (state, home, work) = (
