@@ -79,6 +79,7 @@ the session's changes do not reach the source.
 | `git:ENDPOINT#BRANCH[#COMMIT]` | A Git repository at a branch | `ENDPOINT` is an HTTPS or SSH URL without credentials, or an absolute path on the server. `BRANCH` is a branch name, not a revision or a `refs/` path. `COMMIT`, if given, is a full 40-character lowercase commit ID. |
 | `volume:HANDLE[/PATH]` | A volume, or a directory inside it | The session that owns the volume must be closed first. `ev volumes` lists handles; see [Volumes](volumes.md). |
 | `dir:PATH` | A directory | A relative path is relative to where you run `ev`. In a Git checkout, files that Git ignores are left out. |
+| `github-pr:URL` | A pull request: its discussion and a checkout of its head | The server reaches GitHub with its own credential; see [GitHub](github.md). |
 
 For a `git:` input, the server resolves the branch to its current commit
 when the session starts and records that commit. In the copy, `HEAD` is a

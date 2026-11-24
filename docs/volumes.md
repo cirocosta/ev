@@ -53,6 +53,7 @@ side writes.
 | `git:ENDPOINT#BRANCH[#COMMIT]` | A checkout of the branch tip, or of `COMMIT`, on a new branch `ev/task/SESSION_ID`. |
 | `volume:HANDLE[/PATH]` | Another volume, or the directory `PATH` in it. |
 | `dir:PATH` | A directory on the server's machine, without the files that Git ignores. |
+| `github-pr:URL` | A pull request's description and discussion, and a checkout of its head in `NAME/checkout`; see [GitHub](github.md#a-pull-request-as-a-session-input). |
 
 Rules that apply to inputs:
 
