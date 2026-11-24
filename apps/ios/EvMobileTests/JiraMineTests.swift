@@ -133,11 +133,20 @@ struct JiraMineTests {
     }
 
     /// A description whose first block alone is huge still previews within
-    /// the budget: the block is cut, not built whole.
-    @Test func aHugeFirstBlockIsCutInThePreview() {
-        let huge = MarkdownBlock.paragraph(String(repeating: "word ", count: 50000))
-        let preview = JiraIssuePage.preview([huge, .paragraph("after")])
-        #expect(preview.count == 1)
-        #expect(preview[0].textLength <= 601)
+    /// the budget, says it left something out, and expands whole.
+    @Test func aHugeFirstBlockIsCutAndStillExpands() {
+        let text = String(repeating: "word ", count: 50000)
+        let blocks = [MarkdownBlock.paragraph(text)]
+        let preview = JiraIssuePage.preview(blocks)
+        #expect(preview.blocks.count == 1 && preview.blocks[0].textLength <= 601)
+        #expect(preview.truncated, "Show More stays available for the rest")
+        // expanded shows the blocks themselves, the paragraph intact.
+        #expect(blocks[0] == .paragraph(text))
+    }
+
+    /// A short description previews whole and needs no Show More.
+    @Test func aShortDescriptionIsNotTruncated() {
+        let preview = JiraIssuePage.preview([.paragraph("Short."), .paragraph("Also short.")])
+        #expect(preview.blocks.count == 2 && !preview.truncated)
     }
 }

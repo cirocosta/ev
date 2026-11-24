@@ -13,6 +13,8 @@ struct JiraIssuePage: View {
     @State private var error: EvError?
     /// The description's blocks, parsed away from the main actor.
     @State private var blocks: [MarkdownBlock]?
+    /// Its folded preview, prepared with the blocks.
+    @State private var preview = Preview(blocks: [], truncated: false)
     /// The whole description is shown, not its first blocks.
     @State private var whole = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -110,14 +112,14 @@ struct JiraIssuePage: View {
     /// stay a short scroll away, and only what is shown is read aloud.
     @ViewBuilder private func describe(_: String) -> some View {
         if let blocks {
-            let shown = whole ? blocks : Self.preview(blocks)
+            let shown = whole ? blocks : preview.blocks
             ForEach(Array(shown.enumerated()), id: \.offset) { _, block in
                 MarkdownText.row(block)
                     .listRowBackground(Theme.raised)
                     .listRowSeparator(.hidden)
             }
-            // a preview that holds every block needs no button.
-            if blocks.count > Self.preview(blocks).count {
+            // a preview that holds the whole description needs no button.
+            if preview.truncated {
                 Button(whole ? "Show Less" : "Show More") {
                     withAnimation(Motion.toggle(reduceMotion)) { whole.toggle() }
                 }
@@ -130,21 +132,34 @@ struct JiraIssuePage: View {
         }
     }
 
-    /// The first blocks of a description, within about a screenful of text.
-    nonisolated static func preview(_ blocks: [MarkdownBlock], budget: Int = 600) -> [MarkdownBlock] {
+    /// A description's folded preview, and whether it leaves anything out.
+    struct Preview: Sendable {
+        var blocks: [MarkdownBlock]
+        var truncated: Bool
+    }
+
+    /// The first blocks of a description, within about a screenful of text,
+    /// a first block larger than that cut to it; and whether anything,
+    /// blocks or the cut block's rest, was left out.
+    nonisolated static func preview(_ blocks: [MarkdownBlock], budget: Int = 600) -> Preview {
         var used = 0
         var kept: [MarkdownBlock] = []
+        var cut = false
         for block in blocks {
             let size = block.textLength
             if !kept.isEmpty, used + size > budget {
                 break
             }
-            // a first block larger than the whole budget is cut to it: one
-            // huge paragraph would otherwise be built and read in full.
-            kept.append(size > budget ? block.cut(to: budget) : block)
+            if size > budget {
+                // one huge block would otherwise be built and read in full.
+                kept.append(block.cut(to: budget))
+                cut = true
+            } else {
+                kept.append(block)
+            }
             used += size
         }
-        return kept
+        return Preview(blocks: kept, truncated: cut || kept.count < blocks.count)
     }
 
     @ViewBuilder private func details(_ issue: Jira.Issue) -> some View {
@@ -186,7 +201,11 @@ struct JiraIssuePage: View {
                 try await client.jiraIssue(key)
             }
             let source = fetched.description ?? ""
-            blocks = await Task.detached(priority: .userInitiated) { MarkdownBlock.cached(source) }.value
+            let prepared = await Task.detached(priority: .userInitiated) { () -> ([MarkdownBlock], Preview) in
+                let all = MarkdownBlock.cached(source)
+                return (all, Self.preview(all))
+            }.value
+            (blocks, preview) = prepared
             issue = fetched
             error = nil
         } catch {
