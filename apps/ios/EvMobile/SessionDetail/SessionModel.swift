@@ -240,8 +240,10 @@ final class SessionModel {
             // the lines before the turn that changed are kept.
             projection.update(blocks, touched: touched)
             lines = projection.lines
-            if transcript.recorded != spoken.shown {
-                spoken.show(transcript.recorded)
+            let published = transcript.recorded
+            if published != spoken.shown {
+                let transcript = transcript
+                spoken.show(published) { transcript.records($0, through: published.latestNamed) }
             }
             HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
@@ -507,7 +509,13 @@ extension SessionModel {
 
     /// A room's voice finished `lines`: see `spoken`.
     func hold(_ lines: [LiveRoom.Finals.Said]) {
-        spoken.hold(lines)
+        let transcript = transcript
+        let published = spoken.shown.latestNamed
+        spoken.hold(lines) { transcript.records($0, through: published) }
+    }
+
+    func showsSpokenRow(_ key: LiveRoom.LineKey) -> Bool {
+        transcript.records(key, through: spoken.shown.latestNamed)
     }
 
     /// What the session answered to the input `id`, or to the input that

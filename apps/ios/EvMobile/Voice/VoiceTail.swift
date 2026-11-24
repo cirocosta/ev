@@ -60,11 +60,16 @@ extension LiveVoice {
     /// line's row takes its place. The record of the room that said it:
     /// the thread may still stand in the room before, whose line of the
     /// same name is not this one.
-    nonisolated static func arriving(_ said: Turn, in shown: LiveRoom.Recorded) -> String? {
-        guard !said.voice.isEmpty,
-              !shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt, identity: said.identity)
-        else { return nil }
-        return said.voice
+    nonisolated static func arriving(
+        _ said: Turn, in shown: LiveRoom.Recorded, named: (LiveRoom.LineKey) -> Bool = { _ in false }
+    ) -> String? {
+        guard !said.voice.isEmpty else { return nil }
+        let published = if let identity = said.identity {
+            named(LiveRoom.LineKey(room: identity, id: said.line))
+        } else {
+            shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt)
+        }
+        return published ? nil : said.voice
     }
 
     enum PreviewID: Hashable {
@@ -83,12 +88,14 @@ extension LiveVoice {
     /// Everything of the voice the feed shows at its end, oldest first,
     /// by room and line: each finished line the session holds until its
     /// row shows, then the line being said, once.
-    nonisolated static func arriving(_ said: Turn, tail: LiveRoom.Tail) -> [(id: PreviewID, text: String)] {
+    nonisolated static func arriving(
+        _ said: Turn, tail: LiveRoom.Tail, named: (LiveRoom.LineKey) -> Bool = { _ in false }
+    ) -> [(id: PreviewID, text: String)] {
         var lines = tail.held.map { line in
             (id: PreviewID(identity: line.identity, room: line.room, line: line.id), text: line.text)
         }
         let id = PreviewID(identity: said.identity, room: said.room, line: said.line)
-        if !lines.contains(where: { $0.id == id }), let now = arriving(said, in: tail.shown) {
+        if !lines.contains(where: { $0.id == id }), let now = arriving(said, in: tail.shown, named: named) {
             lines.append((id: id, text: now))
         }
         return lines
@@ -112,7 +119,7 @@ struct VoiceTail: View {
 
     var body: some View {
         let before = model.lines.last.map(Space.kind(of:))
-        let lines = LiveVoice.arriving(live.said, tail: model.spoken)
+        let lines = LiveVoice.arriving(live.said, tail: model.spoken, named: model.showsSpokenRow)
         ForEach(lines, id: \.id) { line in
             SpokenRow(line: SpokenItem(mine: false, text: line.text))
                 .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))

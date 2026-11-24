@@ -99,14 +99,17 @@ private func spoken(_ t: Transcript) -> [String] {
         named("A", 1, "corrected"),
     ])
     #expect(spoken(t) == ["said: legacy", "said: corrected", "said: Okay", "said: Okay"])
-    let stale = LiveRoom.Identity(room: "B", generation: 2)
-    #expect(!t.recorded.records(utterance: "t1", order: 1, identity: stale))
-    let current = LiveRoom.Identity(room: "B", generation: 1)
-    #expect(t.recorded.records(utterance: "t1", order: 0, identity: current))
-    #expect(!t.recorded.records(utterance: "", order: 1, identity: current))
+    let published = t.recorded.latestNamed
+    let stale = LiveRoom.LineKey(room: LiveRoom.Identity(room: "B", generation: 2), id: "t1")
+    #expect(!t.records(stale, through: published))
+    let room = LiveRoom.Identity(room: "B", generation: 1)
+    let current = LiveRoom.LineKey(room: room, id: "t1")
+    #expect(t.records(current, through: published))
+    #expect(!t.records(current, through: 2))
+    #expect(!t.records(LiveRoom.LineKey(room: room, id: ""), through: published))
     let legacy = try folded([voice("start"), voice("utterance", "assistant", "Okay")])
     #expect(legacy.recorded.records(utterance: "t1", order: 1, room: 1))
-    #expect(!legacy.recorded.records(utterance: "t1", order: 1, room: 1, identity: current))
+    #expect(!legacy.records(current, through: legacy.recorded.latestNamed))
 }
 
 @Test func aRequestIsItsLineOnlyRightAfterIt() throws {

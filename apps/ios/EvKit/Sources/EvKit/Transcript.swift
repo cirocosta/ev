@@ -478,6 +478,12 @@ public extension Transcript {
         recorded.records(utterance: id, order: order, room: room, doubt: doubt)
     }
 
+    /// Whether the named line's row was installed by this publication.
+    func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
+        guard let row = roomUtterances[key] else { return false }
+        return items[row].seq <= published
+    }
+
     private mutating func voice(_ e: Event, _ v: Voice) {
         let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch v.action {
@@ -507,10 +513,13 @@ public extension Transcript {
             }
             if let key {
                 roomUtterances[key] = items.count
-            } else if v.room == nil, !v.utterance.isEmpty {
-                utterances[v.utterance] = items.count
+                recorded.latestNamed = e.seq
+            } else if v.room == nil {
+                if !v.utterance.isEmpty {
+                    utterances[v.utterance] = items.count
+                }
+                recorded.said(v.utterance, mine: line.mine)
             }
-            recorded.said(v.utterance, mine: line.mine, identity: v.room)
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:
             break

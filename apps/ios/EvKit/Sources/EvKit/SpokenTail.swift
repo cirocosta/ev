@@ -12,7 +12,8 @@ public extension LiveRoom {
         private var names: Set<String> = []
         /// How many lines the open room's voice said.
         private var voiced = 0
-        private var lines: Set<LineKey> = []
+        /// Watermark for named lines, whose index stays with the transcript.
+        public internal(set) var latestNamed: UInt64 = 0
 
         public init() {}
 
@@ -21,13 +22,7 @@ public extension LiveRoom {
             (rooms, names, voiced) = (rooms + 1, [], 0)
         }
 
-        mutating func said(_ name: String, mine: Bool, identity: Identity?) {
-            if let identity {
-                if !name.isEmpty {
-                    lines.insert(LineKey(room: identity, id: name))
-                }
-                return
-            }
+        mutating func said(_ name: String, mine: Bool) {
             if !name.isEmpty {
                 names.insert(name)
             }
@@ -57,12 +52,7 @@ public extension LiveRoom {
         /// as one room is held at a time: before it, the room the thread
         /// stands in may be another's, and no line of the same name or
         /// place proves otherwise. Shown twice is better than lost.
-        public func records(
-            utterance id: String, order: Int, room: Int = 0, doubt: Int = 0, identity: Identity? = nil
-        ) -> Bool {
-            if let identity {
-                return lines.contains(LineKey(room: identity, id: id))
-            }
+        public func records(utterance id: String, order: Int, room: Int = 0, doubt: Int = 0) -> Bool {
             if room > 0, room + doubt != rooms {
                 return room + doubt < rooms
             }
@@ -86,21 +76,24 @@ public extension LiveRoom {
 
         /// The room's voice finished `lines`: held, but for those the rows
         /// on screen already have.
-        public mutating func hold(_ lines: [Finals.Said]) {
-            held += lines.filter { !shown.records($0) }
+        public mutating func hold(_ lines: [Finals.Said], named: (LineKey) -> Bool = { _ in false }) {
+            held += lines.filter { !shown.records($0, named: named) }
         }
 
         /// Rows were made from a thread whose voices stand at `recorded`:
         /// the lines they now have leave.
-        public mutating func show(_ recorded: Recorded) {
+        public mutating func show(_ recorded: Recorded, named: (LineKey) -> Bool = { _ in false }) {
             shown = recorded
-            held.removeAll { recorded.records($0) }
+            held.removeAll { recorded.records($0, named: named) }
         }
     }
 }
 
 extension LiveRoom.Recorded {
-    func records(_ said: LiveRoom.Finals.Said) -> Bool {
-        records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt, identity: said.identity)
+    func records(_ said: LiveRoom.Finals.Said, named: (LiveRoom.LineKey) -> Bool) -> Bool {
+        if let identity = said.identity {
+            return named(LiveRoom.LineKey(room: identity, id: said.id))
+        }
+        return records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt)
     }
 }

@@ -199,12 +199,15 @@ private func thread(_ voices: [String]) throws -> Transcript {
     model.receive(.disconnected)
     model.receive(.connected)
     try model.receive(event(5, "B", "utterance"))
-    #expect(model.transcript.recorded.records(utterance: "t1", order: 0, identity: snapshot.identity))
+    let key = LiveRoom.LineKey(room: snapshot.identity, id: "t1")
+    #expect(model.transcript.records(key, through: model.transcript.recorded.latestNamed))
+    #expect(!model.showsSpokenRow(key))
     #expect(!model.lines.contains { $0.id == "voice-5" })
-    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+    #expect(LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).map(\.text) == ["Okay"])
     model.receive(liveFrame())
     #expect(model.lines.contains { $0.id == "voice-5" })
-    #expect(LiveVoice.arriving(said, tail: model.spoken).isEmpty)
+    #expect(model.showsSpokenRow(key))
+    #expect(LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).isEmpty)
 }
 
 @Test func whereTheComposerWasOnlyThePersonsWordsShow() {
