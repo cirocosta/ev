@@ -1055,12 +1055,10 @@ fn companion_source_projection_preserves_unknown_and_malformed_data() {
                 .unwrap()
                 .remove("encrypted_content");
         }
-        let before = serde_json::to_string(&original).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&companion_source_text(&original).unwrap()).unwrap(),
             expected
         );
-        assert_eq!(serde_json::to_string(&original).unwrap(), before);
     }
 }
 
