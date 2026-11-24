@@ -27,6 +27,9 @@ extension LiveVoice {
         var mineLine = ""
         /// The person's line is final: the server will journal it.
         var mineFinal = false
+        /// The person's finished lines in the room's window, named, oldest
+        /// first: an older one can finish while a newer one is being said.
+        var mineFinals: [Spoken] = []
         /// Where the voice's line stands among the room's finished ones
         /// (see `LiveRoom.Finals`); 0 when it is not known.
         var order = 0
@@ -42,9 +45,6 @@ extension LiveVoice {
     /// the answer to the person's last words: once they speak again, their
     /// new words stand alone.
     nonisolated static func turn(_ window: [LiveRoom.Line]) -> Turn {
-        func order(_ line: LiveRoom.Line) -> Int {
-            Int(line.id.drop { !$0.isNumber }) ?? 0
-        }
         let clean = { (line: LiveRoom.Line?) in line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
         let mine = window.filter(\.mine).max { order($0) < order($1) }
         let voice = window.filter { !$0.mine }.max { order($0) < order($1) }
@@ -60,6 +60,28 @@ extension LiveVoice {
             mineLine: mine?.id ?? "",
             mineFinal: mine?.final ?? false
         )
+    }
+
+    /// How long a finished exchange stays in the room before the thread
+    /// alone holds it.
+    static let linger: TimeInterval = 5
+
+    /// The person's finished lines in a window, oldest first, named by
+    /// their room; none in a room that does not name its lines.
+    nonisolated static func finals(_ window: [LiveRoom.Line], identity: LiveRoom.Identity?) -> [Spoken] {
+        guard let identity else { return [] }
+        return window
+            .filter { $0.mine && $0.final && !$0.id.isEmpty }
+            .sorted { order($0) < order($1) }
+            .compactMap { line in
+                let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : Spoken(key: LiveRoom.LineKey(room: identity, id: line.id), text: text)
+            }
+    }
+
+    /// Where a line began among its room's: `t3` is the third.
+    private nonisolated static func order(_ line: LiveRoom.Line) -> Int {
+        Int(line.id.drop { !$0.isNumber }) ?? 0
     }
 
     /// What the voice of a room is saying that the rows on screen do not
@@ -111,13 +133,19 @@ extension LiveVoice {
     /// The person's finished lines kept for the feed until their rows
     /// publish: a final line is journaled, so it is held by its name in its
     /// room however late its row is, and whatever the voice says meanwhile.
+    /// Every final line in the window is taken, not only the newest: an
+    /// older line can finish while a newer one is already being said.
     /// A partial is never held: a room that drops before it is final leaves
     /// no row to wait for. At most `backlog` are kept, the newest.
     nonisolated static func holding(
         _ held: [Spoken], said: Turn, named: (LiveRoom.LineKey) -> Bool, backlog: Int = 8
     ) -> [Spoken] {
         var lines = held
-        if said.mineFinal, let line = spoken(said) {
+        var finished = said.mineFinals
+        if said.mineFinal, let line = spoken(said), !finished.contains(where: { $0.key == line.key }) {
+            finished.append(line)
+        }
+        for line in finished {
             if let i = lines.firstIndex(where: { $0.key == line.key }) {
                 lines[i].text = line.text
             } else {
