@@ -100,6 +100,17 @@ it. A request whose caller leaves before then is not counted.
 | `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
 | `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
+## Jira
+
+See [Jira ticket browsing](jira.md) for the server-owned credential, response
+shapes, and error codes. Both routes require `X-Ev-Client` and the usual
+listener admission; they do not take a Jira credential from the client.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/jira/mine` | client | Up to 50 assigned tickets, including recently resolved ones. Pass `next_cursor` as `?cursor=` to read the next page. |
+| `GET /v1/jira/issues/{key}` | client | Ticket detail with Markdown description, parent, and up to 100 direct children. |
+
 ## Providers and models
 
 See [Providers](providers.md) for what the settings mean.
