@@ -171,6 +171,11 @@ close. The server waits for terminal outcomes and does not recurse into
 another parent's children. If it cannot confirm the outcomes, it leaves the
 parent unarchived, but stops already sent can still take effect.
 
+For older session entries without `incarnation`, do not offer either
+batch stop action. Stop each child through its immediate parent, then
+archive without `stop_children`. The server rejects empty incarnations;
+refreshing an older entry will not supply one.
+
 After an archive error, refresh the session before offering Retry. If it is
 open, check its current turn and get a new confirmation if needed; do not
 retry by dropping the precondition. Workspace cleanup can fail after the

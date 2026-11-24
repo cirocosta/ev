@@ -1183,9 +1183,13 @@ impl Session {
         check_controller(&owner, client)?;
         let expected = expected_turn
             .ok_or_else(|| SessionError::invalid("stop_children requires a turn precondition"))?;
-        if confirmation.incarnation.is_empty()
-            || confirmation.incarnation != text(&owner.state.session, "incarnation")
-        {
+        let incarnation = text(&owner.state.session, "incarnation");
+        if incarnation.is_empty() {
+            return Err(SessionError::conflict(
+                "this older session has no incarnation and cannot stop children in a batch; stop each child through its immediate parent, then retry archive without stop_children",
+            ));
+        }
+        if confirmation.incarnation != incarnation {
             return Err(SessionError::conflict(
                 "the session incarnation changed; refresh before stopping children",
             ));
