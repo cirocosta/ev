@@ -54,3 +54,45 @@ func aReadFromBeforeAnArchiveDoesNotBringItBack() async throws {
     }
     #expect(model.session(ref)?.displayTitle == "replacement")
 }
+
+/// A second archive on the same server lands after the first one's fresh
+/// read started: that read is fenced out, and exactly one more read of
+/// that server follows it; no other machine is asked (#1497).
+@MainActor
+@Test
+func anArchiveDuringTheFreshReadOwesOneMore() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let b = try #require(URL(string: "http://b.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: [a, b].map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) },
+        fetch: lists.fetch
+    )
+    let first = Task { await model.refresh() }
+    await lists.settle(requests: 2)
+    try lists.answer(#require(lists.requests.firstIndex(of: a)), title: "work")
+    try lists.answerEmpty(#require(lists.requests.firstIndex(of: b)))
+    await first.value
+
+    model.archivedOnServer(SessionRef(server: a, id: "42"))
+    await lists.settle(requests: 3)
+    #expect(lists.requests[2] == a)
+    // the fresh read is on its way; another session there is archived.
+    model.archivedOnServer(SessionRef(server: a, id: "43"))
+    for _ in 0 ..< 200 {
+        await Task.yield()
+    }
+    #expect(lists.requests.count == 3, "nothing more while a read is on its way")
+    lists.answerEmpty(2)
+    for _ in 0 ..< 1000 where lists.requests.count < 4 {
+        await Task.yield()
+    }
+    try #require(lists.requests.count == 4, "no trailing read after the second archive")
+    #expect(lists.requests[3] == a)
+    lists.answerEmpty(3)
+    for _ in 0 ..< 200 {
+        await Task.yield()
+    }
+    #expect(lists.requests.count == 4, "exactly one trailing read")
+    #expect(!lists.requests[2...].contains(b))
+}
