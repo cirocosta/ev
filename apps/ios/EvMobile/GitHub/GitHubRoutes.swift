@@ -9,6 +9,7 @@ enum GitHubRoute: Hashable {
     case list(URL, GitHub.Repository, GitHub.Kind)
     case item(URL, GitHub.Repository, GitHub.Kind, Int)
     case checks(URL, GitHub.Repository, Int)
+    case changes(URL, GitHub.Repository, Int)
     case job(JobRoute)
 }
 
@@ -49,6 +50,10 @@ struct GitHubDestination: View {
         case let .checks(server, repository, pull):
             if let client = model.client(for: server) {
                 ChecksPage(client: client, server: server, repository: repository, pull: pull)
+            }
+        case let .changes(server, repository, pull):
+            if let client = model.client(for: server) {
+                PullChangesPage(client: client, repository: repository, number: pull)
             }
         case let .job(job):
             if let client = model.client(for: job.server) {

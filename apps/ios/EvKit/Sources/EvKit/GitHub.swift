@@ -139,6 +139,10 @@ public enum GitHub {
         public var reviews: [Review]?
         public var threads: [Thread]?
         public var complete: Bool
+        /// The head and base the server read before and after the
+        /// discussion, unchanged; nil from a server that did not check.
+        public var headSha: String?
+        public var baseSha: String?
     }
 
     public struct Checks: Decodable, Sendable {
@@ -277,7 +281,8 @@ public enum GitHub {
     public struct Operation: Hashable, Codable, Sendable {
         public var id: String
         /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
-        /// `comment.create`, `comment.update` or `review_comment.reply`.
+        /// `comment.create`, `comment.update`, `review_comment.reply` or
+        /// `review_comment.create`.
         public var kind: String
         public var number: Int?
         public var commentId: Int?
@@ -288,6 +293,12 @@ public enum GitHub {
         public var base: String?
         public var draft: Bool?
         public var expect: Expect?
+        /// A new review comment's line: its file, side (`LEFT` or
+        /// `RIGHT`), line, and the head commit of the diff it was read on.
+        public var path: String?
+        public var side: String?
+        public var line: Int?
+        public var commitId: String?
 
         public init(id: String = EvID.make(), kind: String) {
             self.id = id
@@ -389,6 +400,14 @@ public extension EvClient {
     func githubDetail(_ repository: GitHub.Repository, kind: GitHub.Kind, number: Int) async throws -> GitHub.Detail {
         let path = Self.repo(repository) + (kind == .issue ? "/issues/\(number)" : "/pulls/\(number)")
         return try await github(path, as: GitHub.Detail.self)
+    }
+
+    /// One page of the files a pull request changes, with their patches.
+    func githubPullFiles(_ repository: GitHub.Repository, pull: Int, page: Int = 1) async throws -> GitHub.PullFiles {
+        try await github(
+            Self.repo(repository) + "/pulls/\(pull)/files",
+            query: [URLQueryItem(name: "page", value: String(page))], as: GitHub.PullFiles.self
+        )
     }
 
     func githubChecks(_ repository: GitHub.Repository, pull: Int) async throws -> GitHub.Checks {

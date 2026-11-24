@@ -416,7 +416,7 @@ fn make_app(
         config: config.clone(),
         name: name.clone(),
         hostname,
-        discovery: discovery.clone(),
+        discovery,
         workers: workers.clone(),
         host: OnceLock::new(),
         presence: notifications::Presence::new(notifications.clone()),

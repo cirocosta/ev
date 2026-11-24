@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub mod capture;
 mod checks;
+mod files;
 mod logs;
 mod writes;
 
@@ -82,20 +83,24 @@ pub(crate) struct Answer {
 impl Answer {
     /// The next page, from the `Link` header.
     fn next_page(&self) -> Option<u32> {
-        let link = self.headers.get("link")?.to_str().ok()?;
-        link.split(',').find_map(|part| {
-            let (target, relation) = part.split_once(';')?;
-            if !relation.contains("rel=\"next\"") {
-                return None;
-            }
-            let target = target.trim().trim_start_matches('<').trim_end_matches('>');
-            let query = target.split_once('?')?.1;
-            query.split('&').find_map(|pair| {
-                pair.strip_prefix("page=")
-                    .and_then(|page| page.parse::<u32>().ok())
-            })
-        })
+        next_page(&self.headers)
     }
+}
+
+fn next_page(headers: &HeaderMap) -> Option<u32> {
+    let link = headers.get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (target, relation) = part.split_once(';')?;
+        if !relation.contains("rel=\"next\"") {
+            return None;
+        }
+        let target = target.trim().trim_start_matches('<').trim_end_matches('>');
+        let query = target.split_once('?')?.1;
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("page=")
+                .and_then(|page| page.parse::<u32>().ok())
+        })
+    })
 }
 
 /// Why a request to GitHub has no answer.
@@ -119,6 +124,8 @@ pub struct Service {
     /// One dispatcher per operation id in this process; the recorded phase
     /// covers a restart.
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Bounds full-size files responses held for decoding.
+    file_reads: Arc<tokio::sync::Semaphore>,
 }
 
 impl Service {
@@ -146,6 +153,7 @@ impl Service {
             downloads: build(false),
             logins: Mutex::default(),
             claims: Mutex::default(),
+            file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
     }
 
@@ -248,6 +256,24 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<Answer, Transport> {
+        let (status, headers, bytes) = self
+            .request_bytes(settings, method, path, query, body)
+            .await?;
+        Ok(Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
+    }
+
+    async fn request_bytes(
+        &self,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
         let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
         let mut request = self
             .client
@@ -273,16 +299,7 @@ impl Service {
         let bytes = read_bounded(response, 16 << 20)
             .await
             .map_err(Transport::Lost)?;
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        Ok(Answer {
-            status,
-            headers,
-            body,
-        })
+        Ok((status, headers, bytes))
     }
 
     /// A read of the repository: transport failures and refusals are errors.
@@ -462,6 +479,22 @@ impl Service {
         }))
     }
 
+    // GitHub serves live data. Do not attach the first pins if either moved
+    // while reading the files or discussion.
+    async fn check_pull_pins(
+        &self,
+        access: &Access,
+        path: &str,
+        before: (&str, &str),
+        conflict_message: &str,
+    ) -> Result<()> {
+        let after = self.get(access, path, &[], "the pull request").await?;
+        if pull_pins(&after.body)? != before {
+            return Err(SessionError::conflict(conflict_message));
+        }
+        Ok(())
+    }
+
     /// A pull request with its conversation, reviews and inline threads.
     pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self.access(owner, name).await?;
@@ -470,6 +503,7 @@ impl Service {
             self.get(&access, &path, &[], "the pull request"),
             self.viewer(&access),
         )?;
+        let (head, base) = pull_pins(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
             format!("/pulls/{number}/reviews"),
@@ -481,6 +515,13 @@ impl Service {
             self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
         )?;
         let resolution = self.resolution(&access, number).await;
+        self.check_pull_pins(
+            &access,
+            &path,
+            (head, base),
+            "the pull request changed while reading discussion; reload the detail",
+        )
+        .await?;
         let mut item = summary(&pull.body, Kind::Pull);
         item["body"] = json!(strip_marker(text(&pull.body, "body")));
         item["locked"] = json!(pull.body["locked"].as_bool().unwrap_or(false));
@@ -494,6 +535,8 @@ impl Service {
             "viewer": viewer,
             "item": item,
             "comments": comments.0.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
+            "head_sha": head,
+            "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default()),
             "complete": comments.1 && reviews.1 && inline.1,
@@ -566,6 +609,17 @@ fn actions(viewer: &Value, item: &Value, merged: bool) -> Value {
         "close": (writer || author) && matches!(text(item, "state"), "open" | "draft"),
         "reopen": (writer || author) && text(item, "state") == "closed" && !merged,
     })
+}
+
+fn pull_pins(pull: &Value) -> Result<(&str, &str)> {
+    let head = text(&pull["head"], "sha");
+    let base = text(&pull["base"], "sha");
+    if head.is_empty() || base.is_empty() {
+        return Err(SessionError::unavailable(
+            "GitHub did not name the pull request's head and base",
+        ));
+    }
+    Ok((head, base))
 }
 
 fn branch(value: &Value) -> Value {

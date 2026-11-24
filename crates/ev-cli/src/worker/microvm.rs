@@ -36,76 +36,71 @@ pub(super) fn run() -> Result<()> {
     fs::OpenOptions::new()
         .write(true)
         .open(group.join("cgroup.kill"))?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let listener = GuestListener::bind(wire::PORT).map_err(message)?;
-            let mut worker = None;
-            let mut receipt = None;
-            let mut sealed = false;
-            let mut relay = None;
-            let mut final_bytes = None;
-            loop {
-                let (mut stream, peer) = listener.accept().await?;
-                if peer != HOST_CID || wire::hello(&mut stream, &generation).await.is_err() {
-                    continue;
-                }
-                let request = tokio::time::timeout(Duration::from_secs(5), stream.read_u8()).await;
-                let result = match request {
-                    Ok(Ok(IMPORT)) => {
-                        let stream = stream.into_std()?;
-                        match tokio::task::spawn_blocking(move || serve_import(root, stream, grant))
-                            .await
-                            .map_err(message)?
-                        {
-                            Ok((mut stream, imported)) => {
-                                receipt = Some(imported);
-                                // A path alone cannot authorize tools. Only the caller that
-                                // received this generation's full receipt may attach.
-                                stream.write_all(&imported).map_err(Into::into)
-                            }
-                            Err(error) => Err(error),
-                        }
-                    }
-                    Ok(Ok(TOOLS)) => {
-                        if sealed
-                            || relay
-                                .as_ref()
-                                .is_some_and(|task: &tokio::task::JoinHandle<()>| {
-                                    !task.is_finished()
-                                })
-                            || !confirm_receipt(&mut stream, receipt.as_ref()).await
-                        {
-                            continue;
-                        }
-                        serve_tools(root, group, &worker_socket, &mut worker, stream)
-                            .await
-                            .map(|task| relay = Some(task))
-                    }
-                    Ok(Ok(operation @ (wire::CHECKPOINT | wire::FINAL_EXPORT))) => {
-                        if !confirm_receipt(&mut stream, receipt.as_ref()).await {
-                            continue;
-                        }
-                        if operation == wire::FINAL_EXPORT {
-                            sealed = true;
-                            if let Some(task) = relay.take() {
-                                task.abort();
-                            }
-                            final_export(root, group, &mut worker, &mut final_bytes, stream).await
-                        } else if sealed {
-                            continue;
-                        } else {
-                            export(root, false, stream).await
-                        }
-                    }
-                    _ => continue,
-                };
-                if let Err(error) = result {
-                    eprintln!("microVM guest operation: {error}");
-                }
+    crate::current_thread_runtime()?.block_on(async {
+        let listener = GuestListener::bind(wire::PORT).map_err(message)?;
+        let mut worker = None;
+        let mut receipt = None;
+        let mut sealed = false;
+        let mut relay = None;
+        let mut final_bytes = None;
+        loop {
+            let (mut stream, peer) = listener.accept().await?;
+            if peer != HOST_CID || wire::hello(&mut stream, &generation).await.is_err() {
+                continue;
             }
-        })
+            let request = tokio::time::timeout(Duration::from_secs(5), stream.read_u8()).await;
+            let result = match request {
+                Ok(Ok(IMPORT)) => {
+                    let stream = stream.into_std()?;
+                    match tokio::task::spawn_blocking(move || serve_import(root, stream, grant))
+                        .await
+                        .map_err(message)?
+                    {
+                        Ok((mut stream, imported)) => {
+                            receipt = Some(imported);
+                            // A path alone cannot authorize tools. Only the caller that
+                            // received this generation's full receipt may attach.
+                            stream.write_all(&imported).map_err(Into::into)
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Ok(Ok(TOOLS)) => {
+                    if sealed
+                        || relay
+                            .as_ref()
+                            .is_some_and(|task: &tokio::task::JoinHandle<()>| !task.is_finished())
+                        || !confirm_receipt(&mut stream, receipt.as_ref()).await
+                    {
+                        continue;
+                    }
+                    serve_tools(root, group, &worker_socket, &mut worker, stream)
+                        .await
+                        .map(|task| relay = Some(task))
+                }
+                Ok(Ok(operation @ (wire::CHECKPOINT | wire::FINAL_EXPORT))) => {
+                    if !confirm_receipt(&mut stream, receipt.as_ref()).await {
+                        continue;
+                    }
+                    if operation == wire::FINAL_EXPORT {
+                        sealed = true;
+                        if let Some(task) = relay.take() {
+                            task.abort();
+                        }
+                        final_export(root, group, &mut worker, &mut final_bytes, stream).await
+                    } else if sealed {
+                        continue;
+                    } else {
+                        export(root, false, stream).await
+                    }
+                }
+                _ => continue,
+            };
+            if let Err(error) = result {
+                eprintln!("microVM guest operation: {error}");
+            }
+        }
+    })
 }
 
 fn grant(path: &Path) -> io::Result<()> {

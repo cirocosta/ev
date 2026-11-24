@@ -201,3 +201,82 @@ struct TraceRule: View {
             .accessibilityHidden(true)
     }
 }
+
+/// A model request's reasoning: when the provider summarized it, a line
+/// that opens onto the summary, with the time to first output beside it;
+/// otherwise only that time, as a plain line.
+struct ThinkingRow: View {
+    let item: ThinkingItem
+    @State private var open: Bool
+    /// The summary's blocks, prepared off the main actor on first open.
+    @State private var blocks: [MarkdownBlock]?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(item: ThinkingItem, open: Bool = false) {
+        self.item = item
+        _open = State(initialValue: open)
+    }
+
+    var body: some View {
+        if let summary = item.summary {
+            VStack(alignment: .leading, spacing: Space.item) {
+                Button {
+                    withAnimation(Motion.toggle(reduceMotion)) { open.toggle() }
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                        Text("Reasoning summary")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Text(ThinkingLabel.firstOutput(item.seconds).lowercased())
+                            .font(.meta)
+                            .foregroundStyle(Theme.faint)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .contentShape(.rect)
+                    .hitTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Reasoning summary, \(ThinkingLabel.firstOutput(item.seconds).lowercased())")
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .accessibilityHint(open ? "Hides the summary" : "Shows the summary")
+                if open {
+                    Group {
+                        if let blocks {
+                            VStack(alignment: .leading, spacing: Space.block) {
+                                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                                    MarkdownText.row(block)
+                                }
+                            }
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+                    .padding(.leading, Space.block)
+                    .overlay(alignment: .leading) { TraceRule() }
+                    .padding(.leading, 7)
+                    .transition(.opacity)
+                    // parsed off the main actor, once: a long summary costs
+                    // the tap nothing.
+                    .task {
+                        if blocks == nil {
+                            blocks = await Task.detached(priority: .userInitiated) { MarkdownBlock.cached(summary) }
+                                .value
+                        }
+                    }
+                }
+            }
+        } else {
+            // nothing to open: a plain line, not a disabled control.
+            Text(ThinkingLabel.firstOutput(item.seconds))
+                .font(.aside)
+                .foregroundStyle(Theme.inkDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}

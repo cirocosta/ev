@@ -166,19 +166,43 @@ public extension GitHub {
 public extension GitHub {
     /// What a draft writes to: a new comment on an item, an edit of an
     /// item or comment, a reply to a review thread, or a new issue.
+    /// A line of a pull request's diff, as a new review comment names it.
+    struct Anchor: Hashable, Codable, Sendable {
+        public var path: String
+        /// `RIGHT` for an added or unchanged line, `LEFT` for a removed one.
+        public var side: String
+        public var line: Int
+        /// The full head commit the diff was read at.
+        public var commit: String
+        /// The base it was read against: at the same head, another base can
+        /// put other removed text at the same left-side line.
+        public var base: String?
+
+        public init(path: String, side: String, line: Int, commit: String, base: String? = nil) {
+            self.path = path
+            self.side = side
+            self.line = line
+            self.commit = commit
+            self.base = base
+        }
+    }
+
     struct DraftTarget: Hashable, Codable, Sendable {
         public var server: String
         public var repository: String
-        /// `comment`, `reply`, `edit-item`, `edit-comment`, `new-issue`,
-        /// `new-pull`.
+        /// `comment`, `reply`, `line-comment`, `edit-item`, `edit-comment`,
+        /// `new-issue`, `new-pull`.
         public var purpose: String
         public var kind: Kind?
         public var number: Int?
         public var commentId: Int?
+        /// A comment on a line of the diff: where it goes. Each line keeps
+        /// its own draft.
+        public var anchor: Anchor?
 
         public init(
             server: URL, repository: Repository, purpose: String, kind: Kind? = nil, number: Int? = nil,
-            commentId: Int? = nil
+            commentId: Int? = nil, anchor: Anchor? = nil
         ) {
             self.server = server.absoluteString
             self.repository = repository.fullName
@@ -186,6 +210,7 @@ public extension GitHub {
             self.kind = kind
             self.number = number
             self.commentId = commentId
+            self.anchor = anchor
         }
     }
 

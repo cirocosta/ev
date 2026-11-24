@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
 use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
-use ev_session::{ErrorCode, Session};
+use ev_session::Session;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -129,13 +129,16 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => {
-            let turn = interrupt.expect.map(|expect| expect.turn);
-            if turn.as_deref() == Some("") {
+            let turn = interrupt.expect.as_ref().map(|expect| expect.turn.as_str());
+            if let Some(confirmation) = &interrupt.stop_children {
+                session.interrupt_with_children(client, turn, confirmation)?;
+            } else if turn == Some("") {
                 return Err(ServerError::invalid(
                     "expect.turn names a turn; omit expect to interrupt whichever runs",
                 ));
+            } else {
+                session.interrupt(client, turn.unwrap_or_default())?;
             }
-            session.interrupt(client, turn.as_deref().unwrap_or_default())?;
         }
         Command::Decide(decision) => session.decide(client, decision.into())?,
         Command::Answer(answer) => session.answer(client, answer.into())?,
@@ -211,54 +214,40 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
 }
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
-    session(call)?;
+    let session = session(call)?;
     let request = if call.body.is_empty() {
         ArchiveRequest::default()
     } else {
         call.json()?
     };
-    let archived = call
-        .app
+    call.app
         .sessions
-        .archive_with(call.param(0), &call.client, request);
-    // an archive can close the session and then fail to remove its
-    // workspace: the shells end with the session either way. A failed
-    // turn precondition never takes the closing fence.
-    if !archived
-        .as_ref()
-        .is_err_and(|error| error.code == ErrorCode::ArchiveTurnMismatch)
-    {
-        close_terminals_if_closed(call);
-    }
-    archived?;
+        .archive_loaded(&session, &call.client, request, |session| {
+            call.app.terminals.close_session(session);
+        })?;
     Ok(done())
 }
 /// Closes the session's terminals once it is closed: their shells would
 /// run on in a directory that may be gone.
-fn close_terminals_if_closed(call: &Call) {
-    let id = call.param(0);
-    if call
-        .app
-        .sessions
-        .listed(id)
-        .is_ok_and(|info| info["status"] == "closed")
-    {
-        call.app.terminals.close_session(id);
+fn close_terminals_if_closed(call: &Call, session: &Arc<Session>) {
+    if session.is_closed() {
+        call.app.terminals.close_session(session);
     }
 }
 /// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
-    session(call)?;
+    let session = session(call)?;
     // a shell still in the workspace can keep its teardown from finishing.
-    close_terminals_if_closed(call);
-    call.app.sessions.confirm_archive_cleanup(call.param(0))?;
+    close_terminals_if_closed(call, &session);
+    call.app.sessions.confirm_archive_cleanup_loaded(&session)?;
     Ok(done())
 }
 /// Deleting is idempotent: a retry finds no session and succeeds.
 pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
-    call.app.sessions.delete(id)?;
-    call.app.terminals.close_session(id);
+    call.app
+        .sessions
+        .delete_with(id, |session| call.app.terminals.close_session(session))?;
     // a delete appends nothing the projector hears of: told here, it
     // finds the session gone and forgets what it raised for it.
     call.app.notice_queue.changed(id);

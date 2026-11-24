@@ -705,6 +705,38 @@ impl TwoServers {
 }
 
 #[test]
+fn cascade_archive_waits_for_the_owning_server_after_reconnect() {
+    let remote = TwoServers::new();
+    let child = id_of(&remote.child);
+    let parent = id_of(&remote.parent);
+    let observed = remote.parent.info();
+    let request = serde_json::from_value(json!({
+        "expected_turn": observed["turn"],
+        "stop_children": {"incarnation": observed["incarnation"], "children": [child]},
+    }))
+    .unwrap();
+    let offline = lock(&remote.machines.0).remove("far").unwrap();
+    thread::scope(|scope| {
+        let archive = scope.spawn(|| remote.near.archive_with(&parent, "client", request));
+        wait(|| remote.machines.5.load(Ordering::Acquire) > 0);
+        assert!(!archive.is_finished());
+        assert_eq!(remote.child.info()["status"], "running");
+        assert_ne!(remote.parent.info()["status"], "closed");
+        assert!(
+            remote
+                .parent
+                .submit("client", input("must not start"))
+                .is_err()
+        );
+        lock(&remote.machines.0).insert("far".into(), offline);
+        archive.join().unwrap().unwrap();
+    });
+    assert_eq!(remote.child.info()["ended"]["status"], "interrupted");
+    assert_eq!(remote.parent.info()["status"], "closed");
+    remote.close();
+}
+
+#[test]
 fn stop_after_admission_requires_evidence_even_when_the_child_exists() {
     for immediate in [false, true] {
         let machines = Arc::new(Machines::default());

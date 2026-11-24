@@ -304,7 +304,7 @@ extension Space {
         case .assistant: .prose
         case .tool, .question: .card
         case .turnEnd: .turnEnd
-        case .notice, .milestone: .aside
+        case .notice, .milestone, .thinking: .aside
         // a room's lines keep close, as talk does.
         case .spoken: .prose
         }

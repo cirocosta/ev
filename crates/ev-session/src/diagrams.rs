@@ -144,7 +144,7 @@ impl Session {
                     let mut recorded = serde_json::to_value(&message)?;
                     recorded["call"] = crate::runtime::model_call(
                         &started,
-                        start,
+                        start.elapsed(),
                         provider.model(),
                         &response.stats,
                         response.usage,

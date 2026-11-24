@@ -97,6 +97,10 @@ fn bench_server_stream_open() {
         println!("-- {mix:?} {}: {}", records.len(), perf::describe(&records));
         let case = format!("{mix:?} {}", records.len());
         let (count, size) = (records.len() as u64, bytes.len() as u64);
+        // the HTTP replay may be shorter than the private journal.
+        let wire_bytes = super::project_lines(&bytes, super::EventView::Full)
+            .unwrap()
+            .map_or(bytes.len(), |projected| projected.len());
         drop(records);
         let app = app(&root);
         let session = app.sessions.get(&id).unwrap();
@@ -130,10 +134,10 @@ fn bench_server_stream_open() {
                 let response = super::events(app.clone(), id.clone(), 0, super::EventView::Full)
                     .await
                     .unwrap();
-                replayed(response.into_body(), bytes.len()).await
+                replayed(response.into_body(), wire_bytes).await
             });
             let sample = timer.stop();
-            assert!(received > bytes.len());
+            assert!(received > wire_bytes);
             sample
         });
         perf::report(
@@ -144,7 +148,7 @@ fn bench_server_stream_open() {
             &samples,
         );
 
-        let samples = network(&rt, &app, &id, bytes.len(), budget);
+        let samples = network(&rt, &app, &id, wire_bytes, budget);
         perf::report(
             "stream.open",
             &format!("{case} network gzip"),
@@ -165,7 +169,7 @@ fn bench_server_stream_open() {
         );
         drop(session);
         // a viewer opening a session idle long enough to have unloaded.
-        let samples = unloaded(&rt, &app, &id, bytes.len(), budget);
+        let samples = unloaded(&rt, &app, &id, wire_bytes, budget);
         perf::report(
             "stream.open",
             &format!("{case} local, unloaded"),

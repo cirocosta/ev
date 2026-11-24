@@ -53,6 +53,37 @@ review threads apart. A thread has its file, side, line, the commit it
 was written on, `outdated` when its anchor is gone from the head, and
 `resolved` when GitHub's GraphQL API answered (`null` otherwise).
 
+`GET .../pulls/{n}` returns `head_sha` and `base_sha` alongside the
+discussion. The server checks both SHAs before and after collecting the
+discussion, including thread resolution. It answers `409` if the reads
+return different head or base SHAs. GitHub's discussion is live, not an
+atomic snapshot. Reload the detail on conflict, and place inline threads
+on a diff only when both SHAs match the files page.
+
+## Changed files
+
+`GET .../pulls/{n}/files?page=1` lists up to 20 files in GitHub's order.
+Omit `page` to start at 1 and pass `next` back as `page` to continue.
+The response includes `repository`, `number`, `page`, `next` (`null` at
+end), and the PR totals `changed_files`, `additions`, and `deletions`.
+GitHub lists at most 3,000 files even if the PR has more.
+
+Each row in `items` has `path`, `previous_path` (the old name for a
+rename, otherwise `null`), `status`, `additions`, `deletions`, `patch`,
+and `patch_state`:
+
+| `patch_state` | `patch` |
+| --- | --- |
+| `available` | The patch as returned by GitHub, at most 32 KiB of UTF-8. |
+| `too_large` | `null`: the server dropped the whole patch, not just its tail. |
+| `unavailable` | `null`: GitHub supplied no text, as with binary files, some large diffs, and changes without hunks. |
+
+Each page includes `head_sha` and `base_sha`. The server checks these
+before and after fetching files and answers `409` if either changed.
+GitHub's list is live, not an atomic snapshot. Reload from page 1 on a
+conflict or if either SHA differs between pages; do not combine pages
+from different revisions.
+
 ## Checks and logs
 
 `GET .../pulls/{n}/checks` reads the head commit's check runs and commit
@@ -97,7 +128,16 @@ curl -H "Authorization: Bearer $token" -H 'X-Ev-Client: me' \
 | `issue.update`, `pull.update` | `number`, and any of `title`, `body`, `state` (`open` or `closed`), optional `expect` |
 | `comment.create` | `number`, `body`: a comment on an issue or pull request |
 | `comment.update` | `comment_id`, `body`, optional `expect` |
+| `review_comment.create` | `number`, `body`, `path`, `side`, `line`, `commit_id` |
 | `review_comment.reply` | `number`, `comment_id` (the thread's first comment), `body` |
+
+For `review_comment.create`, send the repository-relative `path` as
+listed in the diff and the positive source `line`: use `LEFT` for a
+deletion and `RIGHT` for an addition or unchanged context. This is not a
+position within the patch. Pass the full
+40-character `head_sha` of the diff being reviewed as `commit_id`;
+the server does not substitute the latest head. GitHub decides whether
+the anchor is valid and whether the credential may write it.
 
 The answer is the operation's status; `phase` is `applied` (with
 `receipt`), `rejected` (with `error`), or `unknown`. The same request again
