@@ -104,6 +104,15 @@ pub trait RemoteChildren: Send + Sync {
     /// turn is left alone. Its end withdraws a stop request it did not
     /// read.
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()>;
+    fn stop_before(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: std::time::Instant,
+    ) -> Result<()> {
+        remaining(Some(deadline))?;
+        self.stop(handle, cancel)
+    }
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
     /// Passive session summaries of one machine; never loads or wakes them.
     fn peer_list(
@@ -440,6 +449,16 @@ impl RemotePool {
         handle: &RemoteHandle,
         cancel: &AtomicBool,
     ) -> Result<Value> {
+        self.observe_before(client, handle, cancel, None)
+    }
+
+    fn observe_before(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Value> {
         check(cancel)?;
         let key = (handle.machine.clone(), handle.session.clone());
         let after = lock(&self.observations)
@@ -449,7 +468,7 @@ impl RemotePool {
         let (events, complete) = match client.child_event_batch(
             &handle.session,
             after,
-            CALL_TIMEOUT,
+            remaining(deadline)?,
         ) {
             Ok(events) => events,
             Err(error) if error.code() == Some("cursor") => {
@@ -641,7 +660,7 @@ impl RemoteChildren for RemotePool {
         let snapshot = self.observe_on(&client, handle, cancel)?;
         if finish_stop
             && snapshot["turn"].is_string()
-            && let Err(error) = self.stop_observed(&client, handle, &snapshot, cancel)
+            && let Err(error) = self.stop_observed(&client, handle, &snapshot, cancel, None)
         {
             eprintln!(
                 "ev subagents: cannot stop child {} after a restart: {error}",
@@ -717,7 +736,17 @@ impl RemoteChildren for RemotePool {
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
         let snapshot = self.observe_on(&client, handle, cancel)?;
-        self.stop_observed(&client, handle, &snapshot, cancel)
+        self.stop_observed(&client, handle, &snapshot, cancel, None)
+    }
+    fn stop_before(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        deadline: std::time::Instant,
+    ) -> Result<()> {
+        let client = self.client(handle, cancel)?;
+        let snapshot = self.observe_before(&client, handle, cancel, Some(deadline))?;
+        self.stop_observed(&client, handle, &snapshot, cancel, Some(deadline))
     }
 }
 
@@ -728,6 +757,7 @@ impl RemotePool {
         handle: &RemoteHandle,
         snapshot: &Value,
         cancel: &AtomicBool,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
         if snapshot["controller"]
             .as_str()
@@ -753,12 +783,12 @@ impl RemotePool {
         // naming the turn, the interrupt is refused if it ended meanwhile.
         check(cancel)?;
         match client
-            .child_interrupt(&handle.session, turn, CALL_TIMEOUT)
+            .child_interrupt(&handle.session, turn, remaining(deadline)?)
             .map_err(|error| remote_error(&error))
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if task_ended(&self.observe_on(client, handle, cancel)?) {
+                if task_ended(&self.observe_before(client, handle, cancel, deadline)?) {
                     Ok(())
                 } else {
                     Err(error)
@@ -768,6 +798,15 @@ impl RemotePool {
         }
     }
 }
+fn remaining(deadline: Option<std::time::Instant>) -> Result<Duration> {
+    let now = std::time::Instant::now();
+    match deadline {
+        None => Ok(CALL_TIMEOUT),
+        Some(deadline) if deadline > now => Ok((deadline - now).min(CALL_TIMEOUT)),
+        Some(_) => Err(SessionError::unavailable("child stop deadline elapsed")),
+    }
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
         Err(SessionError::unavailable(
