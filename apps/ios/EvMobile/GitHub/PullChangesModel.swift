@@ -41,6 +41,12 @@ final class PullChangesModel {
     }
 
     @ObservationIgnored private var generation = 0
+    /// Discussion reads in the order they were sent, from a load or after
+    /// a comment, and the newest whose answer is on screen: two reads at
+    /// the same pair cannot be told apart by their answers, so an older
+    /// one that returns late changes nothing (#1482).
+    @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var shown = 0
     @ObservationIgnored private let page: @Sendable (Int) async throws -> GitHub.PullFiles
     @ObservationIgnored private let detail: @Sendable () async throws -> GitHub.Detail
 
@@ -64,6 +70,8 @@ final class PullChangesModel {
         let asked = generation
         do {
             async let firstPage = page(1)
+            reads += 1
+            let order = reads
             async let discussion = detail()
             let got = try await firstPage
             guard asked == generation else { return }
@@ -86,7 +94,7 @@ final class PullChangesModel {
             } catch {
                 read = .failure(error)
             }
-            await place(read, generation: asked)
+            place(read, generation: asked, order: order)
         } catch {
             guard asked == generation else { return }
             self.error = error.localizedDescription
@@ -123,22 +131,32 @@ final class PullChangesModel {
     /// The discussion again, after a comment was written.
     func reloadThreads() async {
         let asked = generation
-        await place(Result { try await detail() }, generation: asked)
+        reads += 1
+        let order = reads
+        let read: Result<GitHub.Detail, any Error>
+        do {
+            read = try await .success(detail())
+        } catch {
+            read = .failure(error)
+        }
+        place(read, generation: asked, order: order)
     }
 
     /// Places threads by line only when the server checked the discussion
     /// against the same head and base as the files on screen. The pull
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
-    private func place(_ read: Result<GitHub.Detail, any Error>, generation asked: Int) {
-        guard asked == generation, let pinned = first else { return }
-        switch read {
-        case let .failure(error as EvError) where error.status == 409:
-            hide(.moved)
-        case .failure:
+    private func place(_ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int) {
+        guard asked == generation, order > shown, let pinned = first else { return }
+        if case let .failure(error) = read, (error as? EvError)?.status != 409 {
             // not read this time: the threads last checked for this same
             // pair stay; a changed pair already cleared them on load.
             return
+        }
+        shown = order
+        switch read {
+        case .failure:
+            hide(.moved)
         case let .success(discussion):
             guard let head = discussion.headSha, let base = discussion.baseSha else { return hide(.unchecked) }
             guard head == pinned.headSha, base == pinned.baseSha else { return hide(.moved) }
