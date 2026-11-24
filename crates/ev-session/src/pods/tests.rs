@@ -1511,6 +1511,8 @@ impl Machine {
                 path: Some(self.0.join("worker")),
                 bundle: String::new(),
             },
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            microvm: microvm_startup::MicrovmPools::default(),
         }
     }
 }
@@ -2351,4 +2353,30 @@ fn removed_ordinary_pool_retry_does_not_replay_dormant_session() {
         "{error}"
     );
     assert!(fixture.manager.loaded(&id).is_none());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn missing_microvm_owner_refuses_roots_and_never_falls_back() {
+    let compute = Compute::installed();
+    let recorded = json!({"id":new_id(),"pod":{
+        "provider":"microvm", "context":"not-installed",
+        "workspace":ev_protocol::MICROVM_WORKSPACE,
+    }});
+    let pod = session_pod(&recorded).unwrap();
+    let check = compute.check(&pod).unwrap_err();
+    assert!(
+        check.contains("recorded microVM pool is unavailable"),
+        "{check}"
+    );
+    let start = compute.start(&pod, &|_| {}, &|| false).err().unwrap();
+    assert_eq!(check, start);
+    let connection = compute.connect(&pod).err().unwrap().to_string();
+    assert_eq!(check, connection);
+    let finalized = compute
+        .finish_microvm(&pod, "some-generation", &mut |_| {
+            panic!("missing owner must not publish a workspace")
+        })
+        .unwrap_err();
+    assert!(finalized.to_string().contains(&check));
 }

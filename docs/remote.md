@@ -402,7 +402,7 @@ A pool is a named place where a server runs pods. Pools are entries under
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `provider` | `kubernetes` | `kubernetes`, `docker`, or `ssh`. |
+| `provider` | `kubernetes` | `kubernetes`, `docker`, or `ssh`; `microvm` for a [named MicroVM pool](microvm-pools.md). |
 | `context` | the pool's name | Kubeconfig context, Docker context, or SSH alias or `user@host`. |
 | `namespace` | `ev` | Kubernetes only. |
 | `image` | `buildpack-deps:stable` | Image the pod runs. |
@@ -445,32 +445,13 @@ The columns are `NAME`, `PROVIDER`, `CONTEXT`, `OPEN` (open sessions),
 now; anything else is the reason it could not. A listing is reused for 5
 seconds unless you pass `--refresh`. `--json` prints every field in full.
 
-### MicroVM pool proof (not yet selectable)
+### Named MicroVM pools
 
-The MicroVM pool is an administrator-run Linux x86-64 proof, not an
-available `compute` provider. Do not add it to server settings or select
-it with `--pod` or `--on`.
-
-The proof host needs hardware virtualization, read/write access to
-`/dev/kvm`, a systemd user manager with visible cgroup v2, and bubblewrap.
-If `/dev/kvm` is missing, check that virtualization is enabled and KVM is
-available on the server. If access is denied, ask an administrator to grant
-the server account access (usually through the `kvm` group), then sign in
-again or restart the server with the updated groups. ev does not change
-host permissions.
-
-For the proof, provide an offline supervisor image and pin the Firecracker
-binary, guest kernel, and root filesystem by SHA-256. The pool uses a
-private writable disk per guest and a fixed slot limit. In the proof fixture,
-which passes devcontainer hints separately from explicit image overrides, the
-pool boots the pinned image and rejects explicit overrides. The public CLI
-and the Kubernetes, Docker, and SSH image selection rules do not change.
-
-To run the acceptance tests from a source checkout, point
-`EV_MICROVM_WORKER_CONFIG` at the proof host's pinned configuration and run
-`cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`.
-The journey reports supervisor readiness, workspace import, and time to the
-first successful tool result. These are observations, not performance targets.
+A pool with `provider: microvm` runs a session's tools in a Firecracker
+guest on a Linux x86-64 server. It is a pilot: only a request that names
+the pool can use it, never labels or a default. See
+[Named MicroVM pools](microvm-pools.md) for the administrator setup, the
+release journey, and the restart control.
 
 ## Worker bundles
 
@@ -497,4 +478,5 @@ Linux `ev` to use in place of the bundle.
 - [compute.rs](../crates/ev-remote/src/compute.rs): the provider interface.
 - [pods.rs](../crates/ev-session/src/pods.rs): pod sessions.
 - [pools.rs](../crates/ev-session/src/pods/pools.rs): pool settings.
+- [Named MicroVM pools](microvm-pools.md): the Linux KVM pool pilot.
 - [discovery.rs](../crates/ev-remote/src/discovery.rs): tailnet discovery.

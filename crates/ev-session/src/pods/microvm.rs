@@ -1,19 +1,10 @@
 //! Linux KVM worker adapter. Startup recovery does not make it selectable.
-// startup holds this adapter only for its recovery lease; the final export
-// path stays unreachable outside tests until named pools dispatch to it.
-#![cfg_attr(not(test), allow(dead_code))]
 use super::{
-    BTreeMap, BufReader, Duration, Link, Path, Pod, Pods, Read, Result, SessionError, Started,
-    Value, io, lock,
+    BTreeMap, BufReader, Duration, Link, Path, Pod, PodSettings, Pods, Pool, Read, Result,
+    SessionError, Started, Value, duration, io, json, lock, session_pod, validate_microvm_image,
 };
-#[cfg(test)]
-use super::{PodSettings, Pool, session_pod, validate_microvm_image};
-#[cfg(test)]
-use ev_protocol::SessionPod;
-use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
+use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
-#[cfg(test)]
-use serde_json::json;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 type Outcome<T> = std::result::Result<T, String>;
 const ARCHIVE_LIMIT: u64 = 8 << 20;
 
-#[cfg(test)]
 pub(super) fn placement(
     id: &str,
     image: &str,
@@ -33,7 +23,12 @@ pub(super) fn placement(
     validate_microvm_image(image)?;
     if !spec.valid()
         || pool.context != pool.name
-        || !matches!(pool.settings.idle.as_deref(), None | Some("1s"))
+        || pool
+            .settings
+            .idle
+            .as_deref()
+            .is_some_and(|idle| duration(idle).is_none())
+        || (pool.microvm.is_some() && !pool.labels.is_empty())
         || (PodSettings {
             idle: None,
             ..pool.settings.clone()
@@ -43,7 +38,7 @@ pub(super) fn placement(
         })
     {
         return Err(SessionError::invalid(
-            "microVM proof requires an unmodified named pool and compatible pins",
+            "microVM requires an explicit named pool, no generic settings, and compatible pins",
         ));
     }
     let serde_json::Value::Object(fields) = json!(spec) else {

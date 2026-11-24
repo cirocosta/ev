@@ -29,13 +29,18 @@ const PACK_LIMIT: u64 = 64 << 30;
 /// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
     fn microvm_spec(&self, _pool: &str) -> Option<ev_protocol::MicrovmSpec> {
         None
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
+    fn admit_microvm(&self, _pool: &str, _definition: &Value) -> Result<ev_protocol::MicrovmSpec> {
+        Err(SessionError::unavailable(
+            "MicroVM pool has no configured owner",
+        ))
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn finish_microvm(
         &self,
         _pod: &Pod,
@@ -46,7 +51,6 @@ pub trait Pods: Send + Sync {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[cfg_attr(not(test), allow(dead_code))] // used once named pools dispatch
     fn microvm_final_pending(&self, _pod: &Pod, _uid: &str) -> Result<bool> {
         Ok(false)
     }
@@ -105,6 +109,8 @@ pub trait Pods: Send + Sync {
 pub struct Compute {
     providers: Providers,
     worker: Worker,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    microvm: microvm_startup::MicrovmPools,
 }
 
 impl Compute {
@@ -112,7 +118,24 @@ impl Compute {
         Self {
             providers: Providers::default(),
             worker: Worker::installed(),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            microvm: microvm_startup::MicrovmPools::default(),
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn with_microvm(state: &Path, compute: Option<&Value>) -> Self {
+        Self {
+            microvm: microvm_startup::MicrovmPools::open(state, compute),
+            ..Self::installed()
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn vm(&self, pod: &Pod) -> std::result::Result<&microvm::Microvm, String> {
+        self.microvm.backend(&pod.context).ok_or_else(|| {
+            "recorded microVM pool is unavailable; restore its pinned assets and ledger".into()
+        })
     }
 
     fn provider(&self, pod: &Pod) -> std::result::Result<&dyn Provider, String> {
@@ -121,15 +144,65 @@ impl Compute {
 }
 
 impl Pods for Compute {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn admit_microvm(&self, pool: &str, definition: &Value) -> Result<ev_protocol::MicrovmSpec> {
+        self.microvm.admitted(pool, definition).ok_or_else(|| {
+            SessionError::unavailable(
+                "MicroVM pool has no startup owner with matching pins; check server logs and restart, or name a new pool to change pins",
+            )
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn finish_microvm(
+        &self,
+        pod: &Pod,
+        uid: &str,
+        commit: &mut dyn FnMut(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        self.vm(pod)
+            .map_err(SessionError::unavailable)?
+            .finish_microvm(pod, uid, commit)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn microvm_final_pending(&self, pod: &Pod, uid: &str) -> Result<bool> {
+        self.vm(pod)
+            .map_err(SessionError::unavailable)?
+            .microvm_final_pending(pod, uid)
+    }
+
+    fn unpack_with_cancel(
+        &self,
+        pod: &Pod,
+        archive: &mut dyn Read,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.unpack_with_cancel(pod, archive, cancelled);
+        }
+        let _ = cancelled;
+        self.unpack(pod, archive)
+    }
+
     fn start(
         &self,
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<Started, String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.start(pod, progress, cancelled);
+        }
         compute::start(self.provider(pod)?, &self.worker, pod, progress, cancelled).map_err(|e| e.0)
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.unpack(pod, archive);
+        }
         compute::Instance {
             provider: self.provider(pod)?,
             pod,
@@ -138,6 +211,10 @@ impl Pods for Compute {
         .map_err(|e| e.0)
     }
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod).map_err(io::Error::other)?.connect(pod);
+        }
         let provider = self.provider(pod).map_err(io::Error::other)?;
         let (child, stdout, stdin) = compute::Instance { provider, pod }.connect()?;
         Ok(Link {
@@ -147,6 +224,10 @@ impl Pods for Compute {
         })
     }
     fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.uid(pod);
+        }
         self.provider(pod)?.uid(pod).map_err(|e| e.0)
     }
     fn pack(
@@ -154,6 +235,10 @@ impl Pods for Compute {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.pack(pod, consume);
+        }
         compute::Instance {
             provider: self.provider(pod)?,
             pod,
@@ -166,6 +251,10 @@ impl Pods for Compute {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.snapshot(pod, consume);
+        }
         compute::Instance {
             provider: self.provider(pod)?,
             pod,
@@ -174,15 +263,31 @@ impl Pods for Compute {
         .map_err(|e| e.0)
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.delete(pod);
+        }
         self.provider(pod)?.delete(pod).map_err(|e| e.0)
     }
     fn gone(&self, pod: &Pod, wait: Duration) -> std::result::Result<bool, String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.gone(pod, wait);
+        }
         self.provider(pod)?.gone(pod, wait).map_err(|e| e.0)
     }
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.check(pod);
+        }
         compute::check(self.provider(pod)?, &self.worker, pod).map_err(|e| e.0)
     }
     fn directory(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if pod.provider == ev_protocol::MICROVM_PROVIDER {
+            return self.vm(pod)?.directory(pod);
+        }
         self.provider(pod)?.directory(pod).map_err(|e| e.0)
     }
 }
@@ -393,13 +498,11 @@ impl Manager {
         request: &ev_protocol::PodRequest,
         pool: &Pool,
     ) -> Result<ev_protocol::SessionPod> {
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
             && !request.on.is_empty()
         {
-            return Err(SessionError::invalid(
-                "the microVM proof requires a named pool",
-            ));
+            return Err(SessionError::invalid("MicroVM requires a named pool"));
         }
         let image = if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
             &request.image
@@ -427,11 +530,26 @@ impl Manager {
         image: &str,
         pool: &Pool,
     ) -> Result<(ev_protocol::SessionPod, Pod)> {
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
-            && let Some(spec) = self.config.pods.microvm_spec(&pool.name)
-        {
-            return microvm::placement(id, image, pool, &spec);
+        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
+            validate_microvm_image(image)?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                if let Some(definition) = &pool.microvm {
+                    let spec = self.config.pods.admit_microvm(&pool.name, definition)?;
+                    return microvm::placement(id, image, pool, &spec);
+                }
+                #[cfg(test)]
+                if let Some(spec) = self.config.pods.microvm_spec(&pool.name) {
+                    return microvm::placement(id, image, pool, &spec);
+                }
+                return Err(SessionError::invalid(
+                    "named MicroVM pool requires a pinned definition",
+                ));
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            return Err(SessionError::unavailable(
+                "MicroVM pools require a Linux x86-64 EV server",
+            ));
         }
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();
@@ -680,6 +798,9 @@ impl Manager {
             return Ok(());
         }
         if discard {
+            if pod.provider == ev_protocol::MICROVM_PROVIDER {
+                return pods.delete(&pod).map_err(SessionError::unavailable);
+            }
             // the cluster may be gone; discarding must still close.
             let _ = pods.delete(&pod);
             return Ok(());
@@ -688,7 +809,7 @@ impl Manager {
             // a partial copy of the inputs is not the session's work.
             return pods.delete(&pod).map_err(SessionError::unavailable);
         };
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if pod.provider == ev_protocol::MICROVM_PROVIDER {
             return self.finish_microvm_workspace(&description, &pod, &recorded);
         }
@@ -724,7 +845,7 @@ impl Manager {
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn finish_microvm_workspace(&self, description: &Value, pod: &Pod, uid: &str) -> Result<()> {
         self.config.pods.finish_microvm(pod, uid, &mut |archive| {
             let prepared = self
@@ -796,7 +917,7 @@ impl Manager {
         if busy(&lock(&session.inner)) {
             return Ok(());
         }
-        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if pod.provider == ev_protocol::MICROVM_PROVIDER {
             let uid = recorded_uid(&lock(&session.inner).journal)
                 .ok_or_else(|| SessionError::unavailable("microVM generation not recorded"))?;
@@ -1045,7 +1166,7 @@ impl Manager {
                 .ok_or_else(|| io::Error::other("the session has ended"))?;
             let recorded = recorded_uid(&lock(&session.inner).journal)
                 .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
-            #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if pod.provider == ev_protocol::MICROVM_PROVIDER
                 && pods
                     .microvm_final_pending(&pod, &recorded)
@@ -1331,7 +1452,5 @@ pub(crate) use pools::Pool;
 mod microvm;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod microvm_startup;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use microvm_startup::UnselectableMicrovmPools;
 #[cfg(test)]
 mod tests;

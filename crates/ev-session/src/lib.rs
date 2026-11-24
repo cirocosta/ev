@@ -26,8 +26,6 @@ mod peers;
 pub mod perf;
 mod planning;
 mod pods;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use pods::UnselectableMicrovmPools;
 mod prompts;
 mod questions;
 mod read_budget;
@@ -111,6 +109,12 @@ pub struct Config {
     pub(crate) unload_after: Duration,
 }
 impl Config {
+    /// Enable administrator-configured named `microvm` pools on a Linux x86-64 server.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn configure_microvm_pools(&mut self, state: &Path, compute: Option<&Value>) {
+        self.pods = Arc::new(Compute::with_microvm(state, compute));
+    }
+
     pub fn new(directory: PathBuf) -> Self {
         let user_home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let config_directory =
