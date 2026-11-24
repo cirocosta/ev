@@ -13,9 +13,15 @@ struct SessionBar: View {
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
+    /// Images the composer is uploading into the draft.
+    @State private var uploads = 0
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var canTakeBack: Bool {
+        Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -38,10 +44,11 @@ struct SessionBar: View {
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
                 UnsentRow(
                     item: item,
-                    canEdit: draft.isEmpty && attachments.isEmpty,
+                    canEdit: canTakeBack,
                     retry: { model.retry(item) },
                     edit: {
                         // whole, into an empty draft: its images with its words.
+                        guard canTakeBack else { return }
                         if let taken = model.takeBack(item) {
                             draft = taken.text
                             attachments = taken.attachments
@@ -63,7 +70,14 @@ struct SessionBar: View {
             // the room's controls join its row, and what is typed, its
             // focus and its keyboard stay through the room's coming and
             // going.
-            Composer(model: model, startLive: startLive, live: live, draft: $draft, attachments: $attachments)
+            Composer(
+                model: model,
+                startLive: startLive,
+                live: live,
+                draft: $draft,
+                attachments: $attachments,
+                pending: $uploads
+            )
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)

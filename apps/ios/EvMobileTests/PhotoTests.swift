@@ -39,3 +39,14 @@ func aPhotoTheServerWouldRefuseIsNotUploadedAsItIs() async throws {
         try await Composer.prepare(Data("not an image".utf8))
     }
 }
+
+/// Edit on a refused message waits for uploads in flight, picked or
+/// pasted: one that landed after a take-back of eight would make nine.
+/// Once it failed, nothing holds a place and the eight come back whole.
+@Test func aRefusedMessageWaitsForUploadsInFlight() {
+    #expect(!Composer.canTakeBack(draft: "", attached: 0, pending: 1), "held upload")
+    #expect(Composer.room(attached: 8, pending: 1) == 0)
+    #expect(Composer.canTakeBack(draft: "", attached: 0, pending: 0), "the upload failed")
+    #expect(!Composer.canTakeBack(draft: "x", attached: 0, pending: 0))
+    #expect(!Composer.canTakeBack(draft: "", attached: 1, pending: 0))
+}

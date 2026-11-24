@@ -25,8 +25,9 @@ struct Composer: View {
     /// message can hand its own back with its text.
     @Binding var attachments: [Attachment]
     /// Images on their way, picked or pasted: their places in the draft
-    /// are held from the moment they are asked for.
-    @State private var pending = 0
+    /// are held from the moment they are asked for. The bar owns the
+    /// count, as Edit on a refused message must wait for them too.
+    @Binding var pending: Int
     private var uploading: Bool {
         pending > 0
     }
@@ -280,6 +281,13 @@ struct Composer: View {
 
     nonisolated static func room(attached: Int, pending: Int) -> Int {
         max(0, 8 - attached - pending)
+    }
+
+    /// Edit puts a refused message whole into the draft, so only into an
+    /// empty one: no words, no images, and none still uploading, which
+    /// would land on top of the eight it can give back.
+    nonisolated static func canTakeBack(draft: String, attached: Int, pending: Int) -> Bool {
+        draft.isEmpty && attached == 0 && pending == 0
     }
 
     /// Picked and pasted images, one queue: their places are held before
