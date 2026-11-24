@@ -53,12 +53,13 @@ struct Resource {
 #[derive(Default)]
 struct Registry {
     resources: HashMap<String, Resource>,
+    // pin the session incarnation from admission through the owner's join.
+    owners: HashMap<String, Arc<ev_session::Session>>,
     starting: HashSet<String>,
     closed: HashSet<String>,
     /// The closed identities with when each closed, oldest first.
     closed_order: std::collections::VecDeque<(std::time::Instant, String)>,
     stopped: bool,
-    closing: HashSet<String>,
 }
 /// the most terminals starting, retained or closing at once.
 const TERMINALS: usize = 32;
@@ -127,6 +128,7 @@ impl Manager {
     fn create(
         &self,
         request: wire::Create,
+        session: &Arc<ev_session::Session>,
         cwd: String,
         appearance: wire::Appearance,
     ) -> Result<wire::Info, ServerError> {
@@ -145,15 +147,22 @@ impl Manager {
             if registry.stopped {
                 return Err(ServerError::conflict("terminal service is shutting down"));
             }
+            // close and the registry sweep cannot miss a reservation: either
+            // the session is closed here or the sweep sees this owner.
+            if session.is_closed() {
+                return Err(ev_session::SessionError::closed().into());
+            }
             if let Some(resource) = registry.resources.get(&request.id) {
-                if resource.create != request {
+                if resource.create != request
+                    || !Arc::ptr_eq(&registry.owners[&request.id], session)
+                {
                     return Err(ServerError::conflict(
                         "terminal id already has another creation request",
                     ));
                 }
                 return Ok(info(resource));
             }
-            if registry.closed.contains(&request.id) {
+            if registry.closed.contains(&request.id) || registry.owners.contains_key(&request.id) {
                 return Err(ServerError::not_found(
                     "terminal was closed; create a new terminal id",
                 ));
@@ -161,9 +170,7 @@ impl Manager {
             if !registry.fences() {
                 return Err(ServerError::conflict("terminal resource limit reached"));
             }
-            if registry.resources.len() + registry.starting.len() + registry.closing.len()
-                >= TERMINALS
-            {
+            if registry.owners.len() >= TERMINALS {
                 // a shell that exited holds its place until someone closes
                 // it; at the limit it gives way to a new terminal.
                 let Some(exited) = registry.exited() else {
@@ -173,6 +180,7 @@ impl Manager {
                 self.close(&exited)?;
                 continue;
             }
+            registry.owners.insert(request.id.clone(), session.clone());
             registry.starting.insert(request.id.clone());
             break;
         }
@@ -188,16 +196,18 @@ impl Manager {
             Ok(started) => started,
             Err(error) => {
                 registry.starting.remove(&request.id);
+                registry.owners.remove(&request.id);
                 self.started.notify_all();
                 return Err(error.into());
             }
         };
-        if registry.stopped || registry.closed.contains(&request.id) {
+        if registry.stopped || registry.closed.contains(&request.id) || session.is_closed() {
             drop(registry);
             handle.close();
             let _ = task.join();
             let mut registry = self.registry.lock().unwrap();
             registry.starting.remove(&request.id);
+            registry.owners.remove(&request.id);
             self.started.notify_all();
             return Err(ServerError::conflict("terminal closed during creation"));
         }
@@ -227,31 +237,48 @@ impl Manager {
         if !ev_protocol::is_lower_hex(id, 32) {
             return Err(ServerError::invalid("invalid terminal id"));
         }
+        self.close_owner(id, None)
+    }
+
+    fn close_owner(
+        &self,
+        id: &str,
+        session: Option<&Arc<ev_session::Session>>,
+    ) -> Result<(), ServerError> {
+        let matches = |registry: &Registry| {
+            session.is_none_or(|session| {
+                registry
+                    .owners
+                    .get(id)
+                    .is_some_and(|owner| Arc::ptr_eq(owner, session))
+            })
+        };
         let resource = {
             let mut registry = self.registry.lock().unwrap();
+            if !matches(&registry) {
+                return Ok(());
+            }
             // close-before-create is a fence too: a pending HTTP create may not
             // have reached owner admission when the reader closes its new tab.
             if !registry.closed.contains(id)
-                && !registry.resources.contains_key(id)
-                && !registry.starting.contains(id)
+                && !registry.owners.contains_key(id)
                 && !registry.fences()
             {
                 return Err(ServerError::conflict("terminal identity limit reached"));
             }
             registry.tombstone(id);
-            while registry.starting.contains(id) || registry.closing.contains(id) {
+            while registry.owners.contains_key(id) && !registry.resources.contains_key(id) {
                 registry = self.started.wait(registry).unwrap();
+                if !matches(&registry) {
+                    return Ok(());
+                }
             }
-            let resource = registry.resources.remove(id);
-            if resource.is_some() {
-                registry.closing.insert(id.to_owned());
-            }
-            resource
+            registry.resources.remove(id)
         };
         if let Some(resource) = resource {
             resource.handle.close();
             let _ = resource.task.join();
-            self.registry.lock().unwrap().closing.remove(id);
+            self.registry.lock().unwrap().owners.remove(id);
             self.started.notify_all();
         }
         Ok(())
@@ -259,37 +286,35 @@ impl Manager {
     /// Closes the terminals of `session`, which was archived or deleted:
     /// its shells would run on in a directory that may be gone, and hold
     /// their places against the limit.
-    pub fn close_session(&self, session: &str) {
+    pub fn close_session(&self, session: &Arc<ev_session::Session>) {
         let ids: Vec<String> = {
             let registry = self.registry.lock().unwrap();
             registry
-                .resources
+                .owners
                 .iter()
-                .filter(|(_, resource)| resource.create.session == session)
+                .filter(|(_, owner)| Arc::ptr_eq(owner, session))
                 .map(|(id, _)| id.clone())
                 .collect()
         };
         for id in ids {
-            let _ = self.close(&id);
+            let _ = self.close_owner(&id, Some(session));
         }
     }
     pub fn shutdown(&self) {
         let resources = {
             let mut registry = self.registry.lock().unwrap();
             registry.stopped = true;
-            while !registry.starting.is_empty() || !registry.closing.is_empty() {
+            while registry.owners.len() != registry.resources.len() {
                 registry = self.started.wait(registry).unwrap();
             }
-            let resources = std::mem::take(&mut registry.resources);
-            registry.closing.extend(resources.keys().cloned());
-            resources
+            std::mem::take(&mut registry.resources)
         };
         for resource in resources.values() {
             resource.handle.close();
         }
         for (id, resource) in resources {
             let _ = resource.task.join();
-            self.registry.lock().unwrap().closing.remove(&id);
+            self.registry.lock().unwrap().owners.remove(&id);
             self.started.notify_all();
         }
     }
@@ -312,7 +337,7 @@ pub(crate) fn create(call: &Call) -> Reply {
     let request: wire::Create = call.decode(&["id", "session", "size"])?;
     let session = call.app.sessions.get(&request.session)?;
     // an archived session's terminals closed with it; it takes no new one.
-    if session.info()["status"] == "closed" {
+    if session.is_closed() {
         return Err(ev_session::SessionError::closed().into());
     }
     session.verify_workspace()?;
@@ -320,7 +345,7 @@ pub(crate) fn create(call: &Call) -> Reply {
     let info = call
         .app
         .terminals
-        .create(request, session.cwd(), appearance)?;
+        .create(request, &session, session.cwd(), appearance)?;
     Ok(json_response(
         serde_json::to_value(info).map_err(|e| ServerError::internal(e.to_string()))?,
     ))
