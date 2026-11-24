@@ -172,7 +172,6 @@ public final class EvClient: Sendable {
         try await send(request("/v1/sessions/\(id)"), as: SessionInfo.self)
     }
 
-    /// Creates a session in `cwd` on the server's machine.
     /// Where a new session works on its machine.
     public enum Place: Hashable, Sendable {
         /// A persistent folder the server allocates for the session.

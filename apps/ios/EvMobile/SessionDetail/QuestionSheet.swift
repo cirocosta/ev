@@ -178,7 +178,6 @@ private struct OptionLabel: View {
     }
 }
 
-/// A question in the feed: what was asked, and what was answered.
 /// A question in the feed: part of the record, and quiet. What waits for a
 /// person is in the bottom bar, once, where it can be acted on; the feed
 /// only marks where it was asked, and afterwards what was said. Shown as
