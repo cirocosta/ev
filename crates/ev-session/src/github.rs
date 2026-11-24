@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub mod capture;
 mod checks;
+mod files;
 mod logs;
 mod writes;
 
