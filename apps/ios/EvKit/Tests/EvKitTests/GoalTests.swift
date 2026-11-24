@@ -2,15 +2,6 @@
 import Foundation
 import Testing
 
-private func folded(_ lines: [String]) throws -> Transcript {
-    var t = Transcript()
-    for (i, line) in lines.enumerated() {
-        let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:0\#(i % 10)Z",\#(line)}"#
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
-    return t
-}
-
 private func goal(_ fields: String) -> String {
     #""type":"goal","goal":{"id":"g1",\#(fields)}"#
 }
