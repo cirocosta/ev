@@ -195,11 +195,13 @@ pub(crate) fn info(call: &Call) -> Reply {
                 "goals-v2",
                 "goal-milestones-v1",
                 ev_protocol::voice_room::CAPABILITY,
+                ev_protocol::voice_room::JOURNAL_IDENTITY,
                 ev_protocol::POD_IMAGE_HINT,
             ]
         } else {
             &[
                 ev_protocol::voice_room::CAPABILITY,
+                ev_protocol::voice_room::JOURNAL_IDENTITY,
                 ev_protocol::POD_IMAGE_HINT,
             ]
         },

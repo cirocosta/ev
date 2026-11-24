@@ -4,6 +4,7 @@ use ev_protocol::{MetaChange, Settings};
 use http_body_util::BodyExt as _;
 
 mod compact;
+pub(crate) use compact::replay;
 pub(crate) mod memory;
 mod text_recovery;
 

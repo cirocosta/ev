@@ -1714,6 +1714,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "voice-room-journal-identity-v1"),
+        "{info}"
+    );
+    assert!(
         capabilities.iter().any(|c| c == "pod-image-hint-v1"),
         "{info}"
     );
@@ -1721,7 +1727,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
         capabilities.iter().all(|c| matches!(
             c.as_str(),
             Some(
-                "goals" | "goals-v2" | "goal-milestones-v1" | "voice-room-v1" | "pod-image-hint-v1"
+                "goals"
+                    | "goals-v2"
+                    | "goal-milestones-v1"
+                    | "voice-room-v1"
+                    | "voice-room-journal-identity-v1"
+                    | "pod-image-hint-v1"
             )
         )),
         "{info}"
@@ -2816,6 +2827,7 @@ async fn info_keeps_the_provider_row_schema() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );
@@ -2869,6 +2881,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );
@@ -2895,6 +2908,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );
@@ -2913,6 +2927,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );
@@ -2930,6 +2945,7 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );
@@ -2950,6 +2966,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
+            "voice-room-journal-identity-v1",
             "pod-image-hint-v1"
         ])
     );

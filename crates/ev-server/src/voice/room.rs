@@ -265,6 +265,7 @@ impl Room {
         let media = self.media.clone();
         let room = Arc::downgrade(self);
         let owner = Arc::new(VoiceOwner::new(config).with_media(
+            (self.id.clone(), self.generation),
             Arc::new(move |stop| {
                 if stop.is_cancelled() {
                     return Err("voice room startup cancelled".into());

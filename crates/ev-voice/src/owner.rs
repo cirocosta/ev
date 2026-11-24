@@ -111,6 +111,7 @@ pub type TranscriptObserver = dyn Fn(Value) + Send + Sync;
 
 pub struct VoiceOwner {
     config: Arc<OwnerConfig>,
+    room: Option<(String, u64)>,
     media: Option<Arc<media::Open>>,
     observer: Option<Arc<TranscriptObserver>>,
     stop: CancellationToken,
@@ -124,6 +125,7 @@ impl VoiceOwner {
         let (frames, _) = broadcast::channel(256);
         Self {
             config: Arc::new(config),
+            room: None,
             media: None,
             observer: None,
             stop: CancellationToken::new(),
@@ -136,11 +138,13 @@ impl VoiceOwner {
     #[must_use]
     pub fn with_media(
         mut self,
+        room: (String, u64),
         media: Arc<media::Open>,
         observer: Arc<TranscriptObserver>,
         stop: CancellationToken,
     ) -> Self {
         self.stop = stop;
+        self.room = Some(room);
         self.media = Some(media);
         self.observer = Some(observer);
         self
@@ -183,6 +187,7 @@ impl VoiceOwner {
                 let controller = Arc::new(StdMutex::new(None));
                 let context = AttachmentContext {
                     config: self.config.clone(),
+                    room: self.room.clone(),
                     media: self.media.clone(),
                     observer: self.observer.clone(),
                     state: self.state.clone(),
@@ -270,6 +275,7 @@ struct Admissions {
 }
 struct AttachmentContext {
     config: Arc<OwnerConfig>,
+    room: Option<(String, u64)>,
     media: Option<Arc<media::Open>>,
     observer: Option<Arc<TranscriptObserver>>,
     state: Arc<StdMutex<VoiceState>>,
@@ -281,6 +287,14 @@ struct AttachmentContext {
     client: String,
 }
 impl AttachmentContext {
+    fn journal_event(&self, mut event: Value) -> Value {
+        if let Some((room, generation)) = &self.room {
+            event["room"] = json!(room);
+            event["generation"] = json!(generation);
+        }
+        event
+    }
+
     async fn run(self) {
         let result = self.attach().await;
         let user_cancelled = self.cancel.is_cancelled();
@@ -374,7 +388,7 @@ impl AttachmentContext {
                 &self.machine,
                 &self.session,
                 &self.client,
-                json!({"action":"start"}),
+                self.journal_event(json!({"action":"start"})),
             )?;
             {
                 let mut state = self.state.lock().expect("voice state mutex");
@@ -401,7 +415,7 @@ impl AttachmentContext {
             &self.machine,
             &self.session,
             &self.client,
-            json!({"action":"end"}),
+            self.journal_event(json!({"action":"end"})),
         );
         outcome.and(close).and(drained).and(record)
     }
@@ -536,6 +550,7 @@ impl AttachmentContext {
         let machine = self.machine.clone();
         let session = self.session.clone();
         let client = self.client.clone();
+        let line = self.journal_event(line);
         tokio::task::spawn_blocking(move || {
             host.record_with_timeout(&machine, &session, &client, line, timeout)
         })
@@ -627,6 +642,7 @@ mod tests {
         let mut frames = owner.subscribe();
         let mut callbacks = AttachmentContext {
             config: owner.config.clone(),
+            room: None,
             media: None,
             observer: None,
             state: owner.state.clone(),

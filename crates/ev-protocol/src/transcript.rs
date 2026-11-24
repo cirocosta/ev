@@ -899,7 +899,7 @@ impl Transcript {
             action: VOICE_UTTERANCE.into(),
             role: role.into(),
             text: text.trim().into(),
-            by: String::new(),
+            ..Voice::default()
         };
         // the log may have recorded the line first.
         let early = self.recorded.iter().position(|(at, v)| {
