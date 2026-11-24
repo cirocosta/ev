@@ -1,6 +1,7 @@
 use super::*;
 use crate::sessions::expand_home;
 
+mod github_discussion;
 mod github_files;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};

@@ -479,6 +479,22 @@ impl Service {
         }))
     }
 
+    // GitHub serves live data. Do not attach the first pins if either moved
+    // while reading the files or discussion.
+    async fn check_pull_pins(
+        &self,
+        access: &Access,
+        path: &str,
+        before: (&str, &str),
+        conflict_message: &str,
+    ) -> Result<()> {
+        let after = self.get(access, path, &[], "the pull request").await?;
+        if pull_pins(&after.body)? != before {
+            return Err(SessionError::conflict(conflict_message));
+        }
+        Ok(())
+    }
+
     /// A pull request with its conversation, reviews and inline threads.
     pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self.access(owner, name).await?;
@@ -487,6 +503,7 @@ impl Service {
             self.get(&access, &path, &[], "the pull request"),
             self.viewer(&access),
         )?;
+        let (head, base) = pull_pins(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
             format!("/pulls/{number}/reviews"),
@@ -498,6 +515,13 @@ impl Service {
             self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
         )?;
         let resolution = self.resolution(&access, number).await;
+        self.check_pull_pins(
+            &access,
+            &path,
+            (head, base),
+            "the pull request changed while reading discussion; reload the detail",
+        )
+        .await?;
         let mut item = summary(&pull.body, Kind::Pull);
         item["body"] = json!(strip_marker(text(&pull.body, "body")));
         item["locked"] = json!(pull.body["locked"].as_bool().unwrap_or(false));
@@ -511,6 +535,8 @@ impl Service {
             "viewer": viewer,
             "item": item,
             "comments": comments.0.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
+            "head_sha": head,
+            "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default()),
             "complete": comments.1 && reviews.1 && inline.1,
@@ -583,6 +609,17 @@ fn actions(viewer: &Value, item: &Value, merged: bool) -> Value {
         "close": (writer || author) && matches!(text(item, "state"), "open" | "draft"),
         "reopen": (writer || author) && text(item, "state") == "closed" && !merged,
     })
+}
+
+fn pull_pins(pull: &Value) -> Result<(&str, &str)> {
+    let head = text(&pull["head"], "sha");
+    let base = text(&pull["base"], "sha");
+    if head.is_empty() || base.is_empty() {
+        return Err(SessionError::unavailable(
+            "GitHub did not name the pull request's head and base",
+        ));
+    }
+    Ok((head, base))
 }
 
 fn branch(value: &Value) -> Value {
