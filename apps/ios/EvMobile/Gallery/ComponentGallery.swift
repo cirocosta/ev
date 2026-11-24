@@ -13,6 +13,7 @@
 
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice
+            case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             var id: String {
                 rawValue
             }
@@ -24,6 +25,9 @@
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
+                case .jira: "Jira"
+                case .jiraTicket: "Jira Ticket"
+                case .jiraRetry: "Jira Paging"
                 }
             }
         }
@@ -91,6 +95,9 @@
                     }
                     .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
                 }
+            case .jira: JiraGallery(part: .inbox)
+            case .jiraTicket: JiraGallery(part: .ticket)
+            case .jiraRetry: JiraGallery(part: .retry)
             case .voice:
                 state("The voice") { SpokenRow(line: SpokenItem(
                     mine: false,

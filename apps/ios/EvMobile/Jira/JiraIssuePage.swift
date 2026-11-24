@@ -7,6 +7,8 @@ import SwiftUI
 struct JiraIssuePage: View {
     let client: EvClient
     let key: String
+    /// Where the ticket comes from: the machine, or a fixture.
+    var fetch: ((String) async throws -> Jira.Issue)?
     @State private var issue: Jira.Issue?
     @State private var error: EvError?
     /// The description's blocks, parsed away from the main actor.
@@ -176,7 +178,11 @@ struct JiraIssuePage: View {
 
     private func load() async {
         do {
-            let fetched = try await client.jiraIssue(key)
+            let fetched = if let fetch {
+                try await fetch(key)
+            } else {
+                try await client.jiraIssue(key)
+            }
             let source = fetched.description ?? ""
             blocks = await Task.detached(priority: .userInitiated) { MarkdownBlock.cached(source) }.value
             issue = fetched

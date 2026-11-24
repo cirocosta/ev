@@ -7,9 +7,9 @@ struct JiraMine: View {
     let client: EvClient
     @State private var model: JiraMineModel
 
-    init(client: EvClient) {
+    init(client: EvClient, model: JiraMineModel? = nil) {
         self.client = client
-        _model = State(initialValue: JiraMineModel(client: client))
+        _model = State(initialValue: model ?? JiraMineModel(client: client))
     }
 
     var body: some View {
