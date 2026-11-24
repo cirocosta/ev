@@ -12,6 +12,8 @@ public extension LiveRoom {
         private var names: Set<String> = []
         /// How many lines the open room's voice said.
         private var voiced = 0
+        /// Watermark for named lines, whose index stays with the transcript.
+        public internal(set) var latestNamed: UInt64 = 0
 
         public init() {}
 
@@ -74,21 +76,24 @@ public extension LiveRoom {
 
         /// The room's voice finished `lines`: held, but for those the rows
         /// on screen already have.
-        public mutating func hold(_ lines: [Finals.Said]) {
-            held += lines.filter { !shown.records($0) }
+        public mutating func hold(_ lines: [Finals.Said], named: (LineKey) -> Bool = { _ in false }) {
+            held += lines.filter { !shown.records($0, named: named) }
         }
 
         /// Rows were made from a thread whose voices stand at `recorded`:
         /// the lines they now have leave.
-        public mutating func show(_ recorded: Recorded) {
+        public mutating func show(_ recorded: Recorded, named: (LineKey) -> Bool = { _ in false }) {
             shown = recorded
-            held.removeAll { recorded.records($0) }
+            held.removeAll { recorded.records($0, named: named) }
         }
     }
 }
 
 extension LiveRoom.Recorded {
-    func records(_ said: LiveRoom.Finals.Said) -> Bool {
-        records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt)
+    func records(_ said: LiveRoom.Finals.Said, named: (LiveRoom.LineKey) -> Bool) -> Bool {
+        if let identity = said.identity {
+            return named(LiveRoom.LineKey(room: identity, id: said.id))
+        }
+        return records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt)
     }
 }

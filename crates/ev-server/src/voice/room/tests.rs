@@ -408,6 +408,85 @@ async fn transcript_updates_keep_first_seen_order() {
 }
 
 #[tokio::test]
+async fn room_identity_matches_status_and_replays_after_reopen() {
+    use crate::stream::tests::{replay, unload};
+
+    let provider = Transport::start().await;
+    let (endpoint, room, generation, _socket) = joined(&provider).await;
+    provider
+        .events
+        .send(json!({"type":"output_transcript.added","item":{"id":"a","text":"Oka"}}))
+        .await
+        .unwrap();
+    let partial = endpoint
+        .until(&room, |s| s["transcripts"][0]["text"] == "Oka")
+        .await;
+    assert_eq!(partial["transcripts"][0]["final"], false);
+    assert_eq!(partial["transcripts"][0]["id"], "t1");
+    assert!(
+        !endpoint
+            .events()
+            .iter()
+            .any(|e| e["voice"]["action"] == "utterance")
+    );
+    provider.events.send(json!({"type":"turn.done","turn":{"id":"turn-a","role":"assistant","transcript":"Okay"}})).await.unwrap();
+    let final_ = endpoint
+        .until(&room, |s| s["transcripts"][0]["final"] == true)
+        .await;
+    assert_eq!(
+        final_["transcripts"][0]["id"],
+        partial["transcripts"][0]["id"]
+    );
+    assert_eq!(
+        call(
+            &endpoint.app,
+            "DELETE",
+            &format!("{room}?generation={generation}"),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
+    let expected = ["start", "utterance", "end"];
+    let check = |bytes: &[u8]| {
+        let voice: Vec<ev_protocol::Voice> = bytes
+            .split_inclusive(|&b| b == b'\n')
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .filter(|event| event["type"] == "voice")
+            .map(|event| serde_json::from_value(event["voice"].clone()).unwrap())
+            .collect();
+        assert_eq!(
+            voice.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        for event in &voice {
+            assert_eq!(event.room.as_deref(), final_["room"].as_str());
+            assert_eq!(event.generation, Some(generation));
+            assert_eq!(event.by, CLIENT);
+        }
+        assert_eq!(
+            voice[1].utterance_id.as_deref(),
+            final_["transcripts"][0]["id"].as_str()
+        );
+        assert_eq!(voice[1].text, "Okay");
+    };
+    for query in ["", "?view=compact"] {
+        check(&replay(&endpoint.app, &endpoint.session, query).await);
+    }
+    unload(&endpoint.app);
+    for query in ["", "?view=compact"] {
+        check(&replay(&endpoint.app, &endpoint.session, query).await);
+    }
+    let reopened = endpoint.app.sessions.get(&endpoint.session).unwrap();
+    check(&replay(&endpoint.app, &endpoint.session, "").await);
+    drop(reopened);
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
 async fn delete_acknowledges_only_after_the_session_lease_is_free() {
     let provider = Transport::start().await;
     let (endpoint, room, generation, _socket) = joined(&provider).await;

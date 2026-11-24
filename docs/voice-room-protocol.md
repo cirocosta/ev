@@ -144,9 +144,19 @@ close frames are allowed. Text and malformed media messages are not.
 Keep using `GET /v1/sessions/{session}/events?after={seq}` for durable history.
 Use `seq` to resume the feed and deduplicate on replay. For `type:"voice"`,
 the `voice` payload holds `action`, `by` and (for `action:"utterance"`) `role`,
-`text`, and optionally `utterance_id`. That identifier is scoped to one
-attachment (the preceding `voice` start in this session), not globally unique.
-If a correction has the same utterance identifier, update that rendered row.
+`text`, and optionally `utterance_id`. When `/v1/info` advertises
+`voice-room-journal-identity-v1`, new native room `start`, `end`, and `utterance`
+records carry the snapshot's `room` and `generation`. The snapshot line's `id`
+and the journal's `utterance_id` name the same line, including across partials,
+finals, and corrections the server can still associate with that line in its
+bounded transcript context. Compare all three fields within the same session on
+the same server. A correction with the same key updates that rendered row. Keep a
+preview until its matching journal row is displayed, not just received.
+
+Neither the capability nor a room start implies that older or legacy attachment
+records have these fields. Without room identity, an `utterance_id` is scoped to
+the preceding legacy `start`; a missing or empty ID does not match a preview by
+identity. Never infer the identity of a native-room preview from record order.
 `role:"user"` is a committed voice utterance; `role:"assistant"` is a spoken
 reply. Render both with voice provenance, not as typed turns. `action:"start"`
 and `action:"end"` are lifecycle records, not speech. Never deduplicate by text: different utterances

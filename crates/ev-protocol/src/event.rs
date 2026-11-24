@@ -801,6 +801,12 @@ pub struct Voice {
     pub role: String,
     pub text: String,
     pub by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<String>,
 }
 
 /// An image a user sent, named by `ref`, the hex SHA-256 of its bytes,

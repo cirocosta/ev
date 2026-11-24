@@ -13,6 +13,10 @@ struct SessionMenu: View {
     /// Archiving would stop a turn: the person is asked first.
     @State private var confirming = false
     @State private var archiving = false
+    /// The turn the person is asked to let the archive stop.
+    @State private var agreedTurn: String?
+    /// The turn changed after the person was asked: the question says so.
+    @State private var movedOn = false
 
     var body: some View {
         Menu {
@@ -27,6 +31,8 @@ struct SessionMenu: View {
                 // a turn already seen running is asked about at once; the
                 // server is asked again either way before anything stops.
                 if model.state.isRunning {
+                    agreedTurn = model.info?.turn
+                    movedOn = false
                     confirming = true
                 } else {
                     archive(stoppingTurn: false)
@@ -50,7 +56,9 @@ struct SessionMenu: View {
             Button("Stop Turn and Archive") { archive(stoppingTurn: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("A turn is under way. Archiving stops it.")
+            Text(movedOn
+                ? "Another turn started since you looked. Archiving stops it."
+                : "A turn is under way. Archiving stops it.")
         }
     }
 
@@ -63,10 +71,26 @@ struct SessionMenu: View {
         Task {
             defer { archiving = false }
             do {
-                switch try await model.client.archive(model.id, stoppingTurn: stoppingTurn) {
-                case .wouldStopTurn:
+                let outcome = try await model.client.archive(
+                    model.id, stoppingTurn: stoppingTurn, turn: agreedTurn, guards: guards
+                )
+                switch outcome {
+                case let .wouldStopTurn(turn):
                     // a turn is under way, running or waiting on a person: ask.
+                    agreedTurn = turn
+                    movedOn = false
                     confirming = true
+                case .turnMoved:
+                    // nothing was archived: ask again about the turn there now.
+                    await model.refreshInfo()
+                    if let info = model.info, info.hasActiveTurn {
+                        agreedTurn = info.turn
+                        movedOn = true
+                        confirming = true
+                    } else {
+                        agreedTurn = nil
+                        model.error = "Not archived: the session changed. Try again."
+                    }
                 case .done:
                     leave(problem: nil)
                 case let .doneWith(problem):
@@ -78,6 +102,12 @@ struct SessionMenu: View {
                 await model.refreshInfo()
             }
         }
+    }
+
+    /// The session's machine checks an archive's turn under its lock; nil
+    /// while that is not known, so the archive asks the machine first.
+    private var guards: Bool? {
+        sessions?.guards(for: model.client.endpoint.baseURL)
     }
 
     private func leave(problem: String?) {

@@ -104,7 +104,9 @@ struct NewSessionView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .background { Theme.background.ignoresSafeArea() }
+        // the page does not scroll: a tap on its empty paper puts the
+        // keyboard away.
+        .background { Theme.background.ignoresSafeArea().onTapGesture { focused = false } }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)

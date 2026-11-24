@@ -16,6 +16,7 @@ mod error;
 mod files;
 pub mod github;
 mod goals;
+pub mod jira;
 mod journal;
 mod lifecycle;
 mod memory;

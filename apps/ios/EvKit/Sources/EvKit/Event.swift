@@ -207,6 +207,12 @@ public struct Voice: Decodable, Sendable {
     /// Names the line within its room, from servers that say: a later
     /// record with the same one corrects the line. Empty otherwise.
     public var utterance: String
+    public var room: LiveRoom.Identity?
+
+    var lineKey: LiveRoom.LineKey? {
+        guard let room, !utterance.isEmpty else { return nil }
+        return LiveRoom.LineKey(room: room, id: utterance)
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -214,10 +220,13 @@ public struct Voice: Decodable, Sendable {
         role = c.lenient(.role, "")
         text = c.lenient(.text, "")
         utterance = c.lenient(.utterance, "")
+        let name: String = c.lenient(.room, "")
+        let generation: UInt64 = c.lenient(.generation, 0)
+        room = name.isEmpty || generation == 0 ? nil : LiveRoom.Identity(room: name, generation: generation)
     }
 
     enum CodingKeys: String, CodingKey {
-        case action, role, text
+        case action, role, text, room, generation
         case utterance = "utterance_id"
     }
 }
@@ -284,6 +293,9 @@ public struct Message: Decodable, Sendable {
     /// How a shell call went, as the server recorded it with the result;
     /// nil on any other message, and from a server that records none.
     public var shell: ToolStatus?
+    /// The child a subagent call scheduled, waited for or stopped, as the
+    /// server recorded it; empty on any other message.
+    public var subagentChild: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -302,6 +314,7 @@ public struct Message: Decodable, Sendable {
         editedPath = facts.edit?.path ?? ""
         proposal = facts.proposal?.version ?? ""
         shell = facts.shell
+        subagentChild = facts.subagent?.child ?? ""
     }
 
     enum CodingKeys: String, CodingKey {
