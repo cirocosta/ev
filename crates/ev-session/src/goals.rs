@@ -123,18 +123,29 @@ impl Session {
             return Err(SessionError::invalid("invalid goal notification action"));
         }
         let mut owner = lock(&self.inner);
+        let keyed = |event: &Value| {
+            text(event, "type") == "goal" && text(&event["goal"]["notification"], "key") == key
+        };
+        let exact = |event: &Value| {
+            text(&event["goal"], "action") == action
+                && text(&event["goal"]["notification"], "state") == state
+        };
+        if owner.broken.is_some()
+            && notification_state(&owner.state).as_deref() == Some(state)
+            && owner
+                .journal
+                .pending_first()
+                .is_some_and(|event| keyed(&event) && exact(&event))
+        {
+            self.repair_storage(&mut owner)?;
+        }
         crate::check_loaded(&owner)?;
         let conflict =
             || SessionError::conflict("the goal changed; act on its current notification");
-        let receipt = owner.journal.mentioning(key).find(|event| {
-            text(event, "type") == "goal" && text(&event["goal"]["notification"], "key") == key
-        });
+        let receipt = owner.journal.mentioning(key).find(keyed);
         if let Some(event) = receipt {
             let change = &event["goal"];
-            if text(change, "action") != action
-                || text(&change["notification"], "state") != state
-                || !state.starts_with(&notification_prefix(&owner.state))
-            {
+            if !exact(&event) || !state.starts_with(&notification_prefix(&owner.state)) {
                 return Err(conflict());
             }
             if change["notification"]["continuation"] == true {
@@ -194,7 +205,7 @@ impl Session {
         if let Some(input) = input {
             records.push(("input", "input", input));
         }
-        self.append_group(&mut owner, records, AppendClass::Normal)?;
+        self.append_group_with_policy(&mut owner, records, AppendClass::Normal, false)?;
         if claim {
             self.claim_locked(&mut owner, client);
         }
@@ -759,12 +770,17 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_repaired_notification_resume_starts_its_continuation_without_claiming() {
+    fn paused_fixture() -> (
+        std::path::PathBuf,
+        crate::Manager,
+        Arc<Session>,
+        String,
+        String,
+    ) {
         let root = std::env::temp_dir().join(format!("ev-goal-receipt-{}", new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
         let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
-        let (target, key) = {
+        let target = {
             let mut owner = lock(&session.inner);
             let id = new_id();
             for action in ["set", "pause"] {
@@ -778,9 +794,88 @@ mod tests {
                     )
                     .unwrap();
             }
-            owner.journal.fail_next_sync();
-            (notification_state(&owner.state).unwrap(), new_id())
+            notification_state(&owner.state).unwrap()
         };
+        (root, manager, session, target, new_id())
+    }
+
+    fn resume_record(owner: &Inner, target: &str, key: &str) -> Arc<Value> {
+        Session::next_event(
+            owner,
+            "goal",
+            "goal",
+            json!({"id":owner.state.view.goal.as_ref().unwrap().id,"action":"resume","notification":{"key":key,"state":target,"continuation":true}}),
+        )
+    }
+
+    #[test]
+    fn resume_refuses_without_writing_when_only_its_goal_record_fits() {
+        let (root, manager, session, target, key) = paused_fixture();
+        session.claim("peer").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            let len = crate::journal::encode(&resume_record(&owner, &target, &key))
+                .unwrap()
+                .len() as u64;
+            owner.journal.limit = Some(owner.journal.size + len + 16);
+        }
+        let before = session.last_seq();
+        assert!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .is_err()
+        );
+        let info = session.info();
+        assert_eq!(info["last_seq"], before);
+        assert_eq!(info["goal_notification_state"], target);
+        assert_eq!(info["queued"], 0);
+        assert_eq!(info["controller"], "peer");
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cold_resume_prefix_recovers_as_an_actionable_pause() {
+        let (root, manager, session, target, key) = paused_fixture();
+        let id = session.info()["id"].as_str().unwrap().to_owned();
+        let path = manager.path(&id);
+        let resume =
+            crate::journal::encode(&resume_record(&lock(&session.inner), &target, &key)).unwrap();
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        // simulate a crash after only the first complete record reached disk.
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().append(true).open(path).unwrap(),
+            &resume,
+        )
+        .unwrap();
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.get(&id).unwrap();
+        let recovered = session.info();
+        assert_eq!(recovered["goal"]["status"], "paused");
+        assert_eq!(recovered["queued"], 0);
+        let fresh = recovered["goal_notification_state"].as_str().unwrap();
+        assert_ne!(fresh, target);
+        assert_eq!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .unwrap_err()
+                .code,
+            crate::ErrorCode::Conflict
+        );
+        assert_eq!(session.info()["controller"], "");
+        session
+            .goal_notification("desk", true, fresh, "resume", &new_id())
+            .unwrap();
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_repaired_notification_resume_starts_its_continuation_without_claiming() {
+        let (root, manager, session, target, key) = paused_fixture();
+        lock(&session.inner).journal.fail_next_sync();
         assert!(
             session
                 .goal_notification("desk", true, &target, "resume", &key)

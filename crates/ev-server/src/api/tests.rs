@@ -3649,6 +3649,73 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
 }
 
 #[tokio::test]
+async fn notification_resume_retries_its_failed_sync_over_http() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "unconfigured-goal-test".into(),
+                permissions: "read-only".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    session.claim("peer").unwrap();
+    session
+        .goal(
+            "peer",
+            json!({"action":"set","id":"b".repeat(32),"objective":"test goal"}),
+        )
+        .unwrap();
+    session.goal("peer", json!({"action":"pause"})).unwrap();
+    wait_idle(&session).await;
+    app.notifications
+        .refresh_session(&session.info(), None)
+        .unwrap();
+    let notice = app
+        .notifications
+        .get(&format!("session/{id}"))
+        .unwrap()
+        .unwrap();
+    let route = format!("/v1/notifications/session%2F{id}/act");
+    let key = "c".repeat(32);
+    let body = json!({"state":notice.state,"action":"resume","key":key,"claim":true}).to_string();
+    let witness = session.subscribe(session.last_seq()).unwrap();
+    session.fail_next_journal_sync();
+    assert_eq!(
+        request(app.clone(), "POST", &route, &body).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &route, &body).await.status(),
+        StatusCode::OK
+    );
+    assert!(app.notifications.acted(&key).unwrap().unwrap().done);
+    assert_eq!(session.info()["controller"], "peer");
+    assert!(
+        !witness
+            .receiver
+            .try_iter()
+            .any(|frame| frame["type"] == "control")
+    );
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|record| record["type"] == "input" && record["input"]["id"] == key)
+            .count(),
+        1
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn goal_sets_need_an_id_and_clearing_twice_succeeds() {
     let (_root, app) = fixture(true);
     let id = "d".repeat(32);
