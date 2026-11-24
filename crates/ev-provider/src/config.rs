@@ -213,6 +213,14 @@ impl Store {
         })
     }
     pub fn catalog(&self) -> Result<Value, Error> {
+        self.build_catalog(false)
+    }
+    /// Like the picker catalog, but with runtime effort constraints instead
+    /// of suggested choices. The server uses this before accepting a switch.
+    pub fn settings_catalog(&self) -> Result<Value, Error> {
+        self.build_catalog(true)
+    }
+    fn build_catalog(&self, for_validation: bool) -> Result<Value, Error> {
         let config = self.effective()?;
         let providers: Vec<_> = config
             .connections
@@ -233,10 +241,11 @@ impl Store {
                         models.push(id);
                     }
                 }
-                let efforts: &[&str] = if c.adapter == "claude" {
-                    &["low", "medium", "high"]
-                } else {
-                    &["minimal", "low", "medium", "high"]
+                let efforts: &[&str] = match (c.adapter.as_str(), for_validation) {
+                    ("claude", true) => crate::claude::EFFORTS,
+                    ("claude", false) => &["low", "medium", "high"],
+                    (_, true) => &[],
+                    (_, false) => &["minimal", "low", "medium", "high"],
                 };
                 let mut entry = json!({
                     "name": c.id, "models": models, "efforts": efforts,
@@ -244,6 +253,9 @@ impl Store {
                 });
                 if c.adapter == "codex" {
                     entry["default_model"] = json!(codex_model(c, ""));
+                    if for_validation {
+                        entry["legacy_efforts"] = json!(crate::codex::LEGACY_EFFORTS);
+                    }
                 }
                 entry
             })

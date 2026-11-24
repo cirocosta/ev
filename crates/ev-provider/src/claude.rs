@@ -20,6 +20,7 @@ use tokio::sync::mpsc::error::TrySendError;
 /// What Claude is told of a denied call when the host has no reason of its
 /// own.
 pub const DENIED: &str = "ev denied this tool call; do not retry it unchanged";
+pub(crate) const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub trait Host {
     fn progress(&mut self, progress: Progress);
@@ -113,7 +114,7 @@ impl Claude {
                 "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
             ));
         }
-        if !["low", "medium", "high", "xhigh", "max"].contains(&self.effort.as_str()) {
+        if !EFFORTS.contains(&self.effort.as_str()) {
             return Err(Error::Protocol(
                 "select explicit Claude effort: low, medium, high, xhigh, or max".into(),
             ));

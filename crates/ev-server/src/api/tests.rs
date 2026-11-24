@@ -2207,6 +2207,154 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table runs every command shape through one HTTP fixture"
+)]
+async fn settings_change_checks_the_target_models_effort_before_appending() {
+    use ev_provider::config::Connection;
+
+    // an offline catalog with provider fallback choices and a model override.
+    let (root, app, revision) = info_fixture(&[]);
+    let (mut config, _) = app.providers.config().unwrap();
+    config.connections.push(Connection {
+        id: "claude".into(),
+        name: "claude".into(),
+        adapter: "claude".into(),
+        models: vec!["claude-sonnet-5-5".into()],
+        ..Connection::default()
+    });
+    app.providers.save(&revision, config).unwrap();
+
+    let cases = [
+        // a single switch can repair either legacy effort.
+        (
+            "codex",
+            "custom",
+            "",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"medium"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"medium"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"model":"gpt-6.2-sol"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "unsupported",
+            json!({"model":"gpt-6.2-sol"}),
+            Some(("gpt-6.2-sol", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "gpt-6.2-sol",
+            "medium",
+            json!({"effort":"max"}),
+            None,
+        ),
+        (
+            "codex",
+            "gpt-6.2-sol",
+            "medium",
+            json!({"effort":"unsupported"}),
+            Some(("gpt-6.2-sol", "low, medium, high, xhigh, max")),
+        ),
+        // provider-only uses the resolved default model, not the source model.
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"provider":"claude"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"minimal"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"model":"gpt-6.2-sol"}),
+            None,
+        ),
+        (
+            "claude",
+            "claude-sonnet-5-5",
+            "medium",
+            json!({"effort":"max"}),
+            None,
+        ),
+    ];
+    // collect mismatches so the regression run exercises all command shapes.
+    let mut mismatches = Vec::new();
+    for (index, (provider, model, effort, mut change, refusal)) in cases.into_iter().enumerate() {
+        let id = format!("{index:032x}");
+        app.sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: provider.into(),
+                    model: model.into(),
+                    effort: effort.into(),
+                    permissions: "read-only".into(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+        let before = journal_events(&app, &id);
+        change["type"] = json!("settings.change");
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/commands"),
+            &change.to_string(),
+        )
+        .await;
+        let status = response.status();
+        let after = journal_events(&app, &id);
+        if let Some((target, allowed)) = refusal {
+            if status != StatusCode::BAD_REQUEST || before != after {
+                mismatches.push(format!(
+                    "{change}: expected 400 and no append, got {status} and {} new events",
+                    after.len() - before.len()
+                ));
+            } else {
+                let body = value(response).await;
+                assert_eq!(body["code"], "invalid");
+                let error = body["error"].as_str().unwrap();
+                assert!(error.contains(target) && error.contains(allowed), "{error}");
+            }
+        } else {
+            assert_eq!(status, StatusCode::OK, "{change}");
+            assert_eq!(after.len(), before.len() + 1, "{change}");
+            assert_eq!(after[before.len()]["type"], "settings");
+            let mut change = change.as_object().unwrap().clone();
+            change.remove("type");
+            assert_eq!(after[before.len()]["settings"], Value::Object(change));
+        }
+    }
+    app.sessions.shutdown().unwrap();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+#[tokio::test]
 async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
     let (root, app) = fixture(true);
