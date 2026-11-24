@@ -69,7 +69,7 @@ extension SessionsModel {
     }
 
     private nonisolated static func time(_ s: SessionInfo) -> Date {
-        let active = s.needsAttention || s.status == "running" || s.status == "provisioning"
+        let active = s.needsAttention || s.isAtWork
         return (active ? s.createdDate : s.updatedDate) ?? .distantPast
     }
 }

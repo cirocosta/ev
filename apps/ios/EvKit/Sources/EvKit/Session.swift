@@ -225,6 +225,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         status == "approval" || status == "question"
     }
 
+    /// Whether the session is busy: running a turn, or preparing its
+    /// volume to. What the app calls running, in every list and count.
+    public var isAtWork: Bool {
+        status == "running" || status == "provisioning"
+    }
+
     /// Why a session at rest did not finish its work, in words for a row:
     /// its last turn failed, or it says it cannot go on. Nil for a session
     /// at work, one that waits on an answer, and one that is done.

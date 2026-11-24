@@ -101,3 +101,18 @@ private func list(_ count: Int, title: String) -> Data {
     let client = ServerStub.client { _, _ in ServerStub.Answer(status: 304) }
     await #expect(throws: EvError.self) { try await client.sessions(unless: nil) }
 }
+
+/// A session preparing its volume is busy as one running a turn: one
+/// rule for every count of running sessions, so a machine's card and the
+/// summary tiles agree.
+@Test func aProvisioningSessionIsAtWork() throws {
+    func session(_ status: String) throws -> SessionInfo {
+        try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"1","status":"\#(status)"}"#.utf8))
+    }
+    for status in ["running", "provisioning"] {
+        #expect(try session(status).isAtWork, "\(status)")
+    }
+    for status in ["idle", "approval", "question", "closed", ""] {
+        #expect(try !session(status).isAtWork, "\(status)")
+    }
+}
