@@ -36,6 +36,14 @@ const LOGIN_TTL: Duration = Duration::from_secs(600);
 /// How long the GitHub CLI's token is reused before it is asked again: a
 /// `gh auth login` or logout applies within this.
 const GH_TTL: Duration = Duration::from_secs(300);
+/// How long a failed ask of the GitHub CLI stands before it is tried again.
+const GH_FAILURE_TTL: Duration = Duration::from_secs(30);
+/// How long the GitHub CLI may take to answer before it is stopped.
+const GH_DEADLINE: Duration = Duration::from_secs(5);
+/// The only origins the GitHub CLI's login is sent to: GitHub.com's. Any
+/// other service needs a token in the file.
+const GITHUB_WEB: &str = "https://github.com";
+const GITHUB_API: &str = "https://api.github.com";
 /// Where the GitHub CLI is looked for: on the server's path, then where
 /// installers put it, as a service's path may be short.
 const GH_PROGRAMS: [&str; 4] = [
@@ -136,9 +144,12 @@ pub struct Service {
     /// no redirects of its own.
     downloads: reqwest::Client,
     logins: Mutex<HashMap<String, (String, Instant)>>,
-    /// The GitHub CLI's last token, by host, and when it was read.
-    gh_token: Mutex<Option<(String, String, Instant)>>,
+    /// The GitHub CLI's last answer, a token or why there is none, and
+    /// when it was read. Held while the CLI is asked, so that concurrent
+    /// requests share one ask.
+    gh_token: tokio::sync::Mutex<Option<(std::result::Result<String, String>, Instant)>>,
     gh_programs: Vec<PathBuf>,
+    gh_deadline: Duration,
     /// One dispatcher per operation id in this process; the recorded phase
     /// covers a restart.
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -170,8 +181,9 @@ impl Service {
             client: build(false),
             downloads: build(false),
             logins: Mutex::default(),
-            gh_token: Mutex::default(),
+            gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
+            gh_deadline: GH_DEADLINE,
             claims: Mutex::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
@@ -200,8 +212,15 @@ impl Service {
                 )));
             }
         }
-        if settings.token.trim().is_empty() {
-            settings.token = self.gh_token(&settings.web_url)?;
+        settings.token = settings.token.trim().to_string();
+        if settings.token.is_empty()
+            && (settings.web_url.trim_end_matches('/') != GITHUB_WEB
+                || settings.api_url.trim_end_matches('/') != GITHUB_API)
+        {
+            return Err(SessionError::unavailable(format!(
+                "{SETTINGS_FILE} needs a token for {}: the GitHub CLI's login is used only for github.com",
+                settings.api_url
+            )));
         }
         if settings.token.chars().any(char::is_control) {
             return Err(SessionError::unavailable(format!(
@@ -220,45 +239,66 @@ impl Service {
         Ok(settings)
     }
 
-    /// The GitHub CLI's token for the host of `web_url`, as `gh auth token`
-    /// prints it; reused for a few minutes rather than run per request.
-    fn gh_token(&self, web_url: &str) -> Result<String> {
-        let host = web_url
-            .split_once("://")
-            .map_or(web_url, |(_, rest)| rest)
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        let mut cached = self
-            .gh_token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((at, token, read)) = cached.as_ref()
-            && *at == host
-            && read.elapsed() < GH_TTL
-        {
-            return Ok(token.clone());
+    /// `settings` with its credential: the file's token, or else the
+    /// GitHub CLI's login, which `settings()` allows only for GitHub.com.
+    async fn credentialed(&self, mut settings: Settings) -> Result<Settings> {
+        if settings.token.is_empty() {
+            settings.token = self.gh_token().await?;
         }
+        Ok(settings)
+    }
+
+    /// The GitHub CLI's token for github.com, as `gh auth token` prints it.
+    /// One ask at a time, off the runtime's workers and within a deadline;
+    /// a token is reused for minutes, a failure for seconds.
+    async fn gh_token(&self) -> Result<String> {
+        let mut cached = self.gh_token.lock().await;
+        if let Some((answer, read)) = cached.as_ref() {
+            let ttl = if answer.is_ok() {
+                GH_TTL
+            } else {
+                GH_FAILURE_TTL
+            };
+            if read.elapsed() < ttl {
+                return answer.clone().map_err(SessionError::unavailable);
+            }
+        }
+        let answer = self.ask_gh().await;
+        *cached = Some((answer.clone(), Instant::now()));
+        answer.map_err(SessionError::unavailable)
+    }
+
+    async fn ask_gh(&self) -> std::result::Result<String, String> {
         for program in &self.gh_programs {
-            let Ok(out) = std::process::Command::new(program)
-                .args(["auth", "token", "--hostname", &host])
+            let Ok(child) = tokio::process::Command::new(program)
+                .args(["auth", "token", "--hostname", "github.com"])
                 .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
-                .output()
+                .kill_on_drop(true)
+                .spawn()
             else {
                 continue;
             };
+            // past the deadline the wait is dropped, and the child with it,
+            // which kills it.
+            let Ok(Ok(out)) =
+                tokio::time::timeout(self.gh_deadline, child.wait_with_output()).await
+            else {
+                return Err(format!(
+                    "the GitHub CLI did not answer within {} seconds",
+                    self.gh_deadline.as_secs_f32()
+                ));
+            };
             let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if out.status.success() && !token.is_empty() && !token.chars().any(char::is_control) {
-                *cached = Some((host, token.clone(), Instant::now()));
                 return Ok(token);
             }
         }
-        Err(SessionError::unavailable(format!(
-            "{SETTINGS_FILE} has no token and the GitHub CLI has no login for {host}; \
+        Err(format!(
+            "{SETTINGS_FILE} has no token and the GitHub CLI has no login for github.com; \
              run `gh auth login` on this machine, or add a token"
-        )))
+        ))
     }
 
     /// The scope of a request on `owner/name`: the repository must be one
@@ -278,6 +318,8 @@ impl Service {
                 format!("{owner}/{name} is not a repository this server is configured for"),
             ));
         }
+        // the repository is authorized before any credential is looked for.
+        let settings = self.credentialed(settings).await?;
         let credential = credential(&settings);
         let login = self.login(&settings, &credential).await?;
         Ok(Access {
@@ -418,7 +460,7 @@ impl Service {
 
     /// The account, the web address, and the repositories configured.
     pub async fn connection(&self) -> Result<Value> {
-        let settings = self.settings()?;
+        let settings = self.credentialed(self.settings()?).await?;
         let credential = credential(&settings);
         let login = self.login(&settings, &credential).await?;
         Ok(json!({
