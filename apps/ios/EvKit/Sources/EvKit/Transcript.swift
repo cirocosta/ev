@@ -65,6 +65,11 @@ public struct TurnSummary: Sendable {
 
 public struct ToolItem: Sendable {
     public var call: ToolCall
+
+    public init(call: ToolCall) {
+        self.call = call
+    }
+
     public var result: String?
     public var failed = false
     public var interrupted = false

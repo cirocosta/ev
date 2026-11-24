@@ -192,6 +192,9 @@ extension EnvironmentValues {
     @Entry var forkFrom: (@MainActor (UInt64) -> Void)?
     /// Opens another session, as one just forked from this one.
     @Entry var openSession: (@MainActor (SessionRef) -> Void)?
+    /// The server of the session on screen, for links to its other
+    /// sessions, such as a subagent's.
+    @Entry var sessionServer: URL?
 }
 
 /// The words of a message in their bubble, the same whether the message
