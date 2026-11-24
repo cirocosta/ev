@@ -13,6 +13,7 @@ use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
     collections::BTreeSet,
+    ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     thread,
     time::Instant,
@@ -524,7 +525,8 @@ impl Session {
         provider: &str,
         model: &str,
     ) -> (Request, usize) {
-        self.request_snapshot(provider, model, Offer::Nothing, None)
+        let (request, records) = self.request_snapshot(provider, model, Offer::Nothing, None);
+        (request, records.end)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
@@ -576,13 +578,13 @@ impl Session {
         model: &str,
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
-    ) -> (Request, usize) {
-        let (session, conversation, record_end, notice, has_goal, working_goal) = {
+    ) -> (Request, Range<usize>) {
+        let (session, conversation, records, notice, has_goal, working_goal) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
                 owner.state.conversation_records(provider, model),
-                owner.state.message_records.len(),
+                owner.state.conversation_start(provider, model)..owner.state.message_records.len(),
                 owner
                     .state
                     .compacted_turn_notice(provider, model)
@@ -647,7 +649,7 @@ impl Session {
                 max_output_tokens: None,
                 reasoning_base: None,
             },
-            record_end,
+            records,
         )
     }
     /// Pin the wire effort for an uninterrupted conversation generation.
@@ -806,7 +808,7 @@ impl Session {
             if let Err(error) = self.recall(&settings.provider, effective_model, &query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let (mut request, mut record_end) = self.request_snapshot(
+            let (mut request, mut records) = self.request_snapshot(
                 &settings.provider,
                 effective_model,
                 Offer::Tools(&tools),
@@ -819,9 +821,13 @@ impl Session {
                 && request.messages.len() > 4
                 && compaction_frees(provider.as_ref(), &request, threshold)
             {
-                if let Err(error) =
-                    self.compact(provider.as_ref(), &request, record_end, &mut usage, cancel)
-                {
+                if let Err(error) = self.compact(
+                    provider.as_ref(),
+                    &request,
+                    records.clone(),
+                    &mut usage,
+                    cancel,
+                ) {
                     return (usage, Some(format!("compaction failed: {error}")));
                 }
                 if let Err(error) = self.prepare_context(cancel) {
@@ -830,7 +836,7 @@ impl Session {
                 if let Err(error) = self.recall(&settings.provider, effective_model, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                (request, record_end) = self.request_snapshot(
+                (request, records) = self.request_snapshot(
                     &settings.provider,
                     effective_model,
                     Offer::Tools(&tools),
@@ -888,8 +894,13 @@ impl Session {
                         && !failed_compaction
                         && !wrap_up =>
                 {
-                    match self.compact(provider.as_ref(), &request, record_end, &mut usage, cancel)
-                    {
+                    match self.compact(
+                        provider.as_ref(),
+                        &request,
+                        records.clone(),
+                        &mut usage,
+                        cancel,
+                    ) {
                         Ok(()) => {
                             reasoning_base = None;
                             failed_compaction = true;
@@ -952,7 +963,7 @@ impl Session {
                 response.usage,
             );
             // the records the request was built from end here.
-            recorded["call"]["record_end"] = json!(record_end);
+            recorded["call"]["record_end"] = json!(records.end);
             let message_seq = match self.record_provider_response(Some(recorded), summary) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
@@ -1110,22 +1121,15 @@ impl Session {
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
         let model = provider.model();
-        // first preserve corrections for records an incompatible checkpoint
-        // exposes again. the compaction keeps this new record in its suffix.
-        let replays_history = self.config.memory.is_some()
-            && lock(&self.inner)
-                .state
-                .has_incompatible_checkpoint(connection, model);
-        if replays_history {
-            if cancel.load(Ordering::Acquire) {
-                return (usage, None);
-            }
-            if let Err(error) = self.recall(connection, model, &self.recall_query(), false) {
-                return (usage, Some(error.to_string()));
-            }
+        if cancel.load(Ordering::Acquire) {
+            return (usage, None);
+        }
+        // retain pending corrections in the raw suffix for the next completion.
+        if let Err(error) = self.recall_corrections(connection, model) {
+            return (usage, Some(error.to_string()));
         }
         // re-deliver context for the next turn after compaction.
-        let (mut request, record_end) =
+        let (mut request, records) =
             self.request_snapshot(connection, model, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
@@ -1140,7 +1144,7 @@ impl Session {
                 .reasoning_pin_for(connection, model)
                 .map_or(selected, |pin| pin.base)
         });
-        let result = self.compact(provider, &request, record_end, &mut usage, cancel);
+        let result = self.compact(provider, &request, records, &mut usage, cancel);
         // the reader asked for this one; a failure is the turn's error, not
         // a pause that waits for new input.
         lock(&self.inner).compaction_failed = false;
@@ -1205,7 +1209,7 @@ impl Session {
         &self,
         provider: &dyn Provider,
         request: &Request,
-        record_end: usize,
+        records: Range<usize>,
         usage: &mut Usage,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -1213,7 +1217,7 @@ impl Session {
         self.compact_with_deadline(
             provider,
             request,
-            record_end,
+            records,
             usage,
             cancel,
             COMPACTION_DEADLINE,
@@ -1223,7 +1227,7 @@ impl Session {
         &self,
         provider: &dyn Provider,
         request: &Request,
-        record_end: usize,
+        records: Range<usize>,
         usage: &mut Usage,
         cancel: &AtomicBool,
         deadline: Duration,
@@ -1280,7 +1284,7 @@ impl Session {
             let result = self.compact_inner(
                 provider,
                 request,
-                record_end,
+                records,
                 &mut spent,
                 &operation_cancel,
                 cancel,
@@ -1310,7 +1314,7 @@ impl Session {
         &self,
         provider: &dyn Provider,
         request: &Request,
-        record_end: usize,
+        records: Range<usize>,
         usage: &mut Usage,
         cancel: &AtomicBool,
         turn_cancel: &AtomicBool,
@@ -1329,7 +1333,17 @@ impl Session {
         }
         let keep = request.messages.len() - suffix_start;
         let mut prefix = request.clone();
-        prefix.messages.truncate(prefix.messages.len() - keep);
+        prefix.messages.truncate(suffix_start);
+        // checkpoints and summaries precede the raw records, so count back
+        // from the end to map the tool-safe split to the journal.
+        let start = records.end.saturating_sub(keep);
+        if let Some(text) = self.compaction_memory_corrections(records.start, start, records.end) {
+            prefix.messages.push(Arc::new(Message {
+                role: "user".into(),
+                text,
+                ..Default::default()
+            }));
+        }
         // its own text and reasoning are not the turn's. a retry's status
         // lasts until the attempt after it answers.
         let mut retrying = false;
@@ -1382,7 +1396,6 @@ impl Session {
             return Err(SessionError::conflict("compaction cancelled"));
         }
         // records appended while the provider compacted were not summarized.
-        let start = record_end.saturating_sub(keep);
         self.append(
             &mut owner,
             "compact",
@@ -2857,7 +2870,7 @@ mod compaction_tests {
             .compact(
                 &Unavailable,
                 &request,
-                request.messages.len(),
+                0..request.messages.len(),
                 &mut usage,
                 &AtomicBool::new(false),
             )
@@ -2984,7 +2997,7 @@ mod compaction_tests {
                 .compact(
                     &Unavailable,
                     request,
-                    request.messages.len(),
+                    0..request.messages.len(),
                     &mut usage,
                     &AtomicBool::new(false),
                 )
@@ -3007,7 +3020,7 @@ mod compaction_tests {
                         .compact(
                             &RetriesThenFails { native, output },
                             request,
-                            request.messages.len(),
+                            0..request.messages.len(),
                             &mut Usage::default(),
                             &AtomicBool::new(false),
                         )
@@ -3054,7 +3067,7 @@ mod compaction_tests {
                     .compact(
                         &NativeFailure(transport),
                         request,
-                        request.messages.len(),
+                        0..request.messages.len(),
                         &mut Usage::default(),
                         &AtomicBool::new(false),
                     )
@@ -3122,7 +3135,7 @@ mod compaction_tests {
                 .compact(
                     &SaveDuringCompact(session.clone()),
                     request,
-                    boundary,
+                    0..boundary,
                     &mut Usage::default(),
                     &AtomicBool::new(false),
                 )
@@ -3166,7 +3179,7 @@ mod compaction_tests {
                 .compact(
                     &SummaryOnly,
                     request,
-                    request.messages.len(),
+                    0..request.messages.len(),
                     &mut Usage::default(),
                     &AtomicBool::new(false),
                 )
@@ -3231,7 +3244,7 @@ mod compaction_tests {
                     .compact(
                         &Billed,
                         request,
-                        request.messages.len(),
+                        0..request.messages.len(),
                         &mut usage,
                         &cancel,
                     )
@@ -3294,7 +3307,7 @@ mod compaction_tests {
                 .compact_inner(
                     &CancelBeforeCheckpoint(&original),
                     request,
-                    request.messages.len(),
+                    0..request.messages.len(),
                     &mut Usage::default(),
                     &proxy,
                     &original,
@@ -3350,7 +3363,7 @@ mod compaction_tests {
                     .compact_with_deadline(
                         &WaitForCancel,
                         request,
-                        request.messages.len(),
+                        0..request.messages.len(),
                         &mut Usage::default(),
                         &AtomicBool::new(cancelled),
                         Duration::from_millis(10),

@@ -2,7 +2,7 @@ use crate::ErrorCode;
 use crate::error::dirty_as_invalid;
 use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
-use ev_protocol::{Fact, FactSource, Version};
+use ev_protocol::{Fact, FactSource, Version, authority::MessageRecord};
 use ev_store::memory::{self, Draft, Edit, Pool};
 use serde::Deserialize as _;
 
@@ -245,6 +245,19 @@ impl Session {
         query: &str,
         fresh: bool,
     ) -> Result<()> {
+        self.recall_memory(provider, model, Some((query, fresh)))
+    }
+
+    pub(crate) fn recall_corrections(&self, provider: &str, model: &str) -> Result<()> {
+        self.recall_memory(provider, model, None)
+    }
+
+    fn recall_memory(
+        &self,
+        provider: &str,
+        model: &str,
+        selection: Option<(&str, bool)>,
+    ) -> Result<()> {
         let Some(store) = &self.config.memory else {
             return Ok(());
         };
@@ -253,16 +266,13 @@ impl Session {
             let owner = lock(&self.inner);
             let start = owner.state.conversation_start(provider, model);
             let records: Vec<_> = owner.state.memory_records(start).cloned().collect();
-            let repository = text(&owner.state.session["discovery"], "repository");
-            let project: String = if repository.is_empty() {
-                text(&owner.state.session, "repository").into()
-            } else {
-                repository.into()
-            };
+            if selection.is_none() && records.is_empty() {
+                return Ok(());
+            }
             (
                 records,
                 owner.state.session_facts(),
-                project,
+                recall_project(&owner.state.session).to_owned(),
                 owner.state.turn.clone(),
                 if owner.state.session["parent"].is_object() {
                     memory::CHILD_BUDGET
@@ -272,28 +282,7 @@ impl Session {
             )
         };
         let mut seen = BTreeMap::new();
-        for message in &records {
-            let message = message.value();
-            if let Some(facts) = message["memory"]["facts"]
-                .as_array()
-                .or_else(|| message["facts"]["memory"]["facts"].as_array())
-            {
-                for value in facts {
-                    if let Ok(fact) = Fact::deserialize(value) {
-                        if fact.forgotten {
-                            seen.remove(&fact.id);
-                        } else {
-                            seen.insert(fact.id.clone(), fact);
-                        }
-                    }
-                }
-            }
-            if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
-                for id in forgotten.iter().filter_map(Value::as_str) {
-                    seen.remove(id);
-                }
-            }
-        }
+        fold_seen(&mut seen, &records);
         let mut pool = Pool {
             facts: session_facts
                 .into_iter()
@@ -314,7 +303,10 @@ impl Session {
                 .facts("machine", "", false)
                 .map_err(dirty_as_invalid)?,
         );
-        let recall = memory::recall(&pool, &seen, query, budget, fresh);
+        let recall = match selection {
+            Some((query, fresh)) => memory::recall(&pool, &seen, query, budget, fresh),
+            None => corrections(&pool, &seen),
+        };
         if recall.facts.is_empty() && recall.forgotten.is_empty() {
             return Ok(());
         }
@@ -331,6 +323,50 @@ impl Session {
             AppendClass::Normal,
         )
     }
+    /// Carry only corrections to facts the compactor's prefix already shows.
+    pub(crate) fn compaction_memory_corrections(
+        &self,
+        start: usize,
+        split: usize,
+        end: usize,
+    ) -> Option<String> {
+        let store = self.config.memory.as_ref()?;
+        let (prefix, suffix, project) = {
+            let owner = lock(&self.inner);
+            let collect = |range| {
+                owner
+                    .state
+                    .memory_records_in(range)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let suffix = collect(split..end);
+            if suffix.is_empty() {
+                return None;
+            }
+            (
+                collect(start..split),
+                suffix,
+                recall_project(&owner.state.session).to_owned(),
+            )
+        };
+        let mut seen = BTreeMap::new();
+        fold_seen(&mut seen, &prefix);
+        if seen.is_empty() {
+            return None;
+        }
+        let mut latest = seen.clone();
+        fold_seen(&mut latest, &suffix);
+        let pool = Pool {
+            facts: latest.into_values().collect(),
+            project,
+            machine: store.machine().to_owned(),
+        };
+        let recall = corrections(&pool, &seen);
+        (!recall.facts.is_empty() || !recall.forgotten.is_empty())
+            .then(|| memory::recall_text(&recall, &pool, &seen))
+    }
+
     pub(crate) fn memory_tool(&self, call: &ev_protocol::model::ToolCall) -> ev_tools::ToolResult {
         let _edit = lock(&self.memory_edits);
         let action = text(&call.arguments, "action");
@@ -584,6 +620,47 @@ fn requested_edit(action: &str, arguments: &Value) -> Result<Edit> {
         ));
     }
     Ok(edit)
+}
+
+fn recall_project(session: &Value) -> &str {
+    let repository = text(&session["discovery"], "repository");
+    if repository.is_empty() {
+        text(session, "repository")
+    } else {
+        repository
+    }
+}
+
+fn corrections(pool: &Pool, seen: &BTreeMap<String, Fact>) -> memory::Recall {
+    // a zero budget still delivers seen changes, but selects no new facts.
+    let mut recall = memory::recall(pool, seen, "", 0, false);
+    recall.more = 0;
+    recall
+}
+
+fn fold_seen(seen: &mut BTreeMap<String, Fact>, records: &[MessageRecord]) {
+    for record in records {
+        let message = record.value();
+        if let Some(facts) = message["memory"]["facts"]
+            .as_array()
+            .or_else(|| message["facts"]["memory"]["facts"].as_array())
+        {
+            for value in facts {
+                if let Ok(fact) = Fact::deserialize(value) {
+                    if fact.forgotten {
+                        seen.remove(&fact.id);
+                    } else {
+                        seen.insert(fact.id.clone(), fact);
+                    }
+                }
+            }
+        }
+        if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
+            for id in forgotten.iter().filter_map(Value::as_str) {
+                seen.remove(id);
+            }
+        }
+    }
 }
 
 fn project_key(session: &Value) -> String {

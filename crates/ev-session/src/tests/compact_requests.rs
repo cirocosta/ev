@@ -1027,14 +1027,175 @@ fn explicit_compaction_baselines_pending_memory_corrections() {
         fs::remove_dir_all(root).unwrap();
     }
     println!("{}", rows.join("\n"));
-    // #1251: explicit compaction receives stale text without its correction.
-    // the next request measures plaintext only, not what a provider retains.
+    // this records plaintext only, not what the provider retains.
     assert_eq!(
         rows,
         [
-            "crossing forget same   compact: old=1 revised=0 forget_notice=0; completion: old=0 revised=0 forget_notice=0",
-            "crossing edit   same   compact: old=1 revised=0 forget_notice=0; completion: old=0 revised=1 forget_notice=0",
-            "crossing forget switch compact: old=1 revised=0 forget_notice=0; completion: old=1 revised=0 forget_notice=1",
+            "crossing forget same   compact: old=1 revised=0 forget_notice=1; completion: old=0 revised=0 forget_notice=1",
+            "crossing edit   same   compact: old=1 revised=1 forget_notice=0; completion: old=0 revised=1 forget_notice=0",
+            "crossing forget switch compact: old=1 revised=0 forget_notice=1; completion: old=1 revised=0 forget_notice=1",
         ]
     );
+}
+
+const STALE_FACT: &str = "synthetic stale ferret fact";
+const REVISED_FACT: &str = "synthetic corrected pangolin fact";
+
+fn same_model_compaction(automatic: bool, seen: bool, update: bool) {
+    let root = std::env::temp_dir().join(format!("ev-memory-compaction-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (mut config, capture) = checkpoint_config(&root);
+    config.memory = Some(Arc::new(
+        ev_store::memory::Store::open(root.join("memory"), "fixture").unwrap(),
+    ));
+    let manager = Manager::open(config).unwrap();
+    let session = inherited_volume(&manager, &new_id());
+    use_model(&session, "checkpoint-model-a");
+    let add_fact = || {
+        session
+            .memory_add("client", json!({"level":"session","text":STALE_FACT}))
+            .unwrap()
+    };
+    let old = seen.then(add_fact);
+    converse(&session, 3);
+    let old = old.unwrap_or_else(add_fact);
+    let id = text(&old, "id");
+    let before = lock(&capture.requests).clone();
+    let prior = before.last().unwrap()["input"].as_array().unwrap();
+    assert_eq!(
+        Value::Array(prior.clone()).to_string().contains(STALE_FACT),
+        seen
+    );
+    let pair = seen && !automatic;
+    if pair {
+        record_paired_suffix(&session);
+    }
+    let next_turn = 4 + usize::from(pair);
+    correct_memory(&session, id, update.then_some(REVISED_FACT));
+    if automatic {
+        capture.compact_next.store(true, Ordering::Release);
+        converse_from(&session, 4, 4);
+    } else {
+        session.submit("client", compact_request()).unwrap();
+        ended(&session, next_turn);
+        converse_from(&session, next_turn + 1, next_turn + 1);
+    }
+    let requests = lock(&capture.requests).clone();
+    assert_eq!(count(&session, "compact"), 1);
+    assert_eq!(requests.len(), before.len() + 2);
+    let compact = &requests[before.len()];
+    let complete = &requests[before.len() + 1];
+    for request in [compact, complete] {
+        assert_eq!(request["model"], "checkpoint-model-a");
+    }
+    let prefix = compact["input"].to_string();
+    let next = complete["input"].to_string();
+    assert!(next.contains("opaque-fixture"));
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+
+    if seen {
+        let correction = if update {
+            format!("{id}: {REVISED_FACT} (changed)")
+        } else {
+            format!("Forgotten since you saw them: {id}")
+        };
+        assert!(
+            prefix.contains(STALE_FACT),
+            "fixture must compact the old fact"
+        );
+        assert_eq!(
+            prefix.matches(&correction).count(),
+            1,
+            "compactor saw the stale fact without exactly one correction: {prefix}"
+        );
+        assert!(!next.contains(STALE_FACT), "{next}");
+        assert_eq!(next.matches(&correction).count(), 1, "{next}");
+        if pair {
+            assert!(!prefix.contains("call_fixture"), "{prefix}");
+            assert_paired_suffix(complete["input"].as_array().unwrap(), &correction);
+        }
+    } else {
+        let compact_items = compact["input"].as_array().unwrap();
+        let next_items = complete["input"].as_array().unwrap();
+        // with no stale prefix fact, the wire input is exactly the ordinary
+        // split: the prior turn's answer is identical to the one before it.
+        let boundary = prior.len() - usize::from(!automatic);
+        assert_eq!(compact_items.last().unwrap()["type"], "compaction_trigger");
+        assert_eq!(
+            &compact_items[..compact_items.len() - 1],
+            &prior[..boundary]
+        );
+        assert_eq!(next_items.len(), if automatic { 3 } else { 4 });
+        let retained = &next_items[1..];
+        assert_eq!(&retained[..prior.len() - boundary], &prior[boundary..]);
+        assert_eq!(retained[prior.len() - boundary], prior[prior.len() - 2]);
+        let question = if automatic {
+            "question 4"
+        } else {
+            "question 5"
+        };
+        assert_eq!(retained.last().unwrap()["content"][0]["text"], question);
+    }
+}
+
+fn record_paired_suffix(session: &Session) {
+    // the recall will sit after this exchange, so retaining its result
+    // also requires retaining the preceding call outside the nominal cut.
+    let turn = new_id();
+    append_event(session, "turn.start", "turn_start", json!({"id":turn}));
+    session
+        .record(json!({"role":"assistant","tool_calls":[{
+            "id":"call_fixture","name":"read_file","arguments":{"path":"fixture.txt"}
+        }]}))
+        .unwrap();
+    session
+        .record(json!({"role":"tool","tool_call_id":"call_fixture","text":"fixture output"}))
+        .unwrap();
+    append_event(
+        session,
+        "turn.end",
+        "turn_end",
+        json!({"id":turn,"status":"done"}),
+    );
+}
+
+fn assert_paired_suffix(items: &[Value], correction: &str) {
+    assert_eq!(items.len(), 5, "{items:?}");
+    assert_eq!(items[1]["type"], "function_call");
+    assert_eq!(items[2]["type"], "function_call_output");
+    assert_eq!(items[1]["call_id"], "call_fixture");
+    assert_eq!(items[2]["call_id"], "call_fixture");
+    assert_eq!(items[2]["output"], "fixture output");
+    assert!(items[3].to_string().contains(correction));
+    assert_eq!(items[4]["content"][0]["text"], "question 6");
+}
+
+#[test]
+fn explicit_compaction_corrects_a_seen_fact() {
+    same_model_compaction(false, true, true);
+}
+
+#[test]
+fn explicit_compaction_forgets_a_seen_fact() {
+    same_model_compaction(false, true, false);
+}
+
+#[test]
+fn threshold_compaction_corrects_a_seen_fact() {
+    same_model_compaction(true, true, true);
+}
+
+#[test]
+fn threshold_compaction_forgets_a_seen_fact() {
+    same_model_compaction(true, true, false);
+}
+
+#[test]
+fn compaction_without_a_stale_fact_keeps_the_ordinary_split() {
+    for automatic in [false, true] {
+        same_model_compaction(automatic, false, false);
+    }
 }
