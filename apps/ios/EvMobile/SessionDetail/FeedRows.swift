@@ -49,6 +49,8 @@ struct FeedRow: View {
             MilestoneRow(text: text)
         case let .spoken(line):
             SpokenRow(line: line)
+        case let .thinking(thought):
+            ThinkingRow(item: thought)
         }
     }
 }

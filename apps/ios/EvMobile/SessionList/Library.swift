@@ -17,6 +17,27 @@ struct Library: View {
     /// Projects are not folders: a session's folder has that symbol.
     static let projectSymbol = "square.stack.3d.up"
 
+    /// The person's Jira tickets, from each machine that can read them.
+    @ViewBuilder private var jira: some View {
+        let readers = model.machines.enumerated().filter {
+            $0.element.info?.capabilities.contains(Jira.capability) == true
+        }
+        if !readers.isEmpty {
+            Section("Jira") {
+                ForEach(readers, id: \.element.id) { i, machine in
+                    NavigationLink(value: JiraRoute.mine(machine.id)) {
+                        Label(
+                            readers.count == 1 ? "My Tickets" : "My Tickets on \(model.label(i))",
+                            systemImage: "ticket"
+                        )
+                        .foregroundStyle(Theme.ink)
+                    }
+                    .listRowBackground(Theme.raised)
+                }
+            }
+        }
+    }
+
     var body: some View {
         List {
             Section {
@@ -37,6 +58,7 @@ struct Library: View {
                 }
             }
             GitHubSection(model: model, catalog: github)
+            jira
             Section("Machines") {
                 ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
                     NavigationLink(value: Route.sessions(.machine(machine.id))) {

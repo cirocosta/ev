@@ -7,7 +7,8 @@ import XCTest
 final class GalleryTests: XCTestCase {
     func testEverySectionInEveryAppearance() {
         let all = [
-            "tokens", "tools", "plan", "agents", "voice", "archive-blocked", "archive-moved", "archive-legacy",
+            "tokens", "tools", "plan", "agents", "voice", "thinking", "diff", "jira", "jira-ticket", "jira-retry",
+            "jira-stale", "jira-denied", "archive-blocked", "archive-moved", "archive-legacy",
         ]
         // TEST_RUNNER_EV_GALLERY_ONLY=a,b captures only those sections.
         let only = ProcessInfo.processInfo.environment["EV_GALLERY_ONLY"]

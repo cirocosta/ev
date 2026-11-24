@@ -117,7 +117,9 @@ public struct ToolPresentation: Sendable, Equatable {
             case "subagent":
                 let waits = arg("task").isEmpty
                 words = waits
-                    ? Words("wait for", "Waiting for", "Waited for")
+                    // the agent is named in the words: a local one has no
+                    // machine, and the line read "Waiting for" alone.
+                    ? Words("wait for agent", "Waiting for agent", "Waited for agent")
                     : Words("schedule agent", "Scheduling agent", "Scheduled agent")
                 (subject, symbol) = (waits ? arg("machine") : arg("task"), "person.2")
             case "memory":

@@ -42,6 +42,12 @@ const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage
 
 type Result<T> = std::result::Result<T, Error>;
 
+fn current_thread_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
 #[derive(Debug)]
 enum Error {
     Help,
