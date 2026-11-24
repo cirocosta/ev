@@ -5,7 +5,9 @@ import SwiftUI
 /// moves with the voice, the person's as they speak and the session's as
 /// it answers. Nothing else joins the composer; the feed is the record of
 /// what was said. A tap ends the conversation; holding it offers mute,
-/// and cutting in while the session speaks. It observes the room on its
+/// and cutting in while the session speaks. When a call or another app
+/// took the sound, the room is over: the microphone dims, a tap joins
+/// again, and holding offers to end instead. It observes the room on its
 /// own, so the room's changes redraw this and not the composer.
 struct VoiceRoom: View {
     let live: LiveVoice
@@ -13,32 +15,42 @@ struct VoiceRoom: View {
 
     var body: some View {
         Menu {
-            if live.phase == .speaking {
-                Button("Cut In", systemImage: "hand.raised") { live.interrupt() }
-            }
-            Button(live.muted ? "Unmute" : "Mute", systemImage: live.muted ? "mic" : "mic.slash") {
-                live.toggleMute()
+            if interrupted {
+                Button("Rejoin", systemImage: "arrow.clockwise") { live.rejoin() }
+            } else {
+                if live.phase == .speaking {
+                    Button("Cut In", systemImage: "hand.raised") { live.interrupt() }
+                }
+                Button(live.muted ? "Unmute" : "Mute", systemImage: live.muted ? "mic" : "mic.slash") {
+                    live.toggleMute()
+                }
             }
             Button("End Live Voice", systemImage: "xmark", role: .destructive) { live.end() }
         } label: {
-            Image(systemName: live.muted ? "mic.slash.fill" : "mic.fill")
+            Image(systemName: interrupted ? "mic.badge.xmark" : live.muted ? "mic.slash.fill" : "mic.fill")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(live.muted ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
+                .foregroundStyle(
+                    interrupted || live.muted ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint)
+                )
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 32, height: 32)
                 .background { Breath(liveliness: liveliness) }
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         } primaryAction: {
-            live.end()
+            interrupted ? live.rejoin() : live.end()
         }
         .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: live.phase)
+        .sensoryFeedback(trigger: live.phase) { _, now in now == .interrupted ? .warning : .selection }
         .accessibilityLabel("Live Voice")
         .accessibilityValue(status)
-        .accessibilityHint("Ends the conversation. Hold for more.")
+        .accessibilityHint(interrupted ? "Joins again. Hold for more." : "Ends the conversation. Hold for more.")
         .accessibilityIdentifier("live-voice")
         .modifier(NetworkDictationChoice())
+    }
+
+    private var interrupted: Bool {
+        live.phase == .interrupted
     }
 
     private var status: String {
@@ -55,7 +67,7 @@ struct VoiceRoom: View {
     nonisolated static func status(
         _ phase: LiveVoice.Phase, muted: Bool, room: Bool, quiet: Bool, repeats: Bool = false
     ) -> String {
-        if muted {
+        if muted, phase != .interrupted {
             return "Muted"
         }
         switch phase {
@@ -65,6 +77,7 @@ struct VoiceRoom: View {
         case .listening: return quiet ? "Say something" : "Listening"
         case .working: return "Working"
         case .speaking: return "Speaking"
+        case .interrupted: return "Interrupted"
         }
     }
 
@@ -75,7 +88,7 @@ struct VoiceRoom: View {
             return .still
         }
         switch live.phase {
-        case .off, .working, .connecting: return .still
+        case .off, .working, .connecting, .interrupted: return .still
         case .listening where live.isRoom: return .lively
         case .listening: return live.heard.isEmpty ? .calm : .lively
         case .speaking: return .lively

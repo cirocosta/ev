@@ -17,6 +17,9 @@ final class RoomAudio: @unchecked Sendable {
     private let playout = Playout()
     private var player: AVAudioSourceNode?
     private var changes: NSObjectProtocol?
+    /// Watches for the system taking the sound away; `setup` only.
+    private var loss: AudioLoss?
+    private let availability = OSAllocatedUnfairLock(initialState: true)
     /// This room took the audio session; `setup` only.
     private var up = false
     /// Where the engine is joined, started and stopped: one thing at a time.
@@ -81,6 +84,13 @@ final class RoomAudio: @unchecked Sendable {
     /// The engine stopped for a change of route and could not be started
     /// again: the room is silent, and says so rather than stay joined.
     var failed: (@Sendable (String) -> Void)?
+    var interrupted: (@Sendable () -> Void)?
+
+    /// False from the moment the system interrupts the audio session or
+    /// resets its media services: the engine is not started again.
+    var isAvailable: Bool {
+        availability.withLock { $0 }
+    }
 
     /// Brings the microphone and speaker up. Everything that touches the
     /// audio session or the engine, here and after, runs on `setup`: a
@@ -101,6 +111,7 @@ final class RoomAudio: @unchecked Sendable {
         try session.setActive(true)
         Self.live.withLock { $0 += 1 }
         up = true
+        loss = AudioLoss { [weak self] in self?.lose() }
         do {
             let input = engine.inputNode
             if ProcessInfo.processInfo.environment["EV_ROOM_NOVP"] == nil {
@@ -151,7 +162,7 @@ final class RoomAudio: @unchecked Sendable {
     /// Joins the nodes for the formats the hardware has now, and starts.
     /// On `setup` only.
     private func run(wire: AVAudioFormat, speaker: AVAudioFormat) throws {
-        guard let player, !ended.withLock({ $0 }) else { return }
+        guard let player, !ended.withLock({ $0 }), isAvailable else { return }
         let input = engine.inputNode
         input.removeTap(onBus: 0)
         engine.connect(player, to: engine.mainMixerNode, format: speaker)
@@ -187,8 +198,18 @@ final class RoomAudio: @unchecked Sendable {
         setup.async { [self] in takeDown() }
     }
 
+    /// The system took the sound: capture shuts and playback is dropped
+    /// here, on the notification's thread, before the room hears of it.
+    private func lose() {
+        availability.withLock { $0 = false }
+        captureEpoch = nil
+        playout.flush()
+        interrupted?()
+    }
+
     /// On `setup` only.
     private func takeDown() {
+        loss = nil
         if let changes {
             NotificationCenter.default.removeObserver(changes)
         }
@@ -205,7 +226,7 @@ final class RoomAudio: @unchecked Sendable {
 
     /// Queues one packet's sound for the speaker.
     func play(_ audio: Data) {
-        guard !ended.withLock({ $0 }) else { return }
+        guard !ended.withLock({ $0 }), isAvailable else { return }
         tally.withLock { $0.queued += 1 }
         playout.write(audio)
     }
@@ -223,7 +244,7 @@ final class RoomAudio: @unchecked Sendable {
             converter.reset()
             pendingEpoch = epoch
         }
-        guard let epoch, !ended.withLock({ $0 }), let captured else { return }
+        guard let epoch, !ended.withLock({ $0 }), isAvailable, let captured else { return }
         Loudness.shared.hear(buffer)
         let ratio = wire.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32

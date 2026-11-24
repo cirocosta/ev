@@ -81,10 +81,22 @@ an abnormal end's diagnostic. The server logs the session, room, generation,
 reason category and whether it flushed the Close frame, without logging media
 or attempt credentials. A client must
 reply to server pings (every two seconds); the server expires an unresponsive
-media attachment after approximately six seconds. End, background/lock, route failure, permission loss, and changing
+media attachment after approximately six seconds. End, route failure, permission loss, and changing
 server or session must stop capture and discard local playback before switching
 UI context. End the old room best-effort on its own origin. Always check the
 ownership key at playout, even for packets already dispatched to a local queue.
+
+A room the person explicitly started stays joined across an app switch and a
+locked screen. The iOS client declares the `audio` background mode for this,
+keeps playback, and keeps capture open only while unmuted. Going to the
+background or coming back never unmutes. When the system takes the audio away
+(an audio session interruption, a media services reset), the client closes
+capture and discards playback at once, even while the server still reports the
+room joined, then ends the room and shows it as interrupted. Capture requires
+the room joined, unmuted with a confirmed capture epoch, and local audio
+available. Rejoin is a fresh Start with a new attempt, sent only after the old
+room's DELETE returns `204` or `404`. The client does not wait for an
+interruption's end, which the system may never deliver.
 
 Poll status separately from the media socket. The transcript window contains
 objects with `type:"transcript"`, `id`, `role` (`user` or `assistant`), `text`

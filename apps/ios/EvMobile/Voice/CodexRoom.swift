@@ -9,7 +9,8 @@ import os
 ///
 /// The room is over when the person ends it, when the server says so, or
 /// when its sound is lost. It never comes back by itself: another room is
-/// another tap.
+/// another tap, and one that the system interrupted says so, so that the
+/// page can offer it.
 @MainActor
 final class CodexRoom {
     private let link: any RoomLink
@@ -24,6 +25,10 @@ final class CodexRoom {
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
+    /// The system took the room's sound: an interruption, not an end.
+    private(set) var interrupted = false
+    /// The server's answer to ending the room: whether it let it go.
+    private var ending: Task<Bool, Never>?
     /// What polling the room's status costs, for the diagnostics notes;
     /// nil, and not collected, while they are off.
     private(set) var traffic: LiveRoom.Traffic?
@@ -189,6 +194,9 @@ final class CodexRoom {
             audio.failed = { [weak self] reason in
                 Task { @MainActor in self?.finish(reason) }
             }
+            audio.interrupted = { [weak self] in
+                Task { @MainActor in self?.finish("Live voice was interrupted.", interrupted: true) }
+            }
             audio.captured = { [media, pacer] epoch, sound in
                 guard let sequence = media.next(epoch) else { return }
                 guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
@@ -276,7 +284,10 @@ final class CodexRoom {
     private func adopt(_ snapshot: LiveRoom.Snapshot) {
         guard !over else { return }
         media.adopt(snapshot.epoch, audio: audio)
-        setCapture(snapshot.state.isJoined && !muted ? confirmedCapture : nil)
+        // joined, unmuted and confirmed, and the system's sound still ours:
+        // a server that has not heard of an interruption keeps saying the
+        // room is open.
+        setCapture(snapshot.state.isJoined && !muted && audio.isAvailable ? confirmedCapture : nil)
         changed(snapshot, audio.isSpeaking)
     }
 
@@ -337,9 +348,10 @@ final class CodexRoom {
         finish(nil)
     }
 
-    private func finish(_ reason: String?) {
+    private func finish(_ reason: String?, interrupted: Bool = false) {
         guard !over else { return }
         over = true
+        self.interrupted = interrupted
         // a room that ends by itself is as hard to catch as a hang.
         HangWatch.note("room over: \(reason ?? "ended by the person or the server, no reason") | \(media.counted)")
         HangWatch.dump("live room ended")
@@ -348,8 +360,9 @@ final class CodexRoom {
         tasks.forEach { $0.cancel() }
         socket?.close()
         if let key {
-            // best effort: a closed socket ends the room there too.
-            Task { [link] in await link.end(key) }
+            // a closed socket ends the room there too; what the server
+            // answers decides only when another room may start.
+            ending = Task { [link] in await link.end(key) }
         }
         // said once, and both let go: whatever they hold, the page or the
         // room itself, is not kept by a room that is over.
@@ -357,6 +370,19 @@ final class CodexRoom {
         self.ended = { _ in }
         changed = { _, _ in }
         ended(reason)
+    }
+}
+
+extension CodexRoom {
+    /// Whether the server let this room go, once it is over: asked again,
+    /// once, when its first answer was lost. Another room of the session
+    /// waits for this: the server holds one room per session at a time.
+    func release() async -> Bool {
+        guard over, let key else { return over }
+        if await ending?.value == true {
+            return true
+        }
+        return await link.end(key)
     }
 
     private static func reason(_ error: Error) -> String {
