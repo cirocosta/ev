@@ -56,6 +56,8 @@ struct QuestionSheet: View {
                 }
                 .listRowBackground(Theme.raised)
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             // the app's own paper, as every other page and sheet: the
             // system's cool gray, or glass with the feed showing through,
             // reads as another app.

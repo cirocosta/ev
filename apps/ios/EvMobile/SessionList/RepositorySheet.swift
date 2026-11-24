@@ -29,6 +29,8 @@ struct RepositorySheet: View {
                 }
                 .listRowBackground(Theme.raised)
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             .paper()
             .navigationTitle("Add Repository")
             .navigationBarTitleDisplayMode(.inline)

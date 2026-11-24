@@ -221,6 +221,8 @@ struct ForwardSheet: View {
                     }
                 }
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden)
             // the note stays above the list, not in it: as a row, the list
             // gave it the height of the whole note, and a long note pushed

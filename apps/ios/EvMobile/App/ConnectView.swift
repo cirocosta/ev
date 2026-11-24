@@ -100,6 +100,8 @@ struct ConnectView: View {
                     }
                 }
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             .paper()
             .navigationTitle(added == nil ? "" : "Add Machine")
             .navigationBarTitleDisplayMode(.inline)
