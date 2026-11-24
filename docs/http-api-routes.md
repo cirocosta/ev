@@ -140,7 +140,7 @@ never echoes a credential.
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn` and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
@@ -155,6 +155,21 @@ turn is active. With an `expected_turn` [precondition](http-api.md#conditional-a
 a turn waiting for approval or an answer still counts as active. A mismatch
 refuses the close and does not record an archive review or start workspace
 cleanup. Session loading and subagent reconciliation still run as usual.
+
+If directly owned subagents block archive, the server returns `409` with
+`code: "child_blockers"` and a `children` array of `{id, machine, status,
+unverified}` objects. An empty `machine` means local. `unverified` marks a
+child whose running state or terminal outcome could not be confirmed.
+
+To stop children and archive, include `expected_turn` and a `stop_children`
+object with `incarnation` from the parent session entry and `children` set to
+an array of confirmed child ids. This is independent of `force`, which
+controls workspace cleanup. The server checks the parent and the child list
+before stopping anything. A confirmed child that already finished is left
+alone. No new parent turn or delegation starts from confirmation through
+close. The server waits for terminal outcomes and does not recurse into
+another parent's children. If it cannot confirm the outcomes, it leaves the
+parent unarchived, but stops already sent can still take effect.
 
 After an archive error, refresh the session before offering Retry. If it is
 open, check its current turn and get a new confirmation if needed; do not
