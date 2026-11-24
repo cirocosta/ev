@@ -133,6 +133,7 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
     /// What the thread holds of its rooms' voices.
     public private(set) var recorded = LiveRoom.Recorded()
 
@@ -492,15 +493,24 @@ public extension Transcript {
         case "utterance" where !text.isEmpty:
             let line = SpokenItem(mine: v.role == "user", text: text)
             // the same line again is a correction of it, where it stands.
-            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+            let key = v.lineKey
+            let prior: Int?
+            if let key {
+                prior = roomUtterances[key]
+            } else {
+                prior = v.room == nil ? utterances[v.utterance] : nil
+            }
+            if let i = prior, case .spoken = items[i].kind {
                 touch(i)
                 items[i].kind = .spoken(line)
                 return
             }
-            if !v.utterance.isEmpty {
+            if let key {
+                roomUtterances[key] = items.count
+            } else if v.room == nil, !v.utterance.isEmpty {
                 utterances[v.utterance] = items.count
             }
-            recorded.said(v.utterance, mine: line.mine)
+            recorded.said(v.utterance, mine: line.mine, identity: v.room)
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:
             break

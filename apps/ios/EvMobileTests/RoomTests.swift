@@ -166,6 +166,47 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(rows() == 1 && model.spoken.held.isEmpty && copies() == 1)
 }
 
+@MainActor
+@Test func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil)
+    func event(_ seq: Int, _ room: String, _ action: String) throws -> EvClient.StreamElement {
+        let line = action == "utterance" ? #", "utterance_id":"t1","role":"assistant","text":"Okay""# : ""
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{"action":"\#(action)","room":"\#(room)","generation":1\#(line)}}"#
+        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    }
+    let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(#"""
+    {"room":"B","generation":1,"state":"ready","transcripts":[
+      {"id":"t1","role":"assistant","text":"Okay","final":true}
+    ]}
+    """#.utf8))
+    var finals = LiveRoom.Finals()
+    model.hold(finals.note(snapshot.transcripts, room: 1, identity: snapshot.identity))
+    var said = LiveVoice.turn(snapshot.transcripts)
+    said.identity = snapshot.identity
+    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+
+    // A started before the phone began following B. Same line ID and words.
+    model.receive(.connected)
+    try model.receive(event(1, "A", "start"))
+    try model.receive(event(2, "A", "utterance"))
+    try model.receive(event(3, "A", "end"))
+    try model.receive(event(4, "B", "start"))
+    model.receive(liveFrame())
+    #expect(model.lines.contains { $0.id == "voice-2" })
+    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+
+    model.receive(.disconnected)
+    model.receive(.connected)
+    try model.receive(event(5, "B", "utterance"))
+    #expect(model.transcript.recorded.records(utterance: "t1", order: 0, identity: snapshot.identity))
+    #expect(!model.lines.contains { $0.id == "voice-5" })
+    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+    model.receive(liveFrame())
+    #expect(model.lines.contains { $0.id == "voice-5" })
+    #expect(LiveVoice.arriving(said, tail: model.spoken).isEmpty)
+}
+
 @Test func whereTheComposerWasOnlyThePersonsWordsShow() {
     let exchange = [
         LiveVoice.Line(id: 1, mine: true, text: "status?"),

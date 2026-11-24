@@ -12,6 +12,7 @@ public extension LiveRoom {
         private var names: Set<String> = []
         /// How many lines the open room's voice said.
         private var voiced = 0
+        private var lines: Set<LineKey> = []
 
         public init() {}
 
@@ -20,7 +21,13 @@ public extension LiveRoom {
             (rooms, names, voiced) = (rooms + 1, [], 0)
         }
 
-        mutating func said(_ name: String, mine: Bool) {
+        mutating func said(_ name: String, mine: Bool, identity: Identity?) {
+            if let identity {
+                if !name.isEmpty {
+                    lines.insert(LineKey(room: identity, id: name))
+                }
+                return
+            }
             if !name.isEmpty {
                 names.insert(name)
             }
@@ -50,7 +57,12 @@ public extension LiveRoom {
         /// as one room is held at a time: before it, the room the thread
         /// stands in may be another's, and no line of the same name or
         /// place proves otherwise. Shown twice is better than lost.
-        public func records(utterance id: String, order: Int, room: Int = 0, doubt: Int = 0) -> Bool {
+        public func records(
+            utterance id: String, order: Int, room: Int = 0, doubt: Int = 0, identity: Identity? = nil
+        ) -> Bool {
+            if let identity {
+                return lines.contains(LineKey(room: identity, id: id))
+            }
             if room > 0, room + doubt != rooms {
                 return room + doubt < rooms
             }
@@ -89,6 +101,6 @@ public extension LiveRoom {
 
 extension LiveRoom.Recorded {
     func records(_ said: LiveRoom.Finals.Said) -> Bool {
-        records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt)
+        records(utterance: said.id, order: said.order, room: said.room, doubt: said.doubt, identity: said.identity)
     }
 }

@@ -89,6 +89,26 @@ private func spoken(_ t: Transcript) -> [String] {
     #expect(spoken(two) == ["said: one", "said: two"])
 }
 
+@Test func namedVoiceLinesAreCorrectedByRoomGenerationAndID() throws {
+    func named(_ room: String, _ generation: Int, _ text: String) -> String {
+        #""type":"voice","voice":{"action":"utterance","role":"assistant","text":"\#(text)","room":"\#(room)","generation":\#(generation),"utterance_id":"t1"}"#
+    }
+    let t = try folded([
+        line("t1", "assistant", "legacy"),
+        named("A", 1, "Okay"), named("B", 1, "Okay"), named("A", 2, "Okay"),
+        named("A", 1, "corrected"),
+    ])
+    #expect(spoken(t) == ["said: legacy", "said: corrected", "said: Okay", "said: Okay"])
+    let stale = LiveRoom.Identity(room: "B", generation: 2)
+    #expect(!t.recorded.records(utterance: "t1", order: 1, identity: stale))
+    let current = LiveRoom.Identity(room: "B", generation: 1)
+    #expect(t.recorded.records(utterance: "t1", order: 0, identity: current))
+    #expect(!t.recorded.records(utterance: "", order: 1, identity: current))
+    let legacy = try folded([voice("start"), voice("utterance", "assistant", "Okay")])
+    #expect(legacy.recorded.records(utterance: "t1", order: 1, room: 1))
+    #expect(!legacy.recorded.records(utterance: "t1", order: 1, room: 1, identity: current))
+}
+
 @Test func aRequestIsItsLineOnlyRightAfterIt() throws {
     let request = asked("i1", wrapped: "Live voice delegation context", human: "run the tests")
     let adjacent = try folded([voice("start"), line("t1", "user", "run the tests"), request])

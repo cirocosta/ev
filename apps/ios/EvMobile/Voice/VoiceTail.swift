@@ -21,6 +21,7 @@ extension LiveVoice {
         /// earliest: it may be up to `doubt` rooms later.
         var room = 0
         var doubt = 0
+        var identity: LiveRoom.Identity?
         /// Where the voice's line stands among the room's finished ones
         /// (see `LiveRoom.Finals`); 0 when it is not known.
         var order = 0
@@ -61,19 +62,34 @@ extension LiveVoice {
     /// same name is not this one.
     nonisolated static func arriving(_ said: Turn, in shown: LiveRoom.Recorded) -> String? {
         guard !said.voice.isEmpty,
-              !shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt)
+              !shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt, identity: said.identity)
         else { return nil }
         return said.voice
+    }
+
+    enum PreviewID: Hashable {
+        case named(LiveRoom.LineKey)
+        case legacy(Int, String)
+
+        init(identity: LiveRoom.Identity?, room: Int, line: String) {
+            if let identity {
+                self = .named(LiveRoom.LineKey(room: identity, id: line))
+            } else {
+                self = .legacy(room, line)
+            }
+        }
     }
 
     /// Everything of the voice the feed shows at its end, oldest first,
     /// by room and line: each finished line the session holds until its
     /// row shows, then the line being said, once.
-    nonisolated static func arriving(_ said: Turn, tail: LiveRoom.Tail) -> [(id: String, text: String)] {
-        var lines = tail.held.map { (id: "\($0.room):\($0.id)", text: $0.text) }
-        let held = tail.held.contains { $0.id == said.line && $0.room == said.room }
-        if !held, let now = arriving(said, in: tail.shown) {
-            lines.append((id: "\(said.room):\(said.line)", text: now))
+    nonisolated static func arriving(_ said: Turn, tail: LiveRoom.Tail) -> [(id: PreviewID, text: String)] {
+        var lines = tail.held.map { line in
+            (id: PreviewID(identity: line.identity, room: line.room, line: line.id), text: line.text)
+        }
+        let id = PreviewID(identity: said.identity, room: said.room, line: said.line)
+        if !lines.contains(where: { $0.id == id }), let now = arriving(said, in: tail.shown) {
+            lines.append((id: id, text: now))
         }
         return lines
     }

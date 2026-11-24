@@ -93,6 +93,7 @@ final class LiveVoice {
     @ObservationIgnored private var room: CodexRoom?
     /// Which room of the session's journal that room is.
     @ObservationIgnored private var opening = LiveRoom.Opening()
+    @ObservationIgnored private var journalIdentity = false
     /// Where the room's voice lines stand among its finished ones.
     @ObservationIgnored private var finals = LiveRoom.Finals()
     /// Hands the voice's finished lines to the session, which shows them
@@ -125,11 +126,14 @@ final class LiveVoice {
     /// takes the voice's finished lines, which stay at the feed's end
     /// until rows with their records show.
     func start(
-        room client: EvClient, session id: String, after rooms: Int,
+        room client: EvClient, session id: String, after rooms: Int, journalIdentity: Bool,
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
         guard phase == .off else { return }
-        opening.begin(after: rooms)
+        self.journalIdentity = journalIdentity
+        if !journalIdentity {
+            opening.begin(after: rooms)
+        }
         self.hold = hold
         finals = LiveRoom.Finals()
         // one owner of the microphone: a dictation under way gives way.
@@ -155,7 +159,9 @@ final class LiveVoice {
             adopt(snapshot, speaking: speaking)
         }
         // still the room held: one that is over asks nothing.
-        room.asking = { [weak self] in self?.opening.asked() }
+        if !journalIdentity {
+            room.asking = { [weak self] in self?.opening.asked() }
+        }
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
             self.room = nil
@@ -205,18 +211,20 @@ final class LiveVoice {
         if phase != now {
             phase = now
         }
-        if snapshot.state.isJoined {
+        if !journalIdentity, snapshot.state.isJoined {
             opening.join()
         }
+        let identity = journalIdentity ? snapshot.identity : nil
         // a line that finished is held by the session before the turn
         // that shows it moves on: one update.
-        let finished = finals.note(snapshot.transcripts, room: opening.ordinal, doubt: opening.doubt)
+        let finished = finals.note(snapshot.transcripts, room: opening.ordinal, doubt: opening.doubt, identity: identity)
         if !finished.isEmpty {
             hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
         if !turn.line.isEmpty {
             (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
+            turn.identity = identity
             turn.order = finals.place(of: turn.line)
         }
         if turn != said {

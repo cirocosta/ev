@@ -143,6 +143,7 @@ struct SessionView: View {
             if info.capabilities.contains(LiveRoom.capability) || Self.demoRoom {
                 live.start(
                     room: model.client, session: model.id, after: model.transcript.rooms,
+                    journalIdentity: !Self.demoRoom && info.capabilities.contains(LiveRoom.journalIdentityCapability),
                     hold: { model.hold($0) }, report: { model.error = $0 }
                 )
             } else {
