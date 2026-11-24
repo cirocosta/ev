@@ -757,7 +757,12 @@ fn project(
             .get("goal")
             .filter(|value| !value.is_null() && text(value, "status") != "cleared")
     {
-        return goal_notification(notification, goal, previous);
+        return goal_notification(
+            notification,
+            goal,
+            text(session, "goal_notification_state"),
+            previous,
+        );
     }
     let Some(ended) = session.get("ended").filter(|value| !value.is_null()) else {
         return settled(previous);
@@ -884,6 +889,7 @@ fn question_notification(
 fn goal_notification(
     mut notification: Notification,
     goal: &Value,
+    actionable_state: &str,
     previous: Option<&Notification>,
 ) -> Option<Notification> {
     let status = text(goal, "status");
@@ -905,6 +911,9 @@ fn goal_notification(
         return Some(notification);
     }
     if matches!(status, "paused" | "blocked" | "budget_limited") {
+        if !actionable_state.is_empty() {
+            actionable_state.clone_into(&mut notification.state);
+        }
         notification.level = "important".into();
         notification.title = match status {
             "blocked" => "Goal blocked",

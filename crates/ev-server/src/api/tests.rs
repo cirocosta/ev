@@ -3473,6 +3473,177 @@ async fn a_retried_notification_action_runs_once() {
     assert_eq!(inputs(&app).len(), 1);
     app.sessions.shutdown().unwrap();
 }
+async fn wait_idle(session: &ev_session::Session) {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while session.info()["status"] != "idle" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("session becomes idle");
+}
+
+#[tokio::test]
+async fn stale_goal_notification_cannot_change_goal_or_controller() {
+    let (root, app) = fixture(true);
+    for (index, (action, replacement)) in [
+        ("resume", "different"),
+        ("clear", "different"),
+        ("clear", "reused"),
+        ("resume", "cycled"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("{index:032x}");
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "unconfigured-goal-test".into(),
+                    permissions: "read-only".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        session.claim("peer").unwrap();
+        let goal_id = "a".repeat(32);
+        let set = |goal: &str| {
+            session
+                .goal(
+                    "peer",
+                    json!({"action":"set","id":goal,"objective":"test goal"}),
+                )
+                .unwrap()
+        };
+        let pause = || session.goal("peer", json!({"action":"pause"})).unwrap();
+        set(&goal_id);
+        pause();
+        wait_idle(&session).await;
+        let slot = format!("session/{id}");
+        app.notifications
+            .refresh_session(&session.info(), None)
+            .unwrap();
+        let old = app.notifications.get(&slot).unwrap().unwrap();
+        assert!(old.actions.iter().any(|a| a.id == action));
+        match replacement {
+            "cycled" => session.goal("peer", json!({"action":"resume"})).unwrap(),
+            "reused" => {
+                session.goal("peer", json!({"action":"clear"})).unwrap();
+                set(&goal_id);
+            }
+            _ => set(&"b".repeat(32)),
+        }
+        pause();
+        wait_idle(&session).await;
+        let before = session.info();
+        let witness = session
+            .subscribe(before["last_seq"].as_u64().unwrap())
+            .unwrap();
+        let route = format!("/v1/notifications/session%2F{id}/act");
+        let stale =
+            json!({"state": old.state, "action": action, "key": "c".repeat(32), "claim": true});
+        let response = request(app.clone(), "POST", &route, &stale.to_string()).await;
+        let after = session.info();
+        let control: Vec<_> = witness
+            .receiver
+            .try_iter()
+            .filter(|frame| frame["type"] == "control")
+            .collect();
+        assert_eq!(
+            (
+                response.status(),
+                &after["goal"],
+                &after["controller"],
+                control.len()
+            ),
+            (StatusCode::CONFLICT, &before["goal"], &json!("peer"), 0),
+            "{action}/{replacement}"
+        );
+        assert_eq!(
+            after["last_seq"], before["last_seq"],
+            "{action}/{replacement}"
+        );
+        app.notifications.refresh_session(&after, None).unwrap();
+        let fresh = app.notifications.get(&slot).unwrap().unwrap();
+        assert_ne!(old.state, fresh.state);
+        assert_eq!(
+            request(app.clone(), "POST", &route, &stale.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let key = "d".repeat(32);
+        let fresh_request = json!({"state":fresh.state,"action":action,"key":key,"claim":true});
+        if action == "resume" {
+            // simulate losing the settlement after the journal accepted Resume.
+            app.notifications
+                .pend(
+                    &key,
+                    ev_store::notify::Acted {
+                        id: slot.clone(),
+                        state: fresh.state.clone(),
+                        session: id.clone(),
+                        action: fresh
+                            .actions
+                            .into_iter()
+                            .find(|offer| offer.id == action)
+                            .unwrap(),
+                        ..ev_store::notify::Acted::default()
+                    },
+                )
+                .unwrap();
+            session
+                .goal_notification("test", true, &fresh.state, action, &key)
+                .unwrap();
+            assert_eq!(session.info()["controller"], "test");
+            assert!(
+                session
+                    .events()
+                    .iter()
+                    .any(|event| event["type"] == "input" && event["input"]["id"] == key)
+            );
+            session.claim("peer").unwrap();
+            wait_idle(&session).await;
+            pause();
+        } else {
+            assert_eq!(
+                request(app.clone(), "POST", &route, &fresh_request.to_string())
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            assert_eq!(session.info()["goal"]["status"], "cleared");
+            assert_eq!(session.info()["controller"], "test");
+            session.claim("peer").unwrap();
+        }
+        let before_retry = session.info();
+        let witness = session
+            .subscribe(before_retry["last_seq"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(
+            request(app.clone(), "POST", &route, &fresh_request.to_string())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "peer");
+        assert_eq!(session.info()["last_seq"], before_retry["last_seq"]);
+        assert!(
+            !witness
+                .receiver
+                .try_iter()
+                .any(|frame| frame["type"] == "control")
+        );
+    }
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn goal_sets_need_an_id_and_clearing_twice_succeeds() {
     let (_root, app) = fixture(true);

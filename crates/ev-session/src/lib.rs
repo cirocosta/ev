@@ -528,9 +528,10 @@ impl Manager {
     fn write_new(
         &self,
         id: &str,
-        description: Value,
+        mut description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        description["incarnation"] = json!(new_id());
         // noted after the first record, which lands before the generation
         // moves: until then a listing reads the directory, and its test
         // check knows the journal may still fold differently.
@@ -2331,10 +2332,13 @@ impl Session {
         reason = "command admission is kept on the owning session interface"
     )]
     fn action(&self, owner: &Inner, client: &str) -> Result<()> {
+        check_controller(owner, client)?;
+        Self::admit_action(owner, client)
+    }
+    fn admit_action(owner: &Inner, client: &str) -> Result<()> {
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
-        check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -3446,6 +3450,9 @@ fn summarize(
     }
     if let Some(goal) = &state.view.goal {
         object.insert("goal".into(), json!(goal));
+        if let Some(state) = goals::notification_state(state) {
+            object.insert("goal_notification_state".into(), json!(state));
+        }
     }
     if let Some(label) = &state.view.label {
         object.insert("label".into(), json!(label));
