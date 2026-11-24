@@ -15,7 +15,10 @@ final class JiraMineModel {
     /// The next page failed; the rows above it stay.
     private(set) var pageFailed = false
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var paging = false
+    /// The generation whose page is on its way; nil when none is. A
+    /// refresh starts a new generation, so an old page never holds back
+    /// the new one.
+    @ObservationIgnored private var paging: Int?
     @ObservationIgnored private let fetch: @Sendable (String?) async throws -> Jira.Page
 
     init(fetch: @escaping @Sendable (String?) async throws -> Jira.Page) {
@@ -43,12 +46,17 @@ final class JiraMineModel {
         loaded = true
     }
 
-    /// The page after the rows shown, once; nothing while one is on its way.
+    /// The page after the rows shown, once; nothing while one of this
+    /// generation is on its way.
     func more() async {
-        guard let next = cursor, !paging, !pageFailed else { return }
+        guard let next = cursor, paging != generation, !pageFailed else { return }
         let asked = generation
-        paging = true
-        defer { paging = false }
+        paging = asked
+        defer {
+            if paging == asked {
+                paging = nil
+            }
+        }
         do {
             let page = try await fetch(next)
             // a refresh while it was on its way made it obsolete.

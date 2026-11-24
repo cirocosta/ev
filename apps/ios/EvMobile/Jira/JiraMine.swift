@@ -58,9 +58,11 @@ struct JiraMine: View {
                     .font(.footnote.weight(.semibold))
             }
         } else {
+            // keyed to the cursor: a refresh that brings a new one while
+            // the footer is on screen asks for its page too.
             ProgressView()
                 .frame(maxWidth: .infinity)
-                .onAppear { Task { await model.more() } }
+                .task(id: model.cursor) { await model.more() }
         }
     }
 

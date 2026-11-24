@@ -139,7 +139,9 @@ struct JiraIssuePage: View {
             if !kept.isEmpty, used + size > budget {
                 break
             }
-            kept.append(block)
+            // a first block larger than the whole budget is cut to it: one
+            // huge paragraph would otherwise be built and read in full.
+            kept.append(size > budget ? block.cut(to: budget) : block)
             used += size
         }
         return kept
@@ -202,6 +204,33 @@ struct JiraIssuePage: View {
 }
 
 extension MarkdownBlock {
+    /// The block with no more than about `limit` characters of text, its
+    /// cut marked.
+    func cut(to limit: Int) -> MarkdownBlock {
+        func short(_ text: String) -> String {
+            text.count > limit ? String(text.prefix(limit)) + "…" : text
+        }
+        switch self {
+        case let .heading(level, text): return .heading(level, short(text))
+        case let .paragraph(text): return .paragraph(short(text))
+        case let .quote(text): return .quote(short(text))
+        case let .code(language, text): return .code(language: language, text: short(text))
+        case let .list(items):
+            var used = 0
+            return .list(items.prefix { item in
+                defer { used += item.text.count }
+                return used < limit
+            }.map(\.self))
+        case let .table(header, rows, first, plan):
+            var used = header.joined().count
+            return .table(header: header, rows: rows.prefix { row in
+                defer { used += row.joined().count }
+                return used < limit
+            }.map(\.self), first: first, plan: plan)
+        case .visual, .rule: return self
+        }
+    }
+
     /// About how much text the block shows, for a preview's budget.
     var textLength: Int {
         switch self {

@@ -107,4 +107,37 @@ struct JiraMineTests {
         await model.retry()
         #expect(!model.pageFailed && model.items.map(\.key) == ["A-1", "A-2"] && model.cursor == nil)
     }
+
+    /// A refresh while an old page is on its way leaves the new page free
+    /// to load: the old one does not hold the paging slot.
+    @Test func aRefreshDuringAnOldPageCanStillPage() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+
+        pages.hold("c1")
+        let old = Task { await model.more() }
+        while !pages.isWaiting("c1") {
+            await Task.yield()
+        }
+        pages.answer(nil, Jira.Page(items: [item("B-1")], cursor: "c2"))
+        pages.answer("c2", Jira.Page(items: [item("B-2")]))
+        await model.load()
+        // the footer asks for the new cursor's page while the old is held.
+        await model.more()
+        #expect(model.items.map(\.key) == ["B-1", "B-2"] && model.cursor == nil)
+        pages.release("c1")
+        await old.value
+        #expect(model.items.map(\.key) == ["B-1", "B-2"], "the old page changed nothing")
+    }
+
+    /// A description whose first block alone is huge still previews within
+    /// the budget: the block is cut, not built whole.
+    @Test func aHugeFirstBlockIsCutInThePreview() {
+        let huge = MarkdownBlock.paragraph(String(repeating: "word ", count: 50000))
+        let preview = JiraIssuePage.preview([huge, .paragraph("after")])
+        #expect(preview.count == 1)
+        #expect(preview[0].textLength <= 601)
+    }
 }
