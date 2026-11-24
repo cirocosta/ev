@@ -3485,6 +3485,10 @@ async fn wait_idle(session: &ev_session::Session) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the stale, fresh, and retry requests on the same notification slot"
+)]
 async fn stale_goal_notification_cannot_change_goal_or_controller() {
     let (root, app) = fixture(true);
     for (index, (action, replacement)) in [
@@ -3519,7 +3523,7 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
                     "peer",
                     json!({"action":"set","id":goal,"objective":"test goal"}),
                 )
-                .unwrap()
+                .unwrap();
         };
         let pause = || session.goal("peer", json!({"action":"pause"})).unwrap();
         set(&goal_id);
@@ -3546,8 +3550,8 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
             .subscribe(before["last_seq"].as_u64().unwrap())
             .unwrap();
         let route = format!("/v1/notifications/session%2F{id}/act");
-        let stale =
-            json!({"state": old.state, "action": action, "key": "c".repeat(32), "claim": true});
+        let stale_key = format!("{:032x}", 100 + index);
+        let stale = json!({"state": old.state, "action": action, "key": stale_key, "claim": true});
         let response = request(app.clone(), "POST", &route, &stale.to_string()).await;
         let after = session.info();
         let control: Vec<_> = witness
@@ -3578,7 +3582,7 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
                 .status(),
             StatusCode::CONFLICT
         );
-        let key = "d".repeat(32);
+        let key = format!("{:032x}", 200 + index);
         let fresh_request = json!({"state":fresh.state,"action":action,"key":key,"claim":true});
         if action == "resume" {
             // simulate losing the settlement after the journal accepted Resume.
