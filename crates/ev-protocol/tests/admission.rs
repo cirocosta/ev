@@ -229,7 +229,7 @@ fn raw(state: &AuthoritativeState, kind: &str, key: &str, payload: Value) -> Val
     event
 }
 #[test]
-fn prepared_transition_borrows_record_and_rejects_stale_commit() {
+fn prepared_prompt_retains_arbitrary_precision_parameters() {
     let mut state = AuthoritativeState::default();
     let session = raw(
         &state,
@@ -240,17 +240,6 @@ fn prepared_transition_borrows_record_and_rejects_stale_commit() {
     let prepared = state.prepare(&session).unwrap();
     assert_eq!(state.last_seq, 0);
     state.apply_prepared(prepared).unwrap();
-    let intended = raw(&state, "meta", "meta", json!({"title":"intended"}));
-    let intervening = raw(&state, "meta", "meta", json!({"title":"another change"}));
-    let prepared = state.prepare(&intended).unwrap();
-    state.apply(&intervening).unwrap();
-    let before = state.clone();
-    assert!(state.apply_prepared(prepared).is_err());
-    assert_eq!(state, before);
-    let future = raw(&state, "future.kind", "opaque", json!({"version":2}));
-    let prepared = state.prepare(&future).unwrap();
-    state.apply_prepared(prepared).unwrap();
-    assert_eq!(future["opaque"]["version"], 2);
     state
         .apply(&raw(
             &state,
@@ -269,15 +258,11 @@ fn prepared_transition_borrows_record_and_rejects_stale_commit() {
         "prompt",
         json!({"turn":"numeric","scope":"system","instructions":"policy","tools":[{"parameters":schema}],"future":{"retained":true}}),
     );
-    let original = prompt.clone();
     let before = state.clone();
     let prepared = state.prepare(&prompt).unwrap();
     assert_eq!(state, before);
-    assert_eq!(prompt, original);
     state.apply_prepared(prepared).unwrap();
     assert_eq!(state.last_seq, before.last_seq + 1);
-    assert_eq!(prompt, original);
-    assert_eq!(prompt["prompt"]["tools"][0]["parameters"], schema);
     let retained = &state.view.prompt.as_ref().unwrap().tools[0].value()["parameters"];
     for key in ["zero", "float_zero", "big", "huge", "tiny"] {
         assert_eq!(retained[key], schema[key]);

@@ -31,6 +31,15 @@ struct SubagentTests {
         #expect(try #require(SubagentCall(tool)).session == nil)
     }
 
+    /// A wait reads whole on its own: a local agent has no machine to
+    /// follow the verb.
+    @Test func aWaitSaysWhatItWaitsFor() throws {
+        let local = try call(["session": id], result: nil)
+        #expect(ToolPresentation.headline(local) == "Waiting for agent")
+        let remote = try call(["session": id, "machine": "toronto-ev-6hjf"], result: "done", child: id)
+        #expect(ToolPresentation.headline(remote) == "Waited for agent toronto-ev-6hjf")
+    }
+
     @Test func aRemoteChildIsNotLinkedFromAWaitByID() throws {
         let launch = try call(["task": "Build on Linux", "machine": "toronto-ev-6hjf"], result: "scheduled", child: id)
         let wait = try call(["session": id], result: "subagent \(id): done; status finished", child: id)

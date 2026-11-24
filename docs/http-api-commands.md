@@ -151,16 +151,24 @@ change. An id that the session never saw answers `400` with
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `expect.turn` | No | The id of the turn that the client saw running. |
+| `expect.turn` | With `stop_children` | The id of the turn that the client saw running; with `stop_children`, `""` confirms an idle parent. |
+| `stop_children` | No | The confirmed parent incarnation and directly owned child ids, as for [conditional archive](http-api.md#conditional-archive). |
 
-Requests cancellation of the running turn. It appends nothing itself:
+Without `stop_children`, requests cancellation of the running turn. It appends nothing itself:
 the turn records its `turn.end` with status `interrupted` afterward.
 With no turn running, it answers `200` and does nothing.
 
 Without `expect`, it cancels whichever turn runs. With `expect`, a
 different running turn answers `409` with
 `the turn changed; reload before interrupting`, so a late interrupt
-cannot cancel a newer turn. An empty `expect.turn` answers `400`.
+cannot cancel a newer turn. An empty `expect.turn` answers `400` without
+`stop_children`.
+
+With `stop_children`, the server also interrupts the confirmed delegated
+tasks and waits for their terminal outcomes. It fences new parent turns
+and delegations while it waits. If it cannot confirm the outcomes, it
+returns `409 child_blockers` with the remaining ids; the parent turn and
+some children may already have been interrupted. The parent is not archived.
 
 ## Approvals and questions
 

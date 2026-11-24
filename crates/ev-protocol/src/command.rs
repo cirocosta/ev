@@ -152,6 +152,8 @@ pub struct Discard {
 pub struct Interrupt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<ExpectTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_children: Option<crate::StopChildren>,
 }
 /// The turn the client saw running, so that a late interrupt cannot
 /// cancel a newer one.

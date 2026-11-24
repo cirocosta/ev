@@ -276,6 +276,10 @@ struct ItemPage: View {
                 Label("\(head.label ?? head.ref ?? "?") into \(base.ref ?? "?")", systemImage: "arrow.triangle.merge")
                     .font(.footnote)
             }
+            NavigationLink(value: GitHubRoute.changes(server, repository, number)) {
+                Label("Files Changed", systemImage: "plusminus")
+            }
+            .accessibilityIdentifier("changes-row")
             NavigationLink(value: GitHubRoute.checks(server, repository, number)) {
                 Label("Checks", systemImage: "checklist")
             }

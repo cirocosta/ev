@@ -129,13 +129,16 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => {
-            let turn = interrupt.expect.map(|expect| expect.turn);
-            if turn.as_deref() == Some("") {
+            let turn = interrupt.expect.as_ref().map(|expect| expect.turn.as_str());
+            if let Some(confirmation) = &interrupt.stop_children {
+                session.interrupt_with_children(client, turn, confirmation)?;
+            } else if turn == Some("") {
                 return Err(ServerError::invalid(
                     "expect.turn names a turn; omit expect to interrupt whichever runs",
                 ));
+            } else {
+                session.interrupt(client, turn.unwrap_or_default())?;
             }
-            session.interrupt(client, turn.as_deref().unwrap_or_default())?;
         }
         Command::Decide(decision) => session.decide(client, decision.into())?,
         Command::Answer(answer) => session.answer(client, answer.into())?,

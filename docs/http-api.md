@@ -257,7 +257,7 @@ stream, needs no control.
 `"archive-turn-precondition-v1"`: `""` means no active turn; otherwise send
 the confirmed turn id. The server checks it under the closing lock and returns
 `409 archive_turn_mismatch` if it differs, even with `force`. Omit it for legacy
-behavior; `null` is invalid. See [retry rules](http-api-routes.md#archiving-a-session).
+behavior; `null` is invalid. See [retry and cascade rules](http-api-routes.md#archiving-a-session).
 
 ## Accepted is not completed
 

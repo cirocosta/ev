@@ -192,7 +192,7 @@ impl Session {
                 }
                 let task = scoped_task(task, &owns, &excludes);
                 let mut owner = lock(&self.inner);
-                if owner.ending() {
+                if owner.ending() || owner.cascading {
                     return Err(SessionError::closed());
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
@@ -251,6 +251,17 @@ impl Session {
         now: bool,
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
+    ) -> Result<ev_tools::ToolResult> {
+        self.stop_child_before(child, now, cancel, clock, None)
+    }
+
+    pub(crate) fn stop_child_before(
+        self: &Arc<Self>,
+        child: &str,
+        now: bool,
+        cancel: &AtomicBool,
+        clock: &dyn Fn() -> Instant,
+        deadline: Option<Instant>,
     ) -> Result<ev_tools::ToolResult> {
         // read before the request is sent: whoever sees the request knows
         // the grace has begun.
@@ -312,16 +323,17 @@ impl Session {
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
-        let interrupted = |how: &str| match self.interrupt_child(&machine, child, lasting)? {
-            // the task's turn ended before the stop reached it, though this
-            // session has not recorded that yet: nothing was interrupted.
-            Some(outcome) => Ok(delegation_result(
-                child,
-                &outcome.status,
-                &format!("its turn ended before the stop reached it; {DELIVERY}"),
-            )),
-            None => Ok(delegation_result(child, "interrupted", how)),
-        };
+        let interrupted =
+            |how: &str| match self.interrupt_child(&machine, child, lasting, deadline)? {
+                // the task's turn ended before the stop reached it, though this
+                // session has not recorded that yet: nothing was interrupted.
+                Some(outcome) => Ok(delegation_result(
+                    child,
+                    &outcome.status,
+                    &format!("its turn ended before the stop reached it; {DELIVERY}"),
+                )),
+                None => Ok(delegation_result(child, "interrupted", how)),
+            };
         if let Some(error) = record_error.as_ref().filter(|_| !machine.is_empty()) {
             return interrupted(&format!(
                 "interrupted at once; unable to record the stop for reconnect: {error}"
@@ -396,12 +408,16 @@ impl Session {
         machine: &str,
         child: &str,
         cancel: &AtomicBool,
+        deadline: Option<Instant>,
     ) -> Result<Option<task::Outcome>> {
         if !machine.is_empty() {
-            return self
-                .remote_children()?
-                .stop(&remote_handle(machine, child), cancel)
-                .map(|()| None);
+            let remote = self.remote_children()?;
+            let handle = remote_handle(machine, child);
+            return match deadline {
+                Some(deadline) => remote.stop_before(&handle, cancel, deadline),
+                None => remote.stop(&handle, cancel),
+            }
+            .map(|()| None);
         }
         let session = self.manager()?.get(child)?;
         let mut task = child_task(&session, child);
@@ -1096,14 +1112,26 @@ impl Session {
                                 format!("{answer}\n\n{error}")
                             };
                             session.finish_delegated_approval(&id);
-                            session.update_delegation(
+                            if session.update_delegation_if(
                                 &id,
                                 if status.is_empty() { "done" } else { status },
                                 &result,
-                            );
-                            return;
-                        }
-                        if observe_stopped && info["turn"].as_str().is_none() {
+                                |_| true,
+                            ) {
+                                return;
+                            }
+                            let owner = lock(&session.inner);
+                            if owner.ending()
+                                || !owner
+                                    .state
+                                    .view
+                                    .delegations
+                                    .iter()
+                                    .any(|d| d.child == id && !d.terminal())
+                            {
+                                return;
+                            }
+                        } else if observe_stopped && info["turn"].as_str().is_none() {
                             session.update_delegation(&id, "unreachable", "stop recorded; the remote task has no confirmed turn or outcome yet");
                         } else {
                             finish_stop = false;
