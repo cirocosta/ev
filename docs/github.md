@@ -166,7 +166,9 @@ credentials, not the token.
 
 The models of the write ledger, the client's draft, and the stale-answer
 fences are in [specs/github](../specs/github); `specs/github/check.sh`
-runs TLC on each with its broken variants. The iOS UI tests that drive
+runs TLC on each with its broken variants, and each broken variant must
+fail with the violation its `expect` line names. `check-test.sh` shows
+that a typo or a missing module fails the check. The iOS UI tests that drive
 these pages are `GitHubTests` in `apps/ios/EvMobileUITests`, against
 [github-fixture.py](../scripts/github-fixture.py);
 [github-drop-proxy.py](../scripts/github-drop-proxy.py) loses a real
