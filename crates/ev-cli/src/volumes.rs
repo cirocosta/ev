@@ -38,7 +38,8 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             }
         }
     }
-    let (mut request, supports_image_hint) = client.volume_session_request_with_image_hint(Vec::new())?;
+    let (mut request, supports_image_hint) =
+        client.volume_session_request_with_image_hint(Vec::new())?;
     if args.has("id") {
         if !valid_session(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));

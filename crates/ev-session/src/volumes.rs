@@ -88,6 +88,7 @@ impl Manager {
     /// Create a session from inputs; `progress` hears each slow step. With
     /// `listed_only`, as for a network caller, a pod must run in a pool
     /// that the server's settings list.
+    #[allow(clippy::too_many_lines)] // keep admission, retry identity and placement in order.
     pub fn create_volumes(
         &self,
         raw: Value,
@@ -136,9 +137,10 @@ impl Manager {
                 }
                 (None, _) => None,
             };
-            let hash = request.identity_hash(pod.as_ref().is_some_and(|pod| {
-                pod.provider == ev_protocol::MICROVM_PROVIDER
-            }))?;
+            let hash = request.identity_hash(
+                pod.as_ref()
+                    .is_some_and(|pod| pod.provider == ev_protocol::MICROVM_PROVIDER),
+            )?;
             let _operation = self.operation();
             if let Some(session) = self.existing_volumes(&request)? {
                 session
@@ -245,7 +247,11 @@ impl Manager {
             text(&inner.state.session["pod"], "provider") == ev_protocol::MICROVM_PROVIDER
         };
         let hash = request.identity_hash(microvm)?;
-        if text(&lock(&session.inner).state.session["volume"], "request_hash") != hash {
+        if text(
+            &lock(&session.inner).state.session["volume"],
+            "request_hash",
+        ) != hash
+        {
             return Err(SessionError::conflict(
                 "session id belongs to a different request",
             ));
@@ -694,19 +700,24 @@ impl Manager {
 #[cfg(test)]
 mod tests;
 
-
 fn passive_volume_header(path: &Path) -> Option<Value> {
     const LIMIT: u64 = 1 << 20;
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits().cast_signed())
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut line = Vec::new();
-    BufReader::new(file.take(LIMIT + 1)).read_until(b'\n', &mut line).ok()?;
+    BufReader::new(file.take(LIMIT + 1))
+        .read_until(b'\n', &mut line)
+        .ok()?;
     if line.len() as u64 > LIMIT || line.last() != Some(&b'\n') {
         return None;
     }

@@ -42,6 +42,60 @@ public struct GoalChange: Decodable, Sendable {
     enum CodingKeys: String, CodingKey { case id, action, objective, budget, reason, verdict }
 }
 
+/// A part of a goal that was finished, as the working model recorded it.
+/// A goal with no end in sight ("triage issues until none is left") is
+/// followed by these: each says what a batch of the work achieved.
+public struct Milestone: Equatable, Sendable, Identifiable {
+    /// The record that carries it.
+    public var seq: UInt64
+    public var text: String
+    /// When it was recorded, as the server wrote it.
+    public var time: String
+
+    public var id: UInt64 {
+        seq
+    }
+
+    /// How many a transcript keeps at hand.
+    public static let kept = 200
+}
+
+/// The plan a session keeps of its own work: steps, each pending, in
+/// progress or done. The model writes it whole with its `plan` tool, as
+/// often as it likes; the last one stands. They are a goal's milestones:
+/// a goal says whether the work is done, and these say how far it is.
+public struct Checklist: Equatable, Sendable {
+    public struct Step: Equatable, Sendable {
+        public enum Status: String, Sendable {
+            case pending
+            case working = "in_progress"
+            case done
+        }
+
+        public var text: String
+        public var status: Status
+    }
+
+    public var title: String
+    public var steps: [Step]
+
+    /// From the arguments of a `plan` call; nil when it lists no step.
+    public init?(_ arguments: JSONValue) {
+        guard case let .array(listed)? = arguments["steps"] else { return nil }
+        steps = listed.compactMap { step in
+            guard let text = step["text"]?.string, !text.isEmpty else { return nil }
+            return Step(text: text, status: Step.Status(rawValue: step["status"]?.string ?? "") ?? .pending)
+        }
+        guard !steps.isEmpty else { return nil }
+        title = arguments["title"]?.string ?? ""
+    }
+
+    /// The step being worked on now.
+    public var current: Step? {
+        steps.first { $0.status == .working }
+    }
+}
+
 /// A session's goal as its records leave it, folded the way the server
 /// folds them (crates/ev-protocol/src/goal.rs).
 public struct Goal: Equatable, Sendable {
@@ -65,6 +119,9 @@ public struct Goal: Equatable, Sendable {
     public var budget = Goal.turns
     /// Why it stands as it does, when something said so.
     public var reason = ""
+    /// How many milestones it reached, and what the latest one was.
+    public var milestones = 0
+    public var milestone = ""
 
     /// The turns a goal gets when none are asked for.
     public static let turns = 8
@@ -83,6 +140,12 @@ public struct Goal: Equatable, Sendable {
         case "complete": (next.status, next.reason) = (.done, change.reason)
         case "block": (next.status, next.reason) = (.blocked, change.reason)
         case "limit": (next.status, next.reason) = (.spent, change.reason)
+        case "milestone":
+            // progress, not an end: it keeps working, and its turns, a
+            // limit on work that gets nowhere, are counted anew.
+            next.milestones += 1
+            next.milestone = change.reason
+            next.used = 0
         case "audit":
             guard let verdict = change.verdict else { return next }
             next.used += 1

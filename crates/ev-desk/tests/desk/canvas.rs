@@ -216,9 +216,14 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     let id = stage_ready_chip(&mut rig, &bus, png(320, 160));
 
+    // loading the photo can move Cancel between pointer down and up
+    let dismiss = |rig: &mut Rig| {
+        rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+        assert!(rig.center_of("Drawing surface").is_none());
+    };
     rig.click_label(CHIP_NAME);
     assert!(rig.center_of("Drawing surface").is_some());
-    rig.click_label("Cancel");
+    dismiss(&mut rig);
     let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
     assert_eq!(chip.id, id);
     let detail = chip.detail.clone();
@@ -233,7 +238,7 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
     ] {
         rig.click(x, y);
         assert!(rig.center_of("Drawing surface").is_some());
-        rig.click_label("Cancel");
+        dismiss(&mut rig);
     }
 
     let edit = (x + w / 2.0, y + h / 2.0);
@@ -248,7 +253,7 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
 
     rig.enter(false);
     assert!(rig.center_of("Drawing surface").is_some());
-    rig.click_label("Cancel");
+    dismiss(&mut rig);
 
     let (x, y, w, h) = rig.rect_of("Remove").unwrap();
     rig.click(x + w - 1.0, y + h / 2.0);
