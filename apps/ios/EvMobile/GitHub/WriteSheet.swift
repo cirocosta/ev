@@ -28,6 +28,26 @@ final class Drafts {
         try? shelf.save(Array(all.values))
     }
 
+    /// Sends the draft's write: the one in flight again, under its id, or
+    /// a new one for what is typed now. The write leaves only once its id
+    /// is on disk: a lost reply and a relaunch would otherwise send what
+    /// GitHub may have under a second id. A failed save throws, sends
+    /// nothing, and leaves the draft as it was.
+    func submit(
+        _ target: GitHub.DraftTarget,
+        base: GitHub.Expect?,
+        make: (String) -> GitHub.Operation,
+        deliver: (GitHub.Operation) async -> Void
+    ) async throws {
+        var current = draft(target, base: base)
+        let operation = current.send(make)
+        var next = all
+        next[target] = current
+        try shelf.save(Array(next.values))
+        all = next
+        await deliver(operation)
+    }
+
     func remove(_ target: GitHub.DraftTarget) {
         all[target] = nil
         try? shelf.save(Array(all.values))
@@ -66,6 +86,8 @@ struct WriteSheet: View {
     let done: (GitHub.OperationStatus) -> Void
     @State private var busy = false
     @State private var confirmingResend = false
+    /// Why the last Send sent nothing, or the last check found nothing.
+    @State private var notSent: String?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
     private var drafts: Drafts {
@@ -90,6 +112,12 @@ struct WriteSheet: View {
                 if let draft {
                     fields(draft)
                     status(draft)
+                }
+                if let notSent {
+                    Section {
+                        Label(notSent, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failed)
+                            .accessibilityIdentifier("outcome-not-sent")
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -299,11 +327,13 @@ struct WriteSheet: View {
         // the outcome shows below the text; the keyboard would cover it.
         typing = false
         // the draft as kept, which this sheet's edits were saved to.
-        var current = drafts.draft(target, base: base)
-        let snapshot = current
-        let operation = current.send { operation($0, snapshot) }
-        drafts.put(current)
-        await deliver(operation)
+        let snapshot = drafts.draft(target, base: base)
+        notSent = nil
+        do {
+            try await drafts.submit(target, base: base, make: { operation($0, snapshot) }, deliver: deliver)
+        } catch {
+            notSent = "Not sent: the draft could not be saved (\(error.localizedDescription))."
+        }
     }
 
     /// Observes the write in flight: a pending one is sent again under its
@@ -311,6 +341,7 @@ struct WriteSheet: View {
     /// one is looked for.
     private func resume() async {
         guard let submission = drafts.all[target]?.submission else { return }
+        notSent = nil
         busy = true
         defer { busy = false }
         if case .pending = submission.outcome {
@@ -321,6 +352,8 @@ struct WriteSheet: View {
             try await settle(client.githubOperation(submission.operation.id))
         } catch {
             fail(submission.operation.id, error)
+            notSent = "Could not check: \(error.localizedDescription). " +
+                "The write may still have been made."
         }
     }
 
