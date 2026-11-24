@@ -69,8 +69,12 @@ struct ComposerLayout: Layout {
         let leading = subviews[1].sizeThatFits(.unspecified)
         let trailing = subviews[2].sizeThatFits(.unspecified)
         let rowY = compact ? bounds.midY : bounds.maxY - Space.item - Self.row / 2
+        // open, the leading group may take the row up to the trailing one:
+        // what grows there, as a live room's words, stops short of it.
+        let room = max(0, bounds.width - Space.item * 2 - trailing.width - Space.tight)
         subviews[1].place(
-            at: CGPoint(x: bounds.minX + Space.item, y: rowY), anchor: .leading, proposal: ProposedViewSize(leading)
+            at: CGPoint(x: bounds.minX + Space.item, y: rowY), anchor: .leading,
+            proposal: compact ? ProposedViewSize(leading) : ProposedViewSize(width: room, height: Self.row)
         )
         subviews[2].place(
             at: CGPoint(x: bounds.maxX - Space.item, y: rowY), anchor: .trailing, proposal: ProposedViewSize(trailing)
