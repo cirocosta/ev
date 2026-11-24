@@ -5,7 +5,8 @@ import Observation
 /// The person's tickets as pages arrive. A refresh starts a new
 /// generation: a page asked for before it, and answered after, changes
 /// nothing. A page that fails leaves the rows as they were and offers to
-/// try again.
+/// try again. Once Jira is denied, the rows go with the access: they are
+/// not shown as current.
 @MainActor @Observable
 final class JiraMineModel {
     private(set) var items: [Jira.Item] = []
@@ -41,9 +42,24 @@ final class JiraMineModel {
             pageFailed = false
         } catch {
             guard asked == generation else { return }
-            self.error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            let error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            self.error = error
+            // a busy or unreachable Jira keeps the last rows, with a
+            // warning above them; a denied one takes them away.
+            if Jira.denies(error) {
+                forget()
+            }
         }
         loaded = true
+    }
+
+    /// Drops what was read: a page still on its way belongs to an older
+    /// generation, and the cursor that would ask for the next is gone.
+    private func forget() {
+        generation += 1
+        items = []
+        cursor = nil
+        pageFailed = false
     }
 
     /// The page after the rows shown, once; nothing while one of this
@@ -64,6 +80,10 @@ final class JiraMineModel {
             let known = Set(items.map(\.key))
             items += page.items.filter { !known.contains($0.key) }
             cursor = page.cursor
+        } catch let error as EvError where Jira.denies(error) {
+            guard asked == generation else { return }
+            self.error = error
+            forget()
         } catch {
             guard asked == generation else { return }
             pageFailed = true

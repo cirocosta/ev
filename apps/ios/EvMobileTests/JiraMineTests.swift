@@ -16,6 +16,7 @@ private final class Pages: Sendable {
         var held: Set<String> = []
         var waiting: [String: CheckedContinuation<Void, Never>] = [:]
         var failOnce: Set<String> = []
+        var refusals: [String: EvError] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -40,6 +41,11 @@ private final class Pages: Sendable {
         state.withLock { _ = $0.failOnce.insert(cursor) }
     }
 
+    /// Every ask for `cursor` is refused with `code` until answered again.
+    func refuse(_ cursor: String?, code: String, status: Int = 403) {
+        state.withLock { $0.refusals[cursor ?? ""] = EvError(status: status, code: code, message: code) }
+    }
+
     func isWaiting(_ cursor: String) -> Bool {
         state.withLock { $0.waiting[cursor] != nil }
     }
@@ -57,6 +63,9 @@ private final class Pages: Sendable {
                     c.resume()
                 }
             }
+        }
+        if let refusal = state.withLock({ $0.refusals[key] }) {
+            throw refusal
         }
         if state.withLock({ $0.failOnce.remove(key) != nil }) {
             throw URLError(.networkConnectionLost)
@@ -148,5 +157,54 @@ struct JiraMineTests {
     @Test func aShortDescriptionIsNotTruncated() {
         let preview = JiraIssuePage.preview([.paragraph("Short."), .paragraph("Also short.")])
         #expect(preview.blocks.count == 2 && !preview.truncated)
+    }
+
+    /// Access is revoked after a good load: the tickets go, with their
+    /// cursor, and a page asked for before the refusal changes nothing.
+    @Test func aDeniedRefreshTakesTheTicketsAway() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
+        pages.answer("c1", Jira.Page(items: [item("A-2")], cursor: nil))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+
+        pages.hold("c1")
+        let old = Task { await model.more() }
+        while !pages.isWaiting("c1") {
+            await Task.yield()
+        }
+        pages.refuse(nil, code: "jira_inaccessible")
+        await model.load()
+        #expect(model.items.isEmpty && model.cursor == nil && model.error?.code == "jira_inaccessible")
+
+        pages.release("c1")
+        await old.value
+        #expect(model.items.isEmpty && model.cursor == nil, "the held page belongs to the denied generation")
+    }
+
+    /// A busy or unreachable Jira on refresh keeps the last good tickets,
+    /// with the error the page shows above them.
+    @Test func aBusyRefreshKeepsTheTickets() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+
+        pages.refuse(nil, code: "jira_busy", status: 503)
+        await model.load()
+        #expect(model.items.map(\.key) == ["A-1"] && model.cursor == "c1" && model.error?.code == "jira_busy")
+    }
+
+    /// A ticket page forgets what it read when Jira is denied or the
+    /// ticket is gone; a transient failure keeps it.
+    @Test func aTicketIsForgottenOnlyWhenItCannotBeRead() {
+        func error(_ code: String, _ status: Int) -> EvError {
+            EvError(status: status, code: code, message: "")
+        }
+        #expect(JiraIssuePage.forgets(error("jira_unconfigured", 409)))
+        #expect(JiraIssuePage.forgets(error("jira_inaccessible", 403)))
+        #expect(JiraIssuePage.forgets(error("not_found", 404)))
+        #expect(!JiraIssuePage.forgets(error("jira_busy", 503)))
+        #expect(!JiraIssuePage.forgets(error("", 0)))
     }
 }

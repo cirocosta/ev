@@ -4,6 +4,13 @@ import Foundation
 /// person's assigned tickets, and one ticket with its parent and children.
 /// Read only.
 public enum Jira {
+    /// The machine can no longer read Jira for the person: not set up,
+    /// set up wrongly, or refused. What was read before is not current
+    /// any more, so it is not shown as if it were.
+    public static func denies(_ error: EvError) -> Bool {
+        ["jira_unconfigured", "jira_configuration", "jira_inaccessible"].contains(error.code)
+    }
+
     /// Advertised by a server whose Jira connection is configured.
     public static let capability = "jira-browse-v1"
 

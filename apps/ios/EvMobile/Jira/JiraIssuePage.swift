@@ -21,6 +21,9 @@ struct JiraIssuePage: View {
 
     var body: some View {
         List {
+            if let error, issue != nil {
+                JiraStaleWarning(error: error) { await load() }
+            }
             if let issue {
                 Section { header(issue.item) }
                     .listRowBackground(Color.clear)
@@ -209,8 +212,22 @@ struct JiraIssuePage: View {
             issue = fetched
             error = nil
         } catch {
-            self.error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            let error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            self.error = error
+            // a ticket that is gone, or a Jira that is denied, is not
+            // shown as current, nor shared; a busy one keeps the last read.
+            if Self.forgets(error) {
+                issue = nil
+                blocks = nil
+                whole = false
+            }
         }
+    }
+
+    /// The read ticket is no longer to be shown: Jira is denied, or the
+    /// ticket is not there for the person any more.
+    nonisolated static func forgets(_ error: EvError) -> Bool {
+        Jira.denies(error) || error.status == 404
     }
 
     /// What an epic's children are called, and anything else's.

@@ -14,6 +14,9 @@ struct JiraMine: View {
 
     var body: some View {
         List {
+            if let error = model.error, !model.items.isEmpty {
+                JiraStaleWarning(error: error) { await model.load() }
+            }
             ForEach(Jira.sections(model.items), id: \.category) { section in
                 Section {
                     ForEach(section.items) { item in
@@ -105,5 +108,42 @@ struct JiraMine: View {
         case "jira_upstream": "Jira did not answer in time."
         default: error.message
         }
+    }
+}
+
+/// A refresh failed but what was read before is still good to show: it
+/// says so above it, and offers to try again.
+struct JiraStaleWarning: View {
+    let error: EvError
+    let retry: () async -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // at the largest sizes the button goes under the words, which
+        // would otherwise wrap a word to a line.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.close))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.close))
+        layout {
+            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Theme.inkDim)
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text("Could not refresh")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                    Text(JiraMine.explanation(error))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.inkDim)
+                }
+            }
+            if !typeSize.isAccessibilitySize {
+                Spacer(minLength: Space.close)
+            }
+            Button("Try Again") { Task { await retry() } }
+                .font(.footnote.weight(.semibold))
+        }
+        .listRowBackground(Color.clear)
+        .accessibilityElement(children: .contain)
     }
 }
