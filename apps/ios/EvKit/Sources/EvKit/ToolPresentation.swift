@@ -213,24 +213,11 @@ public struct ToolOutcome: Sendable, Equatable {
 }
 
 public extension ToolItem {
-    /// The result decoded; take it once to ask it several things.
-    var outcome: ToolOutcome {
-        ToolOutcome(result)
-    }
-
-    var output: String? {
-        outcome.output
-    }
-
     /// How the call went, for its line: what the server recorded of it,
     /// which reads nothing of the result; from a server that records
     /// none, a bounded part of the result.
     var status: ToolStatus {
         recorded ?? ToolStatus(result)
-    }
-
-    var exitCode: Int? {
-        status.exitCode
     }
 
     var isBackground: Bool {

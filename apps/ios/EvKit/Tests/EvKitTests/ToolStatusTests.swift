@@ -153,11 +153,11 @@ private let large = String(repeating: #"line \"quoted\" \\ with {json: [true]}\n
     let failed = try folded(#","facts":{"shell":{"id":"sh1","exit_code":101,"duration_ms":5}}"#, text: other)
     #expect(failed.recorded == ToolStatus(exitCode: 101, isBackground: false))
     #expect(ToolPresentation(failed).status.exitCode == 101)
-    #expect(failed.exitCode == 101 && !failed.isBackground)
+    #expect(failed.status.exitCode == 101 && !failed.isBackground)
 
     let running = try folded(#","facts":{"shell":{"id":"sh1","background":true,"exit_code":null}}"#, text: other)
     #expect(ToolPresentation(running).verb == "Started")
-    #expect(running.isBackground && running.exitCode == nil)
+    #expect(running.isBackground && running.status.exitCode == nil)
 
     // an older record has no facts: its result is read, within the bound.
     let old = try folded("", text: other)
