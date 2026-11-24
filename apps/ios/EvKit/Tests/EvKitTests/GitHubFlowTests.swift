@@ -360,6 +360,46 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
         #expect(r10)
         #expect(await posts.value == 2)
     }
+
+    @Test func aRefusedLookupLeavesTheWriteUnknownUnderItsId() async throws {
+        let lookups = Counter()
+        StubProtocol.answer = { request in
+            guard request.httpMethod == "GET", request.url!.path.contains("/github/operations/") else {
+                return (404, Data())
+            }
+            // the status of the write is withheld, then not found: neither
+            // says GitHub refused the write.
+            return await lookups.next() == 1
+                ? (403, Data(#"{"error":"o/r is not a repository this server is configured for","code":"forbidden"}"#.utf8))
+                : (404, Data(#"{"error":"no such operation","code":"not_found"}"#.utf8))
+        }
+        let client = stubClient()
+        let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "comment", kind: .issue, number: 7)
+        var draft = GitHub.Draft(target: target, body: "x")
+        let first = draft.send { GitHub.Operation(id: $0, kind: "comment.create") }
+        draft.settle(GitHub.OperationStatus(
+            id: first.id, phase: "unknown", error: GitHub.Failure(code: "unknown", message: "lost")
+        ))
+        for _ in 0 ..< 2 {
+            do {
+                _ = try await client.githubOperation(first.id)
+                Issue.record("the lookup should fail")
+            } catch {
+                draft.failed(error, operation: first.id)
+            }
+            #expect(draft.isUnknown, "a failed lookup is no verdict on the write")
+            #expect(draft.submission?.operation.id == first.id)
+        }
+        let resent = draft.send { GitHub.Operation(id: $0, kind: "comment.create") }
+        #expect(resent.id == first.id, "Send still observes; only Send as New makes a new id")
+        // a matching rejected status does settle it, and frees a new write.
+        draft.settle(GitHub.OperationStatus(
+            id: first.id, phase: "rejected", error: GitHub.Failure(code: "forbidden", message: "refused")
+        ))
+        #expect(draft.submission?.outcome == .rejected("refused"))
+        let anew = draft.send { GitHub.Operation(id: $0, kind: "comment.create") }
+        #expect(anew.id != first.id)
+    }
 }
 
 actor Counter {

@@ -287,13 +287,14 @@ public extension GitHub {
 
         /// A failure to hear from the server about the write `id`: one that
         /// may have arrived stays pending, to be observed under its id; one
-        /// the server refused is rejected. A failure about an earlier write
-        /// changes nothing.
+        /// the server refused when it was sent is rejected. A failure about
+        /// an earlier write changes nothing.
         public mutating func failed(_ error: Error, operation id: String) {
             guard submission?.operation.id == id else { return }
-            // a refusal recorded nothing; anything else may have arrived,
-            // and the next look observes it under its id.
-            if let e = error as? EvError, e.isRefusal {
+            // only the answer to the send itself can refuse it. Once the
+            // outcome is unknown, a 403 or 404 is about the lookup, and the
+            // write keeps its id and its warning.
+            if case .pending = submission?.outcome, let e = error as? EvError, e.isRefusal {
                 submission?.outcome = .rejected(e.message)
             }
         }
