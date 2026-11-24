@@ -221,7 +221,16 @@ impl Store {
         self.build_catalog(true)
     }
     fn build_catalog(&self, for_validation: bool) -> Result<Value, Error> {
-        let config = self.effective()?;
+        let config = if for_validation {
+            // existing sessions use saved connections, not machine assignments.
+            // retain picker model ordering for provider-only commands, but do
+            // not require the unrelated default assignments to be runnable.
+            let (mut config, _) = self.config()?;
+            self.overrides(&mut config);
+            config
+        } else {
+            self.effective()?
+        };
         let providers: Vec<_> = config
             .connections
             .iter()

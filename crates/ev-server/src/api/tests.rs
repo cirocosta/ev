@@ -2207,6 +2207,49 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn settings_change_ignores_a_broken_machine_work_default() {
+    let (root, mut app, _) = info_fixture(&[]);
+    let id = "a".repeat(32);
+    app.sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "codex".into(),
+                model: "gpt-6.2-sol".into(),
+                effort: "medium".into(),
+                permissions: "read-only".into(),
+            },
+            None,
+        )
+        .unwrap();
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        [("EV_EFFORT".into(), "auto".into())].into(),
+    ));
+    assert!(app.providers.defaults().is_err());
+    assert!(app.providers.connection("codex").is_ok());
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let path = format!("/v1/sessions/{id}/commands");
+    let response = request(
+        app.clone(),
+        "POST",
+        &path,
+        r#"{"type":"settings.change","effort":"high"}"#,
+    )
+    .await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", value(response).await);
+    let after = journal_events(&app, &id);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[before.len()]["settings"], json!({"effort":"high"}));
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "the table runs every command shape through one HTTP fixture"
@@ -2271,6 +2314,20 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
             Some(("gpt-6.2-sol", "low, medium, high, xhigh, max")),
         ),
         // provider-only uses the resolved default model, not the source model.
+        (
+            "codex",
+            "custom",
+            "",
+            json!({"provider":"claude"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"provider":"claude"}),
+            None,
+        ),
         (
             "codex",
             "custom",
@@ -2348,12 +2405,55 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
             assert_eq!(after[before.len()]["type"], "settings");
             let mut change = change.as_object().unwrap().clone();
             change.remove("type");
+            if change.contains_key("provider") && !change.contains_key("model") {
+                change.insert("model".into(), json!("claude-sonnet-5-5"));
+            }
             assert_eq!(after[before.len()]["settings"], Value::Object(change));
         }
     }
     app.sessions.shutdown().unwrap();
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+#[tokio::test]
+async fn delayed_effort_change_checks_the_committed_model() {
+    let (_root, app, _) = info_fixture(&[]);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"model":"custom","effort":"medium"});
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let path = format!("/v1/sessions/{id}/commands");
+    let send = |client, body| {
+        crate::router(app.clone()).oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("X-Ev-Client", client)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let claim = r#"{"type":"control.claim"}"#;
+    assert_eq!(send("phone", claim).await.unwrap().status(), StatusCode::OK);
+    // the phone prepares its edit while the custom model is still selected.
+    let delayed = r#"{"type":"settings.change","effort":"unsupported"}"#;
+    assert_eq!(send("desk", claim).await.unwrap().status(), StatusCode::OK);
+    let switch = r#"{"type":"settings.change","model":"gpt-6.2-sol"}"#;
+    assert_eq!(send("desk", switch).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send("phone", claim).await.unwrap().status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let response = send("phone", delayed).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = value(response).await;
+    assert_eq!(body["code"], "invalid");
+    assert!(body["error"].as_str().unwrap().contains("gpt-6.2-sol"));
+    assert_eq!(journal_events(&app, &id), before);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
