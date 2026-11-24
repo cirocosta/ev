@@ -45,13 +45,14 @@ impl Session {
         if !owner.state.closed
             && let Some(live) = owner.state.voice_live.clone()
         {
-            self.append(
-                owner,
-                "voice",
-                "voice",
-                json!({"action":"end","by":live["by"]}),
-                AppendClass::Finalization,
-            )?;
+            let mut end = json!({"action":"end","by":live["by"]});
+            if let (Some(room), Some(generation)) =
+                (live["room"].as_str(), live["generation"].as_u64())
+            {
+                end["room"] = json!(room);
+                end["generation"] = json!(generation);
+            }
+            self.append(owner, "voice", "voice", end, AppendClass::Finalization)?;
         }
         Ok(())
     }
@@ -167,6 +168,21 @@ mod recovery_tests {
     use super::*;
     #[test]
     fn restart_ends_the_lost_attachment_and_preserves_its_discussion_once() {
+        check_recovery(
+            json!({"action":"start"}),
+            json!({"action":"end","by":"client"}),
+        );
+    }
+
+    #[test]
+    fn restart_preserves_the_identity_of_the_lost_room() {
+        check_recovery(
+            json!({"action":"start","room":"lost-room","generation":7}),
+            json!({"action":"end","by":"client","room":"lost-room","generation":7}),
+        );
+    }
+
+    fn check_recovery(start: Value, end: Value) {
         let root = std::env::temp_dir().join(format!("ev-voice-recovery-{}", new_id()));
         ev_store::fs::private_dir(&root).unwrap();
         let mut config = crate::Config::new(root.join("sessions"));
@@ -186,9 +202,7 @@ mod recovery_tests {
                 None,
             )
             .unwrap();
-        session
-            .record_voice("client", json!({"action":"start"}))
-            .unwrap();
+        session.record_voice("client", start).unwrap();
         session
             .record_voice(
                 "client",
@@ -210,8 +224,9 @@ mod recovery_tests {
                 .events()
                 .iter()
                 .filter(|event| event["type"] == "voice" && event["voice"]["action"] == "end")
-                .count(),
-            1
+                .map(|event| event["voice"].clone())
+                .collect::<Vec<_>>(),
+            [end]
         );
         manager.shutdown().unwrap();
         drop(session);
