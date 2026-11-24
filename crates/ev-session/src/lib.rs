@@ -1948,10 +1948,7 @@ impl Session {
             self.repair_storage(&mut owner)?;
         }
         if let Some(seq) = owner.state.view.input_source(&input.id) {
-            resubmitted(&owner, seq, &input)?;
-            drop(owner);
-            self.start_turn();
-            return Ok(());
+            return resubmitted(&owner, seq, &input);
         }
         // any input clears a pause, so a resume may find its turn no longer
         // paused; a retry of the one that cleared it returned above.
@@ -2562,6 +2559,17 @@ impl Session {
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
         let retried = owner.journal.retry()?;
+        // a shell receipt is not model work, even when it is the only
+        // admitted record of a refused opening.
+        let queued_input = match retried.as_slice() {
+            [(event, _)]
+                if text(event, "type") == "input"
+                    && text(&event["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL =>
+            {
+                Some(text(&event["input"], "id").to_owned())
+            }
+            _ => None,
+        };
         let mut kinds = Vec::with_capacity(retried.len());
         for (event, line) in retried {
             owner.state.apply_line(&event, &line)?;
@@ -2607,6 +2615,11 @@ impl Session {
         }
         if interrupted_turn {
             self.discard_pending(owner, "the session stopped after a storage failure")?;
+        } else if let Some(input) = queued_input
+            && owner.state.queue().iter().any(|queued| queued.id == input)
+            && let Some(session) = self.me.upgrade()
+        {
+            session.start_turn_locked(owner);
         }
         Ok(())
     }

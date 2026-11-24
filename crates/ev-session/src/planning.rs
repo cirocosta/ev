@@ -202,10 +202,7 @@ impl Session {
                     self.repair_storage(&mut owner)?;
                 }
                 if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    crate::resubmitted(&owner, seq, input)?;
-                    drop(owner);
-                    self.start_turn();
-                    return Ok(());
+                    return crate::resubmitted(&owner, seq, input);
                 }
                 self.implementation_ready(&owner, client, input)?
             };
@@ -287,11 +284,15 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_runtime(None)
+        }
+        fn with_runtime(runtime: Option<Arc<dyn crate::RuntimeFactory>>) -> Self {
             let root = std::env::temp_dir().join(format!("ev-planning-{}", new_id()));
             std::fs::create_dir_all(root.join(".ev.local/plans")).unwrap();
             let mut config = Config::new(root.join("sessions"));
             config.config_directory = root.join("home");
             config.user_home = root.clone();
+            config.runtime = runtime;
             config.provider = Arc::new(ev_provider::Factory {
                 home: config.config_directory.clone(),
                 codex_home: root.join("codex"),
@@ -983,8 +984,9 @@ mod tests {
             assert!(!owner.state.view.seen(&input.id));
             assert!(owner.state.turn.is_none());
             owner.cancel = None;
+            owner.stopping = true;
             f.session.repair_storage(&mut owner).unwrap();
-            owner.cancel = Some(Arc::new(AtomicBool::new(false)));
+            owner.stopping = false;
         }
         f.session.submit("human", input.clone()).unwrap();
         let owner = lock(&f.session.inner);
@@ -1001,6 +1003,59 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn unrelated_repair_dispatches_a_pending_plan_once() {
+        for closing in [false, true] {
+            let script = crate::tests::Script::default();
+            let f = Fixture::with_runtime(Some(Arc::new(script.clone())));
+            f.present();
+            let mut input = f.input();
+            input.implementation.as_mut().unwrap().goal = false;
+            lock(&f.session.inner).journal.fail_next_sync();
+            assert_eq!(
+                f.session.submit("human", input.clone()).unwrap_err().code,
+                crate::ErrorCode::Unavailable
+            );
+            assert!(lock(&f.session.inner).journal.pending());
+            assert!(script.requests().is_empty());
+
+            if closing {
+                f.session.close("human").unwrap();
+            } else {
+                f.session
+                    .memory_add(
+                        "human",
+                        json!({"level":"session","text":"A repaired plan."}),
+                    )
+                    .unwrap();
+                // no new input or retry should be needed to wake the worker.
+                assert!(
+                    lock(&f.session.inner).state.turn.is_some() || !script.requests().is_empty(),
+                    "repair did not dispatch the plan"
+                );
+                crate::tests::done(&f.session);
+            }
+            f.session.submit("human", input.clone()).unwrap();
+            assert_eq!(script.requests().len(), usize::from(!closing));
+            assert!(lock(&f.session.inner).state.queue().is_empty());
+            let events = f.session.events();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event["input"]["id"] == input.id)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event["message"]["input"] == input.id)
+                    .count(),
+                usize::from(!closing)
+            );
+        }
     }
 
     #[test]
@@ -1038,8 +1093,9 @@ mod tests {
                 assert!(owner.state.turn.is_none());
                 assert_eq!(owner.state.queue(), []);
                 owner.cancel = None;
+                owner.stopping = true;
                 f.session.repair_storage(&mut owner).unwrap();
-                owner.cancel = Some(Arc::new(AtomicBool::new(false)));
+                owner.stopping = false;
             }
             f.session.submit("human", input.clone()).unwrap();
             f.session.submit("human", input.clone()).unwrap();
