@@ -109,7 +109,7 @@ pub struct Config {
     pub(crate) unload_after: Duration,
 }
 impl Config {
-    /// Enable administrator-configured named MicroVM pools on a Linux x86-64 server.
+    /// Enable administrator-configured named `microvm` pools on a Linux x86-64 server.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub fn configure_microvm_pools(&mut self, state: &Path, compute: Option<&Value>) {
         self.pods = Arc::new(Compute::with_microvm(state, compute));

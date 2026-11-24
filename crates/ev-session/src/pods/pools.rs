@@ -21,7 +21,7 @@ pub(crate) struct Pool {
     pub labels: BTreeMap<String, String>,
     /// Whether only a request that names the pool may use it.
     pub explicit: bool,
-    /// Strict MicroVM definition, separate from generic provider settings.
+    /// The strict `microvm` definition, separate from generic provider settings.
     pub microvm: Option<Value>,
 }
 
