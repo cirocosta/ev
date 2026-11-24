@@ -213,7 +213,7 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
+    use crate::{api, jira, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
@@ -232,6 +232,8 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/directories", LOCAL, Empty, Async(crate::files::host_directories)),
         route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
         route(M::GET, "/v1/activity", CLIENT, Empty, Blocking(api::activity)),
+        route(M::GET, "/v1/jira/mine", CLIENT, Empty, Async(jira::mine)),
+        route(M::GET, "/v1/jira/issues/{}", CLIENT, Empty, Async(jira::issue)),
         route(M::POST, "/v1/git/review", CLIENT, Read(64 << 10), Blocking(crate::git_review::review)),
         route(M::GET, "/v1/ssh/aliases", LOCAL, Empty, Blocking(ssh::ssh_aliases)),
         route(M::POST, "/v1/ssh/operations", LOCAL, JSON, Blocking(ssh::begin_ssh)),

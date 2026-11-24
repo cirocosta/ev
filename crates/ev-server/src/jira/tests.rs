@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, routing};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -31,8 +31,8 @@ impl Jira {
         let site = format!("http://{}", listener.local_addr().unwrap());
         let requests = Requests::default();
         let router = Router::new()
-            .route("/rest/api/3/search/jql", get(search))
-            .route("/rest/api/3/issue/{key}", get(detail))
+            .route("/rest/api/3/search/jql", routing::get(search))
+            .route("/rest/api/3/issue/{key}", routing::get(detail))
             .with_state(requests.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
@@ -96,8 +96,13 @@ fn issue(key: &str) -> Value {
 }
 
 fn denied(headers: &HeaderMap) -> Option<Response> {
-    (headers.get("authorization").and_then(|h| h.to_str().ok()) != Some(AUTH))
-        .then(|| (StatusCode::UNAUTHORIZED, format!("do not forward: {TOKEN}")).into_response())
+    (headers.get("authorization").and_then(|h| h.to_str().ok()) != Some(AUTH)).then(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            format!("do not forward: {TOKEN} {AUTH}"),
+        )
+            .into_response()
+    })
 }
 
 async fn search(
@@ -123,6 +128,10 @@ async fn search(
         (MINE, None) => (&["PAY-1", "PAY-2"], Some(CURSOR)),
         (MINE, Some(CURSOR)) => (&["PAY-3", "PAY-4"], None),
         (MINE, Some("echo")) => (&[], Some(TOKEN)),
+        (MINE, Some("redirect")) => {
+            return axum::response::Redirect::temporary("/rest/api/3/search/jql").into_response();
+        }
+        (MINE, Some("oversized")) => return "x".repeat((2 << 20) + 1).into_response(),
         ("parent = PAY-1", None) => (&["PAY-2", "PAY-3"], None),
         ("parent = PAY-2", None) => (&["PAY-4"], None),
         ("parent = PAY-4", None) => (&[], None),
@@ -150,6 +159,8 @@ async fn detail(
         query["fields"],
         "summary,status,issuetype,priority,updated,parent,description,assignee,reporter,labels,created"
     );
+    assert_eq!(query["updateHistory"], "false");
+    let key = key.to_ascii_uppercase();
     if !matches!(key.as_str(), "PAY-1" | "PAY-2" | "PAY-3" | "PAY-4") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -230,7 +241,7 @@ async fn detail_walks_epic_story_and_subtask() {
     assert_eq!(epic["children"][1]["key"], "PAY-3");
     assert_eq!(
         epic["description"],
-        "- Read [runbook](https://example.com/runbook)\n\n```sh\necho hello\n```"
+        "- Read [runbook](<https://example.com/runbook>)\n\n```sh\necho hello\n```"
     );
     assert_eq!(
         epic["assignee"],
@@ -239,7 +250,8 @@ async fn detail_walks_epic_story_and_subtask() {
     assert_eq!(epic["reporter"], Value::Null);
     assert_eq!(epic["labels"], json!(["payments"]));
     assert_eq!(epic["created"], "2026-10-01T00:00:00.000+0000");
-    let story = get(&app, "/v1/jira/issues/PAY-2", StatusCode::OK).await;
+    let story = get(&app, "/v1/jira/issues/pay-2", StatusCode::OK).await;
+    assert_eq!(story["key"], "PAY-2");
     assert_eq!(
         story["parent"],
         json!({"key":"PAY-1","summary":"Ticket PAY-1","type":{"name":"Epic","subtask":false,"hierarchy_level":1}})
@@ -253,12 +265,32 @@ async fn detail_walks_epic_story_and_subtask() {
         [
             "detail PAY-1",
             "search parent = PAY-1 None",
-            "detail PAY-2",
+            "detail pay-2",
             "search parent = PAY-2 None",
             "detail PAY-4",
             "search parent = PAY-4 None"
         ]
     );
+}
+
+#[test]
+fn jira_credential_is_absent_from_server_output() {
+    // Run this fixture in its own test process to capture actual stdout and stderr.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "jira::tests::configuration_and_refusal_are_distinct_and_do_not_leak_secrets",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(TOKEN));
+        assert!(!text.contains(AUTH));
+    }
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert!(output.status.success());
 }
 
 #[tokio::test]
@@ -274,28 +306,28 @@ async fn configuration_and_refusal_are_distinct_and_do_not_leak_secrets() {
     assert!(!advertised(get(&app, "/v1/info", StatusCode::OK).await));
     for path in [MINE_ROUTE, "/v1/jira/issues/PAY-1"] {
         assert_eq!(
-            get(&app, path, StatusCode::NOT_FOUND).await["error"]["code"],
+            get(&app, path, StatusCode::NOT_FOUND).await["code"],
             "jira_unconfigured"
         );
     }
     jira.configure(&app, TOKEN, 0o644);
     assert!(!advertised(get(&app, "/v1/info", StatusCode::OK).await));
     assert_eq!(
-        get(&app, MINE_ROUTE, StatusCode::SERVICE_UNAVAILABLE).await["error"]["code"],
+        get(&app, MINE_ROUTE, StatusCode::SERVICE_UNAVAILABLE).await["code"],
         "jira_configuration"
     );
     assert!(jira.requests.lock().unwrap().is_empty());
     jira.configure(&app, "refused", 0o600);
     assert!(advertised(get(&app, "/v1/info", StatusCode::OK).await));
     assert_eq!(
-        get(&app, MINE_ROUTE, StatusCode::FORBIDDEN).await["error"]["code"],
+        get(&app, MINE_ROUTE, StatusCode::FORBIDDEN).await["code"],
         "jira_inaccessible"
     );
     jira.configure(&app, TOKEN, 0o600);
     get(&app, MINE_ROUTE, StatusCode::OK).await;
     get(&app, "/v1/jira/mine?cursor=echo", StatusCode::BAD_GATEWAY).await;
     assert_eq!(
-        get(&app, "/v1/jira/issues/PAY-99", StatusCode::NOT_FOUND).await["error"]["code"],
+        get(&app, "/v1/jira/issues/PAY-99", StatusCode::NOT_FOUND).await["code"],
         "not_found"
     );
     get(
@@ -304,7 +336,19 @@ async fn configuration_and_refusal_are_distinct_and_do_not_leak_secrets() {
         StatusCode::BAD_REQUEST,
     )
     .await;
-    assert_eq!(jira.requests.lock().unwrap().len(), 4);
+    get(
+        &app,
+        "/v1/jira/mine?cursor=redirect",
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    get(
+        &app,
+        "/v1/jira/mine?cursor=oversized",
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    assert_eq!(jira.requests.lock().unwrap().len(), 6);
     std::fs::remove_file(app.config.config_dir.join("jira.json")).unwrap();
     assert!(!advertised(get(&app, "/v1/info", StatusCode::OK).await));
 }
