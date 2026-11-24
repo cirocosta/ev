@@ -25,6 +25,8 @@ extension LiveVoice {
         /// The name the room gives the person's line; the thread's record
         /// of it carries the same one.
         var mineLine = ""
+        /// The person's line is final: the server will journal it.
+        var mineFinal = false
         /// Where the voice's line stands among the room's finished ones
         /// (see `LiveRoom.Finals`); 0 when it is not known.
         var order = 0
@@ -55,7 +57,8 @@ extension LiveVoice {
             mine: clean(mine), voice: answered ? clean(voice) : "",
             settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true)),
             line: answered ? voice?.id ?? "" : "",
-            mineLine: mine?.id ?? ""
+            mineLine: mine?.id ?? "",
+            mineFinal: mine?.final ?? false
         )
     }
 
@@ -105,24 +108,43 @@ extension LiveVoice {
         return lines
     }
 
-    /// The person's lines the feed shows at its end, oldest first: each
-    /// one said in a room that names its lines, by that name, its words as
-    /// they grow, held until the row with the same name publishes, however
-    /// late the journal is and whatever the voice says meanwhile. The same
-    /// words said twice are two lines: they have two names.
+    /// The person's finished lines kept for the feed until their rows
+    /// publish: a final line is journaled, so it is held by its name in its
+    /// room however late its row is, and whatever the voice says meanwhile.
+    /// A partial is never held: a room that drops before it is final leaves
+    /// no row to wait for. At most `backlog` are kept, the newest.
+    nonisolated static func holding(
+        _ held: [Spoken], said: Turn, named: (LiveRoom.LineKey) -> Bool, backlog: Int = 8
+    ) -> [Spoken] {
+        var lines = held
+        if said.mineFinal, let line = spoken(said) {
+            if let i = lines.firstIndex(where: { $0.key == line.key }) {
+                lines[i].text = line.text
+            } else {
+                lines.append(line)
+            }
+        }
+        return Array(lines.filter { !named($0.key) }.suffix(backlog))
+    }
+
+    /// What the feed's end shows of the person: the held finished lines,
+    /// then the line being said, as it grows. The same words said twice are
+    /// two lines: they have two names.
     nonisolated static func speaking(
         held: [Spoken], said: Turn, named: (LiveRoom.LineKey) -> Bool
     ) -> [Spoken] {
-        var lines = held
-        if let identity = said.identity, !said.mineLine.isEmpty, !said.mine.isEmpty {
-            let key = LiveRoom.LineKey(room: identity, id: said.mineLine)
-            if let i = lines.firstIndex(where: { $0.key == key }) {
-                lines[i].text = said.mine
-            } else {
-                lines.append(Spoken(key: key, text: said.mine))
-            }
+        var lines = holding(held, said: said, named: named)
+        if !said.mineFinal, let line = spoken(said), !named(line.key), !lines.contains(where: { $0.key == line.key }) {
+            lines.append(line)
         }
-        return lines.filter { !named($0.key) }
+        return lines
+    }
+
+    /// The person's current line, named by its room; nil in a room that
+    /// does not name its lines.
+    private nonisolated static func spoken(_ said: Turn) -> Spoken? {
+        guard let identity = said.identity, !said.mineLine.isEmpty, !said.mine.isEmpty else { return nil }
+        return Spoken(key: LiveRoom.LineKey(room: identity, id: said.mineLine), text: said.mine)
     }
 
     /// A line of the person's, named by its room, as the feed shows it.
@@ -166,7 +188,7 @@ struct VoiceTail: View {
         }
         // the room forgets an exchange a moment after it settles; the
         // person's line stays held here until its own row publishes.
-        .onChange(of: live.said) { mine = LiveVoice.speaking(held: mine, said: live.said, named: model.showsSpokenRow) }
+        .onChange(of: live.said) { mine = LiveVoice.holding(mine, said: live.said, named: model.showsSpokenRow) }
         .onChange(of: model.lines.count) { mine = mine.filter { !model.showsSpokenRow($0.key) } }
     }
 }
