@@ -71,22 +71,24 @@ pub struct Codex {
     /// What earlier calls sent, by message.
     sent: std::sync::Mutex<Vec<Option<Encoded>>>,
 }
+pub(crate) const LEGACY_EFFORTS: &[&str] = &["", "auto", "minimal"];
+
 impl Codex {
     pub fn new(mut config: Config) -> Result<Self, Error> {
         if config.model.is_empty() {
             return Err(Error::Protocol("missing Codex model".into()));
         }
-        if let Some(efforts) = crate::catalog::codex_efforts(&config.model)
-            && !matches!(config.effort.as_str(), "" | "auto")
-        {
-            // Old saved settings used minimal before the model exposed its levels.
-            if config.effort == "minimal" {
-                "low".clone_into(&mut config.effort);
-            }
-            if !efforts.contains(&config.effort.as_str()) {
+        if let Some(efforts) = crate::catalog::codex_efforts(&config.model) {
+            if !efforts.contains(&config.effort.as_str())
+                && !LEGACY_EFFORTS.contains(&config.effort.as_str())
+            {
                 return Err(Error::Protocol(
                     "reasoning effort is unsupported for the Codex model".into(),
                 ));
+            }
+            // old saved settings used minimal before the model exposed its levels.
+            if config.effort == "minimal" {
+                "low".clone_into(&mut config.effort);
             }
         }
         let history_effort = crate::catalog::codex_effort_updates(&config.model).then(|| {

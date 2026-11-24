@@ -2043,8 +2043,18 @@ impl Session {
         Ok(())
     }
     pub fn configure(&self, client: &str, change: Change) -> Result<()> {
+        self.configure_checked(client, |_| Ok(change))
+    }
+    /// Resolves the change against the current settings under the journal lock.
+    /// The resolver must not do I/O or call back into the session.
+    pub fn configure_checked(
+        &self,
+        client: &str,
+        resolve: impl FnOnce(&Settings) -> Result<Change>,
+    ) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
+        let change = resolve(&owner.state.view.session.settings)?;
         self.append(
             &mut owner,
             "settings",
