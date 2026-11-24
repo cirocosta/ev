@@ -66,6 +66,7 @@ struct WriteSheet: View {
     let done: (GitHub.OperationStatus) -> Void
     @State private var busy = false
     @State private var confirmingResend = false
+    @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
     private var drafts: Drafts {
         Drafts.shared
@@ -150,6 +151,7 @@ struct WriteSheet: View {
                 TextEditor(text: binding(\.body))
                     .frame(minHeight: 160)
                     .accessibilityIdentifier("composer-text")
+                    .focused($typing)
             } footer: {
                 Text("Sent with the server's GitHub account.")
             }
@@ -294,6 +296,8 @@ struct WriteSheet: View {
     }
 
     private func send() async {
+        // the outcome shows below the text; the keyboard would cover it.
+        typing = false
         // the draft as kept, which this sheet's edits were saved to.
         var current = drafts.draft(target, base: base)
         let snapshot = current
