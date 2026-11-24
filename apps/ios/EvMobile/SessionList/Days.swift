@@ -32,6 +32,11 @@ struct Days {
         yesterday = day(today.addingTimeInterval(-1))?.start ?? today
     }
 
+    /// How many of `rows` ended a turn well today, for "Finished Today".
+    func finishedToday(_ rows: [SessionInfo]) -> Int {
+        rows.count { $0.finished(within: today ..< tomorrow) }
+    }
+
     /// A session with no time is earlier; one dated after today, as by a
     /// server whose clock is ahead of this one, is in no section.
     func sections(of rows: [SessionInfo]) -> Sections {
