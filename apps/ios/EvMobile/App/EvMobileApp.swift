@@ -14,6 +14,8 @@ struct EvMobileApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.environment["EV_PREVIEW_RETRY_FIXTURE"] != nil {
                     PreviewRetryFixture()
+                } else if ComponentGallery.isOn {
+                    ComponentGallery()
                 } else {
                     RootView()
                         .environment(model)
