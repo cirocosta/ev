@@ -1,0 +1,213 @@
+#if DEBUG
+    import EvKit
+    import SwiftUI
+
+    /// Every row of the feed's trace in each state it has, and the design
+    /// tokens they are made of, from fixtures: to see at a glance that the
+    /// parts agree, in light, dark and large type. `EV_GALLERY` opens it in
+    /// place of the app; `EV_GALLERY=<section>` opens one section.
+    struct ComponentGallery: View {
+        static var isOn: Bool {
+            ProcessInfo.processInfo.environment["EV_GALLERY"] != nil
+        }
+
+        enum Section: String, CaseIterable, Identifiable {
+            case tokens, tools, plan, agents, voice
+            var id: String {
+                rawValue
+            }
+
+            var title: String {
+                switch self {
+                case .tokens: "Tokens"
+                case .tools: "Tool Runs"
+                case .plan: "Plans"
+                case .agents: "Subagents"
+                case .voice: "Voice"
+                }
+            }
+        }
+
+        var body: some View {
+            let only = ProcessInfo.processInfo.environment["EV_GALLERY"].flatMap(Section.init(rawValue:))
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.block * 2) {
+                        ForEach(only.map { [$0] } ?? Section.allCases) { section in
+                            VStack(alignment: .leading, spacing: Space.block) {
+                                Text(section.title)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+                                content(section)
+                            }
+                            .accessibilityIdentifier("gallery-\(section.rawValue)")
+                        }
+                    }
+                    .padding(Space.block + 4)
+                }
+                .background { Theme.background.ignoresSafeArea() }
+                .navigationTitle("Components")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .environment(\.sessionServer, URL(string: "http://gallery.test:7448"))
+            .environment(\.openSession) { _ in }
+        }
+
+        @ViewBuilder private func content(_ section: Section) -> some View {
+            switch section {
+            case .tokens: Tokens()
+            case .tools:
+                state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
+                state("Collapsed, a run that peeks") {
+                    ToolGroupRow(tools: [Fixture.read, Fixture.grep, Fixture.shell(done: true)], scope: "gallery")
+                }
+                state("Running") { ToolGroupRow(tools: [Fixture.read, Fixture.shell(done: false)], scope: "gallery") }
+                state("With a failure") { ToolGroupRow(tools: [Fixture.read, Fixture.failed], scope: "gallery") }
+                state("Calls, one by one") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ToolLine(tool: Fixture.shell(done: true))
+                        ToolLine(tool: Fixture.shell(done: false))
+                        ToolLine(tool: Fixture.failed)
+                    }
+                }
+            case .plan:
+                state("Started") { ToolLine(tool: Fixture.plan([.working, .pending, .pending, .pending])) }
+                state("Half way") { ToolLine(tool: Fixture.plan([.done, .done, .working, .pending])) }
+                state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
+            case .agents:
+                state("Scheduled") { ToolLine(tool: Fixture.agent(scheduled: true)) }
+                state("Waiting") { ToolLine(tool: Fixture.wait(done: false)) }
+                state("Finished") { ToolLine(tool: Fixture.wait(done: true)) }
+                state("On another machine") {
+                    ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
+                }
+                state("A run of agent calls") {
+                    ToolGroupRow(tools: [Fixture.agent(scheduled: true), Fixture.wait(done: true)], scope: "gallery")
+                }
+            case .voice:
+                state("The voice") { SpokenRow(line: SpokenItem(
+                    mine: false,
+                    text: "Sure, checking with the coding session now."
+                )) }
+                state("The person, as they speak") {
+                    SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
+                }
+            }
+        }
+
+        private func state(_ name: String, @ViewBuilder _ row: () -> some View) -> some View {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Text(name.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.faint)
+                row()
+            }
+        }
+    }
+
+    /// The design's tokens: colours, type and spacing.
+    private struct Tokens: View {
+        var body: some View {
+            let colors: [(String, Color)] = [
+                ("background", Theme.background), ("raised", Theme.raised), ("ink", Theme.ink),
+                ("inkDim", Theme.inkDim), ("faint", Theme.faint), ("border", Theme.border), ("fill", Theme.fill),
+                ("fillStrong", Theme.fillStrong), ("running", Theme.running), ("waiting", Theme.waiting),
+                ("failed", Theme.failed), ("accent", .accentColor),
+            ]
+            VStack(alignment: .leading, spacing: Space.block) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: Space.close)], spacing: Space.close) {
+                    ForEach(colors, id: \.0) { name, color in
+                        VStack(spacing: Space.tight) {
+                            RoundedRectangle(cornerRadius: Radius.card)
+                                .fill(color)
+                                .frame(height: 40)
+                                .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+                            Text(name).font(.caption2).foregroundStyle(Theme.inkDim)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text("body: what the agent says").font(.body)
+                    Text("aside: a run of tool calls").font(.aside).foregroundStyle(Theme.inkDim)
+                    Text("footnote: one call").font(.footnote)
+                    Text("meta: times and keys").font(.meta).foregroundStyle(Theme.inkDim)
+                }
+                .foregroundStyle(Theme.ink)
+                HStack(alignment: .bottom, spacing: Space.close) {
+                    ForEach([
+                        ("hair", Space.hair),
+                        ("tight", Space.tight),
+                        ("item", Space.item),
+                        ("close", Space.close),
+                        ("block", Space.block),
+                    ], id: \.0) { name, size in
+                        VStack(spacing: Space.tight) {
+                            Rectangle().fill(.tint).frame(width: size, height: 24)
+                            Text(name).font(.caption2).foregroundStyle(Theme.inkDim)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tool calls as a session's events give them.
+    private enum Fixture {
+        static func call(_ name: String, _ args: [String: Any], id: String = UUID().uuidString) -> ToolCall {
+            guard let json = try? JSONSerialization.data(withJSONObject: ["id": id, "name": name, "arguments": args]),
+                  let call = try? JSONDecoder().decode(ToolCall.self, from: json)
+            else { fatalError("a gallery fixture that does not decode: \(name)") }
+            return call
+        }
+
+        static func item(_ call: ToolCall, result: String?, failed: Bool = false) -> ToolItem {
+            var item = ToolItem(call: call)
+            item.result = result
+            item.failed = failed
+            return item
+        }
+
+        static let read = item(
+            call("read_file", ["path": "apps/ios/EvMobile/SessionDetail/ToolRows.swift"]),
+            result: "..."
+        )
+        static let grep = item(call("grep_files", ["pattern": "openSession"]), result: "3 matches")
+        static let failed = item(
+            call("shell", ["command": "cargo test -p ev-session"]),
+            result: shellResult(output: "test failed", exit: 101),
+            failed: true
+        )
+        static func shell(done: Bool) -> ToolItem {
+            item(
+                call("shell", ["command": "git status -sb"]),
+                result: done ? shellResult(output: "On main", exit: 0) : nil
+            )
+        }
+
+        /// A finished shell call's result, as the server records it.
+        static func shellResult(output: String, exit: Int) -> String {
+            let object: [String: Any] = ["id": "p1", "output": output, "exit_code": exit]
+            return (try? JSONSerialization.data(withJSONObject: object))
+                .flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+        }
+
+        static func plan(_ states: [Checklist.Step.Status]) -> ToolItem {
+            let texts = ["Read the issue and its comments", "Write the failing test", "Fix the cause", "Run the checks"]
+            let steps = zip(texts, states).map { ["text": $0, "status": $1.rawValue] }
+            return item(call("plan", ["title": "Fix the archive race", "steps": steps]), result: "ok")
+        }
+
+        static let child = "c1a37f2f52e07d4f24cbf745b2b6fd43"
+        static func agent(scheduled _: Bool, machine: String = "") -> ToolItem {
+            var args: [String: Any] = ["task": "Run a shell command to report the working directory"]
+            if !machine.isEmpty {
+                args["machine"] = machine
+            }
+            return item(call("subagent", args), result: "subagent \(child): scheduled")
+        }
+
+        static func wait(done: Bool) -> ToolItem {
+            item(call("subagent", ["session": child]), result: done ? "subagent \(child): result: /home/ev/work" : nil)
+        }
+    }
+#endif
