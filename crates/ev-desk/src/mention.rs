@@ -5,11 +5,8 @@
 //! A mention is context for the session the page creates, never text of
 //! the first message: taking one removes its `@query` from the box and
 //! shows it as a chip in the box, which Backspace removes as one unit.
-//! The kinds are the old page's that this viewer can create: a project,
-//! a directory used in place, and the machine (the old page chose it with
-//! buttons). Copies of a repository or a folder need a session with
-//! volume inputs, which the data plane cannot create yet, so the picker
-//! does not offer them.
+//! Home can name a project, machine, in-place directory, or GitHub
+//! repository to copy into a session volume.
 //!
 //! Everything here is pure: the page calls [`entries`] when the query or
 //! the lists change, not every frame.
@@ -33,12 +30,18 @@ pub const NO_MATCH: &str = "No matches. Try a project, a machine, or a directory
 /// The picker's line while a machine's projects are being asked for.
 pub const LOADING: &str = "Loading projects\u{2026}";
 
+pub(crate) const REPO_OR_DIRECTORY: &str =
+    "Use a repository copy or an existing directory, not both.";
+const ONE_REPOSITORY: &str = "Remove the existing repository mention before adding another.";
+const BAD_REPOSITORY: &str = "Enter @repo:OWNER/NAME or @repo:OWNER/NAME#BRANCH.";
+
 /// What a mention names.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Machine,
     Project,
     Directory,
+    Repository,
 }
 
 impl Kind {
@@ -48,6 +51,7 @@ impl Kind {
             Kind::Machine => "machine:",
             Kind::Project => "project:",
             Kind::Directory => "dir:",
+            Kind::Repository => "repo:",
         }
     }
 }
@@ -61,6 +65,8 @@ pub enum Mention {
     Project { id: String, name: String },
     /// A directory on the machine, used in place.
     Directory(String),
+    /// A GitHub owner/name, optionally followed by #branch.
+    Repository(String),
 }
 
 impl Mention {
@@ -69,15 +75,17 @@ impl Mention {
             Mention::Machine(_) => Kind::Machine,
             Mention::Project { .. } => Kind::Project,
             Mention::Directory(_) => Kind::Directory,
+            Mention::Repository(_) => Kind::Repository,
         }
     }
 
     /// What its chip reads.
     pub fn label(&self) -> &str {
         match self {
-            Mention::Machine(name) | Mention::Directory(name) | Mention::Project { name, .. } => {
-                name
-            }
+            Mention::Machine(name)
+            | Mention::Directory(name)
+            | Mention::Repository(name)
+            | Mention::Project { name, .. } => name,
         }
     }
 }
@@ -115,12 +123,9 @@ pub fn query(text: &str, (anchor, head): (usize, usize)) -> Option<(Range<usize>
         return None;
     }
     let before = &text[..head];
-    let at = before.rfind('@')?;
-    if at > 0 && !before[..at].ends_with(char::is_whitespace) {
-        return None;
-    }
-    let typed = &before[at + 1..];
-    (!typed.contains(char::is_whitespace)).then_some((at..head, typed))
+    let token = before.rsplit(char::is_whitespace).next()?;
+    let typed = token.strip_prefix('@')?;
+    Some((head - token.len()..head, typed))
 }
 
 /// What the picker draws from.
@@ -148,6 +153,15 @@ impl Catalog<'_> {
         match kind {
             Kind::Project if self.holds(Kind::Project) => {
                 Some(("A project is already selected", ONE_PROJECT))
+            }
+            Kind::Repository if self.holds(Kind::Repository) => {
+                Some(("A repository is already selected", ONE_REPOSITORY))
+            }
+            Kind::Repository if self.holds(Kind::Directory) => {
+                Some(("Remove the existing directory first", REPO_OR_DIRECTORY))
+            }
+            Kind::Directory if self.holds(Kind::Repository) => {
+                Some(("Remove the repository first", REPO_OR_DIRECTORY))
             }
             Kind::Directory if self.holds(Kind::Directory) => {
                 Some(("A directory is already selected", ONE_DIRECTORY))
@@ -180,6 +194,26 @@ pub const MAX_ROWS: usize = 12;
 /// whose token holds it, best matches first, then a typed directory, then
 /// the actions. Matching ignores case.
 pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
+    if typed == "repo" || typed.starts_with(Kind::Repository.prefix()) {
+        let spec = typed
+            .strip_prefix(Kind::Repository.prefix())
+            .unwrap_or_default();
+        return vec![if repository_input(spec).is_some() {
+            let detail = if spec.contains('#') {
+                "Copies the selected branch"
+            } else {
+                "Copies the default branch"
+            };
+            catalog.entry(spec, detail, Mention::Repository(spec.to_owned()))
+        } else {
+            Entry {
+                label: "Type a GitHub repository".to_owned(),
+                detail: "OWNER/NAME or OWNER/NAME#BRANCH after @repo:",
+                pick: Pick::Hint,
+                refused: Some(BAD_REPOSITORY),
+            }
+        }];
+    }
     let query = typed.to_lowercase();
     let mut ranked: Vec<(u8, Entry)> = Vec::new();
     let rank = |kind: Kind, name: &str| -> Option<u8> {
@@ -246,6 +280,45 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         });
     }
     rows
+}
+
+/// Convert a GitHub mention to the named checkout the server prepares.
+pub(crate) fn repository_input(spec: &str) -> Option<ev_protocol::VolumeInput> {
+    let (repository, branch) = match spec.split_once('#') {
+        Some((repository, branch)) if !branch.is_empty() && !branch.contains('#') => {
+            (repository, branch)
+        }
+        Some(_) => return None,
+        None => (spec, ""),
+    };
+    let (owner, name) = repository.split_once('/')?;
+    if owner.is_empty()
+        || owner.len() > 39
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || !owner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || name.is_empty()
+        || name.len() > 100
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return None;
+    }
+    Some(ev_protocol::VolumeInput {
+        name: if ev_protocol::valid_input_name(name, false) {
+            name
+        } else {
+            "repository"
+        }
+        .to_owned(),
+        repository: format!("https://github.com/{repository}.git"),
+        branch: branch.to_owned(),
+        ..ev_protocol::VolumeInput::default()
+    })
 }
 
 /// Whether "Use existing directory..." answers `query`: an empty one, or
