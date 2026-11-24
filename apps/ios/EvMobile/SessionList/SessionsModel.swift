@@ -253,8 +253,8 @@ final class SessionsModel {
         switch (needs, runs) {
         case (0, 0): return "All quiet"
         case (0, _): return "\(runs) running"
-        case (_, 0): return "\(needs) need\(needs == 1 ? "s" : "") you"
-        default: return "\(needs) need\(needs == 1 ? "s" : "") you · \(runs) running"
+        case (_, 0): return needsYou(needs)
+        default: return "\(needsYou(needs)) · \(runs) running"
         }
     }
 
