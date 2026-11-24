@@ -139,16 +139,6 @@ struct ConnectView: View {
                 work?.cancel()
                 finder.stop()
             }
-            .background {
-                // read by a ui test that asks (EV_FINDER_STATUS): whether
-                // the phone lets the page look. no one else meets it.
-                if MachineFinder.diagnoses {
-                    Color.clear
-                        .accessibilityElement()
-                        .accessibilityIdentifier("finder-status")
-                        .accessibilityValue(finder.status)
-                }
-            }
             .task {
                 try? await Task.sleep(for: .seconds(12))
                 withAnimation(Motion.toggle(reduceMotion)) { looking = false }

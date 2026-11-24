@@ -45,15 +45,6 @@ final class MachineFinder {
         set { ledger.known = newValue }
     }
 
-    /// Whether the page shows how the finder stands, for a ui test to
-    /// read: a phone can refuse the listening or the browsing, and then
-    /// nothing is ever found. Off unless a run asks, so a person's page
-    /// publishes no line per knock and has no element only a test reads.
-    static let diagnoses = ProcessInfo.processInfo.environment["EV_FINDER_STATUS"] != nil
-    private(set) var status = ""
-    @ObservationIgnored private var listening = "idle"
-    @ObservationIgnored private var browsing = "idle"
-    @ObservationIgnored private var knocked = "none"
     private var ledger = FinderLedger<Offer>()
     /// What the presentation on screen has running.
     @ObservationIgnored private var work: Work?
@@ -65,7 +56,6 @@ final class MachineFinder {
         let generation = ledger.start()
         let work = Work()
         self.work = work
-        (listening, browsing, knocked) = ("idle", "idle", "none")
         listen(generation, work)
         browse(generation, work)
     }
@@ -81,10 +71,7 @@ final class MachineFinder {
     private func listen(_ generation: Int, _ work: Work) {
         guard let port = NWEndpoint.Port(rawValue: Announcement.port),
               let listener = try? NWListener(using: .tcp, on: port)
-        else {
-            note(generation, listener: "could not be made")
-            return
-        }
+        else { return }
         listener.newConnectionHandler = { [weak self, queue] connection in
             // a page that closed, or too many callers at once: not heard.
             guard let id = work.hold({ connection.cancel() }) else {
@@ -101,24 +88,13 @@ final class MachineFinder {
                 // false when the page closed meanwhile: nothing crosses over.
                 guard work.release(id) else { return }
                 let offer = line.flatMap { line in sender.flatMap { Announcement.offer(line: line, from: $0) } }
-                await self?.heard(offer?.name, offer?.url, from: sender, generation)
-            }
-        }
-        if Self.diagnoses {
-            listener.stateUpdateHandler = { [weak self] state in
-                Task { @MainActor in self?.note(generation, listener: "\(state)") }
+                if let offer {
+                    await self?.found(offer.name, at: offer.url, place: .tailnet, generation)
+                }
             }
         }
         listener.start(queue: queue)
         work.hold { listener.cancel() }
-    }
-
-    private func heard(_ name: String?, _ url: URL?, from sender: String?, _ generation: Int) {
-        // what the last knock was, for a test to read.
-        note(generation, knock: "\(sender ?? "?") \(url == nil ? "dropped" : "taken")")
-        if let name, let url {
-            found(name, at: url, place: .tailnet, generation)
-        }
     }
 
     // MARK: the same network: the phone looks for servers
@@ -170,23 +146,8 @@ final class MachineFinder {
                 queue.asyncAfter(deadline: .now() + 5) { connection.cancel() }
             }
         }
-        if Self.diagnoses {
-            browser.stateUpdateHandler = { [weak self] state in
-                Task { @MainActor in self?.note(generation, browser: "\(state)") }
-            }
-        }
         browser.start(queue: queue)
         work.hold { browser.cancel() }
-    }
-
-    /// Only the presentation on screen says how it stands: a listener
-    /// canceled with the page before it must not read as this one's.
-    private func note(_ generation: Int, listener: String? = nil, browser: String? = nil, knock: String? = nil) {
-        guard Self.diagnoses, ledger.isCurrent(generation) else { return }
-        listening = listener ?? listening
-        browsing = browser ?? browsing
-        knocked = knock ?? knocked
-        status = "listener: \(listening), browser: \(browsing), knock: \(knocked)"
     }
 
     // MARK: a hint becomes an offer
@@ -197,15 +158,10 @@ final class MachineFinder {
     private func found(
         _ name: String, at url: URL, place: Offer.Place, _ generation: Int, listed: NWEndpoint? = nil
     ) {
-        guard let work, let ticket = ledger.begin(url, in: generation) else {
-            if known.contains(url) {
-                note(generation, knock: "\(url.absoluteString) is already a machine here")
-            }
-            return
-        }
+        guard let work, let ticket = ledger.begin(url, in: generation) else { return }
         let admitted = work.check { [weak self] in
             let offer = await Self.ask(name, at: url, place: place)
-            await self?.checked(ticket, offer, generation)
+            await self?.checked(ticket, offer)
         }
         if !admitted {
             // no room for it: the address is not left marked as being
@@ -216,10 +172,7 @@ final class MachineFinder {
         }
     }
 
-    private func checked(_ ticket: FinderLedger<Offer>.Ticket, _ offer: Offer?, _ generation: Int) {
-        if offer == nil {
-            note(generation, knock: "\(ticket.url.absoluteString) did not answer as ev")
-        }
+    private func checked(_ ticket: FinderLedger<Offer>.Ticket, _ offer: Offer?) {
         // a check of a page that closed ends without a trace.
         ledger.finish(ticket, with: Task.isCancelled ? nil : offer)
     }
