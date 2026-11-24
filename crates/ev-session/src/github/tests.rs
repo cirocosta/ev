@@ -991,3 +991,108 @@ fn a_retained_status_is_withheld_once_the_repository_is_removed() {
     assert_eq!(again["receipt"]["body"], "private words", "{again}");
     assert_eq!(writes(&fixture), before);
 }
+
+fn writes_to(fixture: &Fixture) -> usize {
+    let world = fixture.world.lock().unwrap();
+    world
+        .seen
+        .iter()
+        .filter(|(method, ..)| method != "GET")
+        .count()
+}
+
+/// Records an edit of comment 9 at `fixture` and stops the server before
+/// its claim, as a restart between the record and the request would.
+fn queue_edit(fixture: &Fixture, home: &Home, id: &str) {
+    fixture
+        .world
+        .lock()
+        .unwrap()
+        .comments
+        .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+    fixture.world.lock().unwrap().hold_reads = true;
+    run(async {
+        let first = service(fixture, home.path(), "t1");
+        let attempt = tokio::time::timeout(
+            Duration::from_millis(800),
+            first.submit(OWNER, REPO, "ios", edit_of_nine(id)),
+        )
+        .await;
+        assert!(attempt.is_err(), "the read before the edit is held");
+    });
+    fixture.world.lock().unwrap().hold_reads = false;
+}
+
+#[test]
+fn a_moved_api_address_neither_sends_nor_settles_a_write() {
+    let a = Fixture::start(github);
+    let b = Fixture::start(github);
+    let home = home();
+    let queued = "e1".repeat(16);
+    queue_edit(&a, &home, &queued);
+    // a comment whose reply is lost, and that A does not list yet.
+    let lost = "e2".repeat(16);
+    {
+        let mut world = a.world.lock().unwrap();
+        world.after_apply = Some("drop");
+        world.listed = Some(1);
+    }
+    let status = run(service(&a, home.path(), "t1").submit(
+        OWNER,
+        REPO,
+        "ios",
+        comment_request(&lost, "hi"),
+    ))
+    .unwrap();
+    assert_eq!(status["phase"], "unknown", "{status}");
+    let at_a = writes_to(&a);
+    // B answers for the same token and repository, and lists what a search
+    // would take for the lost comment's evidence.
+    {
+        let mut world = b.world.lock().unwrap();
+        world
+            .comments
+            .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+        world.comments.push(json!({
+            "id": 5, "body": format!("hi\n\n{}", marker(&lost)), "user": {"login": "owner"}
+        }));
+    }
+
+    configure(home.path(), &b.url, "t1", &["o/r"]);
+    let moved = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
+    run(moved.recover());
+    assert_eq!(writes_to(&b), 0, "nothing is sent to the new address");
+    assert_eq!(
+        b.count("GET", "/repos/o/r/issues/7/comments"),
+        0,
+        "the new address is no evidence"
+    );
+    let error = run(moved.operation(&lost)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable, "{error:?}");
+    assert_eq!(writes_to(&b), 0);
+
+    // back at A: the queued edit was rejected, and the lost comment is
+    // found there once A lists it.
+    configure(home.path(), &a.url, "t1", &["o/r"]);
+    a.world.lock().unwrap().listed = None;
+    let back = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
+    let status = run(back.operation(&queued)).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    let status = run(back.operation(&lost)).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(writes_to(&a), at_a, "nothing sent twice");
+}
+
+#[test]
+fn a_queued_write_is_sent_after_a_restart_at_the_same_address() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "e3".repeat(16);
+    queue_edit(&fixture, &home, &id);
+    assert_eq!(writes_to(&fixture), 0);
+    let restarted = service(&fixture, home.path(), "t1");
+    assert_eq!(run(restarted.recover()), 1);
+    let status = run(restarted.operation(&id)).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 1);
+}

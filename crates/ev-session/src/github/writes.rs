@@ -94,8 +94,9 @@ struct Record {
     repository: String,
     request: OperationRequest,
     fingerprint: String,
-    /// The account and credential digest that submitted it; the write is
-    /// sent only under the same credential.
+    /// The account that submitted it, and the digest of the API address
+    /// and token it was submitted under: the write is sent, and looked
+    /// for, only under the same.
     login: String,
     credential: String,
     client: String,
@@ -247,10 +248,10 @@ impl Service {
                 ),
             ));
         }
-        if super::fingerprint(&settings.token) != record.credential {
+        if super::credential(&settings) != record.credential {
             return Err(SessionError::new(
                 ErrorCode::Forbidden,
-                "the server's GitHub credential changed after this write was submitted",
+                "the server's GitHub credential or API address changed after this write was submitted",
             ));
         }
         Ok(())
@@ -332,7 +333,7 @@ impl Service {
                     if access.credential != record.credential {
                         let error = SessionError::new(
                             ErrorCode::Forbidden,
-                            "the server's GitHub credential changed after this write was submitted; nothing was sent",
+                            "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
                         );
                         return self.reject(record, &error).await;
                     }
@@ -448,6 +449,10 @@ impl Service {
         let request = &record.request;
         let (owner, name) = record.repository.split_once('/')?;
         let access = self.access(owner, name).await.ok()?;
+        // another address may hold another copy, with its own markers.
+        if access.credential != record.credential {
+            return None;
+        }
         let since = chrono::DateTime::parse_from_rfc3339(&record.claimed)
             .ok()
             .map(|at| (at - chrono::Duration::minutes(5)).to_rfc3339())

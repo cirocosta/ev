@@ -206,7 +206,7 @@ impl Service {
                 format!("{owner}/{name} is not a repository this server is configured for"),
             ));
         }
-        let credential = fingerprint(&settings.token);
+        let credential = credential(&settings);
         let login = self.login(&settings, &credential).await?;
         Ok(Access {
             settings,
@@ -338,7 +338,7 @@ impl Service {
     /// The account, the web address, and the repositories configured.
     pub async fn connection(&self) -> Result<Value> {
         let settings = self.settings()?;
-        let credential = fingerprint(&settings.token);
+        let credential = credential(&settings);
         let login = self.login(&settings, &credential).await?;
         Ok(json!({
             "web_url": settings.web_url,
@@ -694,9 +694,15 @@ async fn read_bounded(
     Ok(bytes)
 }
 
-fn fingerprint(token: &str) -> String {
-    let digest = Sha256::digest(token.trim().as_bytes());
-    hex(&digest[..8])
+/// The scope a credential acts in: the API address it is sent to and a
+/// digest of the token. The same token at another address may answer as
+/// another account, or for another copy of the repository.
+fn credential(settings: &Settings) -> String {
+    let mut digest = Sha256::new();
+    digest.update(settings.api_url.trim_end_matches('/').as_bytes());
+    digest.update([0]);
+    digest.update(settings.token.trim().as_bytes());
+    hex(&digest.finalize()[..8])
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
