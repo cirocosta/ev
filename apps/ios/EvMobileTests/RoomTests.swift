@@ -215,3 +215,20 @@ private func thread(_ voices: [String]) throws -> Transcript {
     let json = #"{"id":"s","status":"idle","goal":{"status":"paused","objective":"x","used":2}}"#
     #expect(try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8)).goal == "paused")
 }
+
+/// The person's words show at the feed's end while they speak, and give
+/// way to the voice's answer or to the row that records them.
+@Test
+func spokenWordsShowAsTheyAreSaidUntilRecordedOrAnswered() {
+    var said = LiveVoice.Turn(mine: "Question, if I ask", settled: false)
+    #expect(LiveVoice.speaking(said, recorded: nil) == "Question, if I ask")
+    #expect(LiveVoice.speaking(said, recorded: "Hey, hey, testing") == "Question, if I ask")
+    said.mine = "Question, if I ask you to delegate"
+    #expect(LiveVoice.speaking(said, recorded: nil) == "Question, if I ask you to delegate")
+    // the row with these words shows: the bubble gives way to it.
+    #expect(LiveVoice.speaking(said, recorded: "Question, if I ask you to delegate") == nil)
+    // the voice answers: its line is the tail now.
+    said.voice = "Yeah"
+    #expect(LiveVoice.speaking(said, recorded: nil) == nil)
+    #expect(LiveVoice.speaking(LiveVoice.Turn(), recorded: nil) == nil)
+}
