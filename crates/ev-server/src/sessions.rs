@@ -217,17 +217,14 @@ pub(crate) fn archive(call: &Call) -> Reply {
     } else {
         call.json()?
     };
-    let archived = call.app.sessions.archive_loaded(
+    call.app.sessions.archive_loaded(
         &session,
         &call.client,
         request.review,
         request.keep_workspace,
         request.force,
-    );
-    // an archive can close the session and then fail to remove its
-    // workspace: the shells end with the session either way.
-    close_terminals_if_closed(call, &session);
-    archived?;
+        |session| call.app.terminals.close_session(session),
+    )?;
     Ok(done())
 }
 /// Closes the session's terminals once it is closed: their shells would

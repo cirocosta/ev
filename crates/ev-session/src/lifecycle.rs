@@ -560,7 +560,7 @@ impl Manager {
     }
 
     pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
-        self.archive_loaded(&self.get(id)?, client, None, keep, force)
+        self.archive_loaded(&self.get(id)?, client, None, keep, force, |_| {})
     }
 
     pub fn archive_reviewed(
@@ -570,7 +570,7 @@ impl Manager {
         review: Value,
         force: bool,
     ) -> Result<()> {
-        self.archive_loaded(&self.get(id)?, client, Some(review), false, force)
+        self.archive_loaded(&self.get(id)?, client, Some(review), false, force, |_| {})
     }
 
     /// Archive exactly this loaded incarnation, even if its ID is reused.
@@ -581,7 +581,14 @@ impl Manager {
         review: Option<Value>,
         keep: bool,
         force: bool,
+        drain: impl FnOnce(&Arc<Session>),
     ) -> Result<()> {
+        let finish_close = |result: Result<()>| {
+            if session.is_closed() {
+                drain(session);
+            }
+            result
+        };
         let keep = keep && review.is_none();
         let review = review.map(normalize_review).transpose()?;
         let id = session.id();
@@ -594,41 +601,42 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        session.approve_archive_review(client, review, keep)?;
-        if lock(&session.inner).state.has_pod() {
-            return self.archive_pod(session, operation, client, keep, force);
+        if let Err(error) = session.approve_archive_review(client, review, keep) {
+            drop(operation);
+            return finish_close(Err(error));
         }
-        let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
+        let (has_pod, owns_workspace) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.has_pod(),
+                owner.state.session["workspace"].is_object(),
+            )
+        };
+        if has_pod {
+            drop(operation);
+            if keep {
+                return finish_close(Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                )));
+            }
+            finish_close(session.close_preflighted(client))?;
+            self.finish_pod(session, force)?;
+            return session.close_archived(client, false);
+        }
         if !owns_workspace {
             drop(operation);
-            return session.close_archived(client, keep);
+            return finish_close(session.close_archived(client, keep));
         }
         if keep {
-            return self.archive_leaving_workspace(session, operation, client);
+            return finish_close(self.archive_leaving_workspace(session, operation, client));
         }
-        // the header is immutable, so the workspace is still there after close.
-        self.archive_removing(session, &id, client, force)
-    }
-
-    fn archive_pod(
-        &self,
-        session: &Arc<Session>,
-        operation: crate::operations::Operation<'_>,
-        client: &str,
-        keep: bool,
-        force: bool,
-    ) -> Result<()> {
-        if keep {
-            return Err(SessionError::invalid(
-                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-            ));
-        }
-        // close first so no tool writes while the pod's workspace comes
-        // back; the archive completes only after it has.
+        let closed = session.close_preflighted(client);
         drop(operation);
-        session.close_preflighted(client)?;
-        self.finish_pod(session, force)?;
-        session.close_archived(client, false)
+        // the session lifecycle guard binds the workspace while owners drain.
+        // take the manager fence again before checking dependents and removing it.
+        finish_close(closed)?;
+        let _operation = self.operation();
+        self.archive_removing(session, &id, force)
     }
 
     /// Archive a session and keep the workspace it owns.
@@ -660,16 +668,9 @@ impl Manager {
         session.close_archived(client, true)
     }
 
-    /// Close a session and remove the workspace it owns. The caller holds
-    /// the operation fence throughout.
-    fn archive_removing(
-        &self,
-        session: &Arc<Session>,
-        id: &str,
-        client: &str,
-        force: bool,
-    ) -> Result<()> {
-        session.close_preflighted(client)?;
+    /// Remove the workspace of a closed session. The caller holds the
+    /// operation fence throughout.
+    fn archive_removing(&self, session: &Arc<Session>, id: &str, force: bool) -> Result<()> {
         let (description, recipe, complete) = {
             let owner = lock(&session.inner);
             (
