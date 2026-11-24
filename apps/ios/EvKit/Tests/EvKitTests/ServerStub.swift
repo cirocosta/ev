@@ -24,10 +24,9 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
     /// two launches of the app are, each have their own script.
     private nonisolated(unsafe) static var clients: [String: Asked] = [:]
 
-    /// A new client of the server at `host`, answered by `script`, which
-    /// is given how many requests of this client came before.
+    /// A new client of the stub server, answered by `script`, which is
+    /// given how many requests of this client came before.
     static func client(
-        host: String = "stub.test",
         log: EventLog? = nil,
         pause: @escaping @Sendable (ClosedRange<Double>) async -> Void = { _ in await Task.yield() },
         script: @escaping (Int, URLRequest) -> Answer
@@ -36,7 +35,7 @@ final class ServerStub: URLProtocol, @unchecked Sendable {
         lock.withLock { clients[name] = Asked(script: script) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ServerStub.self]
-        let endpoint = Endpoint(baseURL: URL(string: "http://\(host)")!, token: "")
+        let endpoint = Endpoint(baseURL: URL(string: "http://stub.test")!, token: "")
         return EvClient(endpoint: endpoint, clientName: name, configuration: configuration, log: log, pause: pause)
     }
 
