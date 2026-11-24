@@ -109,7 +109,11 @@ A pool cannot be selected by labels or used as a default. No arbitrary OCI
 images, guest network, or direct `ev pod ID` login. Do not delete or rename
 the private state while it owns guests. To change pinned assets or slot
 geometry use a new named pool; removing old settings stops fresh admission,
-not final export and cleanup of an already owned generation.
+not final export and cleanup of an already owned generation. The server
+admits new sessions only with settings it accepted at startup, so restart
+it after restoring or correcting an entry. While the server cannot open a
+recorded pool's ledger, even `ev close --discard-workspace` fails for its
+sessions rather than abandoning a guest.
 
 For the existing Linux-only acceptance fixture, point
 `EV_MICROVM_WORKER_CONFIG` at the pinned VM configuration and run
