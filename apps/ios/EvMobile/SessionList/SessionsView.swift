@@ -9,6 +9,19 @@ struct SessionsView: View {
     @State private var search = ""
     /// Whether the list rests; the order is released a moment after.
     @State private var settled = true
+    /// A row's archive that would stop a turn: the person is asked first.
+    @State private var asking: Asking?
+
+    /// The session whose archive waits on the person, the turn they are
+    /// asked to let it stop, and whether that turn replaced one they saw.
+    struct Asking: Identifiable {
+        let session: SessionInfo
+        let turn: String
+        var movedOn = false
+        var id: String {
+            "\(session.id)#\(turn)"
+        }
+    }
 
     var body: some View {
         List {
@@ -75,6 +88,21 @@ struct SessionsView: View {
         .navigationSubtitle(model.loaded && !model.sessions.isEmpty ? model.summary(for: scope) : "")
         .modifier(SearchWhen(model.loaded && !model.sessions.isEmpty, text: $search))
         .refreshable { await model.refresh() }
+        .confirmationDialog(
+            "Archive this session?", isPresented: Binding { asking != nil } set: {
+                if !$0 {
+                    asking = nil
+                }
+            },
+            titleVisibility: .visible, presenting: asking
+        ) { ask in
+            Button("Stop Turn and Archive") { Task { await archive(ask.session, stopping: ask.turn) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { ask in
+            Text(ask.movedOn
+                ? "Another turn started since you looked. Archiving stops it."
+                : "A turn is under way. Archiving stops it.")
+        }
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
@@ -91,6 +119,35 @@ struct SessionsView: View {
                     Button("New Session", systemImage: "square.and.pencil", action: new)
                 }
             }
+        }
+    }
+
+    /// A row's Archive, from its swipe, full swipe or menu: a turn already
+    /// seen under way is asked about at once; otherwise the machine is.
+    private func archive(_ s: SessionInfo) {
+        if s.hasActiveTurn {
+            asking = Asking(session: s, turn: s.turn)
+        } else {
+            Task { await archive(s, stopping: nil) }
+        }
+    }
+
+    /// Archives `s`, stopping only the turn `stopping` names when the
+    /// person agreed to one; a turn found under way, or one that moved
+    /// meanwhile, is asked about again.
+    private func archive(_ s: SessionInfo, stopping turn: String?) async {
+        switch await model.archive(s, stoppingTurn: turn != nil, turn: turn) {
+        case let .wouldStopTurn(now)?:
+            asking = Asking(session: s, turn: now)
+        case .turnMoved?:
+            await model.refresh()
+            if let now = model.sessions.first(where: { $0.ref == s.ref }), now.hasActiveTurn {
+                asking = Asking(session: now, turn: now.turn, movedOn: true)
+            } else {
+                model.failure = "Not archived: the session changed. Try again."
+            }
+        default:
+            break
         }
     }
 
@@ -159,7 +216,7 @@ struct SessionsView: View {
                         }
                         // a swipe is a shortcut: the menu offers it too.
                         Section {
-                            Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                            Button("Archive", systemImage: "archivebox") { archive(s) }
                         }
                     } preview: {
                         SessionPeek(session: s)
@@ -167,7 +224,7 @@ struct SessionsView: View {
                     .swipeActions(edge: .trailing) {
                         // archiving destroys nothing, so it is not red: Mail's
                         // archive color instead.
-                        Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                        Button("Archive", systemImage: "archivebox") { archive(s) }
                             .tint(.indigo)
                     }
                 }

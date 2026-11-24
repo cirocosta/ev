@@ -65,6 +65,11 @@ public struct TurnSummary: Sendable {
 
 public struct ToolItem: Sendable {
     public var call: ToolCall
+
+    public init(call: ToolCall) {
+        self.call = call
+    }
+
     public var result: String?
     public var failed = false
     public var interrupted = false
@@ -74,6 +79,9 @@ public struct ToolItem: Sendable {
     public var approved: Bool?
     /// How a shell call went, as the server recorded it with the result.
     public var recorded: ToolStatus?
+    /// The child session a subagent call was about, as the server recorded
+    /// it with the result; empty until then, and for any other call.
+    public var child = ""
 
     public var isRunning: Bool {
         result == nil && !interrupted && !skipped
@@ -133,6 +141,7 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
     /// What the thread holds of its rooms' voices.
     public private(set) var recorded = LiveRoom.Recorded()
 
@@ -422,6 +431,7 @@ public struct Transcript: Sendable {
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text
                 $0.recorded = m.shell
+                $0.child = m.subagentChild
                 $0.failed = m.failed
                 $0.interrupted = m.interrupted
                 $0.skipped = m.skipped
@@ -477,6 +487,12 @@ public extension Transcript {
         recorded.records(utterance: id, order: order, room: room, doubt: doubt)
     }
 
+    /// Whether the named line's row was installed by this publication.
+    func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
+        guard let row = roomUtterances[key] else { return false }
+        return items[row].seq <= published
+    }
+
     private mutating func voice(_ e: Event, _ v: Voice) {
         let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch v.action {
@@ -492,15 +508,26 @@ public extension Transcript {
         case "utterance" where !text.isEmpty:
             let line = SpokenItem(mine: v.role == "user", text: text)
             // the same line again is a correction of it, where it stands.
-            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+            let key = v.lineKey
+            let prior: Int? = if let key {
+                roomUtterances[key]
+            } else {
+                v.room == nil ? utterances[v.utterance] : nil
+            }
+            if let i = prior, case .spoken = items[i].kind {
                 touch(i)
                 items[i].kind = .spoken(line)
                 return
             }
-            if !v.utterance.isEmpty {
-                utterances[v.utterance] = items.count
+            if let key {
+                roomUtterances[key] = items.count
+                recorded.latestNamed = e.seq
+            } else if v.room == nil {
+                if !v.utterance.isEmpty {
+                    utterances[v.utterance] = items.count
+                }
+                recorded.said(v.utterance, mine: line.mine)
             }
-            recorded.said(v.utterance, mine: line.mine)
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:
             break

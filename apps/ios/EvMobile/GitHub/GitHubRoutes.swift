@@ -1,0 +1,205 @@
+import EvKit
+import SwiftUI
+
+/// Where a GitHub page leads. Every page is bound to the server that
+/// serves it and the repository it shows: the same number on another
+/// server or repository is another thing.
+enum GitHubRoute: Hashable {
+    case repository(URL, GitHub.Repository)
+    case list(URL, GitHub.Repository, GitHub.Kind)
+    case item(URL, GitHub.Repository, GitHub.Kind, Int)
+    case checks(URL, GitHub.Repository, Int)
+    case job(JobRoute)
+}
+
+/// A job of a workflow run, from a check of a pull request's head.
+struct JobRoute: Hashable {
+    let server: URL
+    let repository: GitHub.Repository
+    let pull: Int
+    let headSha: String
+    let name: String
+    let run: GitHub.ActionsRun
+}
+
+/// The pages behind each route.
+struct GitHubDestination: View {
+    let route: GitHubRoute
+    let model: SessionsModel
+    /// Opens the new session page with a pull request as its input.
+    let start: (URL, String) -> Void
+
+    var body: some View {
+        switch route {
+        case let .repository(server, repository):
+            if let client = model.client(for: server) {
+                RepositoryPage(client: client, server: server, repository: repository)
+            }
+        case let .list(server, repository, kind):
+            if let client = model.client(for: server) {
+                ItemListPage(client: client, server: server, repository: repository, kind: kind)
+            }
+        case let .item(server, repository, kind, number):
+            if let client = model.client(for: server) {
+                ItemPage(
+                    client: client, server: server, repository: repository, kind: kind, number: number,
+                    start: start
+                )
+            }
+        case let .checks(server, repository, pull):
+            if let client = model.client(for: server) {
+                ChecksPage(client: client, server: server, repository: repository, pull: pull)
+            }
+        case let .job(job):
+            if let client = model.client(for: job.server) {
+                JobPage(client: client, route: job)
+            }
+        }
+    }
+}
+
+/// The repositories each server is configured for. A server without
+/// GitHub, or older than the GitHub routes, has none.
+@MainActor @Observable
+final class GitHubCatalog {
+    private(set) var found: [URL: [GitHub.Repository]] = [:]
+
+    func load(_ machines: [Machine]) async {
+        for machine in machines {
+            found[machine.id] = await (try? machine.client.githubConnection())?.repositories ?? []
+        }
+    }
+}
+
+/// The configured repositories, in the library; nothing when there are
+/// none. The library loads the catalog: an empty section never appears,
+/// so it could not load itself.
+struct GitHubSection: View {
+    let model: SessionsModel
+    let catalog: GitHubCatalog
+
+    var body: some View {
+        let machines = model.machines.filter { !(catalog.found[$0.id] ?? []).isEmpty }
+        if !machines.isEmpty {
+            Section("GitHub") {
+                ForEach(machines, id: \.id) { machine in
+                    ForEach(catalog.found[machine.id] ?? []) { repository in
+                        NavigationLink(value: GitHubRoute.repository(machine.id, repository)) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(repository.fullName)
+                                    if machines.count > 1 {
+                                        Text(machine.name).font(.caption).foregroundStyle(Theme.inkDim)
+                                    }
+                                }
+                            } icon: {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            }
+                        }
+                        .accessibilityIdentifier("github-repo-\(repository.name)")
+                        .listRowBackground(Theme.raised)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A repository: its issues and pull requests.
+struct RepositoryPage: View {
+    let client: EvClient
+    let server: URL
+    let repository: GitHub.Repository
+    @State private var creating = false
+
+    var body: some View {
+        List {
+            Section {
+                NavigationLink(value: GitHubRoute.list(server, repository, .issue)) {
+                    Label("Issues", systemImage: "smallcircle.filled.circle")
+                }
+                .accessibilityIdentifier("github-issues")
+                NavigationLink(value: GitHubRoute.list(server, repository, .pull)) {
+                    Label("Pull Requests", systemImage: "arrow.triangle.pull")
+                }
+                .accessibilityIdentifier("github-pulls")
+            }
+            .listRowBackground(Theme.raised)
+            Section {
+                Button("New Issue", systemImage: "square.and.pencil") { creating = true }
+                    .accessibilityIdentifier("github-new-issue")
+            }
+            .listRowBackground(Theme.raised)
+        }
+        .scrollContentBackground(.hidden)
+        .background { Theme.background.ignoresSafeArea() }
+        .navigationTitle(repository.fullName)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $creating) {
+            WriteSheet(
+                client: client, repository: repository,
+                target: GitHub.DraftTarget(server: server, repository: repository, purpose: "new-issue"),
+                done: { _ in }
+            )
+        }
+    }
+}
+
+/// A state as a small label: draft, open, closed and merged each look
+/// their own.
+struct StateChip: View {
+    let state: String
+
+    var body: some View {
+        Text(state.capitalized)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .foregroundStyle(color)
+            .background(color.opacity(0.14), in: .capsule)
+            .accessibilityIdentifier("state-\(state)")
+    }
+
+    private var color: Color {
+        switch state {
+        case "open": Theme.running
+        case "merged": .purple
+        case "draft": Theme.inkDim
+        default: Theme.failed
+        }
+    }
+}
+
+/// An outcome as a symbol, distinct for each conclusion.
+struct OutcomeGlyph: View {
+    let outcome: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .foregroundStyle(color)
+            .accessibilityLabel(outcome.replacingOccurrences(of: "_", with: " "))
+    }
+
+    private var symbol: String {
+        switch outcome {
+        case "passed": "checkmark.circle.fill"
+        case "failed": "xmark.circle.fill"
+        case "pending": "clock"
+        case "cancelled": "slash.circle"
+        case "timed_out": "timer"
+        case "action_required": "exclamationmark.circle"
+        case "skipped": "arrow.uturn.right.circle"
+        case "neutral": "minus.circle"
+        default: "questionmark.circle"
+        }
+    }
+
+    private var color: Color {
+        switch outcome {
+        case "passed": Theme.running
+        case "failed", "timed_out", "cancelled", "action_required": Theme.failed
+        case "pending": Theme.waiting
+        default: Theme.inkDim
+        }
+    }
+}

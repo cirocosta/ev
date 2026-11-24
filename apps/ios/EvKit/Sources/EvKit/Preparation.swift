@@ -4,21 +4,67 @@ import Foundation
 /// session and reports each slow step while it does.
 public extension EvClient {
     /// A Git repository a session starts from: the server gives the session
-    /// a volume of its own with a checkout of the branch in `name`.
+    /// a volume of its own with a checkout of the branch in `name`. Or a
+    /// pull request: its discussion and a checkout of its head, which the
+    /// server reaches with its own GitHub credential.
     struct Repository: Hashable, Codable, Sendable {
         public var url: String
         public var branch: String
+        /// The pull request's web address; the address alone selects it.
+        public var pullRequest: String?
 
         public init(url: String, branch: String) {
             self.url = url
             self.branch = branch
         }
 
-        /// The checkout's directory in the session: the repository's name.
+        public init(pullRequest: String) {
+            url = pullRequest
+            branch = ""
+            self.pullRequest = pullRequest
+        }
+
+        /// A pull request named by a pasted address, such as
+        /// `https://github.com/cirocosta/ev/pull/123`.
+        public static func pull(_ raw: String) -> Repository? {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = text.contains("://") ? text : "https://\(text)"
+            guard let url = URL(string: address), url.scheme == "https", url.host() != nil else { return nil }
+            let parts = url.path().split(separator: "/").map(String.init)
+            guard parts.count >= 4, parts[2] == "pull", let number = Int(parts[3]), number > 0 else { return nil }
+            return Repository(pullRequest: "https://\(url.host()!)/\(parts[0])/\(parts[1])/pull/\(number)")
+        }
+
+        /// `owner/name#number` of a pull request.
+        public var pullName: String? {
+            guard let pullRequest, let url = URL(string: pullRequest) else { return nil }
+            let parts = url.path().split(separator: "/")
+            guard parts.count >= 4 else { return nil }
+            return "\(parts[0])/\(parts[1])#\(parts[3])"
+        }
+
+        /// The checkout's directory in the session: the repository's name,
+        /// or `pr-NUMBER` for a pull request.
         public var name: String {
+            if let pullName, let number = pullName.split(separator: "#").last {
+                return "pr-\(number)"
+            }
             let last = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
             let name = last.hasSuffix(".git") ? String(last.dropLast(4)) : last
             return name.isEmpty ? "checkout" : name
+        }
+
+        /// How a menu says it: `name · branch`, or `owner/name#number`.
+        public var label: String {
+            pullName ?? "\(name) · \(branch)"
+        }
+
+        /// What the server takes as the input.
+        var input: [String: String] {
+            if let pullRequest {
+                return ["name": name, "pull_request": pullRequest]
+            }
+            return ["name": name, "repository": url, "branch": branch]
         }
     }
 
@@ -49,7 +95,7 @@ public extension EvClient {
         var body: [String: Any] = [
             "id": id,
             // each is a checkout of its own, side by side in the session.
-            "inputs": repositories.map { ["name": $0.name, "repository": $0.url, "branch": $0.branch] },
+            "inputs": repositories.map(\.input),
         ]
         body["project_id"] = nonempty(project)
         var settings: [String: String] = [:]

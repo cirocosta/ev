@@ -57,7 +57,7 @@ public final class EvClient: Sendable {
     public let clientName: String
     /// Scopes local caches to this connection and its credentials.
     public let cacheScope = UUID()
-    private let session: URLSession
+    let session: URLSession
     let streams: URLSession
     /// Where the records of sessions already read are kept, if anywhere.
     let log: EventLog?
@@ -286,8 +286,11 @@ public final class EvClient: Sendable {
         return try PreviewPNG(data, mime: response.mimeType, maxSide: locator.size.maxSide)
     }
 
-    public func archive(_ session: String) async throws {
-        let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: Data("{}".utf8))
+    /// `PUT /v1/sessions/{id}/archive`; with `expectedTurn`, only if that
+    /// is still the session's turn (`""`: none), on a server that checks it.
+    public func archive(_ session: String, expectedTurn: String? = nil) async throws {
+        let body = try JSONEncoder().encode(expectedTurn.map { ["expected_turn": $0] } ?? [:])
+        let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: body)
         let (data, response) = try await self.session.data(for: r)
         try Self.check(response, data)
     }

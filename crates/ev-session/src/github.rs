@@ -1,0 +1,769 @@
+//! GitHub on behalf of the server's owner: repository-scoped reads and
+//! writes that clients use without a checkout or a session, and the pull
+//! request capture that a volume input records.
+//!
+//! The server owns the credential. It reads `github.json` in its
+//! configuration directory on every request, so a replaced token or a
+//! removed repository takes effect at once, and it never returns the token.
+//! Every request names a repository the file authorizes; nothing is cached,
+//! so a denial applies to the next read.
+use crate::{ErrorCode, Result, SessionError};
+use reqwest::{Method, StatusCode, header::HeaderMap};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub mod capture;
+mod checks;
+mod files;
+mod logs;
+mod writes;
+
+pub use writes::{OperationRequest, Phase};
+
+/// The settings file, `$EV_HOME/github.json`.
+pub const SETTINGS_FILE: &str = "github.json";
+/// One request to GitHub may take this long, connection included.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a credential's login is reused before it is asked again.
+const LOGIN_TTL: Duration = Duration::from_secs(600);
+/// Pages a detail read follows for one kind of discussion.
+const DISCUSSION_PAGES: u32 = 10;
+
+/// What the operator configured: where GitHub is, the credential, and the
+/// repositories the server may act on.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    token: String,
+    repositories: Vec<String>,
+    #[serde(default = "default_api")]
+    api_url: String,
+    #[serde(default = "default_web")]
+    web_url: String,
+}
+fn default_api() -> String {
+    "https://api.github.com".into()
+}
+fn default_web() -> String {
+    "https://github.com".into()
+}
+
+/// The resolved scope of one request: the credential, whose account it is,
+/// and the repository it acts on.
+#[derive(Clone)]
+pub(crate) struct Access {
+    settings: Settings,
+    pub(crate) login: String,
+    /// A digest of the token, so a write is bound to the credential that
+    /// submitted it without keeping the token itself.
+    pub(crate) credential: String,
+    pub(crate) owner: String,
+    pub(crate) name: String,
+}
+impl Access {
+    pub(crate) fn repository(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+    fn repo_path(&self, rest: &str) -> String {
+        format!("/repos/{}/{}{rest}", self.owner, self.name)
+    }
+}
+
+/// An answer from GitHub.
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
+}
+impl Answer {
+    /// The next page, from the `Link` header.
+    fn next_page(&self) -> Option<u32> {
+        next_page(&self.headers)
+    }
+}
+
+fn next_page(headers: &HeaderMap) -> Option<u32> {
+    let link = headers.get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (target, relation) = part.split_once(';')?;
+        if !relation.contains("rel=\"next\"") {
+            return None;
+        }
+        let target = target.trim().trim_start_matches('<').trim_end_matches('>');
+        let query = target.split_once('?')?.1;
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("page=")
+                .and_then(|page| page.parse::<u32>().ok())
+        })
+    })
+}
+
+/// Why a request to GitHub has no answer.
+#[derive(Debug)]
+pub(crate) enum Transport {
+    /// No connection was made, so nothing was sent.
+    NotSent,
+    /// The request may have reached GitHub; its outcome is unknown.
+    Lost(String),
+}
+
+pub struct Service {
+    settings_path: PathBuf,
+    /// Where write operations are recorded.
+    state: PathBuf,
+    client: reqwest::Client,
+    /// Downloads from the addresses GitHub redirects to: no credential, and
+    /// no redirects of its own.
+    downloads: reqwest::Client,
+    logins: Mutex<HashMap<String, (String, Instant)>>,
+    /// One dispatcher per operation id in this process; the recorded phase
+    /// covers a restart.
+    claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Bounds full-size files responses held for decoding.
+    file_reads: Arc<tokio::sync::Semaphore>,
+}
+
+impl Service {
+    /// `settings_path` is the operator's file; `state` is a private
+    /// directory for the write ledger.
+    pub fn new(settings_path: PathBuf, state: PathBuf) -> Self {
+        let build = |pool: bool| {
+            let mut builder = reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(Duration::from_secs(10))
+                // a redirect is followed by hand, without the credential.
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("ev/", env!("CARGO_PKG_VERSION")));
+            if !pool {
+                builder = builder.pool_max_idle_per_host(0);
+            }
+            builder.build().unwrap_or_default()
+        };
+        Self {
+            settings_path,
+            state,
+            // writes go out on fresh connections too: a pooled connection
+            // that the peer closed is the one case a client resends on.
+            client: build(false),
+            downloads: build(false),
+            logins: Mutex::default(),
+            claims: Mutex::default(),
+            file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
+        }
+    }
+
+    fn settings(&self) -> Result<Settings> {
+        let bytes = match ev_store::fs::read(&self.settings_path, 64 << 10) {
+            Ok(bytes) => bytes,
+            Err(ev_store::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SessionError::unavailable(format!(
+                    "GitHub is not configured on this server; add {SETTINGS_FILE} to its configuration directory"
+                )));
+            }
+            Err(error) => {
+                return Err(SessionError::unavailable(format!(
+                    "{SETTINGS_FILE} is unreadable: {error}"
+                )));
+            }
+        };
+        let settings: Settings = serde_json::from_slice(&bytes)
+            .map_err(|error| SessionError::unavailable(format!("{SETTINGS_FILE}: {error}")))?;
+        if settings.token.trim().is_empty() || settings.token.chars().any(char::is_control) {
+            return Err(SessionError::unavailable(format!(
+                "{SETTINGS_FILE} needs a token"
+            )));
+        }
+        for url in [&settings.api_url, &settings.web_url] {
+            if !secure_url(url) {
+                return Err(SessionError::unavailable(format!(
+                    "{SETTINGS_FILE}: {url} must be HTTPS, or HTTP on a loopback address"
+                )));
+            }
+        }
+        if settings
+            .repositories
+            .iter()
+            .any(|repository| split_repository(repository).is_none())
+        {
+            return Err(SessionError::unavailable(format!(
+                "{SETTINGS_FILE}: repositories are owner/name"
+            )));
+        }
+        Ok(settings)
+    }
+
+    /// The scope of a request on `owner/name`: the repository must be one
+    /// the operator listed, and the credential must answer as an account.
+    pub(crate) async fn access(&self, owner: &str, name: &str) -> Result<Access> {
+        if !valid_segment(owner) || !valid_segment(name) {
+            return Err(SessionError::invalid("a repository is owner/name"));
+        }
+        let settings = self.settings()?;
+        let listed = settings
+            .repositories
+            .iter()
+            .any(|repository| repository.eq_ignore_ascii_case(&format!("{owner}/{name}")));
+        if !listed {
+            return Err(SessionError::new(
+                ErrorCode::Forbidden,
+                format!("{owner}/{name} is not a repository this server is configured for"),
+            ));
+        }
+        let credential = credential(&settings);
+        let login = self.login(&settings, &credential).await?;
+        Ok(Access {
+            settings,
+            login,
+            credential,
+            owner: owner.into(),
+            name: name.into(),
+        })
+    }
+
+    async fn login(&self, settings: &Settings, credential: &str) -> Result<String> {
+        if let Some((login, at)) = crate::lock(&self.logins).get(credential)
+            && at.elapsed() < LOGIN_TTL
+        {
+            return Ok(login.clone());
+        }
+        let answer = self
+            .request(settings, Method::GET, "/user", &[], None)
+            .await
+            .map_err(transport_error)?;
+        let answer = check(answer, "the account")?;
+        let login = answer.body["login"]
+            .as_str()
+            .filter(|login| !login.is_empty())
+            .ok_or_else(|| {
+                SessionError::unavailable("GitHub did not say whose credential this is")
+            })?
+            .to_owned();
+        crate::lock(&self.logins).insert(credential.into(), (login.clone(), Instant::now()));
+        Ok(login)
+    }
+
+    /// One request, sent once.
+    async fn request(
+        &self,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> std::result::Result<Answer, Transport> {
+        let (status, headers, bytes) = self
+            .request_bytes(settings, method, path, query, body)
+            .await?;
+        Ok(Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
+    }
+
+    async fn request_bytes(
+        &self,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
+        let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
+        let mut request = self
+            .client
+            .request(method, &url)
+            .query(query)
+            .bearer_auth(settings.token.trim())
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28");
+        if let Some(body) = body {
+            request = request
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(body).unwrap_or_default());
+        }
+        let response = request.send().await.map_err(|error| {
+            if error.is_connect() {
+                Transport::NotSent
+            } else {
+                Transport::Lost(error.without_url().to_string())
+            }
+        })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = read_bounded(response, 16 << 20)
+            .await
+            .map_err(Transport::Lost)?;
+        Ok((status, headers, bytes))
+    }
+
+    /// A read of the repository: transport failures and refusals are errors.
+    pub(crate) async fn get(
+        &self,
+        access: &Access,
+        rest: &str,
+        query: &[(&str, String)],
+        what: &str,
+    ) -> Result<Answer> {
+        let answer = self
+            .request(
+                &access.settings,
+                Method::GET,
+                &access.repo_path(rest),
+                query,
+                None,
+            )
+            .await
+            .map_err(transport_error)?;
+        check(answer, what)
+    }
+
+    /// Every page of a list, up to `pages`. The flag says whether the list
+    /// ended within them.
+    async fn all_pages(
+        &self,
+        access: &Access,
+        rest: &str,
+        query: &[(&str, String)],
+        what: &str,
+        pages: u32,
+    ) -> Result<(Vec<Value>, bool)> {
+        let mut items = Vec::new();
+        let mut page = 1;
+        for _ in 0..pages {
+            let mut query = query.to_vec();
+            query.push(("per_page", "100".into()));
+            query.push(("page", page.to_string()));
+            let answer = self.get(access, rest, &query, what).await?;
+            let rows = answer.body.as_array().ok_or_else(|| {
+                SessionError::unavailable(format!("GitHub returned unreadable {what}"))
+            })?;
+            items.extend(rows.iter().cloned());
+            match answer.next_page() {
+                Some(next) if next > page => page = next,
+                _ => return Ok((items, true)),
+            }
+        }
+        Ok((items, false))
+    }
+
+    /// The account, the web address, and the repositories configured.
+    pub async fn connection(&self) -> Result<Value> {
+        let settings = self.settings()?;
+        let credential = credential(&settings);
+        let login = self.login(&settings, &credential).await?;
+        Ok(json!({
+            "web_url": settings.web_url,
+            "login": login,
+            "repositories": settings.repositories.iter().map(|full| {
+                let (owner, name) = split_repository(full).unwrap_or_default();
+                json!({"owner": owner, "name": name, "full_name": full})
+            }).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// A repository and what the server's account may do in it.
+    pub async fn repository(&self, owner: &str, name: &str) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        let viewer = self.viewer(&access).await?;
+        Ok(json!({"full_name": access.repository(), "viewer": viewer}))
+    }
+
+    async fn viewer(&self, access: &Access) -> Result<Value> {
+        let answer = self.get(access, "", &[], "the repository").await?;
+        let permissions = &answer.body["permissions"];
+        let role = ["admin", "maintain", "push", "triage", "pull"]
+            .into_iter()
+            .find(|role| permissions[*role].as_bool() == Some(true))
+            .unwrap_or("none");
+        Ok(json!({
+            "login": access.login,
+            "permission": match role { "push" => "write", "pull" => "read", other => other },
+            "private": answer.body["private"].as_bool().unwrap_or(false),
+            "default_branch": answer.body["default_branch"],
+        }))
+    }
+
+    /// One page of issues or pull requests. `page` is GitHub's page
+    /// number, the cursor a client passes back.
+    pub async fn list(
+        &self,
+        owner: &str,
+        name: &str,
+        kind: Kind,
+        state: &str,
+        page: u32,
+    ) -> Result<Value> {
+        if !matches!(state, "open" | "closed" | "all") {
+            return Err(SessionError::invalid("state is open, closed or all"));
+        }
+        let access = self.access(owner, name).await?;
+        let page = page.max(1);
+        let mut items = Vec::new();
+        let mut cursor = Some(page);
+        // the issues endpoint lists pull requests too; a page of only those
+        // shows nothing, so follow a few upstream pages for one that shows.
+        for _ in 0..3 {
+            let Some(current) = cursor else { break };
+            let query = [
+                ("state", state.to_owned()),
+                ("per_page", "30".into()),
+                ("page", current.to_string()),
+                ("sort", "updated".into()),
+                ("direction", "desc".into()),
+            ];
+            let answer = self
+                .get(&access, kind.list_path(), &query, kind.plural())
+                .await?;
+            let rows = answer.body.as_array().ok_or_else(|| {
+                SessionError::unavailable(format!("GitHub returned unreadable {}", kind.plural()))
+            })?;
+            items.extend(
+                rows.iter()
+                    .filter(|row| kind == Kind::Pull || row.get("pull_request").is_none())
+                    .map(|row| summary(row, kind)),
+            );
+            cursor = answer.next_page().filter(|next| *next > current);
+            if !items.is_empty() {
+                break;
+            }
+        }
+        Ok(json!({
+            "repository": access.repository(),
+            "kind": kind.singular(),
+            "state": state,
+            "page": page,
+            "next": cursor,
+            "items": items,
+        }))
+    }
+
+    /// An issue with its conversation.
+    pub async fn issue(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        let path = format!("/issues/{number}");
+        let (issue, viewer) = tokio::try_join!(
+            self.get(&access, &path, &[], "the issue"),
+            self.viewer(&access),
+        )?;
+        if issue.body.get("pull_request").is_some() {
+            return Err(SessionError::new(
+                ErrorCode::NotFound,
+                format!("#{number} is a pull request"),
+            ));
+        }
+        let (comments, complete) = self
+            .all_pages(
+                &access,
+                &format!("/issues/{number}/comments"),
+                &[],
+                "comments",
+                DISCUSSION_PAGES,
+            )
+            .await?;
+        let mut item = summary(&issue.body, Kind::Issue);
+        item["body"] = json!(strip_marker(text(&issue.body, "body")));
+        item["locked"] = json!(issue.body["locked"].as_bool().unwrap_or(false));
+        item["actions"] = actions(&viewer, &item, false);
+        Ok(json!({
+            "repository": access.repository(),
+            "viewer": viewer,
+            "item": item,
+            "comments": comments.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
+            "complete": complete,
+        }))
+    }
+
+    /// A pull request with its conversation, reviews and inline threads.
+    pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        let path = format!("/pulls/{number}");
+        let (pull, viewer) = tokio::try_join!(
+            self.get(&access, &path, &[], "the pull request"),
+            self.viewer(&access),
+        )?;
+        let paths = [
+            format!("/issues/{number}/comments"),
+            format!("/pulls/{number}/reviews"),
+            format!("/pulls/{number}/comments"),
+        ];
+        let (comments, reviews, inline) = tokio::try_join!(
+            self.all_pages(&access, &paths[0], &[], "comments", DISCUSSION_PAGES),
+            self.all_pages(&access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
+            self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
+        )?;
+        let resolution = self.resolution(&access, number).await;
+        let mut item = summary(&pull.body, Kind::Pull);
+        item["body"] = json!(strip_marker(text(&pull.body, "body")));
+        item["locked"] = json!(pull.body["locked"].as_bool().unwrap_or(false));
+        item["head"] = branch(&pull.body["head"]);
+        item["base"] = branch(&pull.body["base"]);
+        item["mergeable_state"] = pull.body["mergeable_state"].clone();
+        let merged = item["state"] == "merged";
+        item["actions"] = actions(&viewer, &item, merged);
+        Ok(json!({
+            "repository": access.repository(),
+            "viewer": viewer,
+            "item": item,
+            "comments": comments.0.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
+            "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
+            "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default()),
+            "complete": comments.1 && reviews.1 && inline.1,
+        }))
+    }
+}
+
+/// Issues or pull requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Issue,
+    Pull,
+}
+impl Kind {
+    fn list_path(self) -> &'static str {
+        match self {
+            Self::Issue => "/issues",
+            Self::Pull => "/pulls",
+        }
+    }
+    fn plural(self) -> &'static str {
+        match self {
+            Self::Issue => "issues",
+            Self::Pull => "pull requests",
+        }
+    }
+    fn singular(self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::Pull => "pull",
+        }
+    }
+}
+
+/// A row of a list: the same shape for both kinds. A pull request's state
+/// is `draft`, `open`, `closed` or `merged`; an issue's `open` or `closed`.
+fn summary(row: &Value, kind: Kind) -> Value {
+    let state = match (kind, text(row, "state")) {
+        (Kind::Pull, _) if row["merged_at"].is_string() || row["merged"] == true => "merged",
+        (Kind::Pull, "open") if row["draft"] == true => "draft",
+        (_, "open") => "open",
+        _ => "closed",
+    };
+    json!({
+        "id": row["id"],
+        "number": row["number"],
+        "kind": kind.singular(),
+        "title": text(row, "title"),
+        "state": state,
+        "state_reason": row["state_reason"],
+        "author": user(&row["user"]),
+        "comments": row["comments"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "html_url": row["html_url"],
+        "labels": row["labels"].as_array().map(|labels| labels.iter().map(|l| text(l, "name")).collect::<Vec<_>>()).unwrap_or_default(),
+    })
+}
+
+/// What the server's account may do with an item, from its permission and
+/// the item's state. GitHub still decides; a refusal refreshes these.
+fn actions(viewer: &Value, item: &Value, merged: bool) -> Value {
+    let permission = text(viewer, "permission");
+    let writer = matches!(permission, "admin" | "maintain" | "write");
+    let author = item["author"]["login"] == viewer["login"];
+    let locked = item["locked"] == true;
+    json!({
+        "comment": !locked || writer,
+        "edit": writer || author,
+        "close": (writer || author) && matches!(text(item, "state"), "open" | "draft"),
+        "reopen": (writer || author) && text(item, "state") == "closed" && !merged,
+    })
+}
+
+fn branch(value: &Value) -> Value {
+    json!({
+        "ref": value["ref"],
+        "sha": value["sha"],
+        "label": value["label"],
+        "repository": value["repo"]["full_name"],
+    })
+}
+
+pub(crate) fn user(value: &Value) -> Value {
+    json!({"login": value["login"], "type": value["type"]})
+}
+
+fn comment(value: &Value, login: &str) -> Value {
+    json!({
+        "id": value["id"],
+        "author": user(&value["user"]),
+        "body": strip_marker(text(value, "body")),
+        "created_at": value["created_at"],
+        "updated_at": value["updated_at"],
+        "html_url": value["html_url"],
+        "editable": text(&value["user"], "login") == login,
+    })
+}
+
+fn review(value: &Value) -> Value {
+    json!({
+        "id": value["id"],
+        "author": user(&value["user"]),
+        "state": value["state"],
+        "body": text(value, "body"),
+        "commit_id": value["commit_id"],
+        "submitted_at": value["submitted_at"],
+        "html_url": value["html_url"],
+    })
+}
+
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+/// The marker that identifies what one write operation created, hidden in
+/// rendered Markdown. Clients read bodies without it.
+pub(crate) fn marker(id: &str) -> String {
+    format!("<!-- ev-operation:{id} -->")
+}
+pub(crate) fn strip_marker(body: &str) -> String {
+    let Some(start) = body.rfind("<!-- ev-operation:") else {
+        return body.to_owned();
+    };
+    let rest = &body[start..];
+    match rest.find("-->") {
+        Some(end) if rest[end + 3..].trim().is_empty() => body[..start].trim_end().to_owned(),
+        _ => body.to_owned(),
+    }
+}
+
+/// A refusal from GitHub as an error a client can branch on.
+pub(crate) fn check(answer: Answer, what: &str) -> Result<Answer> {
+    if answer.status.is_success() {
+        return Ok(answer);
+    }
+    Err(refusal(&answer, what))
+}
+
+pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
+    let said = text(&answer.body, "message");
+    let limited = answer
+        .headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|value| value == "0")
+        || answer.status == StatusCode::TOO_MANY_REQUESTS;
+    match answer.status.as_u16() {
+        _ if limited => SessionError::unavailable(
+            "GitHub's rate limit for this credential is spent; try again later",
+        ),
+        401 => SessionError::new(
+            ErrorCode::Forbidden,
+            "GitHub refused the server's credential",
+        ),
+        403 => SessionError::new(
+            ErrorCode::Forbidden,
+            format!("the server's GitHub credential may not access {what}"),
+        ),
+        404 | 410 => SessionError::new(
+            ErrorCode::NotFound,
+            format!("GitHub has no {what}, or the credential cannot see it"),
+        ),
+        409 | 422 => SessionError::invalid(if said.is_empty() {
+            format!("GitHub refused {what}")
+        } else {
+            format!("GitHub refused {what}: {said}")
+        }),
+        _ => SessionError::unavailable(format!(
+            "GitHub answered {} for {what}",
+            answer.status.as_u16()
+        )),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // used as a `map_err` callback.
+pub(crate) fn transport_error(error: Transport) -> SessionError {
+    match error {
+        Transport::NotSent => SessionError::unavailable("GitHub is not reachable"),
+        Transport::Lost(_) => SessionError::unavailable("the connection to GitHub failed"),
+    }
+}
+
+async fn read_bounded(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if bytes.len() + chunk.len() > limit {
+            return Err("GitHub's answer exceeds its size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The scope a credential acts in: the API address it is sent to and a
+/// digest of the token. The same token at another address may answer as
+/// another account, or for another copy of the repository.
+fn credential(settings: &Settings) -> String {
+    let mut digest = Sha256::new();
+    digest.update(settings.api_url.trim_end_matches('/').as_bytes());
+    digest.update([0]);
+    digest.update(settings.token.trim().as_bytes());
+    hex(&digest.finalize()[..8])
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn secure_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some_and(|host| !host.is_empty()),
+        // plain HTTP only to this machine, as a test double or a tunnel.
+        "http" => parsed
+            .host_str()
+            .and_then(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+            })
+            .is_some_and(|ip| ip.is_loopback()),
+        _ => false,
+    }
+}
+
+/// A GitHub owner or repository name.
+pub(crate) fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 100
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn split_repository(full: &str) -> Option<(String, String)> {
+    let (owner, name) = full.split_once('/')?;
+    (valid_segment(owner) && valid_segment(name)).then(|| (owner.into(), name.into()))
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

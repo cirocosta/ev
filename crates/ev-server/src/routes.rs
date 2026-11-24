@@ -213,7 +213,7 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
+    use crate::{api, github, jira, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
@@ -232,6 +232,8 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/directories", LOCAL, Empty, Async(crate::files::host_directories)),
         route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
         route(M::GET, "/v1/activity", CLIENT, Empty, Blocking(api::activity)),
+        route(M::GET, "/v1/jira/mine", CLIENT, Empty, Async(jira::mine)),
+        route(M::GET, "/v1/jira/issues/{}", CLIENT, Empty, Async(jira::issue)),
         route(M::POST, "/v1/git/review", CLIENT, Read(64 << 10), Blocking(crate::git_review::review)),
         route(M::GET, "/v1/ssh/aliases", LOCAL, Empty, Blocking(ssh::ssh_aliases)),
         route(M::POST, "/v1/ssh/operations", LOCAL, JSON, Blocking(ssh::begin_ssh)),
@@ -300,6 +302,20 @@ fn table() -> Vec<Route> {
         route(M::DELETE, "/v1/volumes/{}", CLIENT, Empty, Blocking(volumes::destroy)),
         route(M::GET, "/v1/volumes/{}/archive", CLIENT, Empty, Async(volumes::export)),
         route(M::POST, "/v1/volume-sessions", CLIENT, Read(64 << 10), Async(volumes::create_session)),
+        // github, with the server's credential
+        route(M::GET, "/v1/github", CLIENT, Empty, Async(github::connection)),
+        route(M::GET, "/v1/github/operations/{}", CLIENT, Empty, Async(github::operation)),
+        route(M::GET, "/v1/github/repos/{}/{}", CLIENT, Empty, Async(github::repository)),
+        route(M::GET, "/v1/github/repos/{}/{}/issues", CLIENT, Empty, Async(github::issues)),
+        route(M::GET, "/v1/github/repos/{}/{}/issues/{}", CLIENT, Empty, Async(github::issue)),
+        route(M::GET, "/v1/github/repos/{}/{}/pulls", CLIENT, Empty, Async(github::pulls)),
+        route(M::GET, "/v1/github/repos/{}/{}/pulls/{}", CLIENT, Empty, Async(github::pull)),
+        route(M::GET, "/v1/github/repos/{}/{}/pulls/{}/files", CLIENT, Empty, Async(github::pull_files)),
+        route(M::GET, "/v1/github/repos/{}/{}/pulls/{}/checks", CLIENT, Empty, Async(github::checks)),
+        route(M::GET, "/v1/github/repos/{}/{}/jobs/{}", CLIENT, Empty, Async(github::job)),
+        route(M::GET, "/v1/github/repos/{}/{}/jobs/{}/log", CLIENT, Empty, Async(github::job_log)),
+        route(M::GET, "/v1/github/repos/{}/{}/runs/{}/jobs", CLIENT, Empty, Async(github::attempt_jobs)),
+        route(M::POST, "/v1/github/repos/{}/{}/operations", CLIENT, Read(256 << 10), Async(github::submit)),
         // notifications and voice
         route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
         route(M::POST, "/v1/notifications/read", CLIENT, JSON, Blocking(notifications::read)),

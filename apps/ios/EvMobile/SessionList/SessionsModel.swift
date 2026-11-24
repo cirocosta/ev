@@ -352,17 +352,38 @@ final class SessionsModel {
         failure = problem.map { "The session was archived, with a problem: \($0)" }
     }
 
-    func archive(_ s: SessionInfo) async {
-        guard let client = client(for: s.server), let ref = s.ref else { return }
-        remove(ref)
+    /// Whether the machine at `server` checks an archive's turn: nil while
+    /// its info is not known, so the check is asked for, not assumed away.
+    func guards(for server: URL) -> Bool? {
+        guard let info = machines.first(where: { $0.id == server })?.info else { return nil }
+        return info.capabilities.contains(EvClient.archiveTurnGuard)
+    }
+
+    /// Archives a session from its row, through the same rules as its
+    /// page: a turn under way is asked about first, and on a machine that
+    /// checks it only the turn agreed to is stopped. The row goes once the
+    /// session is archived; nil when it was not, with `failure` saying why.
+    func archive(_ s: SessionInfo, stoppingTurn: Bool, turn: String?) async -> Archived? {
+        guard let client = client(for: s.server), let ref = s.ref else { return nil }
         do {
-            try await client.archive(s.id)
-            failure = nil
+            let outcome = try await client.archive(
+                s.id, stoppingTurn: stoppingTurn, turn: turn, guards: s.server.flatMap(guards(for:))
+            )
+            switch outcome {
+            case .done:
+                remove(ref)
+                failure = nil
+            case let .doneWith(problem):
+                archived(ref, problem: problem)
+            case .wouldStopTurn, .turnMoved:
+                break
+            }
+            return outcome
         } catch {
             failure = "Could not archive the session: \(error.localizedDescription)"
+            await refresh()
+            return nil
         }
-        // the refresh brings the session back when the archive failed.
-        await refresh()
     }
 }
 

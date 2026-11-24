@@ -100,6 +100,17 @@ it. A request whose caller leaves before then is not counted.
 | `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
 | `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
+## Jira
+
+See [Jira ticket browsing](jira.md) for the server-owned credential, response
+shapes, and error codes. Both routes require `X-Ev-Client` and the usual
+listener admission; they do not take a Jira credential from the client.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/jira/mine` | client | Up to 50 assigned tickets, including recently resolved ones. Pass `next_cursor` as `?cursor=` to read the next page. |
+| `GET /v1/jira/issues/{key}` | client | Ticket detail with Markdown description, parent, and up to 100 direct children. |
+
 ## Providers and models
 
 See [Providers](providers.md) for what the settings mean.
@@ -368,6 +379,28 @@ two streaming routes report their outcome in the last NDJSON frame, not
 in the HTTP status; at most 64 such jobs and volume transfers run at
 once.
 
+## GitHub
+
+These routes act with the server's GitHub credential on the
+repositories that `$EV_HOME/github.json` lists; see [GitHub](github.md).
+Without that file they answer `503`; for an unlisted repository, `403`.
+
+| Route | Access | Does |
+| --- | --- | --- |
+| `GET /v1/github` | client | The account and the configured repositories. |
+| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository. |
+| `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
+| `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
+| `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
+| `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
+| `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A segment of the job's log. Query: `offset`, `limit`. |
+| `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. |
+| `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
+
 ## Notifications and voice
 
 | Method and path | Access | Purpose |
@@ -432,5 +465,6 @@ numbers can skip, so compare versions rather than count them.
 
 - [HTTP API](http-api.md)
 - [Session commands](http-api-commands.md)
+- [GitHub](github.md)
 - The official client, which calls each of these routes:
   [ev-client](../crates/ev-client/src/lib.rs)
