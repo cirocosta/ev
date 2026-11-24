@@ -62,8 +62,6 @@ struct Board: View {
     @State private var opening = Launch.Opening.typing
     /// The new session page is the one on screen.
     @State private var composing = false
-    /// Ties a started session to the composer it grew out of.
-    @Namespace private var hero
 
     init(clients: [EvClient]) {
         _model = State(initialValue: SessionsModel(clients: clients))
@@ -98,7 +96,6 @@ struct Board: View {
                             client: client, id: started.ref.id,
                             initial: model.session(started.ref), first: started.message, live: started.live
                         )
-                        .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
                     }
@@ -209,16 +206,15 @@ struct Board: View {
         case let .new(scope):
             NewSessionView(
                 opening: $opening,
-                model: model, scope: scope, hero: hero,
-                // the page stays beneath, so back returns the
-                // session into the composer it came from.
+                model: model, scope: scope,
+                // the page stays beneath: back returns to it.
                 open: { path.append($0) },
                 showSessions: { path.removeLast() }
             )
         case let .pull(server, url):
             NewSessionView(
                 opening: $opening,
-                model: model, scope: .machine(server), hero: hero,
+                model: model, scope: .machine(server),
                 open: { path.append($0) },
                 showSessions: { path.removeLast() },
                 preset: EvClient.Repository(pullRequest: url)
