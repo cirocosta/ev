@@ -201,10 +201,11 @@ impl Room {
     }
     fn transcript(&self, frame: Value) {
         let mut state = self.state.lock().unwrap();
-        if let Some(at) = state
-            .transcripts
-            .iter()
-            .position(|prior| prior["id"] == frame["id"])
+        if frame["id"].as_str().is_some_and(|id| !id.is_empty())
+            && let Some(at) = state
+                .transcripts
+                .iter()
+                .position(|prior| prior["id"] == frame["id"])
         {
             if state.transcripts[at]["final"] == true && frame["final"] != true {
                 return;
@@ -264,6 +265,7 @@ impl Room {
         let media = self.media.clone();
         let room = Arc::downgrade(self);
         let owner = Arc::new(VoiceOwner::new(config).with_media(
+            (self.id.clone(), self.generation),
             Arc::new(move |stop| {
                 if stop.is_cancelled() {
                     return Err("voice room startup cancelled".into());

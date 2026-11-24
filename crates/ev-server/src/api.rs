@@ -182,12 +182,13 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(7);
+    let mut capabilities = Vec::with_capacity(8);
     if providers.goals {
         capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
     }
     capabilities.extend([
         ev_protocol::voice_room::CAPABILITY,
+        ev_protocol::voice_room::JOURNAL_IDENTITY,
         ev_protocol::POD_IMAGE_HINT,
         ev_protocol::ARCHIVE_TURN_PRECONDITION,
     ]);

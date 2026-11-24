@@ -141,6 +141,7 @@ public struct Transcript: Sendable {
     private var questionIndex: [String: Int] = [:]
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
+    private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
     /// What the thread holds of its rooms' voices.
     public private(set) var recorded = LiveRoom.Recorded()
 
@@ -486,6 +487,12 @@ public extension Transcript {
         recorded.records(utterance: id, order: order, room: room, doubt: doubt)
     }
 
+    /// Whether the named line's row was installed by this publication.
+    func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
+        guard let row = roomUtterances[key] else { return false }
+        return items[row].seq <= published
+    }
+
     private mutating func voice(_ e: Event, _ v: Voice) {
         let text = v.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch v.action {
@@ -501,15 +508,26 @@ public extension Transcript {
         case "utterance" where !text.isEmpty:
             let line = SpokenItem(mine: v.role == "user", text: text)
             // the same line again is a correction of it, where it stands.
-            if let i = utterances[v.utterance], case .spoken = items[i].kind {
+            let key = v.lineKey
+            let prior: Int? = if let key {
+                roomUtterances[key]
+            } else {
+                v.room == nil ? utterances[v.utterance] : nil
+            }
+            if let i = prior, case .spoken = items[i].kind {
                 touch(i)
                 items[i].kind = .spoken(line)
                 return
             }
-            if !v.utterance.isEmpty {
-                utterances[v.utterance] = items.count
+            if let key {
+                roomUtterances[key] = items.count
+                recorded.latestNamed = e.seq
+            } else if v.room == nil {
+                if !v.utterance.isEmpty {
+                    utterances[v.utterance] = items.count
+                }
+                recorded.said(v.utterance, mine: line.mine)
             }
-            recorded.said(v.utterance, mine: line.mine)
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:
             break
