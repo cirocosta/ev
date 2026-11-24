@@ -98,7 +98,13 @@ async fn a_stream_that_ends_is_an_error_and_a_refusal_carries_the_servers_words(
 
 #[tokio::test]
 async fn reading_posts_the_ids_or_all_as_the_blocking_call_does() {
-    let (transport, mut seen, server) = serve(vec![ok("{}"), ok("{}"), ok("")]).await;
+    let (transport, mut seen, server) = serve(vec![
+        ok("{}"),
+        ok("{}"),
+        ok(""),
+        refused("204 No Content", ""),
+    ])
+    .await;
     transport
         .read_notifications(&["a".into(), "session/b".into()], false)
         .await
@@ -117,6 +123,9 @@ async fn reading_posts_the_ids_or_all_as_the_blocking_call_does() {
         .read_notifications(&["c".into()], false)
         .await
         .unwrap();
+    assert_eq!(seen.recv().await.unwrap().body, r#"{"ids":["c"]}"#);
+    let error = transport.read_notifications(&[], true).await.unwrap_err();
+    assert!(matches!(error, crate::Error::Refused { status: 204, .. }));
     server.await.unwrap();
 }
 
