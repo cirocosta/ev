@@ -53,6 +53,9 @@ final class LiveVoice {
         /// What was said is with the session; its turn runs.
         case working
         case speaking
+        /// The system took the room's sound, for a call or another app's
+        /// audio: the room is over and can be joined again with a tap.
+        case interrupted
     }
 
     private(set) var phase = Phase.off
@@ -100,6 +103,12 @@ final class LiveVoice {
     /// until their rows do, after this room has ended if need be.
     @ObservationIgnored private var hold: ([LiveRoom.Finals.Said]) -> Void = { _ in }
     @ObservationIgnored private var saidAt = Date.now
+    /// The room the system interrupted, until the server lets it go.
+    @ObservationIgnored private var left: CodexRoom?
+    /// Starts another room like the one interrupted.
+    @ObservationIgnored private var again: (() -> Void)?
+    @ObservationIgnored private var rejoining: Task<Void, Never>?
+    @ObservationIgnored private var report: (String) -> Void = { _ in }
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
         self.listener = listener
@@ -125,20 +134,27 @@ final class LiveVoice {
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
     /// answered there, and the session's feed records it. This room comes
-    /// after the `rooms` the feed's thread shows the start of; `hold`
+    /// after the `rooms` the feed's thread shows the start of, read when it
+    /// is asked for, and again for a room that rejoins; `hold`
     /// takes the voice's finished lines, which stay at the feed's end
     /// until rows with their records show.
     func start(
-        room client: EvClient, session id: String, after rooms: Int, journalIdentity: Bool,
+        room client: EvClient, session id: String, after rooms: @escaping () -> Int, journalIdentity: Bool,
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
         // swiftlint:enable function_parameter_count
         guard phase == .off else { return }
         self.journalIdentity = journalIdentity
         if !journalIdentity {
-            opening.begin(after: rooms)
+            opening.begin(after: rooms())
         }
         self.hold = hold
+        self.report = report
+        again = { [weak self] in
+            self?.start(
+                room: client, session: id, after: rooms, journalIdentity: journalIdentity, hold: hold, report: report
+            )
+        }
         finals = LiveRoom.Finals()
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
@@ -169,11 +185,18 @@ final class LiveVoice {
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
             self.room = nil
-            isRoom = false
-            phase = .off
             said = Turn()
             // the lines it finished are the session's now, not the room's.
             self.hold = { _ in }
+            if room.interrupted {
+                // the panel stays and says so, with the way back in.
+                left = room
+                phase = .interrupted
+                return
+            }
+            isRoom = false
+            phase = .off
+            again = nil
             if let reason {
                 report(reason)
             }
@@ -251,7 +274,7 @@ final class LiveVoice {
     /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
     /// the session says is still spoken.
     func toggleMute() {
-        guard phase != .off else { return }
+        guard phase != .off, phase != .interrupted else { return }
         muted.toggle()
         if let room {
             return room.mute(muted)
@@ -281,6 +304,14 @@ final class LiveVoice {
             HangWatch.note("live voice ended from the page")
             // its `ended` puts the room away.
             return room.end()
+        }
+        if isRoom {
+            // interrupted, or waiting to rejoin: the room is already over.
+            rejoining?.cancel()
+            (rejoining, left, again) = (nil, nil, nil)
+            isRoom = false
+            phase = .off
+            return
         }
         // words said and not yet sent stay with the person, as text; the
         // capture's own late ending is retired below and cannot keep them
@@ -413,32 +444,6 @@ final class LiveVoice {
             }
         }
     }
-
-    /// An answer as it is said: its prose, without the marks of Markdown,
-    /// and without code, which is for reading.
-    nonisolated static func spoken(_ answer: String) -> String {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let plain = { (text: String) in
-            (try? AttributedString(markdown: text, options: options)).map { String($0.characters) } ?? text
-        }
-        var parts: [String] = []
-        for block in MarkdownBlock.parse(answer) {
-            switch block {
-            case let .heading(_, text), let .paragraph(text), let .quote(text): parts.append(plain(text))
-            case let .list(items): parts.append(contentsOf: items.map { plain($0.text) })
-            case .code: parts.append("There is code on screen.")
-            case .visual: parts.append("There is a diagram on screen.")
-            case .rule: break
-            // a table read aloud is its rows, each cell after its column.
-            case let .table(header, rows, _, _):
-                for row in rows {
-                    parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
-                        .joined(separator: ". "))
-                }
-            }
-        }
-        return parts.joined(separator: "\n")
-    }
 }
 
 /// Says text aloud. The synthesizer calls its delegate on a thread of its
@@ -490,5 +495,53 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
             return self.done
         }
         done?()
+    }
+}
+
+extension LiveVoice {
+    /// Joins the room again after the system interrupted it: a new room,
+    /// asked for only once the server has let the old one go.
+    func rejoin() {
+        guard phase == .interrupted, let left, let again else { return }
+        phase = .connecting
+        rejoining = Task { [weak self] in
+            let released = await left.release()
+            // ended, or left, while the server was asked.
+            guard let self, !Task.isCancelled, phase == .connecting, room == nil else { return }
+            guard released else {
+                phase = .interrupted
+                return report("The last room may still be open on this machine. Try again in a moment.")
+            }
+            (rejoining, self.left) = (nil, nil)
+            isRoom = false
+            phase = .off
+            again()
+        }
+    }
+
+    /// An answer as it is said: its prose, without the marks of Markdown,
+    /// and without code, which is for reading.
+    nonisolated static func spoken(_ answer: String) -> String {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let plain = { (text: String) in
+            (try? AttributedString(markdown: text, options: options)).map { String($0.characters) } ?? text
+        }
+        var parts: [String] = []
+        for block in MarkdownBlock.parse(answer) {
+            switch block {
+            case let .heading(_, text), let .paragraph(text), let .quote(text): parts.append(plain(text))
+            case let .list(items): parts.append(contentsOf: items.map { plain($0.text) })
+            case .code: parts.append("There is code on screen.")
+            case .visual: parts.append("There is a diagram on screen.")
+            case .rule: break
+            // a table read aloud is its rows, each cell after its column.
+            case let .table(header, rows, _, _):
+                for row in rows {
+                    parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
+                        .joined(separator: ". "))
+                }
+            }
+        }
+        return parts.joined(separator: "\n")
     }
 }
