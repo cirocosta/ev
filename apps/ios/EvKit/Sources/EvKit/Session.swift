@@ -106,11 +106,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey { case title, state, briefing, summary, next }
     }
 
-    /// Whether the session's last turn ended well on the day of `now`:
-    /// not that something about it changed that day, such as a setting.
-    public func finished(on now: Date, in calendar: Calendar = .current) -> Bool {
+    /// Whether the session's last turn ended well within `day`: not that
+    /// something about it changed then, such as a setting. The day's
+    /// bounds come from the calendar once for a whole list, not per row.
+    public func finished(within day: Range<Date>) -> Bool {
         guard let ended, ended.status == "done", let date = ended.date else { return false }
-        return calendar.isDate(date, inSameDayAs: now)
+        return day.contains(date)
     }
 
     /// How the last finished turn ended.

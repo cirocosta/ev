@@ -65,6 +65,36 @@ func theCalendarIsAskedForTheDaysOnceNotForEachRow() throws {
     #expect(shown == 3 * (list.count - 1), "only the row dated after today is in no section")
 }
 
+/// "Finished Today" is counted from the same two questions to the
+/// calendar as the sections, however many rows: a turn that ended well
+/// between the start of today and of tomorrow, as the calendar says.
+@Test
+func finishedTodayAsksTheCalendarOnlyForTheDays() throws {
+    let calendar = try calendar("Europe/Lisbon")
+    let now = try at("2026-11-23T15:00:00Z")
+    let start = try at("2026-11-22T00:30:00Z")
+    // an hour apart over yesterday, today and tomorrow; every fifth failed.
+    let list = try (0 ..< 72).map { i in
+        let end = start.addingTimeInterval(Double(i) * 3600).ISO8601Format()
+        let status = i.isMultiple(of: 5) ? "error" : "done"
+        let json = #"{"id":"f\#(i)","status":"idle","ended":{"status":"\#(status)","time":"\#(end)"}}"#
+        return try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
+    }
+    var asked = 0
+    let days = Days(now: now) { moment in
+        asked += 1
+        return calendar.dateInterval(of: .day, for: moment)
+    }
+    let finished = days.finishedToday(list + list + list)
+    #expect(asked == 2)
+    let reference = list.count { s in
+        guard let ended = s.ended, ended.status == "done", let date = ended.date else { return false }
+        return calendar.isDate(date, inSameDayAs: now)
+    }
+    #expect(reference > 0 && reference < list.count)
+    #expect(finished == 3 * reference)
+}
+
 /// A day of 23 hours, of 25, and one whose midnight does not exist are
 /// each one whole day: a row is in the section of the day it falls in.
 @Test(arguments: [

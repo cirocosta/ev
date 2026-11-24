@@ -245,19 +245,19 @@ func session(_ fields: String) throws -> SessionInfo {
 /// "Finished today" is a turn that ended well today, not a session that
 /// something touched today (#1276).
 @Test func finishedTodayIsATurnThatEndedWellToday() throws {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-    let now = try #require(EvTime.parse("2026-11-22T15:00:00Z"))
+    let today = try #require(EvTime.parse("2026-11-22T00:00:00Z")) ..< #require(EvTime.parse("2026-11-23T00:00:00Z"))
     let touched = #""updated":"2026-11-22T14:00:00Z""#
     // never ran; finished yesterday and had a setting changed today;
-    // finished today; failed today.
-    #expect(try !session(touched).finished(on: now, in: calendar))
+    // finished today; failed today; finished as tomorrow began.
+    #expect(try !session(touched).finished(within: today))
     #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-21T23:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
     #expect(try session(touched + #","ended":{"status":"done","time":"2026-11-22T09:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
     #expect(try !session(touched + #","ended":{"status":"error","time":"2026-11-22T09:00:00Z"}"#)
-        .finished(on: now, in: calendar))
+        .finished(within: today))
+    #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-23T00:00:00Z"}"#)
+        .finished(within: today))
 }
 
 /// A machine's name alone is the ten ports an ev server takes on a
