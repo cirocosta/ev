@@ -101,15 +101,6 @@ extension LiveVoice {
         return lines
     }
 
-    /// The person's words while they are said, for the feed's end: shown
-    /// as they grow until the voice answers, or until the row that
-    /// records them shows (`recorded`, the feed's last words of theirs),
-    /// so the bubble hands over to its row without a gap.
-    nonisolated static func speaking(_ said: Turn, recorded: String?) -> String? {
-        guard said.voice.isEmpty, !said.mine.isEmpty, said.mine != recorded else { return nil }
-        return said.mine
-    }
-
     /// The person's own words that the room shows, where the composer
     /// was: what is heard now, else their last line of this conversation.
     /// Never the session's: its answer is a message in the feed.
@@ -118,10 +109,10 @@ extension LiveVoice {
     }
 }
 
-/// What a room says that the rows do not have yet, at the end of the
-/// feed: the voice's lines like those the thread records, the last growing
-/// as it is said, and the person's words as they say them. A finished line
-/// stays after its room ends, until its row shows.
+/// What the voice of a room says that the rows do not have yet, at the
+/// end of the feed: spoken lines like those the thread records, the last
+/// growing as it is said. A finished line stays after its room ends,
+/// until its row shows.
 struct VoiceTail: View {
     let model: SessionModel
     let live: LiveVoice
@@ -134,23 +125,5 @@ struct VoiceTail: View {
                 .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))
                 .transition(.opacity)
         }
-        // the person's words as they say them, in the bubble their row
-        // will show them in.
-        if let words = LiveVoice.speaking(live.said, recorded: recordedMine) {
-            SpokenRow(line: SpokenItem(mine: true, text: words))
-                .padding(.top, Space.between(lines.isEmpty ? before : .prose, .prose))
-                .transition(.opacity)
-        }
-    }
-
-    /// The person's last spoken words among the feed's last rows: a room's
-    /// line is recorded near the end, so a short look back is enough.
-    private var recordedMine: String? {
-        for line in model.lines.suffix(12).reversed() {
-            if case let .item(item) = line.content, case let .spoken(said) = item.kind, said.mine {
-                return said.text
-            }
-        }
-        return nil
     }
 }
