@@ -302,6 +302,9 @@ struct DiffLineRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.footnote.monospaced())
+            // code is no language: typeset as English, a wrapped line
+            // was hyphenated, as `error.-` then `code`.
+            .typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
             .padding(.vertical, 1)
             .padding(.trailing, Space.block)
             .background(tint.map { $0.opacity(0.12) } ?? .clear)
