@@ -7,9 +7,16 @@ public enum Archived: Equatable, Sendable {
     /// of the server. `turn` is the one the person is asked about.
     case wouldStopTurn(turn: String)
     /// The server refused because the session's turn is no longer the one
-    /// the person agreed to stop, or one started since it was seen idle:
+    /// the person agreed to stop, or one started since it was seen idle,
+    /// or the session is another life of it than the one asked about:
     /// nothing was archived, and the person is asked again.
     case turnMoved
+    /// Subagents it owns still run: nothing was archived. They can be
+    /// stopped with it, named with the life of the session read before the
+    /// archive was asked for; an empty `incarnation` is a session too old
+    /// for that. `turn` is the turn this attempt agreed to stop, empty for
+    /// a session it found idle: confirming sends the same precondition.
+    case childrenRunning([ArchiveChild], incarnation: String, turn: String)
     /// The session is archived, but the server reported a problem after
     /// closing it, such as a workspace it could not remove. Not a refusal:
     /// asking again would not archive it any more than it is.
@@ -37,7 +44,8 @@ public extension EvClient {
     /// Throws when the server refused for another reason and the session
     /// is still open.
     func archive(
-        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false
+        _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false,
+        stopping children: StopChildren? = nil
     ) async throws -> Archived {
         // not known whether the server checks the turn: it is asked, so a
         // missing answer never turns the check off unseen.
@@ -47,18 +55,38 @@ public extension EvClient {
             try await info().capabilities.contains(Self.archiveTurnGuard)
         }
         var expected = agreed
+        // the life of the session this attempt is about, read before the
+        // archive is asked for: a refusal names the children of the life
+        // that refused, which is this one only if it is still the same
+        // after. a confirmation already names its life.
+        var pinned = children?.incarnation
         if !stoppingTurn {
             let now = try await self.session(session)
             if now.hasActiveTurn {
                 return .wouldStopTurn(turn: now.turn)
             }
             expected = ""
+            pinned = pinned ?? now.incarnation
+        } else if pinned == nil {
+            pinned = try? await self.session(session).incarnation
         }
         do {
-            try await archive(session, expectedTurn: guards ? expected : nil)
+            // stopping children needs the turn named, whatever the guard.
+            let turn = guards || children != nil ? expected ?? "" : nil
+            try await archive(session, expectedTurn: turn, stopChildren: children)
             return .done
         } catch let error as EvError where error.code == "archive_turn_mismatch" {
             return .turnMoved
+        } catch let error as EvError where error.code == "child_blockers" {
+            let running = ArchiveChild.list(in: error.body)
+            let turn = expected ?? ""
+            // a session too old to name its life: the children cannot be
+            // stopped with the archive.
+            guard let pinned, !pinned.isEmpty else { return .childrenRunning(running, incarnation: "", turn: turn) }
+            // replaced, or not read back: the refusal may be another life's,
+            // and no pin is made up for this one.
+            guard let now = try? await self.session(session), now.incarnation == pinned else { return .turnMoved }
+            return .childrenRunning(running, incarnation: pinned, turn: turn)
         } catch {
             // an archive can close the session and then fail to clean up:
             // how the session stands now says which it was.
@@ -76,5 +104,44 @@ public extension SessionInfo {
     /// `question`, before it says `running`: all three are a turn.
     var hasActiveTurn: Bool {
         ["running", "approval", "question"].contains(status)
+    }
+}
+
+/// A subagent that kept an archive from closing its parent.
+public struct ArchiveChild: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// Empty for the parent's own machine.
+    public var machine: String
+    public var status: String
+    /// Its state or outcome could not be confirmed.
+    public var unverified: Bool
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        machine = c.lenient(.machine, "")
+        status = c.lenient(.status, "")
+        unverified = c.lenient(.unverified, false)
+    }
+
+    enum CodingKeys: String, CodingKey { case id, machine, status, unverified }
+
+    /// The children a `child_blockers` refusal names.
+    static func list(in body: Data?) -> [ArchiveChild] {
+        struct Refusal: Decodable { var children: [ArchiveChild]? }
+        guard let body else { return [] }
+        return (try? JSONDecoder().decode(Refusal.self, from: body))?.children ?? []
+    }
+}
+
+/// The subagents an archive may stop first: those the person confirmed,
+/// for this life of the parent.
+public struct StopChildren: Encodable, Sendable, Equatable {
+    public var incarnation: String
+    public var children: [String]
+
+    public init(incarnation: String, children: [String]) {
+        self.incarnation = incarnation
+        self.children = children
     }
 }

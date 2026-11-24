@@ -13,6 +13,7 @@
 
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice, thinking, diff
+            case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied"
             var id: String {
@@ -26,6 +27,9 @@
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
+                case .archiveBlocked: "Archive, Subagents Running"
+                case .archiveMoved: "Archive, Turn Changed"
+                case .archiveLegacy: "Archive, Older Session"
                 case .jira: "Jira"
                 case .jiraTicket: "Jira Ticket"
                 case .jiraRetry: "Jira Paging"
@@ -65,6 +69,10 @@
         @ViewBuilder private func content(_ section: Section) -> some View {
             switch section {
             case .tokens: Tokens()
+            case .archiveBlocked, .archiveMoved, .archiveLegacy:
+                if let part = ArchiveGallery.Part(rawValue: section.rawValue) {
+                    ArchiveGallery(part: part)
+                }
             case .tools:
                 state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
                 state("Collapsed, a run that peeks") {
@@ -83,23 +91,7 @@
                 state("Started") { ToolLine(tool: Fixture.plan([.working, .pending, .pending, .pending])) }
                 state("Half way") { ToolLine(tool: Fixture.plan([.done, .done, .working, .pending])) }
                 state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
-            case .agents:
-                state("Scheduled") { ToolLine(tool: Fixture.agent(scheduled: true)) }
-                state("Waiting") { ToolLine(tool: Fixture.wait(done: false)) }
-                state("Finished") { ToolLine(tool: Fixture.wait(done: true)) }
-                state("On another machine") {
-                    ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
-                }
-                state("A run of agent calls") {
-                    ToolGroupRow(tools: [Fixture.agent(scheduled: true), Fixture.wait(done: true)], scope: "gallery")
-                }
-                state("Launched elsewhere, then waited for: no links") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
-                        ToolLine(tool: Fixture.wait(done: true))
-                    }
-                    .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
-                }
+            case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied:
                 if let part = JiraGallery.Part(rawValue: section.rawValue) {
                     JiraGallery(part: part)
@@ -114,6 +106,26 @@
                 state("The person, as they speak") {
                     SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
                 }
+            }
+        }
+
+        /// A subagent call in each state, and runs of them.
+        @ViewBuilder private var agentStates: some View {
+            state("Scheduled") { ToolLine(tool: Fixture.agent(scheduled: true)) }
+            state("Waiting") { ToolLine(tool: Fixture.wait(done: false)) }
+            state("Finished") { ToolLine(tool: Fixture.wait(done: true)) }
+            state("On another machine") {
+                ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
+            }
+            state("A run of agent calls") {
+                ToolGroupRow(tools: [Fixture.agent(scheduled: true), Fixture.wait(done: true)], scope: "gallery")
+            }
+            state("Launched elsewhere, then waited for: no links") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ToolLine(tool: Fixture.agent(scheduled: true, machine: "toronto-ev-6hjf"))
+                    ToolLine(tool: Fixture.wait(done: true))
+                }
+                .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
             }
         }
 

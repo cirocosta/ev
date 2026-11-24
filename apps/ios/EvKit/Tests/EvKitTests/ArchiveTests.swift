@@ -12,6 +12,8 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var archive: (Int, String) = (200, "{}")
         /// What `GET /v1/info` lists as the server's capabilities.
         var capabilities: [String] = []
+        /// The session's life at each read, the last one repeating.
+        var incarnations: [String] = ["inc1"]
     }
 
     private static let lock = NSLock()
@@ -62,10 +64,12 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
                 return script.archive
             }
             let now = script.statuses.count > 1 ? script.statuses.removeFirst() : script.statuses[0]
+            let life = script.incarnations.count > 1 ? script.incarnations.removeFirst() : script.incarnations[0]
             Self.scripts[host] = script
             let archive = now == "closed" ? #","archive":{}"# : ""
             let turn = ["running", "approval", "question"].contains(now) ? #","turn":"t7""# : ""
-            let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""#
+            let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""# +
+                #","incarnation":"\#(life)""#
             return (200, "{\(fields)\(archive)\(turn)}")
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
@@ -110,9 +114,10 @@ private let archive = "PUT /v1/sessions/s1/archive"
     #expect(try await running.archive("s1", stoppingTurn: false) == .wouldStopTurn(turn: "t7"))
     #expect(ArchiveStub.requests(running) == [read])
 
-    // agreed: archived, with no second question.
+    // agreed: archived, with no second question; the session's life is
+    // read first, to bind any subagents a refusal names.
     #expect(try await running.archive("s1", stoppingTurn: true) == .done)
-    #expect(ArchiveStub.requests(running) == [read, archive])
+    #expect(ArchiveStub.requests(running) == [read, read, archive])
 }
 
 /// A turn that waits on a person is a turn: the server reports `approval`
@@ -124,7 +129,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     #expect(try await active.archive("s1", stoppingTurn: false) == .wouldStopTurn(turn: "t7"))
     #expect(ArchiveStub.requests(active) == [read])
     #expect(try await active.archive("s1", stoppingTurn: true) == .done)
-    #expect(ArchiveStub.requests(active) == [read, archive])
+    #expect(ArchiveStub.requests(active) == [read, read, archive])
 }
 
 /// A refusal leaves the session open and is the error; a failure after
@@ -164,7 +169,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         statuses: ["running"], archive: (409, #"{"error":"the turn changed","code":"archive_turn_mismatch"}"#)
     ))
     #expect(try await moved.archive("s1", stoppingTurn: true, turn: "t6", guards: true) == .turnMoved)
-    #expect(ArchiveStub.requests(moved) == [archive], "a moved turn is not read back as a closed session")
+    #expect(ArchiveStub.requests(moved) == [read, archive], "a moved turn is not read back as a closed session")
 }
 
 /// A server without the check gets the archive as before: no turn in it.
@@ -195,4 +200,67 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     // the person cancels: no second call.
     #expect(ArchiveStub.archives(running).isEmpty)
     #expect(!ArchiveStub.requests(running).contains(archive))
+}
+
+/// Subagents that keep an archive from closing are named back, with the
+/// session's life, so the person can agree to stop them; agreed, the
+/// archive names them and the turn.
+@Test func runningSubagentsAreAskedAboutThenStoppedWithTheArchive() async throws {
+    let first = #"{"id":"c1","machine":"","status":"running","unverified":false}"#
+    let second = #"{"id":"c2","machine":"vm2","status":"running","unverified":true}"#
+    let children = "[\(first),\(second)]"
+    let blocked = ArchiveStub.client(.init(
+        statuses: ["idle"], archive: (
+            409,
+            #"{"error":"subagents run","code":"child_blockers","children":\#(children)}"#
+        )
+    ))
+    let outcome = try await blocked.archive("s1", stoppingTurn: false, guards: true)
+    guard case let .childrenRunning(found, incarnation, turn) = outcome else {
+        Issue.record("expected the running children, got \(outcome)")
+        return
+    }
+    #expect(found.map(\.id) == ["c1", "c2"] && found[1].machine == "vm2" && found[1].unverified)
+    #expect(incarnation == "inc1" && turn == "")
+
+    let stopping = ArchiveStub.client(.init(statuses: ["idle"]))
+    let stop = StopChildren(incarnation: "inc1", children: ["c1", "c2"])
+    #expect(try await stopping.archive("s1", stoppingTurn: false, guards: true, stopping: stop) == .done)
+    let body = try #require(ArchiveStub.archives(stopping).first)
+    let json = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+    #expect(json["expected_turn"] as? String == "")
+    let sent = try #require(json["stop_children"] as? [String: Any])
+    #expect(sent["incarnation"] as? String == "inc1" && sent["children"] as? [String] == ["c1", "c2"])
+}
+
+/// The session is replaced between the refusal and the read after it:
+/// the refusal named the old life's children, so no confirmation is made
+/// for the new one, and no second archive is sent.
+@Test func aReplacedSessionGetsNoConfirmationFromTheOldRefusal() async throws {
+    let children = #"[{"id":"c1","machine":"","status":"running","unverified":false}]"#
+    let replaced = ArchiveStub.client(.init(
+        statuses: ["idle"],
+        archive: (409, #"{"error":"subagents run","code":"child_blockers","children":\#(children)}"#),
+        incarnations: ["inc1", "inc2"]
+    ))
+    #expect(try await replaced.archive("s1", stoppingTurn: false, guards: true) == .turnMoved)
+    #expect(ArchiveStub.archives(replaced).count == 1, "only the first archive, without stop_children")
+}
+
+/// The attempt's own turn comes back with the children: an idle session
+/// found idle confirms with the idle precondition, whatever turn an
+/// earlier, cancelled question named.
+@Test func theChildrenComeBackWithTheAttemptsTurn() async throws {
+    let children = #"[{"id":"c1","machine":"","status":"running","unverified":false}]"#
+    let blocked = ArchiveStub.client(.init(
+        statuses: ["idle"],
+        archive: (409, #"{"error":"subagents run","code":"child_blockers","children":\#(children)}"#)
+    ))
+    // a stale turn from a question the person cancelled.
+    let outcome = try await blocked.archive("s1", stoppingTurn: false, turn: "t6", guards: true)
+    #expect(outcome == .childrenRunning(
+        [ArchiveChild.list(in: Data(#"{"children":\#(children)}"#.utf8))].flatMap(\.self),
+        incarnation: "inc1", turn: ""
+    ))
+    #expect(ArchiveStub.archives(blocked) == [#"{"expected_turn":""}"#])
 }

@@ -21,11 +21,14 @@ public struct EvError: Error, LocalizedError, Sendable {
     /// The stable code to branch on, such as `not_controller`.
     public var code: String
     public var message: String
+    /// The refusal's body, for codes that carry more than a message.
+    public var body: Data?
 
-    public init(status: Int, code: String, message: String) {
+    public init(status: Int, code: String, message: String, body: Data? = nil) {
         self.status = status
         self.code = code
         self.message = message
+        self.body = body
     }
 
     public var errorDescription: String? {
@@ -145,7 +148,8 @@ public final class EvClient: Sendable {
             throw EvError(
                 status: http.statusCode,
                 code: body?.code ?? "",
-                message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+                message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                body: data
             )
         }
     }
@@ -288,8 +292,20 @@ public final class EvClient: Sendable {
 
     /// `PUT /v1/sessions/{id}/archive`; with `expectedTurn`, only if that
     /// is still the session's turn (`""`: none), on a server that checks it.
-    public func archive(_ session: String, expectedTurn: String? = nil) async throws {
-        let body = try JSONEncoder().encode(expectedTurn.map { ["expected_turn": $0] } ?? [:])
+    public func archive(
+        _ session: String,
+        expectedTurn: String? = nil,
+        stopChildren: StopChildren? = nil
+    ) async throws {
+        struct Body: Encodable {
+            var expectedTurn: String?
+            var stopChildren: StopChildren?
+            enum CodingKeys: String, CodingKey {
+                case expectedTurn = "expected_turn"
+                case stopChildren = "stop_children"
+            }
+        }
+        let body = try JSONEncoder().encode(Body(expectedTurn: expectedTurn, stopChildren: stopChildren))
         let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: body)
         let (data, response) = try await self.session.data(for: r)
         try Self.check(response, data)
