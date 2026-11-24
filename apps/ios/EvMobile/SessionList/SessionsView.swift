@@ -5,7 +5,6 @@ import SwiftUI
 struct SessionsView: View {
     let model: SessionsModel
     let scope: Scope
-    let open: (SessionRef) -> Void
     let new: () -> Void
     @State private var search = ""
     /// Whether the list rests; the order is released a moment after.

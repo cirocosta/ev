@@ -50,11 +50,7 @@ struct Board: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case let .sessions(scope):
-                        SessionsView(
-                            model: model, scope: scope,
-                            open: { path.append($0) },
-                            new: { path.append(Route.new(scope)) }
-                        )
+                        SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
                     case let .new(scope):
                         NewSessionView(
                             opening: $opening,
