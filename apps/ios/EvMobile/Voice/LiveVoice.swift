@@ -231,9 +231,10 @@ final class LiveVoice {
             hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
+        // either side's line is named by its room, to match it to its row.
+        turn.identity = turn.line.isEmpty && turn.mineLine.isEmpty ? nil : identity
         if !turn.line.isEmpty {
             (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
-            turn.identity = identity
             turn.order = finals.place(of: turn.line)
         }
         if turn != said {

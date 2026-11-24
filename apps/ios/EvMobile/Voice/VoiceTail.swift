@@ -22,6 +22,9 @@ extension LiveVoice {
         var room = 0
         var doubt = 0
         var identity: LiveRoom.Identity?
+        /// The name the room gives the person's line; the thread's record
+        /// of it carries the same one.
+        var mineLine = ""
         /// Where the voice's line stands among the room's finished ones
         /// (see `LiveRoom.Finals`); 0 when it is not known.
         var order = 0
@@ -51,7 +54,8 @@ extension LiveVoice {
         return Turn(
             mine: clean(mine), voice: answered ? clean(voice) : "",
             settled: (mine?.final ?? true) && (!answered || (voice?.final ?? true)),
-            line: answered ? voice?.id ?? "" : ""
+            line: answered ? voice?.id ?? "" : "",
+            mineLine: mine?.id ?? ""
         )
     }
 
@@ -101,6 +105,32 @@ extension LiveVoice {
         return lines
     }
 
+    /// The person's lines the feed shows at its end, oldest first: each
+    /// one said in a room that names its lines, by that name, its words as
+    /// they grow, held until the row with the same name publishes, however
+    /// late the journal is and whatever the voice says meanwhile. The same
+    /// words said twice are two lines: they have two names.
+    nonisolated static func speaking(
+        held: [Spoken], said: Turn, named: (LiveRoom.LineKey) -> Bool
+    ) -> [Spoken] {
+        var lines = held
+        if let identity = said.identity, !said.mineLine.isEmpty, !said.mine.isEmpty {
+            let key = LiveRoom.LineKey(room: identity, id: said.mineLine)
+            if let i = lines.firstIndex(where: { $0.key == key }) {
+                lines[i].text = said.mine
+            } else {
+                lines.append(Spoken(key: key, text: said.mine))
+            }
+        }
+        return lines.filter { !named($0.key) }
+    }
+
+    /// A line of the person's, named by its room, as the feed shows it.
+    struct Spoken: Equatable, Sendable {
+        let key: LiveRoom.LineKey
+        var text: String
+    }
+
     /// The person's own words that the room shows, where the composer
     /// was: what is heard now, else their last line of this conversation.
     /// Never the session's: its answer is a message in the feed.
@@ -109,21 +139,34 @@ extension LiveVoice {
     }
 }
 
-/// What the voice of a room says that the rows do not have yet, at the
-/// end of the feed: spoken lines like those the thread records, the last
-/// growing as it is said. A finished line stays after its room ends,
-/// until its row shows.
+/// What a room says that the rows do not have yet, at the end of the
+/// feed: the person's words as they say them, then the voice's lines, the
+/// last growing as it is said. A finished line stays after its room ends,
+/// until its own row shows.
 struct VoiceTail: View {
     let model: SessionModel
     let live: LiveVoice
+    /// The person's lines whose rows have not published yet.
+    @State private var mine: [LiveVoice.Spoken] = []
 
     var body: some View {
         let before = model.lines.last.map(Space.kind(of:))
+        // what the person said comes before what the voice answered.
+        let said = LiveVoice.speaking(held: mine, said: live.said, named: model.showsSpokenRow)
         let lines = LiveVoice.arriving(live.said, tail: model.spoken, named: model.showsSpokenRow)
-        ForEach(lines, id: \.id) { line in
-            SpokenRow(line: SpokenItem(mine: false, text: line.text))
-                .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))
+        ForEach(said, id: \.key) { line in
+            SpokenRow(line: SpokenItem(mine: true, text: line.text))
+                .padding(.top, Space.between(line.key == said.first?.key ? before : .prose, .prose))
                 .transition(.opacity)
         }
+        ForEach(lines, id: \.id) { line in
+            SpokenRow(line: SpokenItem(mine: false, text: line.text))
+                .padding(.top, Space.between(line.id == lines.first?.id && said.isEmpty ? before : .prose, .prose))
+                .transition(.opacity)
+        }
+        // the room forgets an exchange a moment after it settles; the
+        // person's line stays held here until its own row publishes.
+        .onChange(of: live.said) { mine = LiveVoice.speaking(held: mine, said: live.said, named: model.showsSpokenRow) }
+        .onChange(of: model.lines.count) { mine = mine.filter { !model.showsSpokenRow($0.key) } }
     }
 }
