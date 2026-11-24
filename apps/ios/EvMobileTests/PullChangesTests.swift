@@ -424,4 +424,44 @@ struct PullChangesTests {
         #expect(model.first?.headSha == "h2")
         #expect(model.threads["a.swift"].map { Array($0.keys) } == [.init(side: "RIGHT", line: 3)])
     }
+
+    /// A reload sent after a refresh began, while the old pair is still
+    /// on screen, is for that old pair: whether it answers before or
+    /// after the new pair shows, the refresh's own discussion still
+    /// places the new pair's threads.
+    @Test(arguments: [true, false])
+    func aReloadDuringARefreshKeepsTheNewPairsThreads(answersFirst: Bool) async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let reads = Discussions()
+        try reads.answer(0, .success(detail(head: "h1", thread: 1)))
+        try reads.answer(1, .success(detail(head: "h2", thread: 3)), held: true)
+        try reads.answer(2, .success(detail(head: "h1", thread: 1, more: [2])), held: true)
+        let model = PullChangesModel(page: { try await server.page($0) }, detail: { try await reads.read() })
+        await model.load()
+
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        server.hold(1)
+        let refresh = Task { await model.load() }
+        defer {
+            server.release(1)
+            reads.release(1)
+            reads.release(2)
+        }
+        #expect(await eventually { server.waits(1) && reads.waits(1) })
+        let reload = Task { await model.reloadThreads() }
+        #expect(await eventually { reads.waits(2) })
+        if answersFirst {
+            reads.release(2)
+            await reload.value
+        }
+        server.release(1)
+        #expect(await eventually { model.first?.headSha == "h2" })
+        reads.release(1)
+        await refresh.value
+        reads.release(2)
+        await reload.value
+        #expect(model.threads["a.swift"].map { Array($0.keys) } == [.init(side: "RIGHT", line: 3)])
+        #expect(model.threadsHidden == nil)
+    }
 }

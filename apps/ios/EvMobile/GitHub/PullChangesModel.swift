@@ -80,6 +80,9 @@ final class PullChangesModel {
             if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
                 threads = [:]
                 threadsHidden = nil
+                // what was shown was for the old pair: this load's own
+                // read, older than a reload sent meanwhile, may place.
+                shown = 0
             }
             first = got
             files = got.items
@@ -131,6 +134,9 @@ final class PullChangesModel {
     /// The discussion again, after a comment was written.
     func reloadThreads() async {
         let asked = generation
+        // for the pair on screen now: a refresh may be about to show
+        // another while this read is on its way.
+        guard let pair = first.map({ Pair(head: $0.headSha, base: $0.baseSha) }) else { return }
         reads += 1
         let order = reads
         let read: Result<GitHub.Detail, any Error>
@@ -139,15 +145,25 @@ final class PullChangesModel {
         } catch {
             read = .failure(error)
         }
-        place(read, generation: asked, order: order)
+        place(read, generation: asked, order: order, pair: pair)
+    }
+
+    private struct Pair: Equatable {
+        let head: String?
+        let base: String?
     }
 
     /// Places threads by line only when the server checked the discussion
     /// against the same head and base as the files on screen. The pull
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
-    private func place(_ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int) {
-        guard asked == generation, order > shown, let pinned = first else { return }
+    private func place(
+        _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil
+    ) {
+        guard asked == generation, order > shown, let pinned = first, pair == nil || pair == Pair(
+            head: pinned.headSha,
+            base: pinned.baseSha
+        ) else { return }
         if case let .failure(error) = read, (error as? EvError)?.status != 409 {
             // not read this time: the threads last checked for this same
             // pair stay; a changed pair already cleared them on load.
