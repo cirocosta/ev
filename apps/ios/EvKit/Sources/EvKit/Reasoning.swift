@@ -36,10 +36,21 @@ public struct ThinkingItem: Sendable, Equatable {
     }
 }
 
-/// How the feed words a thinking time: "Thought for 5s", "Thought for 1m 14s".
+/// How the feed words a request's time to first output: the server
+/// measures wall time from the request to its first output, retries and
+/// transport included, so it is not called thinking.
 public enum ThinkingLabel {
-    public static func text(_ seconds: Double) -> String {
-        let whole = max(1, Int(seconds.rounded()))
-        return whole < 60 ? "Thought for \(whole)s" : "Thought for \(whole / 60)m \(whole % 60)s"
+    /// "0.4s", "5s", "1m 14s".
+    public static func duration(_ seconds: Double) -> String {
+        if seconds < 1 {
+            return String(format: "%.1fs", max(0.1, seconds))
+        }
+        let whole = Int(seconds.rounded())
+        return whole < 60 ? "\(whole)s" : "\(whole / 60)m \(whole % 60)s"
+    }
+
+    /// "First output in 5s".
+    public static func firstOutput(_ seconds: Double) -> String {
+        "First output in \(duration(seconds))"
     }
 }

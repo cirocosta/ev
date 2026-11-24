@@ -33,9 +33,40 @@ struct ThinkingTests {
         #expect(item.summary == nil && item.seconds == 3)
     }
 
-    @Test func labelsReadAsTime() {
-        #expect(ThinkingLabel.text(5.2) == "Thought for 5s")
-        #expect(ThinkingLabel.text(74) == "Thought for 1m 14s")
-        #expect(ThinkingLabel.text(0.2) == "Thought for 1s")
+    @Test func labelsSayFirstOutputNotThinking() {
+        #expect(ThinkingLabel.firstOutput(5.2) == "First output in 5s")
+        #expect(ThinkingLabel.firstOutput(74) == "First output in 1m 14s")
+        #expect(ThinkingLabel.firstOutput(0.4) == "First output in 0.4s", "a sub-second time is not rounded up")
+    }
+
+    /// Reasoning interleaved with messages and tool calls lands in journal
+    /// order, one item per request that has something to show.
+    @Test func aMixedReplayKeepsJournalOrder() throws {
+        func record(_ seq: Int, _ type: String, _ body: [String: Any]) throws -> Event {
+            let record: [String: Any] = ["seq": seq, "time": "2026-11-24T08:00:00Z", "type": type, type: body]
+            return try JSONDecoder().decode(Event.self, from: JSONSerialization.data(withJSONObject: record))
+        }
+        let call = ["id": "c1", "name": "shell", "arguments": ["command": "ls"]] as [String: Any]
+        var t = Transcript()
+        for e in try [
+            record(1, "turn.start", ["id": "t1"]),
+            reasoning(seq: 2, ms: 2500, text: "List the files first."),
+            record(3, "message", ["role": "assistant", "text": "", "tool_calls": [call]]),
+            record(4, "message", ["role": "tool", "tool_call_id": "c1", "text": "a.swift"]),
+            reasoning(seq: 5, ms: 300),
+            reasoning(seq: 6, ms: 1800),
+            record(7, "message", ["role": "assistant", "text": "One file: a.swift."]),
+        ] {
+            t.apply(e)
+        }
+        let kinds = t.items.map { item -> String in
+            switch item.kind {
+            case .thinking: "thinking"
+            case .tool: "tool"
+            case .assistant: "assistant"
+            default: "other"
+            }
+        }
+        #expect(kinds == ["thinking", "tool", "thinking", "assistant"])
     }
 }
