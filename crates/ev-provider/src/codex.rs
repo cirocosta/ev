@@ -1535,7 +1535,7 @@ mod tests {
         let mut stream = Stream::new(
             "test-model",
             &mut progress,
-            Instant::now() - Duration::from_secs(2),
+            Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
             false,
             SystemTime::now,
         );
