@@ -416,13 +416,23 @@ impl AttachmentContext {
         let frames = self.frames.clone();
         let observer = self.observer.clone();
         let transcript = Arc::new(move |event: realtime::Event| {
-            let frame = json!({"type":"transcript","id":if event.transcript_id.is_empty(){event.item_id.clone()}else{event.transcript_id.clone()},"role":event.role,"text":head(&event.text,4096),"final":event.final_});
+            let id = if event.transcript_id.is_empty() {
+                &event.item_id
+            } else {
+                &event.transcript_id
+            };
+            let text = head(&event.text, 4096);
+            let frame = json!({"type":"transcript","id":id,"role":event.role,"text":text,"final":event.final_});
             if let Some(observer) = &observer {
                 observer(frame.clone());
             }
             let _ = frames.send(frame);
             if event.final_ {
-                let record = json!({"action":"utterance","role":event.role,"text":head(&event.text,4096),"utterance_id":event.transcript_id});
+                let mut record = json!({"action":"utterance","role":event.role,"text":text});
+                // the controller normally assigns a stable local ID even without provider IDs.
+                if !id.is_empty() {
+                    record["utterance_id"] = json!(id);
+                }
                 line_tx
                     .try_send(record)
                     .map_err(|_| "voice transcript queue full")?;
@@ -512,7 +522,10 @@ impl AttachmentContext {
             "{}\0{text}",
             line["utterance_id"].as_str().unwrap_or_default()
         );
-        if text.is_empty() || human && key == *said {
+        let identified = line["utterance_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty());
+        if text.is_empty() || human && identified && key == *said {
             return Ok(());
         }
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
@@ -529,7 +542,7 @@ impl AttachmentContext {
         .await
         .map_err(|_| "voice transcript worker failed")??;
         if human {
-            *said = key;
+            *said = if identified { key } else { String::new() };
         }
         Ok(())
     }
@@ -598,6 +611,56 @@ mod tests {
             panic!("no follow for a failed target")
         }
     }
+    #[test]
+    fn transcript_callback_shares_the_line_id() {
+        let owner = VoiceOwner::new(OwnerConfig {
+            auth: Arc::new(realtime::Credentials {
+                token: "fixture".into(),
+                account_id: "fixture".into(),
+            }),
+            host: Arc::new(Missing {
+                calls: Arc::default(),
+            }),
+            realtime: realtime::Config::default(),
+            audio: AudioConfig::default(),
+        });
+        let mut frames = owner.subscribe();
+        let mut callbacks = AttachmentContext {
+            config: owner.config.clone(),
+            media: None,
+            observer: None,
+            state: owner.state.clone(),
+            frames: owner.frames.clone(),
+            cancel: owner.stop.clone(),
+            controller: Arc::default(),
+            machine: String::new(),
+            session: "s".into(),
+            client: "client".into(),
+        }
+        .callbacks();
+        for (transcript, item, expected) in [("t1", "item", "t1"), ("", "t1", "t1"), ("", "", "")] {
+            let mut event = realtime::Event {
+                transcript_id: transcript.into(),
+                item_id: item.into(),
+                role: "assistant".into(),
+                text: "Okay".into(),
+                ..Default::default()
+            };
+            (callbacks.transcript)(event.clone()).unwrap();
+            assert_eq!(frames.try_recv().unwrap()["id"], expected);
+            assert!(callbacks.lines.try_recv().is_err());
+            event.final_ = true;
+            (callbacks.transcript)(event).unwrap();
+            assert_eq!(frames.try_recv().unwrap()["id"], expected);
+            let line = callbacks.lines.try_recv().unwrap();
+            assert_eq!(line["text"], "Okay");
+            assert_eq!(
+                line["utterance_id"].as_str(),
+                (!expected.is_empty()).then_some(expected)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn idle_owner_is_lazy_and_failed_startup_keeps_error_visible() {
         let calls = Arc::new(AtomicUsize::new(0));

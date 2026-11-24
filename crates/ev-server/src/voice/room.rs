@@ -201,10 +201,11 @@ impl Room {
     }
     fn transcript(&self, frame: Value) {
         let mut state = self.state.lock().unwrap();
-        if let Some(at) = state
-            .transcripts
-            .iter()
-            .position(|prior| prior["id"] == frame["id"])
+        if frame["id"].as_str().is_some_and(|id| !id.is_empty())
+            && let Some(at) = state
+                .transcripts
+                .iter()
+                .position(|prior| prior["id"] == frame["id"])
         {
             if state.transcripts[at]["final"] == true && frame["final"] != true {
                 return;
