@@ -85,6 +85,7 @@ struct SessionView: View {
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
+        .modifier(AskedOpen(model: model, answering: $answering))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
         .environment(\.forkFrom) { seq in
