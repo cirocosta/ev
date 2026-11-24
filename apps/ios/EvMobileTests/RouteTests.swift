@@ -14,3 +14,14 @@ func aPageStartedFromAPullRequestKeepsItsDraftOnAWidgetLaunch() {
     #expect(Route.pull(server, pull).composes)
     #expect(!Route.sessions(.all).composes)
 }
+
+@Test
+func aPageStartedFromAPullRequestBeginsTyping() {
+    // a capture request belongs to the launch that asked for it: one left
+    // on does not start a room or dictation on a pull request's page.
+    for pending in [Launch.Opening.typing, .dictation, .live] {
+        #expect(Route.pull(server, pull).opening(pending: pending) == .typing)
+    }
+    // the page a launch asked for still takes its request.
+    #expect(Route.new(.all).opening(pending: .live) == .live)
+}

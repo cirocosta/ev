@@ -25,6 +25,17 @@ enum Route: Hashable {
         case .new, .pull: true
         }
     }
+
+    /// How the page opens when the route is pushed, given the opening a
+    /// launch left pending. A capture request belongs to the launch that
+    /// asked for it, which leads to the new session page: a page started
+    /// from a pull request begins typing.
+    func opening(pending: Launch.Opening) -> Launch.Opening {
+        switch self {
+        case .pull: .typing
+        case .sessions, .new: pending
+        }
+    }
 }
 
 /// A session just started from the new session page, with the message
@@ -73,7 +84,9 @@ struct Board: View {
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
                     GitHubDestination(route: route, model: model) { server, url in
-                        path.append(Route.pull(server, url))
+                        let pull = Route.pull(server, url)
+                        opening = pull.opening(pending: opening)
+                        path.append(pull)
                     }
                 }
                 .navigationDestination(for: Started.self) { started in
