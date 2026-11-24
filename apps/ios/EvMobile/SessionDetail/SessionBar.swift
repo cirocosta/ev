@@ -26,8 +26,7 @@ struct SessionBar: View {
             if model.caughtUp, let q = model.state.pendingQuestion {
                 AttentionBanner(
                     text: q.questions.first?.question ?? "The model has a question",
-                    more: q.questions.count - 1,
-                    symbol: "questionmark.bubble.fill"
+                    more: q.questions.count - 1
                 ) {
                     answering = q
                 }
@@ -102,14 +101,13 @@ struct AttentionBanner: View {
     let text: String
     /// How many more questions wait with this one.
     var more = 0
-    let symbol: String
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.block) {
-                Image(systemName: symbol)
+                Image(systemName: "questionmark.bubble.fill")
                     .foregroundStyle(Theme.waiting)
                     // once on arrival; color and place carry it after.
                     .symbolEffect(.bounce, value: reduceMotion ? "" : text)

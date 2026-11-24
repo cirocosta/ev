@@ -7,8 +7,8 @@ extension SessionModel {
         await run(.interrupt(turn: transcript.runningTurn))
     }
 
-    func decide(_ approval: Approval, approved: Bool, reason: String? = nil) async {
-        await run(.decide(approval: approval.id, approved: approved, reason: reason))
+    func decide(_ approval: Approval, approved: Bool) async {
+        await run(.decide(approval: approval.id, approved: approved))
     }
 
     /// Sets, pauses, resumes or clears the goal; the server's refusal,
