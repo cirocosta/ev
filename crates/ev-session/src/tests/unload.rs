@@ -24,17 +24,6 @@ fn unloader(manager: &Manager, stop: &AtomicBool) -> usize {
     unloaded
 }
 
-fn title(n: usize) -> MetaChange {
-    MetaChange {
-        title: Some(format!("title {n}")),
-        ..MetaChange::default()
-    }
-}
-
-fn kinds(events: &[Value], kind: &str) -> usize {
-    events.iter().filter(|e| text(e, "type") == kind).count()
-}
-
 #[test]
 fn an_idle_session_unloads_and_reloads_without_recovery() {
     let (root, manager, id, before) = idle_fixture();
