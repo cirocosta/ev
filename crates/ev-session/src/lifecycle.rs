@@ -1103,19 +1103,30 @@ impl Session {
     }
 
     fn check_owned_subagents(owner: &Inner) -> Result<()> {
-        if let Some(child) = owner
+        let children = Self::child_blockers(owner);
+        if children.is_empty() {
+            return Ok(());
+        }
+        Err(SessionError::child_blockers(
+            "owned subagents are not settled; stop them, wait, or reconnect before archiving",
+            children,
+        ))
+    }
+
+    fn child_blockers(owner: &Inner) -> Vec<ev_protocol::ChildBlocker> {
+        owner
             .state
             .view
             .delegations
             .iter()
-            .find(|child| !child.terminal())
-        {
-            return Err(SessionError::conflict(format!(
-                "subagent {} is {}; wait for it, stop it through its immediate parent, or reconnect before closing or archiving",
-                child.child, child.status
-            )));
-        }
-        Ok(())
+            .filter(|child| !child.terminal())
+            .map(|child| ev_protocol::ChildBlocker {
+                id: child.child.clone(),
+                machine: child.machine.clone(),
+                status: child.status.clone(),
+                unverified: child.status != "running",
+            })
+            .collect()
     }
 
     fn preflight_subagent_delete(&self) -> Result<()> {

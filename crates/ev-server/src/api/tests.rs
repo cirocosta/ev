@@ -667,6 +667,27 @@ async fn session_errors_preserve_http_status_and_wire_body() {
 }
 
 #[tokio::test]
+async fn child_conflicts_include_ids_and_verification_in_the_wire_body() {
+    let id = "a".repeat(32);
+    let mut error = ev_session::SessionError::new(ev_session::ErrorCode::ChildBlockers, "blocked");
+    error.children = Some(vec![ev_protocol::ChildBlocker {
+        id: id.clone(),
+        machine: "far".into(),
+        status: "unreachable".into(),
+        unverified: true,
+    }]);
+    let response = ServerError::from(error).into_response();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        value(response).await,
+        json!({
+            "error": "blocked", "code": "child_blockers",
+            "children": [{"id": id, "machine": "far", "status": "unreachable", "unverified": true}],
+        })
+    );
+}
+
+#[tokio::test]
 async fn blocking_handlers_wait_for_a_free_worker_and_shutdown_does_not() {
     let (_root, app) = fixture(true);
     let all = u32::try_from(BLOCKING_HANDLERS).unwrap();

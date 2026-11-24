@@ -14,6 +14,15 @@ pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 /// The server accepts a turn precondition on session archive requests.
 pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
 
+/// A directly owned delegation that prevents a lifecycle operation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChildBlocker {
+    pub id: String,
+    pub machine: String,
+    pub status: String,
+    pub unverified: bool,
+}
+
 /// Options for `PUT /v1/sessions/{id}/archive`.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
