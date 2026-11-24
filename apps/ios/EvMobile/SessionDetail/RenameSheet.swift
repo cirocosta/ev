@@ -35,6 +35,8 @@ struct RenameSheet: View {
                 }
                 .listRowBackground(Theme.raised)
             }
+            // the keyboard follows a drag down and goes, as in Messages.
+            .scrollDismissesKeyboard(.interactively)
             .paper()
             .navigationTitle("Rename")
             .navigationBarTitleDisplayMode(.inline)
