@@ -2868,19 +2868,27 @@ fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
     ] {
         assert!(
             session
-                .save_skill_file(
+                .clone()
+                .skill_root(&location)
+                .unwrap()
+                .save_file(
                     "editor",
-                    &location,
                     json!({"path":path,"content":"changed","version":"v"})
                 )
                 .is_err()
         );
     }
-    assert!(session.skill_root("/not-in-catalog/SKILL.md").is_err());
-    let mut save = read_file(root.join("skill").to_str().unwrap(), "SKILL.md").unwrap();
+    assert!(
+        session
+            .clone()
+            .skill_root("/not-in-catalog/SKILL.md")
+            .is_err()
+    );
+    let skill = session.skill_root(&location).unwrap();
+    let mut save = read_file(skill.path(), "SKILL.md").unwrap();
     save["content"] = json!("updated skill");
     assert_eq!(
-        session.save_skill_file("editor", &location, save).unwrap()["content"],
+        skill.save_file("editor", save).unwrap()["content"],
         "updated skill"
     );
     assert_eq!(fs::read_to_string(root.join("outside")).unwrap(), "outside");

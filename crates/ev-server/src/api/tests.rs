@@ -2941,7 +2941,7 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
         assert_eq!(status, StatusCode::OK);
         assert_ne!(next, tag);
         // the body is the one a listing built now shows.
-        let (fresh, _) = crate::listing::sessions(&app, false).unwrap();
+        let fresh = crate::listing::sessions(&app, false).unwrap();
         let mut expected = serde_json::to_vec(&json!(fresh)).unwrap();
         expected.push(b'\n');
         assert_eq!(body, expected);
@@ -4833,6 +4833,42 @@ async fn missing_files_and_blobs_are_not_found() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
 }
+#[tokio::test]
+async fn skill_put_resolves_the_installed_root_once() {
+    let (root, app) = fixture(true);
+    let skill = root.path().join(".agents/skills/probe");
+    std::fs::create_dir_all(&skill).unwrap();
+    let manifest = skill.join("SKILL.md");
+    std::fs::write(&manifest, "---\nname: probe\n---\n").unwrap();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let location = manifest.canonicalize().unwrap();
+    let route = format!("/v1/sessions/{id}/skill/file?skill={}", location.display());
+    let invalid = request(app.clone(), "PUT", &format!("{route}.missing"), "{").await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        value(invalid).await["error"],
+        "this session's captured catalog does not list that skill location"
+    );
+    let read = request(app.clone(), "GET", &format!("{route}&path=SKILL.md"), "").await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let body =
+        json!({"path":"SKILL.md","version":value(read).await["version"],"content":"updated"});
+    let session = app.sessions.get(&id).unwrap();
+    let before = session.skill_root_resolutions();
+    let saved = request(app.clone(), "PUT", &route, &body.to_string()).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(value(saved).await["content"], "updated");
+    assert_eq!(session.skill_root_resolutions() - before, 1);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn both_file_listings_keep_the_row_cap_and_defer_git() {
     let (root, app) = fixture(true);

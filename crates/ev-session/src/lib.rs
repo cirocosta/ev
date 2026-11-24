@@ -47,7 +47,7 @@ use ev_protocol::authority::{AuthoritativeState, text};
 use ev_protocol::command::{MetaExpect, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
-pub use files::{file_version, read_file};
+pub use files::{SkillRoot, file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
 use manager_state::ManagerState;
@@ -1458,6 +1458,8 @@ pub struct Session {
     summary_version: AtomicU64,
     /// Version of the cached state, independent of watcher membership.
     state_version: AtomicU64,
+    #[cfg(feature = "test-support")]
+    skill_root_resolutions: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
     /// a listing need not take `inner` while nothing it shows changed.
     summary: Mutex<Option<(u64, Value)>>,
@@ -1695,6 +1697,8 @@ impl Session {
             observer_cancel: Arc::default(),
             summary_version: AtomicU64::new(0),
             state_version: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            skill_root_resolutions: AtomicU64::new(0),
             summary: Mutex::new(None),
             summaries_read: manager.summaries_read.clone(),
             generation: manager.generation.clone(),
