@@ -830,6 +830,104 @@ async fn archive_checks_the_turn_the_client_observed() {
 }
 
 #[tokio::test]
+async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
+    use ev_store::project::{Definition, Provisioner, recipe_key};
+    use std::{fs, path::Path};
+
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let managed = Provisioner::new(app.config.state_dir.join("managed")).unwrap();
+    let definition = Definition {
+        repository: "https://example.invalid/repo".into(),
+        base_branch: "main".into(),
+    };
+    let intent = managed
+        .intent(&id, "test", &definition, &"f".repeat(64), None)
+        .unwrap();
+    let commit = "b".repeat(40);
+    let recipe = recipe_key(&intent, &commit);
+    let git = Path::new(&intent.path).join(".git");
+    fs::create_dir_all(git.join("objects")).unwrap();
+    fs::create_dir_all(git.join("refs")).unwrap();
+    fs::write(git.join("ev-owner.json"), json!({"kind":"workspace", "id":id, "request":intent.request_hash, "endpoint":intent.endpoint, "commit":commit, "recipe":recipe}).to_string()).unwrap();
+    seed_preview_journal(
+        &app,
+        &id,
+        [
+            json!({"type":"session","session":{"id":id,"cwd":intent.path,"workspace":intent,"settings":{"permissions":"full-access"}}}),
+            json!({"type":"workspace_base","workspace_base":{"commit":commit,"recipe_key":recipe}}),
+            json!({"type":"workspace_ready","workspace_ready":{"id":id,"path":intent.path,"branch":intent.branch,"commit":commit}}),
+        ],
+    );
+    let path = format!("/v1/sessions/{id}");
+    let archive = format!("{path}/archive");
+    let started = request(
+        app.clone(),
+        "POST",
+        &format!("{path}/commands"),
+        &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
+    let running = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(running["status"], "running");
+    let body = json!({"expected_turn":running["turn"], "force":true}).to_string();
+
+    // collide with the removal destination after the close has committed.
+    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
+    fs::write(&blocker, "unowned").unwrap();
+    let refused = request(app.clone(), "PUT", &archive, &body).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        value(refused).await["error"],
+        "unowned workspace removal path; inspect manually"
+    );
+    let closed = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["archive"]["complete"], false);
+    assert!(git.exists());
+    fs::remove_file(blocker).unwrap();
+
+    let config = (*app.config).clone();
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let mut app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    app.trusted = true;
+    let stale = request(
+        app.clone(),
+        "PUT",
+        &archive,
+        r#"{"expected_turn":"other-turn","force":true}"#,
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(value(stale).await["code"], "archive_turn_mismatch");
+    for _ in 0..2 {
+        let retry = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(retry.status(), StatusCode::OK, "{}", value(retry).await);
+    }
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(after["archive"]["complete"], true);
+    assert!(!Path::new(&intent.path).exists());
+    assert_eq!(
+        journal_events(&app, &id)
+            .iter()
+            .filter(|event| event["type"] == "close")
+            .count(),
+        1
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     let (root, app) = fixture(true);
     let id = "e".repeat(32);

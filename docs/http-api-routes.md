@@ -148,8 +148,10 @@ cleanup. Session loading and subagent reconciliation still run as usual.
 After an archive error, refresh the session before offering Retry. If it is
 open, check its current turn and get a new confirmation if needed; do not
 retry by dropping the precondition. Workspace cleanup can fail after the
-session has closed. A closed session has no active turn, so an earlier
-nonempty `expected_turn` no longer matches.
+session has closed. When the conditional close committed, retry the same
+request to finish cleanup: the server checks the recorded `expected_turn`
+and workspace choice, even after a restart. A nonempty value cannot match
+an already closed session without that receipt.
 
 ### Creating a session
 

@@ -56,6 +56,8 @@ pub struct AuthoritativeState {
     pub updated: Option<Time>,
     pub workspace: Option<Value>,
     pub archive: Option<Value>,
+    /// The conditional archive admitted by the durable close, if any.
+    pub archive_close: Option<Value>,
     pub review: Option<Value>,
     pub delete: Option<Value>,
     pub bug_reports: Vec<Value>,
@@ -1284,6 +1286,7 @@ impl AuthoritativeState {
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
             "diagram.repair" => self.retain_diagram(&raw["diagram_repair"], e.seq),
+            "close" => self.archive_close = raw["close"].get("archive").cloned(),
             "archive" => self.archive = Some(raw["archive"].clone()),
             "archive.review" => {
                 self.review = Some(normalize_review(&raw["review"]).expect("validated review"));
@@ -1752,7 +1755,6 @@ const EVENT_ONLY: &[&str] = &[
     "discard",
     "decision",
     "answer",
-    "close",
     "planning",
     "goal",
     "meta",

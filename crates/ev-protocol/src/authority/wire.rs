@@ -10,6 +10,7 @@ use crate::{Settings, Time, Usage, model};
 
 pub(super) fn check(kind: &str, value: &Value) -> Result<(), String> {
     match kind {
+        "close" if value.get("archive").is_some() => decode::<ArchiveClose>(&value["archive"]),
         "archive" => decode::<Archive>(value),
         "archive.review" => decode::<Review>(value),
         "delete" => decode::<Delete>(value),
@@ -26,6 +27,11 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(), String> {
         .map_err(|error| format!("invalid payload: {error}"))
 }
 // these structs validate wire shapes; state retention uses the original values.
+#[derive(Deserialize)]
+struct ArchiveClose {
+    expected_turn: String,
+    keep_workspace: bool,
+}
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Archive {

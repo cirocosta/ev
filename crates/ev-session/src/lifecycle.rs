@@ -1193,7 +1193,11 @@ impl Session {
         client: &str,
         archive: Option<ArchiveRequest>,
     ) -> Result<MutexGuard<'a, Inner>> {
+        let mut close = Value::Null;
         if let Some(archive) = archive {
+            if let Some(turn) = &archive.expected_turn {
+                close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
+            }
             self.admit_archive(&mut owner, client, archive)?;
         }
         if owner.state.closed {
@@ -1229,8 +1233,8 @@ impl Session {
             self.append(
                 &mut owner,
                 "close",
-                "",
-                Value::Null,
+                if close.is_null() { "" } else { "close" },
+                close,
                 AppendClass::Finalization,
             )?;
         }
@@ -1279,9 +1283,19 @@ impl Session {
         if let Some(error) = &owner.broken {
             return Err(error.clone());
         }
-        // compare before any journal write, using the lock that sets `closing`.
+        // a committed close has no live turn: only its receipt can confirm
+        // that this request already passed the fence for a nonempty turn.
+        let turn = if owner.state.closed {
+            owner
+                .state
+                .archive_close
+                .as_ref()
+                .map_or("", |close| text(close, "expected_turn"))
+        } else {
+            owner.state.turn.as_deref().unwrap_or_default()
+        };
         if let Some(expected) = archive.expected_turn.as_deref()
-            && expected != owner.state.turn.as_deref().unwrap_or_default()
+            && expected != turn
         {
             return Err(SessionError::new(
                 ErrorCode::ArchiveTurnMismatch,
@@ -1337,6 +1351,13 @@ impl Session {
 
 /// A completed archive already chose what happens to its workspace.
 fn check_workspace_choice(state: &AuthoritativeState, keep: bool) -> Result<()> {
+    if let Some(close) = &state.archive_close
+        && close["keep_workspace"].as_bool() != Some(keep)
+    {
+        return Err(SessionError::invalid(
+            "archive close already committed with a different workspace choice",
+        ));
+    }
     if let Some(archive) = &state.archive
         && state.archive_complete()
         && archive["keep_workspace"].as_bool().unwrap_or(false) != keep
