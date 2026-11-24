@@ -32,6 +32,26 @@ final class Drafts {
         all[target] = nil
         try? shelf.save(Array(all.values))
     }
+
+    /// Applies what the server said of a write to the draft as it is now,
+    /// not to a sheet's copy of it: a sheet closed meanwhile cannot put an
+    /// old copy back. True when the draft is done and gone.
+    func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) -> Bool {
+        guard var draft = all[target] else { return false }
+        let done = draft.settle(status)
+        if done {
+            remove(target)
+        } else {
+            put(draft)
+        }
+        return done
+    }
+
+    func failed(_ target: GitHub.DraftTarget, operation id: String, _ error: Error) {
+        guard var draft = all[target] else { return }
+        draft.failed(error, operation: id)
+        put(draft)
+    }
 }
 
 /// Writes one thing to GitHub: a comment, a reply, an edit, a state
@@ -140,6 +160,7 @@ struct WriteSheet: View {
                 Button("Check Again", systemImage: "arrow.clockwise") { Task { await resume() } }
                     .accessibilityIdentifier("check-again")
                 Button("Send as New…", systemImage: "paperplane") { confirmingResend = true }
+                    .disabled(busy)
             }
         case let .rejected(message):
             Section {
@@ -259,11 +280,12 @@ struct WriteSheet: View {
     }
 
     private func send() async {
-        guard var current = draft else { return }
+        // the draft as kept, which this sheet's edits were saved to.
+        var current = drafts.draft(target, base: base)
         let snapshot = current
         let operation = current.send { operation($0, snapshot) }
+        drafts.put(current)
         draft = current
-        save()
         await deliver(operation)
     }
 
@@ -271,7 +293,7 @@ struct WriteSheet: View {
     /// id, which the server answers without sending it twice; an unknown
     /// one is looked for.
     private func resume() async {
-        guard let submission = draft?.submission else { return }
+        guard let submission = drafts.all[target]?.submission else { return }
         busy = true
         defer { busy = false }
         if case .pending = submission.outcome {
@@ -281,8 +303,7 @@ struct WriteSheet: View {
         do {
             try await settle(client.githubOperation(submission.operation.id))
         } catch {
-            draft?.failed(error)
-            save()
+            fail(submission.operation.id, error)
         }
     }
 
@@ -292,24 +313,25 @@ struct WriteSheet: View {
         do {
             try await settle(client.githubSubmit(repository, operation))
         } catch {
-            draft?.failed(error)
-            save()
+            fail(operation.id, error)
         }
     }
 
+    /// Answers land on the kept draft, fenced by the write's id; this
+    /// sheet then shows the draft as kept.
+    private func fail(_ id: String, _ error: Error) {
+        drafts.failed(target, operation: id, error)
+        draft = drafts.all[target] ?? draft
+    }
+
     private func settle(_ status: GitHub.OperationStatus) {
-        guard var current = draft else { return }
-        let finished = current.settle(status)
-        draft = current
-        if finished {
-            drafts.remove(target)
+        let finished = drafts.settle(target, status)
+        draft = drafts.all[target] ?? draft
+        if status.phase == "applied" {
             done(status)
+        }
+        if finished {
             dismiss()
-        } else {
-            save()
-            if status.phase == "applied" {
-                done(status)
-            }
         }
     }
 }

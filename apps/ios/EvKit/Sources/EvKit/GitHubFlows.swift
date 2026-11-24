@@ -285,11 +285,12 @@ public extension GitHub {
             return false
         }
 
-        /// A failure to hear from the server at all: a write that may have
-        /// arrived stays pending, to be observed under its id; one the
-        /// server refused is rejected.
-        public mutating func failed(_ error: Error) {
-            guard submission != nil else { return }
+        /// A failure to hear from the server about the write `id`: one that
+        /// may have arrived stays pending, to be observed under its id; one
+        /// the server refused is rejected. A failure about an earlier write
+        /// changes nothing.
+        public mutating func failed(_ error: Error, operation id: String) {
+            guard submission?.operation.id == id else { return }
             // a refusal recorded nothing; anything else may have arrived,
             // and the next look observes it under its id.
             if let e = error as? EvError, e.isRefusal {
@@ -374,6 +375,7 @@ public extension GitHub {
 
         public init() {}
 
+        /// `key.attempt` 0 is an attempt not known yet: the answer says it.
         public mutating func select(_ key: JobKey) -> LogTicket {
             selected = key
             generation += 1
@@ -396,7 +398,14 @@ public extension GitHub {
             guard ticket.key == selected, ticket.generation == generation else { return false }
             switch result {
             case let .success(log):
-                guard log.job.id == ticket.key.jobId, log.job.attempt == ticket.key.attempt else { return false }
+                guard log.job.id == ticket.key.jobId, ticket.key.attempt == 0 || log.job.attempt == ticket.key.attempt
+                else {
+                    // the answer to the request on screen, about another job:
+                    // said, not shown, and not waited for forever.
+                    job = nil
+                    state = .failed("GitHub answered about another job or attempt")
+                    return true
+                }
                 job = log.job
                 switch log.state {
                 case "readable": state = log.segment.map(LogState.readable) ?? .unavailable

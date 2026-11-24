@@ -58,42 +58,48 @@ struct GitHubDestination: View {
     }
 }
 
-/// The repositories each server is configured for, in the library.
+/// The repositories each server is configured for. A server without
+/// GitHub, or older than the GitHub routes, has none.
+@MainActor @Observable
+final class GitHubCatalog {
+    private(set) var found: [URL: [GitHub.Repository]] = [:]
+
+    func load(_ machines: [Machine]) async {
+        for machine in machines {
+            found[machine.id] = await (try? machine.client.githubConnection())?.repositories ?? []
+        }
+    }
+}
+
+/// The configured repositories, in the library; nothing when there are
+/// none. The library loads the catalog: an empty section never appears,
+/// so it could not load itself.
 struct GitHubSection: View {
     let model: SessionsModel
-    /// Repositories by server; a server without GitHub has none.
-    @State private var found: [URL: [GitHub.Repository]] = [:]
+    let catalog: GitHubCatalog
 
     var body: some View {
-        let machines = model.machines.filter { !(found[$0.id] ?? []).isEmpty }
-        Group {
-            if !machines.isEmpty {
-                Section("GitHub") {
-                    ForEach(machines, id: \.id) { machine in
-                        ForEach(found[machine.id] ?? []) { repository in
-                            NavigationLink(value: GitHubRoute.repository(machine.id, repository)) {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(repository.fullName)
-                                        if machines.count > 1 {
-                                            Text(machine.name).font(.caption).foregroundStyle(Theme.inkDim)
-                                        }
+        let machines = model.machines.filter { !(catalog.found[$0.id] ?? []).isEmpty }
+        if !machines.isEmpty {
+            Section("GitHub") {
+                ForEach(machines, id: \.id) { machine in
+                    ForEach(catalog.found[machine.id] ?? []) { repository in
+                        NavigationLink(value: GitHubRoute.repository(machine.id, repository)) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(repository.fullName)
+                                    if machines.count > 1 {
+                                        Text(machine.name).font(.caption).foregroundStyle(Theme.inkDim)
                                     }
-                                } icon: {
-                                    Image(systemName: "chevron.left.forwardslash.chevron.right")
                                 }
+                            } icon: {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
                             }
-                            .accessibilityIdentifier("github-repo-\(repository.name)")
-                            .listRowBackground(Theme.raised)
                         }
+                        .accessibilityIdentifier("github-repo-\(repository.name)")
+                        .listRowBackground(Theme.raised)
                     }
                 }
-            }
-        }
-        .task(id: model.machines.map(\.id)) {
-            for machine in model.machines {
-                let repositories = await (try? machine.client.githubConnection())?.repositories ?? []
-                found[machine.id] = repositories
             }
         }
     }

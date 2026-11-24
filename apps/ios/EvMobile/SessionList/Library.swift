@@ -13,6 +13,7 @@ struct Library: View {
     @State private var removeError: String?
     /// The machine whose removal waits for a confirmation.
     @State private var removing: URL?
+    @State private var github = GitHubCatalog()
     /// Projects are not folders: a session's folder has that symbol.
     static let projectSymbol = "square.stack.3d.up"
 
@@ -34,7 +35,7 @@ struct Library: View {
                     }
                 }
             }
-            GitHubSection(model: model)
+            GitHubSection(model: model, catalog: github)
             Section("Machines") {
                 ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
                     NavigationLink(value: Route.sessions(.machine(machine.id))) {
@@ -59,6 +60,7 @@ struct Library: View {
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle("ev")
+        .task(id: model.machines.map(\.id)) { await github.load(model.machines) }
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
         }

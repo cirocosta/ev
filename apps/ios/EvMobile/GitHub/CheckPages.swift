@@ -97,17 +97,19 @@ struct ChecksPage: View {
                 Text(detail(run)).font(.caption).foregroundStyle(Theme.inkDim)
             }
         }
-        .accessibilityIdentifier("check-\(run.name)")
-        if let actions = run.actions {
-            NavigationLink(value: GitHubRoute.job(JobRoute(
-                server: server, repository: repository, pull: pull, headSha: head, name: run.name, run: actions
-            ))) { line }
-        } else if let url = run.detailsUrl.flatMap(URL.init(string:)) {
-            // another provider: its page has the details.
-            Link(destination: url) { line }
-        } else {
-            line
+        Group {
+            if let actions = run.actions {
+                NavigationLink(value: GitHubRoute.job(JobRoute(
+                    server: server, repository: repository, pull: pull, headSha: head, name: run.name, run: actions
+                ))) { line }
+            } else if let url = run.detailsUrl.flatMap(URL.init(string:)) {
+                // another provider: its page has the details.
+                Link(destination: url) { line }
+            } else {
+                line
+            }
         }
+        .accessibilityIdentifier("check-\(run.name)")
     }
 
     private func detail(_ run: GitHub.CheckRun) -> String {
@@ -174,7 +176,9 @@ struct JobPage: View {
     init(client: EvClient, route: JobRoute) {
         self.client = client
         self.route = route
-        _attempt = State(initialValue: route.run.attempt ?? route.run.attempts.last?.attempt ?? 1)
+        // 0: not known yet, as when the run's jobs could not be read; the
+        // log's answer says which attempt it is.
+        _attempt = State(initialValue: route.run.attempt ?? route.run.attempts.last?.attempt ?? 0)
     }
 
     var body: some View {
@@ -296,7 +300,8 @@ struct JobPage: View {
     private var conclusionText: String {
         let conclusion = log.job?.conclusion ?? chosen?.conclusion ?? "running"
         let failing = log.job?.steps.first { $0.number == log.job?.failingStep }?.name
-        return ["Attempt \(attempt)", conclusion, failing.map { "failed at \($0)" }]
+        let shown = log.job?.attempt ?? attempt
+        return [shown > 0 ? "Attempt \(shown)" : nil, conclusion, failing.map { "failed at \($0)" }]
             .compactMap(\.self).joined(separator: " · ")
     }
 
@@ -331,6 +336,7 @@ struct JobPage: View {
     }
 
     private func select() async {
+        annotations = []
         let ticket = log.select(key())
         async let notes = try? client.githubJob(route.repository, job: ticket.key.jobId)
         await fetch(ticket)

@@ -192,12 +192,13 @@ struct LogModelTests {
         #expect(model.job?.attempt == 2)
     }
 
-    @Test func anAnswerAboutAnotherJobIsDropped() {
+    @Test func anAnswerAboutAnotherJobIsNotShown() {
         var model = GitHub.LogModel()
         let ticket = model.select(key(attempt: 2, job: 502))
-        let r6 = model.apply(ticket, .success(log(attempt: 1, job: 501, text: "x")))
-        #expect(!r6)
-        #expect(model.state == .loading)
+        model.apply(ticket, .success(log(attempt: 1, job: 501, text: "x")))
+        // said as an error, rather than shown or waited for forever.
+        #expect(model.state == .failed("GitHub answered about another job or attempt"))
+        #expect(model.job == nil)
     }
 
     @Test func aNewHeadInvalidatesTheSelection() {
@@ -346,7 +347,7 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
             _ = try await client.githubSubmit(repo, operation)
             Issue.record("the first reply should be lost")
         } catch {
-            draft.failed(error)
+            draft.failed(error, operation: operation.id)
         }
         #expect(draft.submission?.outcome == .pending)
         try shelf.save([draft])
@@ -398,5 +399,38 @@ struct PullInputTests {
         // an ordinary repository still sends its branch.
         let plain = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
         #expect(plain.input == ["name": "ev", "repository": "https://github.com/cirocosta/ev", "branch": "main"])
+    }
+}
+
+/// Regressions from the independent review of the protocols.
+struct ReviewTests {
+    let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "comment", kind: .issue, number: 7)
+
+    @Test func aFailureAboutAnAbandonedWriteLeavesTheNewOneAlone() {
+        var draft = GitHub.Draft(target: target, body: "x")
+        let first = draft.send { GitHub.Operation(id: $0, kind: "comment.create") }
+        draft.settle(GitHub.OperationStatus(
+            id: first.id, phase: "unknown", error: GitHub.Failure(code: "unknown", message: "lost")
+        ))
+        draft.abandon()
+        let second = draft.send { GitHub.Operation(id: $0, kind: "comment.create") }
+        // the slow "check again" for the first write fails with a refusal.
+        draft.failed(EvError(status: 404, code: "not_found", message: "no such operation"), operation: first.id)
+        #expect(draft.submission?.operation.id == second.id)
+        #expect(draft.submission?.outcome == .pending, "the new write may still be applied")
+    }
+
+    @Test func aLogOfAnAttemptNotKnownYetIsShownWithItsAttempt() {
+        var model = GitHub.LogModel()
+        let unknown = GitHub.JobKey(server: server, repository: repo, headSha: "h", runId: 9, attempt: 0, jobId: 502)
+        let ticket = model.select(unknown)
+        let log = GitHub.Log(
+            job: GitHub.Job(id: 502, runId: 9, attempt: 2, name: "lint", status: "completed", conclusion: "failure"),
+            state: "readable",
+            segment: GitHub.Segment(offset: 0, end: 1, total: 1, errorOffset: nil, text: "x")
+        )
+        let applied = model.apply(ticket, .success(log))
+        #expect(applied)
+        #expect(model.job?.attempt == 2, "not left loading forever")
     }
 }
