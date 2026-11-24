@@ -52,6 +52,8 @@ private final class Server: Sendable {
         var detail: GitHub.Detail?
         var held: Set<Int> = []
         var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+        var detailHeld = false
+        var detailWaiter: CheckedContinuation<Void, Never>?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -64,8 +66,25 @@ private final class Server: Sendable {
         state.withLock { $0.pages[n] = .failure(EvError(status: status, code: "conflict", message: "changed")) }
     }
 
-    func discussion(_ d: GitHub.Detail) {
+    func discussion(_ d: GitHub.Detail?) {
         state.withLock { $0.detail = d }
+    }
+
+    func holdDetail() {
+        state.withLock { $0.detailHeld = true }
+    }
+
+    func failDetail() {
+        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.detailHeld = false
+            s.detail = nil
+            return s.detailWaiter
+        }
+        waiter?.resume()
+    }
+
+    func detailWaits() -> Bool {
+        state.withLock { $0.detailWaiter != nil }
     }
 
     func hold(_ n: Int) {
@@ -101,6 +120,18 @@ private final class Server: Sendable {
     }
 
     func read() async throws -> GitHub.Detail {
+        if state.withLock({ $0.detailHeld }) {
+            await withCheckedContinuation { c in
+                let now = state.withLock { s -> Bool in
+                    guard s.detailHeld else { return true }
+                    s.detailWaiter = c
+                    return false
+                }
+                if now {
+                    c.resume()
+                }
+            }
+        }
         guard let d = state.withLock({ $0.detail }) else { throw EvError(status: 404, code: "", message: "") }
         return d
     }
@@ -191,5 +222,45 @@ struct PullChangesTests {
         let json = #"[{"id":1,"path":"a","side":"RIGHT","line":2,"outdated":true,"comments":[]}]"#
         let threads = try decoder.decode([GitHub.Thread].self, from: Data(json.utf8))
         #expect(PullChangesModel.index(threads).isEmpty)
+    }
+
+    /// Threads placed for one pair do not survive a load of another: not
+    /// while the new discussion is held, and not after it fails.
+    @Test func aNewPairDropsTheOldPairsThreads() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1", thread: 1))
+        let model = model(server)
+        await model.load()
+        #expect(!model.threads.isEmpty)
+
+        try server.answer(1, files(["a.swift"], head: "h2", base: "b2"))
+        server.holdDetail()
+        let reload = Task { await model.load() }
+        while !server.detailWaits() {
+            await Task.yield()
+        }
+        #expect(model.threads.isEmpty, "no h1 threads under h2 rows while the discussion is held")
+        server.failDetail()
+        await reload.value
+        #expect(model.threads.isEmpty && model.first?.headSha == "h2")
+    }
+
+    /// A discussion that does not say its base is not taken as a match.
+    @Test func anUnknownBaseIsNotAMatch() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        let detailJSON: [String: Any] = [
+            "repository": "o/r", "viewer": ["login": "me", "permission": "write"], "complete": true, "comments": [],
+            "item": ["id": 1, "number": 3, "kind": "pull", "title": "t", "state": "open", "head": ["sha": "h1"]],
+            "threads": [["id": 9, "path": "a.swift", "side": "RIGHT", "line": 1, "outdated": false, "comments": []]],
+        ]
+        try server.discussion(decoder.decode(
+            GitHub.Detail.self,
+            from: JSONSerialization.data(withJSONObject: detailJSON)
+        ))
+        let model = model(server)
+        await model.load()
+        #expect(model.threads.isEmpty && model.threadsHidden)
     }
 }

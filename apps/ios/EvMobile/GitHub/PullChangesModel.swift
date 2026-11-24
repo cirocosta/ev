@@ -58,6 +58,12 @@ final class PullChangesModel {
             async let discussion = detail()
             let got = try await firstPage
             guard asked == generation else { return }
+            // a new pair takes the old one's threads with it: they were
+            // placed for lines of another revision.
+            if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
+                threads = [:]
+                threadsHidden = false
+            }
             first = got
             files = got.items
             next = got.next
@@ -109,9 +115,8 @@ final class PullChangesModel {
     /// same head and base as the files on screen.
     private func place(_ discussion: GitHub.Detail?, generation asked: Int) {
         guard asked == generation, let discussion, let pinned = first else { return }
-        let head = discussion.item.head?.sha
-        let base = discussion.item.base?.sha
-        guard head == pinned.headSha, base == nil || base == pinned.baseSha else {
+        // both pins must match: an unknown base is no evidence of one.
+        guard discussion.item.head?.sha == pinned.headSha, discussion.item.base?.sha == pinned.baseSha else {
             threadsHidden = true
             threads = [:]
             return
