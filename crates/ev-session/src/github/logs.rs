@@ -146,7 +146,11 @@ fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
         // end on a line boundary unless one line is longer than the segment.
         let cut = start + limit;
         let line = line_start(log, cut);
-        if line > start {
+        // the default page must keep the marker that chose it: snapping
+        // back to a line start could cut it off.
+        let keeps_marker =
+            offset.is_some() || error.is_none_or(|marker| line >= marker + MARKER.len() as u64);
+        if line > start && keeps_marker {
             line
         } else {
             char_start(log, cut)
@@ -279,6 +283,28 @@ mod tests {
         // an earlier page asked for from the marker's page moves back.
         let earlier = segment(&log, Some(offset - limit), limit);
         assert!(earlier["offset"].as_u64().unwrap() < offset);
+    }
+
+    /// An early marker on a line longer than the page: the line-aligned
+    /// cut would end the page before the marker.
+    #[test]
+    fn an_early_marker_on_a_long_line_stays_in_view() {
+        let mut log = b"setup\n##[error]".to_vec();
+        log.extend(std::iter::repeat_n(b'x', 60 << 10));
+        log.push(b'\n');
+        let first = segment(&log, None, SEGMENT);
+        let (offset, end) = (
+            first["offset"].as_u64().unwrap(),
+            first["end"].as_u64().unwrap(),
+        );
+        assert!(end - offset <= SEGMENT);
+        assert!(
+            first["text"].as_str().unwrap().contains("##[error]"),
+            "{offset}..{end}"
+        );
+        // explicit paging is unchanged: line-aligned where a line fits.
+        let page = segment(&log, Some(0), SEGMENT);
+        assert_eq!(page["end"].as_u64(), Some(6));
     }
 
     #[test]
