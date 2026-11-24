@@ -39,7 +39,8 @@ const STALE_QUEUE: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 pub struct OperationRequest {
     pub id: String,
     /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
-    /// `comment.create`, `comment.update` or `review_comment.reply`.
+    /// `comment.create`, `comment.update`, `review_comment.create` or
+    /// `review_comment.reply`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
@@ -63,6 +64,16 @@ pub struct OperationRequest {
     /// edits: the check runs just before the request, not with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<Expect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `LEFT` or `RIGHT` in the diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    /// A source line on that side, not a diff position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -460,7 +471,9 @@ impl Service {
         let mut query = vec![("since", since)];
         let path = match request.kind.as_str() {
             "comment.create" => format!("/issues/{}/comments", request.number?),
-            "review_comment.reply" => format!("/pulls/{}/comments", request.number?),
+            "review_comment.create" | "review_comment.reply" => {
+                format!("/pulls/{}/comments", request.number?)
+            }
             "issue.create" => {
                 query.extend([("state", "all".into()), ("creator", record.login.clone())]);
                 "/issues".into()
@@ -614,6 +627,14 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
             put("body", request.body.clone().map(Value::from));
             (Method::PATCH, format!("/issues/comments/{comment}"))
         }
+        "review_comment.create" => {
+            put("body", Some(json!(marked(&request.body))));
+            put("path", request.path.as_deref().map(Value::from));
+            put("side", request.side.as_deref().map(Value::from));
+            put("line", request.line.map(Value::from));
+            put("commit_id", request.commit_id.as_deref().map(Value::from));
+            (Method::POST, format!("/pulls/{number}/comments"))
+        }
         "review_comment.reply" => {
             put("body", Some(json!(marked(&request.body))));
             (
@@ -655,60 +676,8 @@ fn validate(request: &OperationRequest) -> Result<()> {
             "operation ids are 32 lowercase hex characters",
         ));
     }
+    validate_fields(request)?;
     let r = request;
-    // the fields each kind takes, and those it needs.
-    let (takes, needs): (&[&str], &[&str]) = match r.kind.as_str() {
-        "issue.create" => (&["title", "body"], &["title"]),
-        "pull.create" => (
-            &["title", "body", "head", "base", "draft"],
-            &["title", "head", "base"],
-        ),
-        "issue.update" | "pull.update" => {
-            (&["number", "title", "body", "state", "expect"], &["number"])
-        }
-        "comment.create" => (&["number", "body"], &["number", "body"]),
-        "comment.update" => (&["comment_id", "body", "expect"], &["comment_id", "body"]),
-        "review_comment.reply" => (
-            &["number", "comment_id", "body"],
-            &["number", "comment_id", "body"],
-        ),
-        _ => return Err(SessionError::invalid("unknown write kind")),
-    };
-    let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
-    let fields = [
-        (
-            "number",
-            r.number.is_some(),
-            r.number.is_some_and(|n| n > 0),
-        ),
-        (
-            "comment_id",
-            r.comment_id.is_some(),
-            r.comment_id.is_some_and(|n| n > 0),
-        ),
-        ("title", r.title.is_some(), filled(&r.title)),
-        ("body", r.body.is_some(), filled(&r.body)),
-        ("state", r.state.is_some(), r.state.is_some()),
-        ("head", r.head.is_some(), filled(&r.head)),
-        ("base", r.base.is_some(), filled(&r.base)),
-        ("draft", r.draft.is_some(), r.draft.is_some()),
-        ("expect", r.expect.is_some(), r.expect.is_some()),
-    ];
-    if let Some((field, ..)) = fields
-        .iter()
-        .find(|(field, present, _)| *present && !takes.contains(field))
-    {
-        return Err(SessionError::invalid(format!(
-            "{} does not take {field}",
-            r.kind
-        )));
-    }
-    if let Some((field, ..)) = fields
-        .iter()
-        .find(|(field, _, valid)| needs.contains(field) && !*valid)
-    {
-        return Err(SessionError::invalid(format!("{} needs {field}", r.kind)));
-    }
     let updates = r.kind == "issue.update" || r.kind == "pull.update";
     if updates && r.title.is_none() && r.body.is_none() && r.state.is_none() {
         return Err(SessionError::invalid(
@@ -744,6 +713,87 @@ fn validate(request: &OperationRequest) -> Result<()> {
     };
     if !branch_ok(&r.head) || !branch_ok(&r.base) {
         return Err(SessionError::invalid("head and base are branch names"));
+    }
+    Ok(())
+}
+
+fn validate_fields(r: &OperationRequest) -> Result<()> {
+    // the fields each kind takes, and those it needs.
+    let (takes, needs): (&[&str], &[&str]) = match r.kind.as_str() {
+        "issue.create" => (&["title", "body"], &["title"]),
+        "pull.create" => (
+            &["title", "body", "head", "base", "draft"],
+            &["title", "head", "base"],
+        ),
+        "issue.update" | "pull.update" => {
+            (&["number", "title", "body", "state", "expect"], &["number"])
+        }
+        "comment.create" => (&["number", "body"], &["number", "body"]),
+        "comment.update" => (&["comment_id", "body", "expect"], &["comment_id", "body"]),
+        "review_comment.create" => {
+            let anchor = &["number", "body", "path", "side", "line", "commit_id"];
+            (anchor, anchor)
+        }
+        "review_comment.reply" => (
+            &["number", "comment_id", "body"],
+            &["number", "comment_id", "body"],
+        ),
+        _ => return Err(SessionError::invalid("unknown write kind")),
+    };
+    let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let fields = [
+        (
+            "number",
+            r.number.is_some(),
+            r.number.is_some_and(|n| n > 0),
+        ),
+        (
+            "comment_id",
+            r.comment_id.is_some(),
+            r.comment_id.is_some_and(|n| n > 0),
+        ),
+        ("title", r.title.is_some(), filled(&r.title)),
+        ("body", r.body.is_some(), filled(&r.body)),
+        ("state", r.state.is_some(), r.state.is_some()),
+        ("head", r.head.is_some(), filled(&r.head)),
+        ("base", r.base.is_some(), filled(&r.base)),
+        ("draft", r.draft.is_some(), r.draft.is_some()),
+        ("expect", r.expect.is_some(), r.expect.is_some()),
+        (
+            "path",
+            r.path.is_some(),
+            r.path
+                .as_deref()
+                .is_some_and(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0')),
+        ),
+        (
+            "side",
+            r.side.is_some(),
+            matches!(r.side.as_deref(), Some("LEFT" | "RIGHT")),
+        ),
+        ("line", r.line.is_some(), r.line.is_some_and(|n| n > 0)),
+        (
+            "commit_id",
+            r.commit_id.is_some(),
+            r.commit_id
+                .as_deref()
+                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
+        ),
+    ];
+    if let Some((field, ..)) = fields
+        .iter()
+        .find(|(field, present, _)| *present && !takes.contains(field))
+    {
+        return Err(SessionError::invalid(format!(
+            "{} does not take {field}",
+            r.kind
+        )));
+    }
+    if let Some((field, ..)) = fields
+        .iter()
+        .find(|(field, _, valid)| needs.contains(field) && !*valid)
+    {
+        return Err(SessionError::invalid(format!("{} needs {field}", r.kind)));
     }
     Ok(())
 }
@@ -811,6 +861,11 @@ mod tests {
     fn the_fingerprint_tells_a_retry_from_a_reuse() {
         let id = "c".repeat(32);
         let first = fingerprint("o/r", &comment(&id)).unwrap();
+        // new optional fields must not change fingerprints already on disk.
+        assert_eq!(
+            first,
+            "07a8bb702265d5907b73261e82c5f85342b5e449516533adaf4688a3afefb8bc"
+        );
         assert_eq!(first, fingerprint("O/R", &comment(&id)).unwrap());
         let mut other = comment(&id);
         other.body = Some("bye".into());
