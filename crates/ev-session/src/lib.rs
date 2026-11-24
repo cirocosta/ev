@@ -15,6 +15,7 @@ pub use blobs::MAX_BLOB;
 mod error;
 mod files;
 mod goals;
+pub mod jira;
 mod journal;
 mod lifecycle;
 mod memory;
