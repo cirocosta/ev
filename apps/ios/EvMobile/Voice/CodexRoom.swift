@@ -177,6 +177,8 @@ final class CodexRoom {
     }
 
     func start() async {
+        // ended while it waited for the room before: nothing is asked.
+        guard !over else { return }
         guard await allowed() else {
             return finish("ev needs the microphone for live voice. Allow it in Settings.")
         }
@@ -185,11 +187,15 @@ final class CodexRoom {
         asking()
         do {
             let (key, first) = try await link.open(session: session, attempt: UUID().uuidString.lowercased())
+            self.key = key
             guard !over else {
-                await link.end(key)
+                // opened after it ended: let it go, and keep the answer for
+                // `release`, which asks again if it was lost.
+                let end = Task { [link] in await link.end(key) }
+                ending = end
+                _ = await end.value
                 return
             }
-            self.key = key
             guard let epoch = first.captureEpoch else {
                 return finish("Update ev on this machine to use live voice.")
             }

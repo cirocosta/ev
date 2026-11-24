@@ -258,3 +258,66 @@ import Testing
     #expect(links[1].opened == 1)
     live.end()
 }
+
+/// End A with its release held, start B, end B before it was asked for,
+/// start C: B is never asked for, and C only once A is let go. B's end
+/// keeps the wait it owed A.
+@MainActor @Test func aRoomEndedWhileItWaitedKeepsTheWaitItOwed() async throws {
+    let links = [FakeLink(), FakeLink(), FakeLink()]
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let start = {
+        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    }
+    start()
+    await settle()
+    links[0].holdsEnds = true
+    live.end()
+    start()
+    await settle()
+    live.end()
+    start()
+    await settle()
+    #expect(links[1].opened == 0 && links[2].opened == 0, "asked while A held the room")
+    links[0].heldEnd.continuation.yield(true)
+    await settle(200)
+    #expect(links[1].opened == 0, "B ended before it was asked for")
+    #expect(links[2].opened == 1)
+    live.end()
+}
+
+/// A room ended while its open is on its way: the server takes it late,
+/// and the room lets it go. The next room is asked for only after that.
+@MainActor @Test func aRoomOpenedAfterItEndedIsLetGoBeforeTheNext() async throws {
+    let links = [FakeLink(), FakeLink()]
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let start = {
+        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    }
+    links[0].holdsOpens = true
+    start()
+    await settle()
+    #expect(links[0].opened == 1)
+    live.end()
+    start()
+    await settle()
+    #expect(links[1].opened == 0, "asked while A's open was on its way")
+    links[0].heldOpen.continuation.yield()
+    await settle(200)
+    #expect(links[0].ended == 1, "A, opened late, let go")
+    #expect(links[1].opened == 1)
+    live.end()
+}
