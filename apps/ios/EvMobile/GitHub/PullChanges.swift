@@ -369,6 +369,11 @@ struct DiffLineRow: View {
 struct DiffThread: View {
     let thread: GitHub.Thread
 
+    static func inline(_ body: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: body, options: options)) ?? AttributedString(body)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.tight) {
             ForEach(thread.comments.prefix(3)) { comment in
@@ -376,7 +381,9 @@ struct DiffThread: View {
                     Text(comment.author?.login ?? "someone")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.ink)
-                    Text(comment.body)
+                    // inline Markdown, as GitHub shows it: code spans,
+                    // emphasis and links, not their marks.
+                    Text(Self.inline(comment.body))
                         .font(.footnote)
                         .foregroundStyle(Theme.ink)
                         .lineLimit(4)

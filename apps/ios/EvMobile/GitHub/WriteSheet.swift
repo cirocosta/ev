@@ -109,6 +109,24 @@ struct WriteSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let anchor = target.anchor {
+                    // what the comment is about, as the diff showed it.
+                    Section {
+                        Label {
+                            VStack(alignment: .leading, spacing: Space.hair) {
+                                Text(anchor.path)
+                                    .font(.footnote.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                                Text("Line \(anchor.line), \(anchor.side == "LEFT" ? "as it was" : "as it is now")")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.inkDim)
+                            }
+                        } icon: {
+                            Image(systemName: "text.bubble")
+                        }
+                    }
+                }
                 if let draft {
                     fields(draft)
                     status(draft)
