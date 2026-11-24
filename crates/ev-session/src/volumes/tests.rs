@@ -432,7 +432,7 @@ fn invalid_requests_record_nothing() {
         json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"0".repeat(40)}]),
         json!([{"name":"api","volume":"a".repeat(32)}]),
         json!([{"name":"api"}]),
-        json!([{"name":"api","repository":fixture.source}]),
+        json!([{"name":"api","repository":fixture.source,"commit":"a".repeat(40)}]),
         json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"HEAD"}]),
         json!([{"name":"api","repository":fixture.source,"branch":"main","volume":"a".repeat(32)}]),
         json!([{"name":"api","directory":fixture.source,"branch":"main"}]),
