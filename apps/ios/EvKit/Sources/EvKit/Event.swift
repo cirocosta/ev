@@ -207,6 +207,12 @@ public struct Voice: Decodable, Sendable {
     /// Names the line within its room, from servers that say: a later
     /// record with the same one corrects the line. Empty otherwise.
     public var utterance: String
+    public var room: LiveRoom.Identity?
+
+    var lineKey: LiveRoom.LineKey? {
+        guard let room, !utterance.isEmpty else { return nil }
+        return LiveRoom.LineKey(room: room, id: utterance)
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -214,10 +220,13 @@ public struct Voice: Decodable, Sendable {
         role = c.lenient(.role, "")
         text = c.lenient(.text, "")
         utterance = c.lenient(.utterance, "")
+        let name: String = c.lenient(.room, "")
+        let generation: UInt64 = c.lenient(.generation, 0)
+        room = name.isEmpty || generation == 0 ? nil : LiveRoom.Identity(room: name, generation: generation)
     }
 
     enum CodingKeys: String, CodingKey {
-        case action, role, text
+        case action, role, text, room, generation
         case utterance = "utterance_id"
     }
 }
@@ -579,16 +588,4 @@ public struct Control: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case client }
-}
-
-/// RFC 3339 times as the server writes them, with up to nanosecond
-/// fractions and a numeric offset.
-public enum EvTime {
-    public static func parse(_ s: String) -> Date? {
-        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        if let d = try? fractional.parse(s) {
-            return d
-        }
-        return try? Date.ISO8601FormatStyle().parse(s)
-    }
 }

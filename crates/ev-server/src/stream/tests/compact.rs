@@ -8,12 +8,14 @@ fn records(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .map(|line| serde_json::from_slice(line).unwrap())
 }
 
-async fn replay(app: &App, id: &str, query: &str) -> Vec<u8> {
-    let request = Request::builder()
+pub(crate) async fn replay(app: &App, id: &str, query: &str) -> Vec<u8> {
+    let mut request = Request::builder()
         .uri(format!("/v1/sessions/{id}/events{query}"))
-        .header("X-Ev-Client", "compact-test")
-        .body(Body::empty())
-        .unwrap();
+        .header("X-Ev-Client", "compact-test");
+    if !app.trusted {
+        request = request.header("Authorization", app.bearer.as_ref());
+    }
+    let request = request.body(Body::empty()).unwrap();
     let response = crate::router(app.clone()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body();

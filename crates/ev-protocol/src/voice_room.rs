@@ -1,6 +1,8 @@
 //! Binary media for the session-scoped voice room protocol.
 
 pub const CAPABILITY: &str = "voice-room-v1";
+/// Native room journal records carry room and line identity.
+pub const JOURNAL_IDENTITY: &str = "voice-room-journal-identity-v1";
 pub const VERSION: u32 = 1;
 pub const FORMAT: &str = "pcm_s16le_24000_mono_20ms";
 pub const PCM_BYTES: usize = 960;
@@ -37,6 +39,21 @@ impl<'a> Packet<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_voice_event_has_no_identity() {
+        let raw = serde_json::json!({"action":"utterance","role":"assistant","text":"Okay","by":"client"});
+        let voice: crate::Voice = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            (
+                voice.room.as_ref(),
+                voice.generation,
+                voice.utterance_id.as_ref()
+            ),
+            (None, None, None)
+        );
+        assert_eq!(serde_json::to_value(voice).unwrap(), raw);
+    }
 
     #[test]
     fn fixture_bytes_and_length() {

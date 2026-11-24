@@ -6,6 +6,7 @@ import Foundation
 public enum LiveRoom {
     /// What `GET /v1/info` lists when the server speaks this protocol.
     public static let capability = "voice-room-v1"
+    public static let journalIdentityCapability = "voice-room-journal-identity-v1"
     public static let version = 1
     public static let format = "pcm_s16le_24000_mono_20ms"
     public static let sampleRate = 24000.0
@@ -13,6 +14,27 @@ public enum LiveRoom {
     public static let samples = 480
     static let header = 16
     public static let packetBytes = header + samples * 2
+
+    /// An identity within one session on one server.
+    public struct Identity: Hashable, Sendable {
+        public let room: String
+        public let generation: UInt64
+
+        public init(room: String, generation: UInt64) {
+            self.room = room
+            self.generation = generation
+        }
+    }
+
+    public struct LineKey: Hashable, Sendable {
+        public let room: Identity
+        public let id: String
+
+        public init(room: Identity, id: String) {
+            self.room = room
+            self.id = id
+        }
+    }
 
     /// A room as the server last described it.
     public struct Snapshot: Decodable, Sendable, Equatable {
@@ -27,6 +49,10 @@ public enum LiveRoom {
         /// The size of the answer this was read from, for the record of
         /// what polling costs; 0 when nobody measured.
         public internal(set) var bytes = 0
+
+        public var identity: Identity {
+            Identity(room: room, generation: generation)
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -196,8 +222,8 @@ public extension LiveRoom {
         }
     }
 
-    /// Which room of the session's journal the phone's room is: the first
-    /// `start` record is room 1, the next room 2.
+    /// On legacy servers, which room of the session's journal the phone's
+    /// room is: the first `start` record is room 1, the next room 2.
     ///
     /// The journal does not name a room, and a room's snapshot does not
     /// say where in the journal it starts: the two share no identity, and
@@ -265,6 +291,7 @@ public extension LiveRoom {
             /// many rooms later it may be (see `Opening`).
             public var room: Int
             public var doubt = 0
+            public var identity: Identity?
         }
 
         private var places: [String: Int] = [:]
@@ -274,14 +301,21 @@ public extension LiveRoom {
         /// The voice's lines the window shows finished for the first
         /// time, said in `room` or up to `doubt` rooms later, oldest first.
         @discardableResult
-        public mutating func note(_ window: [Line], room: Int, doubt: Int = 0) -> [Said] {
+        public mutating func note(_ window: [Line], room: Int, doubt: Int = 0, identity: Identity? = nil) -> [Said] {
             var said: [Said] = []
             for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 // as the thread, which records no line without words.
                 guard !text.isEmpty else { continue }
                 places[line.id] = places.count + 1
-                said.append(Said(id: line.id, text: text, order: places.count, room: room, doubt: doubt))
+                said.append(Said(
+                    id: line.id,
+                    text: text,
+                    order: places.count,
+                    room: room,
+                    doubt: doubt,
+                    identity: identity
+                ))
             }
             return said
         }
