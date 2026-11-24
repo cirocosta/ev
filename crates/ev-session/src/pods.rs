@@ -498,12 +498,6 @@ impl Manager {
         request: &ev_protocol::PodRequest,
         pool: &Pool,
     ) -> Result<ev_protocol::SessionPod> {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER)
-            && !request.on.is_empty()
-        {
-            return Err(SessionError::invalid("MicroVM requires a named pool"));
-        }
         let image = if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
             &request.image
         } else {

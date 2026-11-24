@@ -28,29 +28,7 @@ impl Session {
         {
             return Ok(());
         }
-        if matches!(action.as_str(), "set" | "resume") && !self.supports_goals(&owner) {
-            return Err(SessionError::conflict(UNSUPPORTED));
-        }
-        if action == "resume"
-            && let Some(goal) = &owner.state.view.goal
-            && let Some(reason) = budget_reason(goal, Usage::default())
-        {
-            return Err(SessionError::conflict(format!(
-                "{reason}; edit the budget before resuming"
-            )));
-        }
-        if matches!(action.as_str(), "set" | "resume")
-            && owner
-                .state
-                .view
-                .planning
-                .as_ref()
-                .is_some_and(|p| p.enabled)
-        {
-            return Err(SessionError::conflict(
-                "leave planning mode before starting a goal",
-            ));
-        }
+        self.check_goal_start(&owner, &action)?;
         if action != "set" {
             change["id"] = json!(
                 owner
@@ -65,9 +43,9 @@ impl Session {
             );
         }
         if let Some(object) = change.as_object_mut() {
-            object.remove("verdict");
-            object.remove("reason");
-            object.remove("origin");
+            for field in ["verdict", "reason", "origin", "notification"] {
+                object.remove(field);
+            }
         }
         if action == "pause" {
             change["reason"] = json!("You paused it");
@@ -97,6 +75,139 @@ impl Session {
         };
         if let Some((prompt, from)) = prompt {
             self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
+        }
+        drop(owner);
+        self.start_turn();
+        Ok(())
+    }
+
+    fn check_goal_start(&self, owner: &Inner, action: &str) -> Result<()> {
+        if matches!(action, "set" | "resume") && !self.supports_goals(owner) {
+            return Err(SessionError::conflict(UNSUPPORTED));
+        }
+        if action == "resume"
+            && let Some(goal) = &owner.state.view.goal
+            && let Some(reason) = budget_reason(goal, Usage::default())
+        {
+            return Err(SessionError::conflict(format!(
+                "{reason}; edit the budget before resuming"
+            )));
+        }
+        if matches!(action, "set" | "resume")
+            && owner
+                .state
+                .view
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        {
+            return Err(SessionError::conflict(
+                "leave planning mode before starting a goal",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Apply a kept notification only to the revision it offered. A retry
+    /// can settle a durable receipt without claiming the session again.
+    pub fn goal_notification(
+        self: &Arc<Self>,
+        client: &str,
+        claim: bool,
+        state: &str,
+        action: &str,
+        key: &str,
+    ) -> Result<()> {
+        validate_id(key)?;
+        if !matches!(action, "resume" | "clear") {
+            return Err(SessionError::invalid("invalid goal notification action"));
+        }
+        let mut owner = lock(&self.inner);
+        let keyed = |event: &Value| {
+            text(event, "type") == "goal" && text(&event["goal"]["notification"], "key") == key
+        };
+        let exact = |event: &Value| {
+            text(&event["goal"], "action") == action
+                && text(&event["goal"]["notification"], "state") == state
+        };
+        if owner.broken.is_some()
+            && notification_state(&owner.state).as_deref() == Some(state)
+            && owner
+                .journal
+                .pending_first()
+                .is_some_and(|event| keyed(&event) && exact(&event))
+        {
+            self.repair_storage(&mut owner)?;
+        }
+        crate::check_loaded(&owner)?;
+        let conflict =
+            || SessionError::conflict("the goal changed; act on its current notification");
+        let receipt = owner.journal.mentioning(key).find(keyed);
+        if let Some(event) = receipt {
+            let change = &event["goal"];
+            if !exact(&event) || !state.starts_with(&notification_prefix(&owner.state)) {
+                return Err(conflict());
+            }
+            if change["notification"]["continuation"] == true {
+                // the append group can leave an admitted prefix after an
+                // error or a torn tail. Only the adjacent input proves success.
+                let seq = event["seq"].as_u64().expect("journal sequence");
+                let index = usize::try_from(seq).map_err(|_| conflict())?;
+                let input = owner
+                    .journal
+                    .lines()
+                    .get(index)
+                    .map(|line| crate::journal::decode(line));
+                if !input.is_some_and(|event| {
+                    text(&event, "type") == "input"
+                        && text(&event["input"], "id") == key
+                        && text(&event["input"], "notification_state") == state
+                        && text(&event["input"], "from") == ev_protocol::INPUT_FROM_GOAL
+                }) {
+                    return Err(conflict());
+                }
+                if owner.state.queue().iter().any(|input| input.id == key) {
+                    // a storage repair may have accepted the continuation
+                    // without waking the turn runner.
+                    drop(owner);
+                    self.start_turn();
+                }
+            }
+            return Ok(());
+        }
+        if notification_state(&owner.state).as_deref() != Some(state) {
+            return Err(conflict());
+        }
+        if !claim {
+            crate::check_controller(&owner, client)?;
+        }
+        Self::admit_action(&owner, client)?;
+        self.check_goal_start(&owner, action)?;
+        let goal = owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .expect("matched goal revision");
+        let input = (action == "resume" && owner.state.turn.is_none() && owner.state.queue().is_empty())
+            .then(|| json!({"id":key,"text":continuation(goal),"mode":"queue","from":ev_protocol::INPUT_FROM_GOAL,"notification_state":state}));
+        if input.is_some() && owner.state.view.seen(key) {
+            return Err(SessionError::conflict(
+                "the action key is already an input id; use a new key",
+            ));
+        }
+        let change = json!({"id":goal.id,"action":action,
+            "notification":{"key":key,"state":state,"continuation":input.is_some()}});
+        if action == "clear" {
+            self.discard_goal_prompts(&mut owner)?;
+        }
+        let mut records = vec![("goal", "goal", change)];
+        if let Some(input) = input {
+            records.push(("input", "input", input));
+        }
+        self.append_group_with_policy(&mut owner, records, AppendClass::Normal, false)?;
+        if claim {
+            self.claim_locked(&mut owner, client);
         }
         drop(owner);
         self.start_turn();
@@ -541,14 +652,35 @@ fn repeated_stall(owner: &Inner, goal: &Goal, end: &Value) -> Option<&'static st
 }
 
 fn goal_revision(owner: &Inner) -> u64 {
-    owner
-        .journal
-        .mentioning("\"goal\"")
-        .rev()
-        .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
-        .and_then(|e| e["seq"].as_u64())
-        .unwrap_or(0)
-        .max(owner.state.view.goal.as_ref().map_or(0, |goal| goal.since))
+    owner.state.goal_revision()
+}
+
+fn notification_prefix(state: &ev_protocol::authority::AuthoritativeState) -> String {
+    let incarnation = state
+        .session
+        .get("incarnation")
+        .cloned()
+        .unwrap_or_else(|| json!(state.created));
+    format!("goal:v2:{}:{incarnation}:", text(&state.session, "id"))
+}
+
+pub(crate) fn notification_state(
+    state: &ev_protocol::authority::AuthoritativeState,
+) -> Option<String> {
+    let goal = state.view.goal.as_ref()?;
+    matches!(
+        goal.status.as_str(),
+        "paused" | "blocked" | "budget_limited"
+    )
+    .then(|| {
+        format!(
+            "{}{}:{}:{}",
+            notification_prefix(state),
+            state.goal_revision(),
+            goal.id,
+            goal.status
+        )
+    })
 }
 
 fn validate_change(change: &mut Value, action: &str) -> Result<()> {
@@ -637,6 +769,143 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paused_fixture() -> (
+        std::path::PathBuf,
+        crate::Manager,
+        Arc<Session>,
+        String,
+        String,
+    ) {
+        let root = std::env::temp_dir().join(format!("ev-goal-receipt-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        let target = {
+            let mut owner = lock(&session.inner);
+            let id = new_id();
+            for action in ["set", "pause"] {
+                session
+                    .append(
+                        &mut owner,
+                        "goal",
+                        "goal",
+                        json!({"action":action,"id":id,"objective":"test goal"}),
+                        AppendClass::Normal,
+                    )
+                    .unwrap();
+            }
+            notification_state(&owner.state).unwrap()
+        };
+        (root, manager, session, target, new_id())
+    }
+
+    fn resume_record(owner: &Inner, target: &str, key: &str) -> Arc<Value> {
+        Session::next_event(
+            owner,
+            "goal",
+            "goal",
+            json!({"id":owner.state.view.goal.as_ref().unwrap().id,"action":"resume","notification":{"key":key,"state":target,"continuation":true}}),
+        )
+    }
+
+    #[test]
+    fn resume_refuses_without_writing_when_only_its_goal_record_fits() {
+        let (root, manager, session, target, key) = paused_fixture();
+        session.claim("peer").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            let len = crate::journal::encode(&resume_record(&owner, &target, &key))
+                .unwrap()
+                .len() as u64;
+            owner.journal.limit = Some(owner.journal.size + len + 16);
+        }
+        let before = session.last_seq();
+        assert!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .is_err()
+        );
+        let info = session.info();
+        assert_eq!(info["last_seq"], before);
+        assert_eq!(info["goal_notification_state"], target);
+        assert_eq!(info["queued"], 0);
+        assert_eq!(info["controller"], "peer");
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cold_resume_prefix_recovers_as_an_actionable_pause() {
+        let (root, manager, session, target, key) = paused_fixture();
+        let id = session.info()["id"].as_str().unwrap().to_owned();
+        let path = manager.path(&id);
+        let resume =
+            crate::journal::encode(&resume_record(&lock(&session.inner), &target, &key)).unwrap();
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        // simulate a crash after only the first complete record reached disk.
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().append(true).open(path).unwrap(),
+            &resume,
+        )
+        .unwrap();
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.get(&id).unwrap();
+        let recovered = session.info();
+        assert_eq!(recovered["goal"]["status"], "paused");
+        assert_eq!(recovered["queued"], 0);
+        let fresh = recovered["goal_notification_state"].as_str().unwrap();
+        assert_ne!(fresh, target);
+        assert_eq!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .unwrap_err()
+                .code,
+            crate::ErrorCode::Conflict
+        );
+        assert_eq!(session.info()["controller"], "");
+        session
+            .goal_notification("desk", true, fresh, "resume", &new_id())
+            .unwrap();
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_repaired_notification_resume_starts_its_continuation_without_claiming() {
+        let (root, manager, session, target, key) = paused_fixture();
+        lock(&session.inner).journal.fail_next_sync();
+        assert!(
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .is_err()
+        );
+        session.claim("peer").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session.repair_storage(&mut owner).unwrap();
+            assert_eq!(owner.state.queue()[0].id, key);
+            assert!(owner.state.turn.is_none());
+        }
+        for _ in 0..2 {
+            session
+                .goal_notification("desk", true, &target, "resume", &key)
+                .unwrap();
+        }
+        assert_eq!(session.info()["controller"], "peer");
+        assert_eq!(session.info()["queued"], 0);
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "input" && event["input"]["id"] == key)
+                .count(),
+            1
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn plan_input_starts_goal_revision_and_edits_advance_it() {

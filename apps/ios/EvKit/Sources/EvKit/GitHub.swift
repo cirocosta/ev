@@ -1,0 +1,434 @@
+import Foundation
+
+/// GitHub as the server presents it: repositories it is configured for,
+/// their issues and pull requests, checks and job logs, and writes that
+/// survive a lost reply. The server holds the credential; the app never
+/// sees it. See docs/github.md.
+public enum GitHub {
+    public struct Repository: Hashable, Codable, Sendable, Identifiable {
+        public var owner: String
+        public var name: String
+        public var fullName: String
+        public var id: String {
+            fullName
+        }
+
+        public init(owner: String, name: String) {
+            self.owner = owner
+            self.name = name
+            fullName = "\(owner)/\(name)"
+        }
+    }
+
+    public struct Connection: Decodable, Sendable {
+        public var webUrl: String
+        public var login: String
+        public var repositories: [Repository]
+    }
+
+    public struct User: Hashable, Codable, Sendable {
+        public var login: String?
+    }
+
+    public enum Kind: String, Codable, Sendable, Hashable {
+        case issue, pull
+    }
+
+    /// A row of a list, and the head of a detail.
+    public struct Item: Identifiable, Hashable, Codable, Sendable {
+        public var id: Int
+        public var number: Int
+        public var kind: Kind
+        public var title: String
+        /// `open` or `closed`; for a pull request also `draft` or `merged`.
+        public var state: String
+        public var author: User?
+        public var comments: Int?
+        public var updatedAt: String?
+        public var htmlUrl: String?
+        public var labels: [String]?
+        public var body: String?
+        public var locked: Bool?
+        public var actions: Actions?
+        public var head: Branch?
+        public var base: Branch?
+
+        public init(id: Int, number: Int, kind: Kind, title: String, state: String) {
+            self.id = id
+            self.number = number
+            self.kind = kind
+            self.title = title
+            self.state = state
+        }
+    }
+
+    /// What the server's account may do with an item now.
+    public struct Actions: Hashable, Codable, Sendable {
+        public var comment: Bool
+        public var edit: Bool
+        public var close: Bool
+        public var reopen: Bool
+    }
+
+    public struct Branch: Hashable, Codable, Sendable {
+        public var ref: String?
+        public var sha: String?
+        public var label: String?
+        public var repository: String?
+    }
+
+    public struct Page: Decodable, Sendable {
+        public var repository: String
+        public var kind: Kind
+        public var state: String
+        public var page: Int
+        public var next: Int?
+        public var items: [Item]
+
+        public init(repository: String, kind: Kind, state: String, page: Int, next: Int?, items: [Item]) {
+            self.repository = repository
+            self.kind = kind
+            self.state = state
+            self.page = page
+            self.next = next
+            self.items = items
+        }
+    }
+
+    public struct Viewer: Hashable, Codable, Sendable {
+        public var login: String
+        public var permission: String
+    }
+
+    public struct Comment: Identifiable, Hashable, Codable, Sendable {
+        public var id: Int
+        public var author: User?
+        public var body: String
+        public var createdAt: String?
+        public var htmlUrl: String?
+        public var editable: Bool?
+    }
+
+    public struct Review: Identifiable, Hashable, Codable, Sendable {
+        public var id: Int
+        public var author: User?
+        public var state: String?
+        public var body: String?
+        public var submittedAt: String?
+    }
+
+    /// An inline review thread: a first comment and its replies, anchored
+    /// to a file and line of the commit it was written on.
+    public struct Thread: Identifiable, Hashable, Codable, Sendable {
+        public var id: Int
+        public var path: String?
+        public var side: String?
+        public var line: Int?
+        public var originalLine: Int?
+        public var outdated: Bool
+        /// Nil when the server could not learn it.
+        public var resolved: Bool?
+        public var comments: [Comment]
+    }
+
+    public struct Detail: Decodable, Sendable {
+        public var repository: String
+        public var viewer: Viewer
+        public var item: Item
+        public var comments: [Comment]
+        public var reviews: [Review]?
+        public var threads: [Thread]?
+        public var complete: Bool
+    }
+
+    public struct Checks: Decodable, Sendable {
+        public var headSha: String
+        public var evaluatedSha: String
+        public var source: String
+        public var coverage: [String: String]
+        public var missing: [Missing]
+        /// `failed`, `pending`, `passed`, `empty`, `unknown`, or `partial`.
+        public var summary: String
+        public var checkRuns: [CheckRun]
+        public var statuses: [Status]
+    }
+
+    public struct Missing: Hashable, Decodable, Sendable {
+        public var source: String
+        public var error: String
+    }
+
+    public struct CheckRun: Identifiable, Hashable, Decodable, Sendable {
+        public var id: Int
+        public var name: String
+        public var provider: String
+        public var status: String
+        public var conclusion: String?
+        public var outcome: String
+        public var detailsUrl: String?
+        public var actions: ActionsRun?
+    }
+
+    /// The workflow run, attempt and job behind an Actions check run.
+    public struct ActionsRun: Hashable, Decodable, Sendable {
+        public var runId: Int
+        public var jobId: Int
+        public var attempt: Int?
+        public var attempts: [Attempt]
+    }
+
+    public struct Attempt: Hashable, Decodable, Sendable {
+        public var attempt: Int
+        public var jobId: Int
+        public var status: String?
+        public var conclusion: String?
+    }
+
+    public struct Status: Identifiable, Hashable, Decodable, Sendable {
+        public var id: Int
+        public var name: String
+        public var state: String
+        public var outcome: String
+        public var description: String?
+        public var detailsUrl: String?
+    }
+
+    public struct Job: Hashable, Decodable, Sendable {
+        public var id: Int
+        public var runId: Int
+        public var attempt: Int
+        public var name: String
+        public var status: String
+        public var conclusion: String?
+        public var outcome: String
+        public var htmlUrl: String?
+        public var steps: [Step]
+        public var failingStep: Int?
+
+        public init(id: Int, runId: Int, attempt: Int, name: String, status: String, conclusion: String?) {
+            self.id = id
+            self.runId = runId
+            self.attempt = attempt
+            self.name = name
+            self.status = status
+            self.conclusion = conclusion
+            outcome = conclusion == "success" ? "passed" : "failed"
+            steps = []
+        }
+    }
+
+    public struct Step: Hashable, Decodable, Sendable {
+        public var number: Int
+        public var name: String
+        public var status: String
+        public var conclusion: String?
+    }
+
+    public struct Annotation: Hashable, Decodable, Sendable {
+        public var path: String?
+        public var startLine: Int?
+        public var level: String?
+        public var title: String?
+        public var message: String?
+    }
+
+    public struct JobDetail: Decodable, Sendable {
+        public var job: Job
+        public var annotations: [Annotation]
+    }
+
+    public struct AttemptJobs: Decodable, Sendable {
+        public var runId: Int
+        public var attempt: Int
+        public var jobs: [Job]
+    }
+
+    /// A segment of a job's log, or why there is none: `readable`,
+    /// `not_yet`, `inaccessible`, `unavailable`, `too_large` or `error`.
+    public struct Log: Decodable, Sendable {
+        public var job: Job
+        public var state: String
+        public var segment: Segment?
+
+        public init(job: Job, state: String, segment: Segment?) {
+            self.job = job
+            self.state = state
+            self.segment = segment
+        }
+    }
+
+    public struct Segment: Hashable, Decodable, Sendable {
+        public var offset: Int
+        public var end: Int
+        public var total: Int
+        public var errorOffset: Int?
+        public var text: String
+
+        public init(offset: Int, end: Int, total: Int, errorOffset: Int?, text: String) {
+            self.offset = offset
+            self.end = end
+            self.total = total
+            self.errorOffset = errorOffset
+            self.text = text
+        }
+    }
+
+    /// A write, with the id the app chose for it before sending.
+    public struct Operation: Hashable, Codable, Sendable {
+        public var id: String
+        /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
+        /// `comment.create`, `comment.update` or `review_comment.reply`.
+        public var kind: String
+        public var number: Int?
+        public var commentId: Int?
+        public var title: String?
+        public var body: String?
+        public var state: String?
+        public var head: String?
+        public var base: String?
+        public var draft: Bool?
+        public var expect: Expect?
+
+        public init(id: String = EvID.make(), kind: String) {
+            self.id = id
+            self.kind = kind
+        }
+    }
+
+    public struct Expect: Hashable, Codable, Sendable {
+        public var title: String?
+        public var body: String?
+
+        public init(title: String? = nil, body: String? = nil) {
+            self.title = title
+            self.body = body
+        }
+    }
+
+    /// What the server knows of a write: `queued`, `claimed`, `applied`,
+    /// `rejected` or `unknown`.
+    public struct OperationStatus: Decodable, Sendable, Equatable {
+        public var id: String
+        public var phase: String
+        public var receipt: Receipt?
+        public var error: Failure?
+        public var current: Expect?
+        public var reconciled: Bool?
+
+        public init(id: String, phase: String, receipt: Receipt? = nil, error: Failure? = nil, current: Expect? = nil) {
+            self.id = id
+            self.phase = phase
+            self.receipt = receipt
+            self.error = error
+            self.current = current
+        }
+    }
+
+    public struct Receipt: Hashable, Decodable, Sendable {
+        public var id: Int?
+        public var number: Int?
+        public var htmlUrl: String?
+    }
+
+    public struct Failure: Hashable, Decodable, Sendable {
+        public var code: String
+        public var message: String
+
+        public init(code: String, message: String) {
+            self.code = code
+            self.message = message
+        }
+    }
+
+    static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        e.outputFormatting = .sortedKeys
+        return e
+    }()
+}
+
+public extension EvClient {
+    private func github<T: Decodable>(
+        _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, as _: T.Type
+    ) async throws -> T {
+        let r = request("/v1/github" + path, method: method, query: query, body: body)
+        let (data, response) = try await session.data(for: r)
+        try Self.check(response, data)
+        return try GitHub.decoder.decode(T.self, from: data)
+    }
+
+    private static func repo(_ repository: GitHub.Repository) -> String {
+        "/repos/\(repository.owner)/\(repository.name)"
+    }
+
+    /// `GET /v1/github`: whose account the server uses, and its repositories.
+    func githubConnection() async throws -> GitHub.Connection {
+        try await github("", as: GitHub.Connection.self)
+    }
+
+    /// One page of issues or pull requests; `page` is the cursor a page
+    /// gave as `next`.
+    func githubList(
+        _ repository: GitHub.Repository, kind: GitHub.Kind, state: String, page: Int
+    ) async throws -> GitHub.Page {
+        let path = Self.repo(repository) + (kind == .issue ? "/issues" : "/pulls")
+        return try await github(
+            path,
+            query: [URLQueryItem(name: "state", value: state), URLQueryItem(name: "page", value: String(page))],
+            as: GitHub.Page.self
+        )
+    }
+
+    func githubDetail(_ repository: GitHub.Repository, kind: GitHub.Kind, number: Int) async throws -> GitHub.Detail {
+        let path = Self.repo(repository) + (kind == .issue ? "/issues/\(number)" : "/pulls/\(number)")
+        return try await github(path, as: GitHub.Detail.self)
+    }
+
+    func githubChecks(_ repository: GitHub.Repository, pull: Int) async throws -> GitHub.Checks {
+        try await github(Self.repo(repository) + "/pulls/\(pull)/checks", as: GitHub.Checks.self)
+    }
+
+    func githubJob(_ repository: GitHub.Repository, job: Int) async throws -> GitHub.JobDetail {
+        try await github(Self.repo(repository) + "/jobs/\(job)", as: GitHub.JobDetail.self)
+    }
+
+    func githubAttemptJobs(_ repository: GitHub.Repository, run: Int, attempt: Int) async throws -> GitHub.AttemptJobs {
+        try await github(
+            Self.repo(repository) + "/runs/\(run)/jobs",
+            query: [URLQueryItem(name: "attempt", value: String(attempt))],
+            as: GitHub.AttemptJobs.self
+        )
+    }
+
+    /// A segment of a job's log; without `offset`, the one above its
+    /// first error line.
+    func githubLog(_ repository: GitHub.Repository, job: Int, offset: Int? = nil) async throws -> GitHub.Log {
+        try await github(
+            Self.repo(repository) + "/jobs/\(job)/log",
+            query: offset.map { [URLQueryItem(name: "offset", value: String($0))] } ?? [],
+            as: GitHub.Log.self
+        )
+    }
+
+    /// Sends a write, or observes the one sent before under its id.
+    func githubSubmit(_ repository: GitHub.Repository, _ operation: GitHub.Operation) async throws -> GitHub
+        .OperationStatus
+    {
+        let body = try GitHub.encoder.encode(operation)
+        return try await github(
+            Self.repo(repository) + "/operations", method: "POST", body: body, as: GitHub.OperationStatus.self
+        )
+    }
+
+    /// What became of a write; an unknown outcome is looked for again.
+    func githubOperation(_ id: String) async throws -> GitHub.OperationStatus {
+        try await github("/operations/\(id)", as: GitHub.OperationStatus.self)
+    }
+}

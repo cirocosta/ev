@@ -176,9 +176,46 @@ impl Provisioner {
             &workspace.endpoint,
             &workspace.endpoint_hash,
             &workspace.base_ref,
+            &format!(
+                "refs/remotes/origin/{}",
+                workspace.base_ref.trim_start_matches("refs/heads/")
+            ),
             cancellation,
         )
         .await
+    }
+
+    /// Resolve the remote's symbolic HEAD, not the acquisition cache's HEAD.
+    pub async fn default_branch(
+        &self,
+        repository: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        Definition::validate_repository(repository)?;
+        let output = run_git(
+            &self.root,
+            &[
+                "ls-remote",
+                "--exit-code",
+                "--symref",
+                "--",
+                repository,
+                "HEAD",
+            ],
+            false,
+            cancellation,
+        )
+        .await?;
+        let branch = output
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+            })
+            .ok_or_else(|| {
+                invalid("Git repository has no default branch; select a branch explicitly")
+            })?;
+        Ok(branch.to_owned())
     }
 
     /// Resolve a definition's branch to its current commit, fetching it into
@@ -192,9 +229,63 @@ impl Provisioner {
             &definition.repository,
             &definition.endpoint_hash(),
             &format!("refs/heads/{}", definition.base_branch),
+            &format!("refs/remotes/origin/{}", definition.base_branch),
             cancellation,
         )
         .await
+    }
+
+    /// Fetch a pull request's head from its base repository, which serves
+    /// the heads of forks too, into the shared acquisition cache as the
+    /// branch `pull/NUMBER`; see [`Self::pull_definition`].
+    pub async fn resolve_pull(
+        &self,
+        repository: &str,
+        number: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        let definition = Self::pull_definition(repository, number);
+        definition.validate_source()?;
+        self.fetch(
+            repository,
+            &definition.endpoint_hash(),
+            &format!("refs/pull/{number}/head"),
+            &format!("refs/remotes/origin/{}", definition.base_branch),
+            cancellation,
+        )
+        .await
+    }
+
+    /// The definition whose version volumes hold a pull request's head.
+    pub fn pull_definition(repository: &str, number: u64) -> Definition {
+        Definition {
+            repository: repository.into(),
+            base_branch: format!("pull/{number}"),
+        }
+    }
+
+    /// Whether the acquisition cache of `repository` holds `commit`.
+    pub async fn contains(
+        &self,
+        repository: &str,
+        commit: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool> {
+        if !valid_hex(commit, 40) {
+            return Err(invalid("versions are full SHA-1 commits"));
+        }
+        let hash = hex(&Sha256::digest(repository.as_bytes()));
+        let cache = self.cache(&hash);
+        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        safe_admin(&cache, true)?;
+        Ok(run_git(
+            &cache,
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+            true,
+            cancellation,
+        )
+        .await
+        .is_ok())
     }
 
     async fn fetch(
@@ -202,16 +293,13 @@ impl Provisioner {
         endpoint: &str,
         endpoint_hash: &str,
         base_ref: &str,
+        remote: &str,
         cancellation: &CancellationToken,
     ) -> Result<String> {
         let cache = self.cache(endpoint_hash);
         let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
         self.ensure_repository(endpoint, endpoint_hash, cancellation)
             .await?;
-        let remote = format!(
-            "refs/remotes/origin/{}",
-            base_ref.trim_start_matches("refs/heads/")
-        );
         let selection = format!("+{base_ref}:{remote}");
         run_git(
             &cache,

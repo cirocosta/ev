@@ -40,6 +40,7 @@ flowchart LR
 | --- | --- |
 | [Remote work](remote.md) | Remote servers, machines on your tailnet, pods, compute pools, and worker bundles. |
 | [Volumes](volumes.md) | Server-owned session directories: how inputs fill them, export, and transfer. |
+| [GitHub](github.md) | Issues, pull requests, checks, and logs through the server's GitHub credential, and pull requests as inputs. |
 | [MicroVMs](microvms.md) | The `ev vm` Firecracker lifecycle on Linux. |
 | [Named MicroVM pools](microvm-pools.md) | The Linux KVM pool pilot: setup, the release journey, and restart recovery. |
 

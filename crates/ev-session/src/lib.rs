@@ -14,7 +14,9 @@ pub use attach::{Attached, Dormant};
 pub use blobs::MAX_BLOB;
 mod error;
 mod files;
+pub mod github;
 mod goals;
+pub mod jira;
 mod journal;
 mod lifecycle;
 mod memory;
@@ -528,9 +530,10 @@ impl Manager {
     fn write_new(
         &self,
         id: &str,
-        description: Value,
+        mut description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        description["incarnation"] = json!(new_id());
         // noted after the first record, which lands before the generation
         // moves: until then a listing reads the directory, and its test
         // check knows the journal may still fold differently.
@@ -1462,15 +1465,16 @@ pub struct Session {
     me: std::sync::Weak<Session>,
 }
 /// Count a full queue's loss and decide whether the subscriber stays. A
-/// follower needs a fresh snapshot after a missed text delta or live reset,
+/// follower needs a fresh snapshot after a missed text delta, live reset,
+/// or actual controller change,
 /// even if the model stops streaming. Off the path of a frame queued.
 #[cold]
-fn full(fanout: &timing::Fanout, lag: &Lag, frame: &Published) -> bool {
+fn full(fanout: &timing::Fanout, lag: &Lag, frame: &Published, control_changed: bool) -> bool {
     let kind = text(frame, "type");
     if frame["seq"].as_u64().unwrap_or(0) == 0 && kind != TYPE_LIVE {
         timing::bump(&lag.missed, 1);
         timing::bump(&fanout.dropped, 1);
-        if !lag.passive || kind != TYPE_TEXT {
+        if !lag.passive || !(kind == TYPE_TEXT || control_changed) {
             return true;
         }
     }
@@ -1687,6 +1691,11 @@ impl Session {
             generation: manager.generation.clone(),
         })
     }
+    /// Inject a one-shot journal sync failure in cross-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn fail_next_journal_sync(&self) {
+        lock(&self.inner).journal.fail_next_sync();
+    }
     /// The log's length, which only grows.
     pub fn last_seq(&self) -> u64 {
         lock(&self.inner).state.last_seq
@@ -1819,14 +1828,19 @@ impl Session {
         if !claimable(&owner) {
             return Err(SessionError::closed());
         }
+        self.claim_locked(&mut owner, client);
+        Ok(())
+    }
+    fn claim_locked(&self, owner: &mut Inner, client: &str) {
+        let changed = owner.controller != client;
         client.clone_into(&mut owner.controller);
         owner.active = std::time::Instant::now();
         self.summary_changed();
-        self.broadcast(
-            &mut owner,
+        self.broadcast_live(
+            owner,
             frame("control", "control", json!({"client":client})),
+            changed,
         );
-        Ok(())
     }
     pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
         self.subscribe_as(after, false)
@@ -2328,10 +2342,13 @@ impl Session {
         reason = "command admission is kept on the owning session interface"
     )]
     fn action(&self, owner: &Inner, client: &str) -> Result<()> {
+        check_controller(owner, client)?;
+        Self::admit_action(owner, client)
+    }
+    fn admit_action(owner: &Inner, client: &str) -> Result<()> {
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
-        check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -2403,6 +2420,15 @@ impl Session {
         records: Vec<(&str, &str, Value)>,
         class: AppendClass,
     ) -> Result<()> {
+        self.append_group_with_policy(owner, records, class, true)
+    }
+    fn append_group_with_policy(
+        &self,
+        owner: &mut Inner,
+        records: Vec<(&str, &str, Value)>,
+        class: AppendClass,
+        keep_prefix: bool,
+    ) -> Result<()> {
         if records.len() < 2 {
             for (kind, payload, value) in records {
                 self.append(owner, kind, payload, value, class)?;
@@ -2453,6 +2479,12 @@ impl Session {
             before += line.len() as u64;
             encoded.push(line);
             admitted.push((kind, event));
+        }
+        if !keep_prefix && let Some(error) = refused.take() {
+            if damaged || !admitted.is_empty() {
+                Self::restore_durable(owner, &error);
+            }
+            return Err(error);
         }
         if admitted.is_empty() {
             let refused = refused.expect("a refused record");
@@ -2529,6 +2561,9 @@ impl Session {
     }
     /// Publish a transient frame, encoded once for every subscriber.
     fn broadcast(&self, owner: &mut Inner, frame: Value) {
+        self.broadcast_live(owner, frame, false);
+    }
+    fn broadcast_live(&self, owner: &mut Inner, frame: Value, control_changed: bool) {
         if owner.subscribers.is_empty() {
             return;
         }
@@ -2537,11 +2572,20 @@ impl Session {
         let Ok(line) = journal::encode(&frame) else {
             return;
         };
-        self.publish(owner, Arc::new(frame), line);
+        self.publish_frame(owner, Arc::new(frame), line, control_changed);
     }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.
     fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: bytes::Bytes) {
+        self.publish_frame(owner, event, line, false);
+    }
+    fn publish_frame(
+        &self,
+        owner: &mut Inner,
+        event: Arc<Value>,
+        line: bytes::Bytes,
+        control_changed: bool,
+    ) {
         if owner.subscribers.is_empty() {
             return;
         }
@@ -2551,7 +2595,9 @@ impl Session {
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
-                Err(flume::TrySendError::Full(frame)) => full(fanout, &subscriber.lag, &frame),
+                Err(flume::TrySendError::Full(frame)) => {
+                    full(fanout, &subscriber.lag, &frame, control_changed)
+                }
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
@@ -3465,6 +3511,9 @@ fn summarize(
     }
     if let Some(goal) = &state.view.goal {
         object.insert("goal".into(), json!(goal));
+        if let Some(state) = goals::notification_state(state) {
+            object.insert("goal_notification_state".into(), json!(state));
+        }
     }
     if let Some(label) = &state.view.label {
         object.insert("label".into(), json!(label));

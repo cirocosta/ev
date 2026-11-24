@@ -32,6 +32,7 @@ pub struct AuthoritativeState {
     pub view: State,
     pub session: Value,
     pub last_seq: u64,
+    last_goal_change: u64,
     pub turn: Option<String>,
     /// Full durable message payloads, including host facts and provenance.
     /// The model messages are decoded from them when asked for, rather than
@@ -56,6 +57,8 @@ pub struct AuthoritativeState {
     pub updated: Option<Time>,
     pub workspace: Option<Value>,
     pub archive: Option<Value>,
+    /// The conditional archive admitted by the durable close, if any.
+    pub archive_close: Option<Value>,
     pub review: Option<Value>,
     pub delete: Option<Value>,
     pub bug_reports: Vec<Value>,
@@ -339,6 +342,12 @@ impl AuthoritativeState {
         self.apply_prepared(prepared)
     }
 
+    /// The last change to the current goal, including a goal set by Plan input.
+    pub fn goal_revision(&self) -> u64 {
+        self.last_goal_change
+            .max(self.view.goal.as_ref().map_or(0, |goal| goal.since))
+    }
+
     /// Commit an admitted event after durability. A different intervening event
     /// invalidates admission; stale preparations never mutate the projection.
     pub fn apply_prepared(
@@ -366,6 +375,9 @@ impl AuthoritativeState {
             self.retain_mail(raw, &event.kind);
         } else {
             self.retain(raw, line, &event, message);
+        }
+        if event.kind == "goal" && text(&raw["goal"], "action") != "audit" {
+            self.last_goal_change = seq;
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -1284,6 +1296,7 @@ impl AuthoritativeState {
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
             "diagram.repair" => self.retain_diagram(&raw["diagram_repair"], e.seq),
+            "close" => self.archive_close = raw["close"].get("archive").cloned(),
             "archive" => self.archive = Some(raw["archive"].clone()),
             "archive.review" => {
                 self.review = Some(normalize_review(&raw["review"]).expect("validated review"));
@@ -1752,7 +1765,6 @@ const EVENT_ONLY: &[&str] = &[
     "discard",
     "decision",
     "answer",
-    "close",
     "planning",
     "goal",
     "meta",
@@ -2091,6 +2103,7 @@ fn check_volume(s: &Value) -> Result<()> {
                 "branch",
                 "resource",
                 "endpoint",
+                "pull_request",
             ]
             .iter()
             .any(|key| !text(input, key).is_empty())
@@ -2107,6 +2120,21 @@ fn check_volume(s: &Value) -> Result<()> {
             ("", endpoint) => endpoint,
             _ => return Err("an input names one repository".into()),
         };
+        let pull_request = text(input, "pull_request");
+        // a pull request: its head as a Git commit of the base repository,
+        // and its captured discussion as a volume.
+        let pull = !pull_request.is_empty()
+            && !repository.is_empty()
+            && text(input, "branch").starts_with("pull/")
+            && hex(text(input, "commit"), 40)
+            && hex(text(input, "volume"), 64)
+            && path.is_empty();
+        if !pull_request.is_empty() {
+            if !pull {
+                return Err("a pull request input names its head commit and its capture".into());
+            }
+            continue;
+        }
         let git = !repository.is_empty()
             && !text(input, "branch").is_empty()
             && hex(text(input, "commit"), 40)

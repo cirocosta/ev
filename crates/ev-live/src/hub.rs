@@ -93,6 +93,7 @@ pub const FILE_WAITING: usize = 256;
 
 /// Concurrent forks, including their attachment uploads and first inputs.
 const FORKS: usize = 4;
+const VOLUME_STARTS: usize = 4;
 
 /// A watch of a memory store: dropping it, or [`MemoryWatch::stop`], ends
 /// the watch.
@@ -420,6 +421,7 @@ struct Inner {
     /// Bounds the uploads that run.
     uploads: tokio::sync::Semaphore,
     forks: Arc<tokio::sync::Semaphore>,
+    volume_starts: Arc<tokio::sync::Semaphore>,
     /// What each machine's server offered lately, for [`Hub::models`].
     models: Mutex<FxHashMap<Arc<str>, KeptModels>>,
     garbage: Garbage,
@@ -495,6 +497,7 @@ impl Hub {
             document_images: tokio::sync::Semaphore::new(DOCUMENT_IMAGE_LIMIT),
             uploads: tokio::sync::Semaphore::new(UPLOADS),
             forks: Arc::new(tokio::sync::Semaphore::new(FORKS)),
+            volume_starts: Arc::new(tokio::sync::Semaphore::new(VOLUME_STARTS)),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(RETIRE_BACKLOG)),
@@ -1059,6 +1062,28 @@ impl Hub {
         let machine: Arc<str> = machine.into();
         self.inner.handle.spawn(async move {
             done(inner.source.create_session(machine, create).await);
+        });
+    }
+
+    /// Prepares a session on `machine` and completes only once the volume is ready.
+    pub fn create_volume_session(
+        &self,
+        machine: &str,
+        create: ev_client::VolumeSessionCreate,
+        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+    ) {
+        let Ok(permit) = Arc::clone(&self.inner.volume_starts).try_acquire_owned() else {
+            self.inner.handle.spawn(async move {
+                done(Err(RequestError::new("too many volume preparations")));
+            });
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        let machine: Arc<str> = machine.into();
+        self.inner.handle.spawn(async move {
+            let answer = inner.source.create_volume_session(machine, create).await;
+            drop(permit);
+            done(answer);
         });
     }
 

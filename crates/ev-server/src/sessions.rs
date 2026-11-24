@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
-use ev_protocol::{Change, MetaChange, Parent, Settings};
-use ev_session::Session;
+use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
+use ev_session::{ErrorCode, Session};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -212,25 +212,24 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
     session(call)?;
-    let request: Archive = if call.body.is_empty() {
-        Archive::default()
+    let request = if call.body.is_empty() {
+        ArchiveRequest::default()
     } else {
         call.json()?
     };
-    let sessions = &call.app.sessions;
-    let archived = if let Some(review) = request.review {
-        sessions.archive_reviewed(call.param(0), &call.client, review, request.force)
-    } else {
-        sessions.archive(
-            call.param(0),
-            &call.client,
-            request.keep_workspace,
-            request.force,
-        )
-    };
+    let archived = call
+        .app
+        .sessions
+        .archive_with(call.param(0), &call.client, request);
     // an archive can close the session and then fail to remove its
-    // workspace: the shells end with the session either way.
-    close_terminals_if_closed(call);
+    // workspace: the shells end with the session either way. A failed
+    // turn precondition never takes the closing fence.
+    if !archived
+        .as_ref()
+        .is_err_and(|error| error.code == ErrorCode::ArchiveTurnMismatch)
+    {
+        close_terminals_if_closed(call);
+    }
     archived?;
     Ok(done())
 }
@@ -420,14 +419,6 @@ struct Fork {
     id: String,
     seq: u64,
 }
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Archive {
-    keep_workspace: bool,
-    force: bool,
-    review: Option<Value>,
-}
-
 fn select_model(
     settings: &mut Settings,
     catalog: &Value,

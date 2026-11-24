@@ -90,4 +90,18 @@ enum Workplace: Hashable {
     /// Checkouts of repositories, side by side in a volume of the
     /// session's own; never empty.
     case repositories([EvClient.Repository])
+
+    /// The repositories the session starts from; none for a folder.
+    var chosen: [EvClient.Repository] {
+        if case let .repositories(all) = self {
+            return all
+        }
+        return []
+    }
+
+    /// The repository pill's words: what is chosen, or what it is for.
+    var repositoryTitle: String {
+        guard let first = chosen.first else { return "Repository" }
+        return chosen.count == 1 ? first.label : "\(first.name) + \(chosen.count - 1)"
+    }
 }

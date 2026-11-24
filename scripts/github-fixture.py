@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""A fixture of GitHub's REST API for the iOS GitHub pages.
+
+It serves one repository, fixture/app, with two issues and pull request
+#42, whose lint check failed twice: attempt 1, then a rerun, attempt 2.
+The log of attempt 1 (job 501) answers after --slow seconds, so a test can
+select the rerun while that answer is still on its way. Writes are kept in
+memory; with --lag, a created comment is listed only after that many
+seconds, as GitHub's index lags, and with --drop the first one is created
+and its reply is never sent.
+
+Point an ev server at it with $EV_HOME/github.json:
+
+    {"token": "fixture", "repositories": ["fixture/app"],
+     "api_url": "http://127.0.0.1:PORT"}
+
+Everything it serves is fixture data, not GitHub's.
+"""
+
+import argparse
+import json
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HEAD = "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912"
+BASE = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+REPO = "/repos/fixture/app"
+
+state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0, "drop": False}
+lock = threading.Lock()
+
+
+def user(login):
+    return {"login": login, "type": "User"}
+
+
+def issue(number, title, body, author, state_="open", comments=0):
+    return {
+        "id": 1000 + number, "number": number, "title": title, "body": body,
+        "state": state_, "user": user(author), "comments": comments,
+        "created_at": "2026-11-20T10:00:00Z", "updated_at": "2026-11-23T09:00:00Z",
+        "html_url": f"https://github.com/fixture/app/issues/{number}", "labels": [],
+    }
+
+
+ISSUES = [
+    issue(7, "Lint fails on the parser module", "The lint job fails since the parser refactor.\n\n- `src/parse.rs:41` unused import", "maria", comments=1),
+    issue(5, "Document the configuration file", "Explain each field of `app.toml`.", "dev", state_="closed"),
+]
+PULL = {
+    "id": 4242, "number": 42, "title": "Parse headers lazily", "state": "open", "draft": False,
+    "body": "Defers header parsing until a field is read.\n\nFixes #7.", "user": user("maria"),
+    "created_at": "2026-11-21T12:00:00Z", "updated_at": "2026-11-23T08:30:00Z",
+    "html_url": "https://github.com/fixture/app/pull/42", "comments": 1, "labels": [],
+    "head": {"ref": "lazy-headers", "sha": HEAD, "label": "maria:lazy-headers", "repo": {"full_name": "maria/app"}},
+    "base": {"ref": "main", "sha": BASE, "label": "fixture:main", "repo": {"full_name": "fixture/app", "clone_url": "https://github.com/fixture/app.git"}},
+    "mergeable_state": "unstable",
+}
+PULLS = [
+    PULL,
+    {**PULL, "id": 4141, "number": 41, "title": "Bump the parser crate", "state": "closed", "merged_at": "2026-11-19T10:00:00Z", "draft": False},
+    {**PULL, "id": 4343, "number": 43, "title": "WIP: streaming bodies", "draft": True},
+]
+FIRST_COMMENTS = {
+    7: [{"id": 8001, "body": "Seen on main too.", "user": user("dev"), "created_at": "2026-11-21T09:00:00Z", "html_url": "https://github.com/fixture/app/issues/7#issuecomment-8001"}],
+    42: [{"id": 8002, "body": "Lint is red, see the check.", "user": user("dev"), "created_at": "2026-11-22T09:00:00Z", "html_url": "https://github.com/fixture/app/pull/42#issuecomment-8002"}],
+}
+REVIEWS = [{"id": 70, "user": user("dev"), "state": "CHANGES_REQUESTED", "body": "One question inline.", "submitted_at": "2026-11-22T10:00:00Z", "commit_id": HEAD}]
+INLINE = [
+    {"id": 71, "path": "src/parse.rs", "line": 41, "original_line": 41, "side": "RIGHT", "commit_id": HEAD, "original_commit_id": HEAD,
+     "body": "Is this import still used?", "user": user("dev"), "diff_hunk": "@@ -38,6 +38,7 @@"},
+    {"id": 72, "in_reply_to_id": 71, "body": "No, removing it.", "user": user("maria")},
+    {"id": 73, "path": "src/header.rs", "line": None, "original_line": 12, "side": "RIGHT", "commit_id": BASE, "original_commit_id": BASE,
+     "body": "This anchor moved in a later push.", "user": user("dev")},
+]
+
+
+def job(job_id, attempt, conclusion, step):
+    return {
+        "id": job_id, "run_id": 900, "run_attempt": attempt, "name": "lint", "status": "completed",
+        "conclusion": conclusion, "head_sha": HEAD, "html_url": f"https://github.com/fixture/app/actions/runs/900/job/{job_id}",
+        "check_run_url": f"https://api.github.com/repos/fixture/app/check-runs/{job_id}",
+        "started_at": "2026-11-23T08:00:00Z", "completed_at": "2026-11-23T08:03:00Z",
+        "steps": [
+            {"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success"},
+            {"number": 2, "name": "Checkout", "status": "completed", "conclusion": "success"},
+            {"number": 3, "name": step, "status": "completed", "conclusion": conclusion},
+        ],
+    }
+
+
+JOBS = {
+    501: job(501, 1, "failure", "cargo clippy"),
+    502: job(502, 2, "failure", "cargo clippy"),
+    600: {**job(600, 1, "success", "cargo test"), "name": "test"},
+}
+
+
+def log_text(job_id):
+    lines = [f"2026-11-23T08:00:{i % 60:02d}Z compiling crate {i}" for i in range(300)]
+    if job_id == 501:
+        lines += ["2026-11-23T08:02:58Z ##[error]attempt 1: src/parse.rs:41: unused import: `std::fmt`"]
+    else:
+        lines += ["2026-11-23T08:02:58Z ##[error]attempt 2: src/parse.rs:57: this borrow is needless"]
+    lines += ["2026-11-23T08:02:59Z ##[error]Process completed with exit code 101."]
+    return "\n".join(lines) + "\n"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body, headers=None):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def listed(self, number):
+        now = time.time()
+        with lock:
+            made = [c for c in state["comments"][number] if now - c["_at"] >= state["lag"]]
+        return FIRST_COMMENTS[number] + [{k: v for k, v in c.items() if k != "_at"} for c in made]
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        path, query = url.path, parse_qs(url.query)
+        if path == "/user":
+            return self.reply(200, {"login": "fixture-bot"})
+        if path == REPO:
+            return self.reply(200, {"permissions": {"push": True, "pull": True}, "private": False, "default_branch": "main"})
+        if path == REPO + "/issues":
+            wanted = query.get("state", ["open"])[0]
+            rows = [i for i in ISSUES if wanted == "all" or i["state"] == wanted]
+            # the issues endpoint lists pull requests too.
+            rows += [{**PULL, "pull_request": {}}] if wanted != "closed" else []
+            return self.reply(200, rows)
+        if path == REPO + "/pulls":
+            wanted = query.get("state", ["open"])[0]
+            rows = [p for p in PULLS if wanted == "all" or (p["state"] == "open") == (wanted == "open")]
+            return self.reply(200, rows)
+        m = re.fullmatch(REPO + r"/issues/(\d+)", path)
+        if m and int(m.group(1)) in (5, 7):
+            return self.reply(200, next(i for i in ISSUES if i["number"] == int(m.group(1))))
+        m = re.fullmatch(REPO + r"/issues/(\d+)/comments", path)
+        if m and int(m.group(1)) in state["comments"]:
+            return self.reply(200, self.listed(int(m.group(1))))
+        if path == REPO + "/issues/5/comments":
+            return self.reply(200, [])
+        if path == REPO + "/pulls/42":
+            return self.reply(200, PULL)
+        if path == REPO + "/pulls/42/reviews":
+            return self.reply(200, REVIEWS)
+        if path == REPO + "/pulls/42/comments":
+            return self.reply(200, INLINE)
+        if path == REPO + f"/commits/{HEAD}/check-runs":
+            return self.reply(200, {"check_runs": [
+                {"id": 502, "name": "lint", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"},
+                 "details_url": "https://github.com/fixture/app/actions/runs/900/job/502", "head_sha": HEAD},
+                {"id": 600, "name": "test", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"},
+                 "details_url": "https://github.com/fixture/app/actions/runs/900/job/600", "head_sha": HEAD},
+                {"id": 77, "name": "docs preview", "status": "completed", "conclusion": "neutral", "app": {"slug": "netlify"},
+                 "details_url": "https://netlify.example/deploys/77", "head_sha": HEAD},
+            ]})
+        if path == REPO + f"/commits/{HEAD}/status":
+            return self.reply(200, {"statuses": [{"id": 5, "context": "license/cla", "state": "success", "description": "signed",
+                                                  "target_url": "https://cla.example/5"}]})
+        if path == REPO + "/actions/runs/900/jobs":
+            return self.reply(200, {"jobs": list(JOBS.values())})
+        m = re.fullmatch(REPO + r"/actions/runs/900/attempts/(\d+)/jobs", path)
+        if m:
+            return self.reply(200, {"jobs": [j for j in JOBS.values() if j["run_attempt"] == int(m.group(1))]})
+        m = re.fullmatch(REPO + r"/actions/jobs/(\d+)", path)
+        if m and int(m.group(1)) in JOBS:
+            return self.reply(200, JOBS[int(m.group(1))])
+        m = re.fullmatch(REPO + r"/check-runs/(\d+)/annotations", path)
+        if m:
+            line = 41 if m.group(1) == "501" else 57
+            return self.reply(200, [{"path": "src/parse.rs", "start_line": line, "end_line": line, "annotation_level": "failure",
+                                     "message": "unused import" if line == 41 else "needless borrow"}])
+        m = re.fullmatch(REPO + r"/actions/jobs/(\d+)/logs", path)
+        if m:
+            host = self.headers.get("Host")
+            return self.reply(302, b"", {"Location": f"http://{host}/download/{m.group(1)}"})
+        m = re.fullmatch(r"/download/(\d+)", path)
+        if m:
+            if self.headers.get("Authorization"):
+                return self.reply(400, b"a credential reached the download host")
+            if m.group(1) == "501":
+                time.sleep(state["slow"])
+            return self.reply(200, log_text(int(m.group(1))).encode())
+        return self.reply(404, {"message": "Not Found"})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if path == "/graphql":
+            return self.reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"isResolved": True, "isOutdated": False, "comments": {"nodes": [{"databaseId": 71}]}},
+                          {"isResolved": False, "isOutdated": True, "comments": {"nodes": [{"databaseId": 73}]}}]}}}}})
+        m = re.fullmatch(REPO + r"/issues/(\d+)/comments", path)
+        if m and int(m.group(1)) in state["comments"]:
+            with lock:
+                state["next"] += 1
+                comment = {"id": state["next"], "body": body.get("body", ""), "user": user("fixture-bot"),
+                           "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "_at": time.time(),
+                           "html_url": f"https://github.com/fixture/app/issues/{m.group(1)}#issuecomment-{state['next']}"}
+                state["comments"][int(m.group(1))].append(comment)
+                drop, state["drop"] = state["drop"], False
+            if drop:
+                # applied, and the reply is lost.
+                self.close_connection = True
+                return None
+            return self.reply(201, {k: v for k, v in comment.items() if k != "_at"})
+        return self.reply(404, {"message": "Not Found"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=7470)
+    parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
+    parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
+    parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
+    args = parser.parse_args()
+    state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"fixture GitHub on http://127.0.0.1:{args.port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
