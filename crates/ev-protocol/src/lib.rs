@@ -23,6 +23,14 @@ pub struct ChildBlocker {
     pub unverified: bool,
 }
 
+/// The parent incarnation and directly owned tasks the caller confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopChildren {
+    pub incarnation: String,
+    pub children: Vec<String>,
+}
+
 /// Options for `PUT /v1/sessions/{id}/archive`.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -33,6 +41,7 @@ pub struct ArchiveRequest {
     /// The session entry's turn id, or an empty string for no active turn.
     #[serde(deserialize_with = "archive_expected_turn")]
     pub expected_turn: Option<String>,
+    pub stop_children: Option<StopChildren>,
 }
 
 fn archive_expected_turn<'de, D: serde::Deserializer<'de>>(

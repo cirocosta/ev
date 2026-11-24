@@ -191,6 +191,7 @@ impl Session {
         let quiet = !owner.unloaded
             && !owner.stopping
             && !owner.closing
+            && !owner.cascading
             && !owner.saving
             && !owner.forwarding
             && owner.broken.is_none()

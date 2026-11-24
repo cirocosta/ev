@@ -1371,6 +1371,7 @@ struct Inner {
     forwarding: bool,
     stopping: bool,
     closing: bool,
+    cascading: bool,
     resource_cleanup: ResourceCleanup,
     saving: bool,
     broken: Option<SessionError>,
@@ -1644,6 +1645,7 @@ impl Session {
                 forwarding: false,
                 stopping: false,
                 closing: false,
+                cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
                 broken: None,
@@ -1819,6 +1821,9 @@ impl Session {
             return Err(SessionError::invalid("a client identity is required"));
         }
         let mut owner = lock(&self.inner);
+        if owner.cascading {
+            return Err(SessionError::conflict("a child stop is in progress"));
+        }
         if !claimable(&owner) {
             return Err(SessionError::closed());
         }
@@ -2343,6 +2348,9 @@ impl Session {
         Self::admit_action(owner, client)
     }
     fn admit_action(owner: &Inner, client: &str) -> Result<()> {
+        if owner.cascading {
+            return Err(SessionError::conflict("a child stop is in progress"));
+        }
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
@@ -2631,6 +2639,7 @@ impl Session {
             && kinds.first().is_some_and(|kind| kind == "turn.start")
             && let Some(id) = owner.state.turn.clone()
             && !owner.stopping
+            && !owner.cascading
             && !owner.saving
             && !owner.state.closed
             && let Some(session) = self.me.upgrade()
@@ -3397,6 +3406,7 @@ fn summarize(
         "pod",
         "discovery",
         "parent",
+        "incarnation",
     ] {
         if let Some(value) = state.session.get(field)
             && !value.is_null()

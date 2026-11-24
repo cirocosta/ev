@@ -594,6 +594,25 @@ impl Manager {
         validate_id(id)?;
         let session = self.get(id)?;
         let _lifecycle = lock(&session.lifecycle);
+        let _cascade = if let Some(confirmation) = &archive.stop_children {
+            let fence = session.admit_cascade(
+                client,
+                archive.expected_turn.as_deref(),
+                confirmation,
+                Some(&archive),
+            )?;
+            if let Some(fence) = &fence {
+                if archive.keep_workspace
+                    && lock(&session.inner).state.session["workspace"].is_object()
+                {
+                    self.check_keep_workspace(&session)?;
+                }
+                fence.stop_children()?;
+            }
+            fence
+        } else {
+            None
+        };
         session.preflight_subagent_close()?;
         let operation = self.operation();
         if !lock(&self.sessions)
@@ -647,6 +666,12 @@ impl Manager {
         client: &str,
         archive: ArchiveRequest,
     ) -> Result<()> {
+        self.check_keep_workspace(session)?;
+        drop(operation);
+        session.close_archived(client, Some(archive))
+    }
+
+    fn check_keep_workspace(&self, session: &Session) -> Result<()> {
         let (intent, recipe) = {
             let owner = lock(&session.inner);
             (
@@ -665,8 +690,7 @@ impl Manager {
                 "workspace removal already started; retry archive without keep workspace to finish cleanup",
             ));
         }
-        drop(operation);
-        session.close_archived(client, Some(archive))
+        Ok(())
     }
 
     /// Close a session and remove the workspace it owns. The caller holds
@@ -1061,8 +1085,156 @@ impl Manager {
     }
 }
 
+/// Blocks new turns and delegation intents, but leaves child observers live.
+struct CascadeFence<'a> {
+    session: &'a Arc<Session>,
+}
+
+impl Drop for CascadeFence<'_> {
+    fn drop(&mut self) {
+        lock(&self.session.inner).cascading = false;
+        self.session.start_turn();
+    }
+}
+
+impl CascadeFence<'_> {
+    fn stop_children(&self) -> Result<()> {
+        let session = self.session;
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let cancel = session.observer_cancel.flag();
+        let mut requested = std::collections::HashSet::new();
+        loop {
+            let mut children = Session::child_blockers(&lock(&session.inner));
+            if children.is_empty() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= until || cancel.load(Ordering::Acquire) {
+                for child in &mut children {
+                    child.unverified = true;
+                }
+                return Err(SessionError::child_blockers(
+                    "owned subagents have no confirmed terminal outcome; refresh or reconnect before retrying",
+                    children,
+                ));
+            }
+            children.retain(|child| !requested.contains(&child.id));
+            let count = children.len();
+            for (index, child) in children.into_iter().enumerate() {
+                let now = std::time::Instant::now();
+                if now >= until {
+                    break;
+                }
+                // give each remaining child a chance even if a peer is slow.
+                let left = u32::try_from(count - index).unwrap_or(u32::MAX);
+                let deadline = now + ((until - now) / left).min(Duration::from_secs(1));
+                // a launch in flight may not have submitted its task yet.
+                if session
+                    .stop_child_before(
+                        &child.id,
+                        true,
+                        cancel,
+                        &std::time::Instant::now,
+                        Some(deadline),
+                    )
+                    .is_ok()
+                    && !child.unverified
+                {
+                    requested.insert(child.id);
+                }
+            }
+            let owner = lock(&session.inner);
+            if Session::child_blockers(&owner).is_empty() {
+                return Ok(());
+            }
+            drop(
+                session
+                    .changed
+                    .wait_timeout(owner, crate::RECHECK)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
+}
+
 impl Session {
+    pub fn interrupt_with_children(
+        self: &Arc<Self>,
+        client: &str,
+        expected_turn: Option<&str>,
+        confirmation: &ev_protocol::StopChildren,
+    ) -> Result<()> {
+        let _lifecycle = lock(&self.lifecycle);
+        let fence = self
+            .admit_cascade(client, expected_turn, confirmation, None)?
+            .ok_or_else(SessionError::closed)?;
+        self.cancel_work(&lock(&self.inner));
+        fence.stop_children()
+    }
+
+    fn admit_cascade<'a>(
+        self: &'a Arc<Self>,
+        client: &str,
+        expected_turn: Option<&str>,
+        confirmation: &ev_protocol::StopChildren,
+        archive: Option<&ArchiveRequest>,
+    ) -> Result<Option<CascadeFence<'a>>> {
+        let mut owner = lock(&self.inner);
+        crate::check_loaded(&owner)?;
+        check_controller(&owner, client)?;
+        let expected = expected_turn
+            .ok_or_else(|| SessionError::invalid("stop_children requires a turn precondition"))?;
+        if confirmation.incarnation.is_empty()
+            || confirmation.incarnation != text(&owner.state.session, "incarnation")
+        {
+            return Err(SessionError::conflict(
+                "the session incarnation changed; refresh before stopping children",
+            ));
+        }
+        self.confirm_cascade_action(&owner, client, expected, archive)?;
+        if owner.state.closed {
+            return Ok(None);
+        }
+        let children = Self::child_blockers(&owner);
+        if children
+            .iter()
+            .any(|child| !confirmation.children.contains(&child.id))
+        {
+            return Err(SessionError::child_blockers(
+                "the owned subagents changed; refresh before stopping them",
+                children,
+            ));
+        }
+        owner.cascading = true;
+        Ok(Some(CascadeFence { session: self }))
+    }
+
+    fn confirm_cascade_action(
+        &self,
+        owner: &Inner,
+        client: &str,
+        expected: &str,
+        archive: Option<&ArchiveRequest>,
+    ) -> Result<()> {
+        if let Some(archive) = archive {
+            Self::admit_archive(owner, client, archive)?;
+            if archive.keep_workspace && owner.state.has_pod() {
+                return Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                ));
+            }
+            if owner.state.closed {
+                return Ok(());
+            }
+        } else if owner.state.turn.as_deref().unwrap_or_default() != expected {
+            return Err(SessionError::conflict(
+                "the turn changed; reload before interrupting",
+            ));
+        }
+        self.action(owner, client)
+    }
+
     pub fn close(&self, client: &str) -> Result<()> {
+        let _lifecycle = lock(&self.lifecycle);
         self.preflight_subagent_close()?;
         self.close_preflighted(client, None)
     }
@@ -1209,7 +1381,8 @@ impl Session {
             if let Some(turn) = &archive.expected_turn {
                 close = json!({"archive":{"expected_turn":turn,"keep_workspace":archive.keep_workspace}});
             }
-            self.admit_archive(&mut owner, client, archive)?;
+            Self::admit_archive(&owner, client, &archive)?;
+            self.append_archive_review(&mut owner, client, archive.review)?;
         }
         if owner.state.closed {
             return Ok(owner);
@@ -1219,7 +1392,7 @@ impl Session {
                 return Err(SessionError::invalid("a client identity is required"));
             }
             check_controller(&owner, client)?;
-        } else {
+        } else if !owner.cascading {
             self.action(&owner, client)?;
         }
         Self::check_owned_subagents(&owner)?;
@@ -1281,12 +1454,7 @@ impl Session {
         })
     }
 
-    fn admit_archive(
-        &self,
-        owner: &mut Inner,
-        client: &str,
-        archive: ArchiveRequest,
-    ) -> Result<()> {
+    fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
         check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
@@ -1305,7 +1473,8 @@ impl Session {
         } else {
             owner.state.turn.as_deref().unwrap_or_default()
         };
-        if let Some(expected) = archive.expected_turn.as_deref()
+        if !owner.cascading
+            && let Some(expected) = archive.expected_turn.as_deref()
             && expected != turn
         {
             return Err(SessionError::new(
@@ -1319,24 +1488,34 @@ impl Session {
             ));
         }
         check_workspace_choice(&owner.state, archive.keep_workspace)?;
-        if let Some(mut review) = archive.review {
-            if let Some(previous) = &owner.state.review {
-                if review_content(previous) != review_content(&review) {
-                    return Err(SessionError::invalid(
-                        "archive review is immutable; retry with the approved record",
-                    ));
-                }
-            } else {
-                review["client"] = json!(client);
-                review["time"] = json!(now());
-                self.append(
-                    owner,
-                    "archive.review",
-                    "review",
-                    review,
-                    AppendClass::Finalization,
-                )?;
-            }
+        if let (Some(review), Some(previous)) = (&archive.review, &owner.state.review)
+            && review_content(previous) != review_content(review)
+        {
+            return Err(SessionError::invalid(
+                "archive review is immutable; retry with the approved record",
+            ));
+        }
+        Ok(())
+    }
+
+    fn append_archive_review(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        review: Option<Value>,
+    ) -> Result<()> {
+        if let Some(mut review) = review
+            && owner.state.review.is_none()
+        {
+            review["client"] = json!(client);
+            review["time"] = json!(now());
+            self.append(
+                owner,
+                "archive.review",
+                "review",
+                review,
+                AppendClass::Finalization,
+            )?;
         }
         Ok(())
     }

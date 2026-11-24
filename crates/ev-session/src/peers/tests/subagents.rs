@@ -143,6 +143,142 @@ fn waiting_parent(
     wait(|| recorded(&parent, |e| e["message"]["tool_calls"][0]["id"] == "wait").is_some());
     (parent, fast, slow)
 }
+#[test]
+fn parent_cascade_archive_conflict_names_every_child() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    let id = id_of(&parent);
+    let conflict = fixture
+        .manager
+        .archive(&id, "client", true, false)
+        .unwrap_err();
+    assert_eq!(conflict.code, ErrorCode::ChildBlockers);
+    let ids: Vec<_> = conflict
+        .children
+        .unwrap()
+        .into_iter()
+        .map(|child| child.id)
+        .collect();
+    assert_eq!(ids, [fast, slow]);
+    assert_ne!(parent.info()["status"], "closed");
+}
+
+#[test]
+fn parent_cascade_archive_stops_owned_children() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    let id = id_of(&parent);
+    let observed = parent.info();
+    let request = serde_json::from_value(json!({
+        "keep_workspace": true,
+        "expected_turn": observed["turn"],
+        "stop_children": {"incarnation": observed["incarnation"], "children": [fast, slow]},
+    }))
+    .unwrap();
+    fixture
+        .manager
+        .archive_with(&id, "client", request)
+        .unwrap();
+    assert_eq!(parent.info()["status"], "closed");
+    for child in [fast, slow] {
+        assert_eq!(
+            fixture.manager.get(&child).unwrap().info()["status"],
+            "idle"
+        );
+    }
+}
+
+#[test]
+fn parent_cascade_interrupt_accepts_a_distinct_opt_in() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    let observed = parent.info();
+    let command = json!({
+        "type": "turn.interrupt", "expect": {"turn": observed["turn"]},
+        "stop_children": {"incarnation": observed["incarnation"], "children": [&fast, &slow]},
+    });
+    let ev_protocol::command::Command::Interrupt(interrupt) =
+        serde_json::from_value(command).unwrap()
+    else {
+        panic!("expected interrupt command");
+    };
+    parent
+        .interrupt_with_children(
+            "client",
+            Some(&interrupt.expect.unwrap().turn),
+            &interrupt.stop_children.unwrap(),
+        )
+        .unwrap();
+    for child in [fast, slow] {
+        assert_eq!(
+            fixture.manager.get(&child).unwrap().info()["status"],
+            "idle"
+        );
+    }
+    fixture
+        .manager
+        .archive(&id_of(&parent), "client", true, false)
+        .unwrap();
+}
+
+#[test]
+fn parent_cascade_refuses_a_new_child_without_cancelling_any_turn() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    let observed = parent.info();
+    let request = serde_json::from_value(json!({
+        "expected_turn": observed["turn"],
+        "stop_children": {"incarnation": observed["incarnation"], "children": [fast]},
+    }))
+    .unwrap();
+    let error = fixture
+        .manager
+        .archive_with(&id_of(&parent), "client", request)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ChildBlockers);
+    assert!(error.children.unwrap().iter().any(|child| child.id == slow));
+    assert_eq!(parent.info()["turn"], observed["turn"]);
+    wait(|| fixture.script("fast").requests().len() == 1);
+    assert_eq!(
+        fixture.manager.get(&fast).unwrap().info()["status"],
+        "running"
+    );
+}
+
+#[test]
+fn parent_cascade_accepts_a_child_that_finished_after_confirmation() {
+    let fixture = Fixture::new();
+    let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
+    let incarnation = text(&parent.info(), "incarnation").to_owned();
+    parent.interrupt("client", "").unwrap();
+    idle_after_turns(&parent, 1);
+    wait(|| fixture.script("slow").requests().len() == 1);
+    assert_eq!(
+        fixture.manager.get(&slow).unwrap().info()["status"],
+        "running"
+    );
+    release(&fixture.script("fast"));
+    wait(|| recorded(&parent, finished(&fast)).is_some());
+    wait(|| parent.info()["status"] == "idle");
+    let request = serde_json::from_value(json!({
+        "expected_turn": "",
+        "stop_children": {"incarnation": incarnation, "children": [fast, slow]},
+    }))
+    .unwrap();
+    fixture
+        .manager
+        .archive_with(&id_of(&parent), "client", request)
+        .unwrap();
+    assert_eq!(
+        fixture.manager.get(&fast).unwrap().info()["ended"]["status"],
+        "done"
+    );
+    assert_eq!(
+        fixture.manager.get(&slow).unwrap().info()["ended"]["status"],
+        "interrupted"
+    );
+}
+
 /// Let the held children finish, and their parent settle.
 fn settle(fixture: &Fixture, parent: &Session) {
     release(&fixture.script("fast"));

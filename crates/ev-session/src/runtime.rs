@@ -78,6 +78,7 @@ impl Session {
             || owner.state.turn.is_some()
             || owner.state.closed
             || owner.stopping
+            || owner.cascading
             || owner.saving
             || owner.broken.is_some()
             || (owner.state.queue().is_empty() && !Self::has_delegation_result(&owner))
