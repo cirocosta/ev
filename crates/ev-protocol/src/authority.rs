@@ -573,9 +573,20 @@ impl AuthoritativeState {
     /// The retained records at or after `start` that carry memory facts
     /// or forgotten ids, in order.
     pub fn memory_records(&self, start: usize) -> impl Iterator<Item = &MessageRecord> {
-        let first = self.memory_records.partition_point(|index| *index < start);
+        self.memory_records_in(start..self.message_records.len())
+    }
+
+    /// Memory-bearing records within a snapshotted conversation range.
+    pub fn memory_records_in(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &MessageRecord> {
+        let first = self
+            .memory_records
+            .partition_point(|index| *index < range.start);
         self.memory_records[first..]
             .iter()
+            .take_while(move |index| **index < range.end)
             .map(|index| &self.message_records[*index])
     }
 
