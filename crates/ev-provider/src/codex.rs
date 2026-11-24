@@ -1139,7 +1139,7 @@ impl<'a> Stream<'a> {
             stats: Stats::default(),
         })
     }
-    fn into_response(self) -> Result<Response, Error> {
+    fn into_response(mut self) -> Result<Response, Error> {
         if !self.complete {
             return Err(Error::Protocol(
                 "Codex stream has no terminal response".into(),
@@ -1160,9 +1160,9 @@ impl<'a> Stream<'a> {
                     .is_some_and(|value| value["type"] == "message")
         });
         let mut full = !self.items.is_empty();
-        for item in self.items.values() {
+        for item in self.items.values_mut() {
             full &= item.complete;
-            let Some(value) = &item.value else {
+            let Some(value) = &mut item.value else {
                 item.append_text(&mut message.text)?;
                 // text without a message frame has no phase of its own.
                 message.phase.clear();
@@ -1190,11 +1190,23 @@ impl<'a> Stream<'a> {
                             "Codex tool calls require unique IDs and nonempty names".into(),
                         ));
                     }
-                    message.tool_calls.push(ToolCall {
+                    let call = ToolCall {
                         id: id.into(),
                         name: name.into(),
                         arguments,
-                    });
+                    };
+                    if item.complete {
+                        // only omit arguments that replay can reconstruct exactly.
+                        if serde_json::to_string(&call.arguments)? == item.arguments {
+                            value
+                                .as_object_mut()
+                                .expect("validated object")
+                                .remove("arguments");
+                        } else {
+                            value["arguments"] = Value::String(std::mem::take(&mut item.arguments));
+                        }
+                    }
+                    message.tool_calls.push(call);
                 }
                 _ => {}
             }
@@ -1210,15 +1222,9 @@ impl<'a> Stream<'a> {
         let mut replay = Vec::new();
         for item in self.items.into_values() {
             if item.complete
-                && let Some(mut value) = item.value
+                && let Some(value) = item.value
                 && (full || value["type"] == "reasoning")
             {
-                if full && value["type"] == "function_call" {
-                    value
-                        .as_object_mut()
-                        .expect("validated object")
-                        .remove("arguments");
-                }
                 replay.push(value);
             }
         }
@@ -1677,14 +1683,11 @@ mod tests {
         .unwrap();
         assert_eq!(response.message.phase, "final_answer");
         assert_eq!(response.message.text, "searchingdone");
-        assert_eq!(
-            response.message.replay.as_ref().unwrap().provider,
-            "codex-output"
-        );
+        let replay = response.message.replay.as_ref().unwrap();
+        assert_eq!(replay.provider, "codex-output");
         assert!(
-            response.message.replay.as_ref().unwrap().items[2]
-                .get("arguments")
-                .is_none()
+            replay.items[2].get("arguments").is_none(),
+            "canonical arguments need not be stored"
         );
         let request = Request {
             messages: vec![Arc::new(response.message)],
@@ -1692,6 +1695,28 @@ mod tests {
         };
         let wire = body("test-model", "high", false, &request).unwrap();
         assert_eq!(wire["input"], output);
+    }
+    #[test]
+    fn replay_preserves_service_argument_text_after_reload() {
+        let arguments = r#"{ "x" : 1 }"#;
+        let call =
+            json!({"type":"function_call","call_id":"c","name":"read","arguments":arguments});
+        let response = run(
+            vec![json!({"type":"response.completed","response":{"output":[call]}})],
+            false,
+        )
+        .unwrap();
+        let message: Message =
+            serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
+        let request = Request {
+            messages: vec![Arc::new(message)],
+            ..Request::default()
+        };
+        let wire = body("test-model", "high", false, &request).unwrap();
+        let replayed = wire["input"][0]["arguments"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(replayed).unwrap();
+        assert_eq!(parsed, request.messages[0].tool_calls[0].arguments);
+        assert_eq!(replayed, arguments);
     }
     #[test]
     fn legacy_replay_supplements_and_cross_model_replay_falls_back() {
