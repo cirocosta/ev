@@ -1099,16 +1099,16 @@ fn a_queued_write_is_sent_after_a_restart_at_the_same_address() {
     assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 1);
 }
 
-/// A stand-in GitHub CLI: a script that prints `token` for `auth token`
-/// and counts its runs in `runs`.
-fn fake_gh(home: &std::path::Path, token: &str) -> PathBuf {
+/// A stand-in GitHub CLI: a script that counts its runs in `runs`, waits
+/// `hold` seconds, then prints `token` for `auth token --hostname github.com`.
+fn fake_gh(home: &std::path::Path, token: &str, hold: u32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let program = home.join("gh");
     let runs = home.join("runs");
     std::fs::write(
         &program,
         format!(
-            "#!/bin/sh\necho run >> '{}'\n[ \"$1 $2 $3 $4\" = 'auth token --hostname github.com' ] || exit 1\nprintf '%s\\n' '{token}'\n",
+            "#!/bin/sh\necho run >> '{}'\nsleep {hold}\n[ \"$1 $2 $3 $4\" = 'auth token --hostname github.com' ] || exit 1\nprintf '%s\\n' '{token}'\n",
             runs.display()
         ),
     )
@@ -1121,37 +1121,121 @@ fn gh_runs(home: &std::path::Path) -> usize {
     std::fs::read_to_string(home.join("runs")).map_or(0, |s| s.lines().count())
 }
 
+/// Writes a file naming only the repositories, at GitHub.com.
+fn configure_without_token(home: &std::path::Path) {
+    ev_store::fs::replace(
+        &home.join(SETTINGS_FILE),
+        json!({"repositories": ["o/r"]}).to_string().as_bytes(),
+    )
+    .unwrap();
+}
+
+fn cli_service(home: &std::path::Path, program: PathBuf) -> Service {
+    let mut service = Service::new(home.join(SETTINGS_FILE), home.join("state"));
+    service.gh_programs = vec![home.join("missing-gh"), program];
+    service
+}
+
 /// A file without a token uses the GitHub CLI's login, asked once and
 /// reused; a token in the file is used as it is, and the CLI not asked.
 #[test]
 fn a_file_without_a_token_uses_the_github_cli() {
     let home = home();
-    ev_store::fs::replace(
-        &home.path().join(SETTINGS_FILE),
-        json!({"repositories": ["o/r"]}).to_string().as_bytes(),
-    )
-    .unwrap();
-    let mut service = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
-    service.gh_programs = vec![
-        home.path().join("missing-gh"),
-        fake_gh(home.path(), "gho_cli"),
-    ];
-    assert_eq!(service.settings().unwrap().token, "gho_cli");
-    assert_eq!(service.settings().unwrap().token, "gho_cli");
+    configure_without_token(home.path());
+    let service = cli_service(home.path(), fake_gh(home.path(), "gho_cli", 0));
+    run(async {
+        for _ in 0..2 {
+            let settings = service
+                .credentialed(service.settings().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(settings.token, "gho_cli");
+        }
+    });
     assert_eq!(gh_runs(home.path()), 1, "reused, not run per request");
 
     configure(home.path(), "https://api.github.com", "t-file", &["o/r"]);
-    assert_eq!(service.settings().unwrap().token, "t-file");
+    let settings = run(service.credentialed(service.settings().unwrap())).unwrap();
+    assert_eq!(settings.token, "t-file");
     assert_eq!(gh_runs(home.path()), 1);
 }
 
-/// No token and no CLI login: the answer says how to give one.
+/// The CLI's login goes only to GitHub.com: a file that points elsewhere
+/// needs its own token, refused before the CLI is asked or GitHub is.
+#[test]
+fn another_origin_needs_a_token_of_its_own() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    configure(home.path(), &fixture.url, "", &["o/r"]);
+    let service = cli_service(home.path(), fake_gh(home.path(), "gho_cli", 0));
+    let error = service
+        .settings()
+        .err()
+        .expect("no token for another origin");
+    assert!(error.to_string().contains("needs a token"), "{error}");
+    let error = run(service.access(OWNER, REPO)).err().expect("refused");
+    assert!(error.to_string().contains("needs a token"), "{error}");
+    assert_eq!(gh_runs(home.path()), 0, "the CLI is not asked");
+    assert_eq!(fixture.count("GET", "/user"), 0, "nothing is sent");
+}
+
+/// No token and no CLI login: the answer says how to give one, and the
+/// failure stands for a while rather than being retried per request.
 #[test]
 fn no_token_and_no_cli_login_says_how_to_log_in() {
     let home = home();
-    configure(home.path(), "https://api.github.com", "", &["o/r"]);
-    let mut service = Service::new(home.path().join(SETTINGS_FILE), home.path().join("state"));
-    service.gh_programs = vec![home.path().join("missing-gh"), fake_gh(home.path(), "")];
-    let error = service.settings().err().expect("no credential");
-    assert!(error.to_string().contains("gh auth login"), "{error}");
+    configure_without_token(home.path());
+    let service = cli_service(home.path(), fake_gh(home.path(), "", 0));
+    run(async {
+        for _ in 0..2 {
+            let error = service
+                .credentialed(service.settings().unwrap())
+                .await
+                .err()
+                .expect("no credential");
+            assert!(error.to_string().contains("gh auth login"), "{error}");
+        }
+    });
+    assert_eq!(gh_runs(home.path()), 1, "the failure is shared");
+}
+
+/// A CLI that hangs is stopped at its deadline, and concurrent requests
+/// share that one ask; a request for an unlisted repository, which needs
+/// no credential, is answered meanwhile.
+#[test]
+fn a_hung_cli_is_stopped_and_holds_up_nothing_else() {
+    let home = home();
+    configure_without_token(home.path());
+    let mut service = cli_service(home.path(), fake_gh(home.path(), "gho_late", 30));
+    service.gh_deadline = Duration::from_millis(1500);
+    let service = Arc::new(service);
+    run(async {
+        let started = Instant::now();
+        let asks: Vec<_> = (0..3)
+            .map(|_| {
+                let service = service.clone();
+                tokio::spawn(async move { service.access(OWNER, REPO).await.err() })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let other = service
+            .access(OWNER, "other")
+            .await
+            .err()
+            .expect("unlisted");
+        assert_eq!(other.code, ErrorCode::Forbidden, "{other}");
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "not held by the CLI"
+        );
+        for ask in asks {
+            let error = ask.await.unwrap().expect("no credential in time");
+            assert!(error.to_string().contains("did not answer"), "{error}");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stopped at its deadline"
+        );
+    });
+    assert_eq!(gh_runs(home.path()), 1, "one ask for every request");
 }

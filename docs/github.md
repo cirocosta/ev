@@ -20,9 +20,13 @@ are enough:
 }
 ```
 
-ev then uses the token that `gh auth token` prints for the `web_url` host.
+ev then uses the token that `gh auth token --hostname github.com` prints.
 It asks again after five minutes, so a new `gh auth login` applies within
-that. To use another credential, give it as `token`:
+that; a failed ask stands for 30 seconds. `gh` gets 5 seconds to answer
+before it is stopped. The CLI's login is sent only to GitHub.com: a file
+that sets `api_url` or `web_url` to another service needs its own token,
+and is refused before `gh` is asked. To use another credential, give it as
+`token`:
 
 ```json
 {
@@ -33,7 +37,7 @@ that. To use another credential, give it as `token`:
 
 | Field | Meaning |
 | --- | --- |
-| `token` | Optional. A GitHub token; without it, the GitHub CLI's login. Reads need repository read access; writes need issue and pull request write access; logs need Actions read access. |
+| `token` | Optional for GitHub.com: without it, the GitHub CLI's login. Required for any other `api_url`. Reads need repository read access; writes need issue and pull request write access; logs need Actions read access. |
 | `repositories` | The `owner/name` repositories the server may act on. A request for any other repository answers `403` before GitHub is asked. |
 | `api_url` | Optional; `https://api.github.com` by default. For GitHub Enterprise, its `/api/v3` address. |
 | `web_url` | Optional; `https://github.com` by default. Pull request addresses must be on its host. |

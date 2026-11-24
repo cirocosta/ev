@@ -206,7 +206,7 @@ impl Service {
     /// submitted it. A receipt or a conflict's `current` holds the
     /// repository's text, and a removed repository is denied at once.
     async fn retained(&self, record: Record) -> Result<Record> {
-        let error = match self.authorized(&record) {
+        let error = match self.authorized(&record).await {
             Ok(()) => return Ok(record),
             Err(error) if error.code == ErrorCode::Forbidden => error,
             Err(error) => return Err(retryable(error)),
@@ -244,7 +244,7 @@ impl Service {
         Ok(record)
     }
 
-    fn authorized(&self, record: &Record) -> Result<()> {
+    async fn authorized(&self, record: &Record) -> Result<()> {
         let settings = self.settings()?;
         let listed = settings
             .repositories
@@ -259,6 +259,7 @@ impl Service {
                 ),
             ));
         }
+        let settings = self.credentialed(settings).await?;
         if super::credential(&settings) != record.credential {
             return Err(SessionError::new(
                 ErrorCode::Forbidden,
