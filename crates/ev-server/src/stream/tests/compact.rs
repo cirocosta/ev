@@ -62,7 +62,7 @@ async fn compact_replay_keeps_order_and_redacts_full_replay() {
     assert_eq!(records(&full).collect::<Vec<_>>(), expected_full);
     let mut edits = 0;
     let mut replays = 0;
-    let mut expected: Vec<_> = records(&full).collect();
+    let mut expected = original;
     for event in &mut expected {
         if let Some(message) = event.get_mut("message").and_then(Value::as_object_mut) {
             replays += usize::from(message.remove("replay").is_some());
