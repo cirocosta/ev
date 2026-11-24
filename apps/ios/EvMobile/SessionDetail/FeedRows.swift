@@ -30,7 +30,7 @@ struct FeedRow: View {
             QuestionRow(item: q)
         case let .turnEnd(summary):
             TurnEndRow(
-                summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id),
+                summary: summary,
                 // once: a message on its way is the try already made.
                 retry: model.canTryAgain(summary.end.id) ? { model.tryAgain(summary.end.id) } : nil
             )
