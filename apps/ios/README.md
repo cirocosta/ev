@@ -106,13 +106,14 @@ tokens:
 
 - `FlowTests` approves the waiting call of the session `EV_OPEN` and
   sends one follow-up.
-- `RealWorkTests` creates a session in `EV_REAL_DIR`, asks for code,
-  approves its calls, answers a question, and interrupts a turn. Use an
-  empty scratch directory: the model writes and runs code there.
+- `RealWorkTests` runs only with `EV_REAL` set. It starts a session from
+  the home page in a folder of its own, which the server makes, asks for
+  code, approves its calls, answers a question, and interrupts a turn.
+  The model writes and runs code in that folder.
 
 ```sh
 TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
-TEST_RUNNER_EV_REAL_DIR=/tmp/ev-ios-real \
+TEST_RUNNER_EV_REAL=1 \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -only-testing:EvMobileUITests/RealWorkTests

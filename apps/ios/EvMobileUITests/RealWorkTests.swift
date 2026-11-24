@@ -26,8 +26,11 @@ final class RealWorkTests: XCTestCase {
     /// A session from the home page, asking before it acts, started by
     /// saying what to do: real work, each call approved from the feed.
     private func startSession() {
-        let composer = app.textFields["composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 20), "the home page did not open")
+        // a text view or a text field, as `send` takes; right after launch
+        // neither is there yet, so wait for either before choosing.
+        let either = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
+        XCTAssertTrue(either.waitForExistence(timeout: 20), "the home page did not open")
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         // permissions live in the title's menu, with the model and effort.
         let title = app.navigationBars.buttons.element(boundBy: 1)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
