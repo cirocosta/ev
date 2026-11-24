@@ -26,15 +26,41 @@ pub(crate) fn read(root: &str, path: &str) -> Result<Value, ServerError> {
 pub(crate) fn read_session(
     session: &ev_session::Session,
     path: &str,
+    defer_head: bool,
 ) -> Result<Value, ServerError> {
     let (mut file, target) = session.read_file(path)?;
-    if let Some((parent, name)) = target.parent().zip(target.file_name())
-        && let Some((parent, name)) = parent.to_str().zip(name.to_str())
-        && let Some(head) = git_head(parent, name)
-    {
+    if defer_head {
+        file["head_version"] = json!(head_version(&file, &target));
+    } else if let Some(head) = target_git_head(&target) {
         file["git_head"] = json!(head);
     }
     Ok(file)
+}
+
+pub(crate) fn read_session_head(
+    session: &ev_session::Session,
+    path: &str,
+    version: &str,
+) -> Result<Option<String>, ServerError> {
+    let (file, target) = session.read_file(path)?;
+    if head_version(&file, &target) != version {
+        return Ok(None);
+    }
+    Ok(target_git_head(&target))
+}
+
+fn head_version(file: &Value, target: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    // hard links share a save version, but Git selects HEAD text by path.
+    let mut hash = Sha256::new();
+    hash.update(file["version"].as_str().expect("working file version"));
+    hash.update([0]);
+    hash.update(target.as_os_str().as_encoded_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn target_git_head(target: &Path) -> Option<String> {
+    git_head(target.parent()?.to_str()?, target.file_name()?.to_str()?)
 }
 
 fn git_head(root: &str, path: &str) -> Option<String> {
@@ -495,6 +521,10 @@ fn git_status(root: &str, path: &str, entries: &[(String, bool)]) -> BTreeMap<St
 pub(crate) fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, ServerError> {
     git_with_timeout(root, args, Duration::from_secs(5))
 }
+#[cfg(test)]
+pub(crate) static GIT_CALLS: std::sync::Mutex<BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
 pub(crate) fn git_with_timeout(
     root: &str,
     args: &[&str],
@@ -502,6 +532,10 @@ pub(crate) fn git_with_timeout(
 ) -> Result<Vec<u8>, ServerError> {
     use tokio::io::AsyncReadExt;
     let root = PathBuf::from(root);
+    #[cfg(test)]
+    if let Some(count) = GIT_CALLS.lock().unwrap().get_mut(&root) {
+        *count += 1;
+    }
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
     tokio::runtime::Handle::current().block_on(async move {
         let mut command = tokio::process::Command::new("git");

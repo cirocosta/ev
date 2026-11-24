@@ -2177,6 +2177,7 @@ async fn info_advertises_route_capabilities() {
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
                     | "interrupt-take-control-v1"
+                    | "file-head-defer-v1"
             )
         )),
         "{info}"
@@ -3127,6 +3128,95 @@ async fn native_editor_accessible_paths_round_trip() {
 }
 
 #[tokio::test]
+async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
+    let (root, app) = fixture(true);
+    let repo = root.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        std::process::Command::new("sh")
+            .current_dir(&repo)
+            .args([
+                "-ec",
+                "git init -q; printf first > a; printf second > b; \
+                git add a b; git -c user.name=fixture -c user.email=fixture@example.invalid \
+                commit -qm baseline; printf working > a; printf working > b; printf new > untracked"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let alias = repo.join("alias");
+    std::os::unix::fs::symlink("a", &alias).unwrap();
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":repo}).to_string()
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    claim(&app, id).await;
+    let get = |url: String| {
+        let app = app.clone();
+        async move {
+            let response = request(app, "GET", &url, "").await;
+            assert_eq!(response.status(), StatusCode::OK, "{url}");
+            value(response).await
+        }
+    };
+    let url = format!("/v1/sessions/{id}/file");
+    let head = |path, file: &Value| {
+        get(format!(
+            "{url}/head?path={path}&version={}",
+            file["head_version"].as_str().unwrap()
+        ))
+    };
+    let git_calls = &crate::files::GIT_CALLS;
+    let calls = || git_calls.lock().unwrap()[&repo];
+    git_calls.lock().unwrap().insert(repo.clone(), 0);
+    let working = get(format!("{url}?path=alias&git_head=defer")).await;
+    assert_eq!(calls(), 0, "deferred read ran Git");
+    assert_eq!(working["content"], "working");
+    assert!(working.get("git_head").is_none());
+    let combined = get(format!("{url}?path=alias")).await;
+    assert!(calls() > 0, "the counter must see combined reads");
+    assert_eq!(working["version"], combined["version"]);
+    assert!(combined.get("head_version").is_none());
+    assert_eq!(combined["git_head"], "first");
+    assert_eq!(
+        head("alias", &working).await,
+        json!({"git_head": combined["git_head"]})
+    );
+
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink("b", &alias).unwrap();
+    let before = calls();
+    assert_eq!(head("alias", &working).await, json!({"git_head": null}));
+    assert_eq!(calls(), before, "version mismatch ran Git");
+    let retargeted = get(format!("{url}?path=alias")).await;
+    assert_eq!(retargeted["content"], working["content"]);
+    assert_ne!(retargeted["version"], working["version"]);
+    assert_eq!(retargeted["git_head"], "second");
+
+    // Git keys its baseline by path, even when the working inode is shared.
+    std::fs::remove_file(repo.join("b")).unwrap();
+    std::fs::hard_link(repo.join("a"), repo.join("b")).unwrap();
+    let linked = get(format!("{url}?path=alias&git_head=defer")).await;
+    assert_eq!(linked["version"], working["version"]);
+    let before = calls();
+    assert_eq!(head("alias", &working).await, json!({"git_head": null}));
+    assert_eq!(calls(), before, "resolved path mismatch ran Git");
+
+    let untracked = get(format!("{url}?path=untracked&git_head=defer")).await;
+    assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
+    git_calls.lock().unwrap().remove(&repo);
+}
+
+#[tokio::test]
 async fn native_editor_search_only_directories_allow_file_access() {
     use std::os::unix::fs::PermissionsExt as _;
     let (root, app) = fixture(true);
@@ -3591,7 +3681,8 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -3647,7 +3738,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -3676,7 +3768,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -3697,7 +3790,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -3717,7 +3811,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -3740,7 +3835,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "interrupt-take-control-v1",
+            "file-head-defer-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
