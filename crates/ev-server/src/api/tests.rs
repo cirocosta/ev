@@ -1714,9 +1714,15 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
+        capabilities.iter().any(|c| c == "pod-image-hint-v1"),
+        "{info}"
+    );
+    assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
-            Some("goals" | "goals-v2" | "goal-milestones-v1" | "voice-room-v1")
+            Some(
+                "goals" | "goals-v2" | "goal-milestones-v1" | "voice-room-v1" | "pod-image-hint-v1"
+            )
         )),
         "{info}"
     );
@@ -2805,7 +2811,13 @@ async fn info_keeps_the_provider_row_schema() {
     );
     assert_eq!(
         info["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
@@ -2852,7 +2864,13 @@ async fn info_reads_credentials_on_every_request() {
     let signed_in = info_now(&app).await;
     assert_eq!(
         signed_in["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
@@ -2872,7 +2890,13 @@ async fn info_reads_credentials_on_every_request() {
     let logged_out = info_now(&app).await;
     assert_eq!(
         logged_out["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
 
@@ -2884,7 +2908,13 @@ async fn info_reads_credentials_on_every_request() {
     let mismatched = info_now(&app).await;
     assert_eq!(
         mismatched["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
     assert!(
@@ -2895,7 +2925,13 @@ async fn info_reads_credentials_on_every_request() {
     audit_key("key", INFO_KEY);
     assert_eq!(
         info_now(&app).await["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     app.sessions.shutdown().unwrap();
 }
@@ -2909,7 +2945,13 @@ async fn info_applies_overrides_to_defaults_and_goals() {
     let info = info_now(&app).await;
     assert_eq!(
         info["capabilities"],
-        json!(["goals", "goals-v2", "goal-milestones-v1", "voice-room-v1"])
+        json!([
+            "goals",
+            "goals-v2",
+            "goal-milestones-v1",
+            "voice-room-v1",
+            "pod-image-hint-v1"
+        ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");

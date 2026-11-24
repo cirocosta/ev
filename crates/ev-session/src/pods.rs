@@ -308,6 +308,15 @@ enum Checkpoint {
     Closing,
 }
 
+pub(super) fn validate_microvm_image(image: &str) -> Result<()> {
+    if !image.is_empty() {
+        return Err(SessionError::invalid(
+            "microVM image overrides are not supported; remove --image to boot the pool's pinned image",
+        ));
+    }
+    Ok(())
+}
+
 impl Manager {
     /// The server's settings.json, or `null` when it has none.
     fn server_settings(&self) -> Result<Value> {
@@ -389,7 +398,12 @@ impl Manager {
                 "the microVM proof requires a named pool",
             ));
         }
-        let (mut pod, target) = self.prepare_pod(id, &request.image, pool)?;
+        let image = if pool.settings.provider.as_deref() == Some(ev_protocol::MICROVM_PROVIDER) {
+            &request.image
+        } else {
+            request.effective_image()
+        };
+        let (mut pod, target) = self.prepare_pod(id, image, pool)?;
         self.config
             .pods
             .check(&target)

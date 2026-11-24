@@ -199,7 +199,7 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         let path = fixture.manager.volume_store().unwrap().path(&handle);
         let volume = SessionVolume {
             handle,
-            request_hash: request.identity_hash().unwrap(),
+            request_hash: request.identity_hash(false).unwrap(),
             inputs: resolved,
         };
         fixture.manager.create_raw(json!({"id":id,"cwd":path,"settings":fixture.manager.project_settings(&request.settings).unwrap(),"volume":volume}), Vec::new()).unwrap();
@@ -659,4 +659,59 @@ fn organizational_project_is_part_of_the_volume_request_identity() {
     assert!(Arc::ptr_eq(&session, &create(request.clone()).unwrap()));
     request.as_object_mut().unwrap().remove("project_id");
     assert!(create(request).is_err());
+}
+
+#[test]
+fn pod_image_provenance_preserves_retry_identity() {
+    #[derive(Serialize)]
+    struct LegacyPod<'a> {
+        context: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        image: &'a str,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        on: &'a BTreeMap<String, String>,
+    }
+    #[derive(Serialize)]
+    struct LegacyIdentity<'a> {
+        id: &'a str,
+        inputs: &'a [VolumeInput],
+        pod: Option<LegacyPod<'a>>,
+        project_id: Option<&'a str>,
+    }
+    let request: Request = serde_json::from_value(json!({
+        "id": "a".repeat(32),
+        "pod": {"context": "named", "image_hint": "checkout:1"},
+    }))
+    .unwrap();
+    let labels = BTreeMap::new();
+    let legacy = |image: &str| {
+        hash_json(&LegacyIdentity {
+            id: &request.id,
+            inputs: &request.inputs,
+            pod: Some(LegacyPod {
+                context: "named",
+                image,
+                on: &labels,
+            }),
+            project_id: None,
+        })
+        .unwrap()
+    };
+    assert_eq!(request.identity_hash(false).unwrap(), legacy("checkout:1"));
+    assert_eq!(request.identity_hash(true).unwrap(), legacy(""));
+    let mut explicit = serde_json::from_value::<Request>(json!({
+        "id": request.id,
+        "pod": {"context": "named", "image_hint": "checkout:1"},
+    }))
+    .unwrap();
+    let pod = explicit.pod.as_mut().unwrap();
+    "explicit:1".clone_into(&mut pod.image);
+    assert_eq!(explicit.identity_hash(false).unwrap(), legacy("explicit:1"));
+    assert!(
+        explicit
+            .identity_hash(true)
+            .unwrap_err()
+            .to_string()
+            .contains("remove --image")
+    );
 }

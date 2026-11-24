@@ -8,6 +8,9 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
+/// The server accepts a separate checkout-derived image hint in pod requests.
+pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
+
 /// Whether `value` is exactly `length` lowercase hexadecimal characters.
 #[inline]
 pub fn is_lower_hex(value: &str, length: usize) -> bool {

@@ -372,13 +372,31 @@ fn microvm_proof_leaves_existing_provider_images_alone() {
             ("", "checkout:1", "checkout:1"),
             ("explicit:1", "checkout:1", "explicit:1"),
         ] {
-            let session = fixture.manager.create_volumes(
-                json!({"id":new_id(),"inputs":[{"name":"checkout","directory":fixture.checkout}],
-                    "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
-                    "pod":{"context":context,"image":image},"devcontainer_image_hint":hint}),
-                Vec::new(), true, &CancellationToken::new(), &|_| {},
-            ).unwrap();
-            assert_eq!(Fixture::pod(&session).image, expected, "{context}");
+            let create = |raw| {
+                fixture.manager.create_volumes(
+                    raw,
+                    Vec::new(),
+                    true,
+                    &CancellationToken::new(),
+                    &|_| {},
+                )
+            };
+            let mut request = json!({"id":new_id(),"inputs":[{"name":"checkout","directory":fixture.checkout}],
+                "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                "pod":{"context":context,"image":image}});
+            if image.is_empty() && !hint.is_empty() {
+                request["pod"]["image"] = hint.into();
+                let legacy = create(request.clone()).unwrap();
+                request["pod"]["image"] = "".into();
+                request["pod"]["image_hint"] = hint.into();
+                let updated = create(request).unwrap();
+                assert!(Arc::ptr_eq(&legacy, &updated));
+                assert_eq!(Fixture::pod(&updated).image, expected, "{context}");
+            } else {
+                request["pod"]["image_hint"] = hint.into();
+                let session = create(request).unwrap();
+                assert_eq!(Fixture::pod(&session).image, expected, "{context}");
+            }
         }
     }
 }
@@ -462,7 +480,7 @@ fn journey(backend: &Arc<Microvm>) {
         fixture.manager.create_volumes(
             json!({"id":id,"inputs":[{"name":"checkout","directory":fixture.checkout}],
             "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
-            "pod":{"context":"proof","image":image}, "devcontainer_image_hint":devcontainer["image"]}),
+            "pod":{"context":"proof","image":image,"image_hint":devcontainer["image"]}}),
             Vec::new(),
             true,
             &CancellationToken::new(),
@@ -487,6 +505,17 @@ fn journey(backend: &Arc<Microvm>) {
     let total = std::time::Instant::now();
     let id = new_id();
     let session = create(&id, "").unwrap();
+    fixture.settings(&json!({}));
+    assert!(Arc::ptr_eq(&session, &create(&id, "").unwrap()));
+    let retry = create(&id, "override")
+        .err()
+        .expect("retry accepted an override");
+    assert!(retry.to_string().contains("remove --image"), "{retry}");
+    assert!(
+        create(&new_id(), "").is_err(),
+        "an unlisted pool admitted a new session"
+    );
+    fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
     let pod = Fixture::pod(&session);
     let header = lock(&session.inner).state.session["pod"].clone();
     assert_eq!(header["workspace"], ev_protocol::MICROVM_WORKSPACE);
