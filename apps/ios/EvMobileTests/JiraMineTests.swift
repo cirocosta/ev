@@ -317,4 +317,44 @@ struct JiraMineTests {
         await model.more()
         #expect(model.items.map(\.key) == ["A-1", "A-2"])
     }
+
+    /// A denial of the first page itself ends that refresh: the rows go,
+    /// the error shows, and the refresh is no longer pending (#1498).
+    @Test func aDeniedFirstPageEndsItsOwnRefresh() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        pages.refuse(nil, code: "jira_inaccessible")
+        await model.load()
+        #expect(model.items.isEmpty && model.error != nil && !model.refreshing)
+    }
+
+    /// An old page's denial lands while a newer refresh is on its way: the
+    /// old rows go, and the refresh, newer than the denial, still lands
+    /// its rows and ends its loading state (#1498).
+    @Test func aNewerRefreshRecoversFromAnOlderPagesDenial() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        pages.hold("c")
+        let old = Task { await model.more() }
+        for _ in 0 ..< 1000 where !pages.isWaiting("c") {
+            await Task.yield()
+        }
+        pages.answer(nil, Jira.Page(items: [item("B-1")], cursor: nil))
+        pages.hold("")
+        let refresh = Task { await model.load() }
+        for _ in 0 ..< 1000 where !pages.isWaiting("") {
+            await Task.yield()
+        }
+        pages.refuse("c", code: "jira_inaccessible")
+        pages.release("c")
+        await old.value
+        #expect(model.items.isEmpty, "the denied rows went")
+        pages.release("")
+        await refresh.value
+        #expect(model.items.map(\.key) == ["B-1"] && model.error == nil && !model.refreshing)
+    }
 }
