@@ -517,7 +517,7 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
             timer.stop()
         });
         perf::report("fanout.total", &case, BATCH as u64, total, &samples);
-        assert_eq!(lock(&session.inner).subscribers.len(), subscribers);
+        assert_eq!(lock(&session.subscribers).senders.len(), subscribers);
     }
 }
 

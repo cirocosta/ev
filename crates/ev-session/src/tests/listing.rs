@@ -9,7 +9,7 @@ fn fresh(session: &Session) -> Value {
     let mut info = summarize(
         &owner.state,
         &owner.controller,
-        owner.subscribers.len(),
+        lock(&session.subscribers).senders.len(),
         &owner.activity,
     );
     drop(owner);
@@ -196,7 +196,7 @@ fn a_write_leaves_the_summary_current_for_readers_without_the_lock() {
     session.claim("client").unwrap();
     session.set_meta("client", title("read")).unwrap();
     let (version, mut summary) = kept(&session);
-    assert_eq!(version, session.summary_version.load(Ordering::Acquire));
+    assert_eq!(version, session.state_version.load(Ordering::Acquire));
     summary["shells"] = json!(0);
     assert_eq!(summary, fresh(&session));
     assert_eq!(summary["meta"]["title"]["text"], "read");

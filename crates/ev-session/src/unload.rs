@@ -132,7 +132,7 @@ impl Manager {
             self.generation
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             // passive subscribers drain their queues, then attach again.
-            owner.subscribers.clear();
+            session.end_subscriptions(&owner);
             session.observer_cancel.set();
             owner.journal.detach();
             lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
@@ -198,11 +198,14 @@ impl Session {
             && !owner.journal.pending()
             && owner.cancel.is_none()
             && owner.resource_cleanup != crate::ResourceCleanup::Running
-            && owner
-                .subscribers
-                .values()
-                .all(|subscriber| subscriber.lag.passive)
-            && owner.active.elapsed() >= idle;
+            && {
+                let registry = lock(&self.subscribers);
+                registry
+                    .senders
+                    .values()
+                    .all(|subscriber| subscriber.lag.passive)
+                    && registry.active.elapsed() >= idle
+            };
         quiet
             && settled(state)
             && self

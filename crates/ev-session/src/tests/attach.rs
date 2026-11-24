@@ -612,10 +612,10 @@ fn the_controller_survives_an_unload_with_a_viewer_attached() {
     let session = manager.get(&id).unwrap();
     assert_eq!(session.info()["controller"], "controller");
     // a passive subscriber's coming and going is not activity.
-    let before = lock(&session.inner).active;
+    let before = lock(&session.subscribers).active;
     let passive = session.subscribe_passive(0).unwrap();
     drop(passive);
-    assert_eq!(lock(&session.inner).active, before);
+    assert_eq!(lock(&session.subscribers).active, before);
     drop(session);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

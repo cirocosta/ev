@@ -123,6 +123,8 @@ pub(crate) struct Journal {
     worst_sync: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     fail_sync: bool,
+    #[cfg(feature = "test-support")]
+    before_sync: Option<Box<dyn FnOnce() + Send>>,
     /// Write only this many bytes of the next write, then fail.
     #[cfg(test)]
     fail_write_after: Option<usize>,
@@ -153,6 +155,8 @@ impl Journal {
             worst_sync: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             fail_sync: false,
+            #[cfg(feature = "test-support")]
+            before_sync: None,
             #[cfg(test)]
             fail_write_after: None,
             #[cfg(test)]
@@ -396,6 +400,10 @@ impl Journal {
         if std::mem::take(&mut self.fail_sync) {
             return Err(std::io::Error::other("injected sync failure").into());
         }
+        #[cfg(feature = "test-support")]
+        if let Some(before_sync) = self.before_sync.take() {
+            before_sync();
+        }
         let took = self.storage.sync()?;
         drop(journal);
         let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
@@ -415,6 +423,10 @@ impl Journal {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_next_sync(&mut self) {
         self.fail_sync = true;
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn before_next_sync(&mut self, before_sync: impl FnOnce() + Send + 'static) {
+        self.before_sync = Some(Box::new(before_sync));
     }
     /// Write only the first `length` bytes of the next write, then fail.
     #[cfg(test)]

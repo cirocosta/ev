@@ -872,7 +872,7 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     drop(first);
     {
         let mut owner = lock(&session.inner);
-        assert_eq!(owner.subscribers.len(), 1);
+        assert_eq!(lock(&session.subscribers).senders.len(), 1);
         session
             .append(
                 &mut owner,
@@ -920,7 +920,7 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
                 json!({"turn":"fixture","offset":1024,"delta":"dropped"}),
             ),
         );
-        assert!(owner.subscribers.contains_key(&slow.id));
+        assert!(lock(&session.subscribers).senders.contains_key(&slow.id));
         assert_eq!(slow.receiver.len(), 1024);
         session
             .append(
@@ -931,7 +931,7 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
                 AppendClass::Normal,
             )
             .unwrap();
-        assert!(!owner.subscribers.contains_key(&slow.id));
+        assert!(!lock(&session.subscribers).senders.contains_key(&slow.id));
     }
     assert!(slow.receiver.is_disconnected());
     let buffered: Vec<_> = slow.receiver.try_iter().collect();
@@ -1037,7 +1037,7 @@ fn a_removed_subscriber_learns_why_after_its_session_is_gone() {
                 AppendClass::Normal,
             )
             .unwrap();
-        assert!(!owner.subscribers.contains_key(&slow.id));
+        assert!(!lock(&session.subscribers).senders.contains_key(&slow.id));
     }
     // the session unloads and goes before the stream drains its queue
     // and asks why, so nothing of the session can order that answer.
@@ -1066,7 +1066,7 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
             quick.receiver.try_recv().unwrap();
         }
         // the slow queue took 1024 and dropped the last two.
-        assert!(owner.subscribers.contains_key(&slow.id));
+        assert!(lock(&session.subscribers).senders.contains_key(&slow.id));
     }
     assert_eq!(slow.behind(), None);
     {
@@ -1080,8 +1080,9 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
                 AppendClass::Normal,
             )
             .unwrap();
-        assert!(!owner.subscribers.contains_key(&slow.id));
-        assert!(owner.subscribers.contains_key(&quick.id));
+        let registry = lock(&session.subscribers);
+        assert!(!registry.senders.contains_key(&slow.id));
+        assert!(registry.senders.contains_key(&quick.id));
     }
     assert_eq!(quick.receiver.try_recv().unwrap()["seq"], 2);
     assert_eq!(quick.behind(), None);
@@ -1119,7 +1120,21 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     assert_eq!(counts(&resumed), Some((true, own(0, 0, 1))));
     // the process total keeps a session's counts after it goes, though
     // a subscription still holds them.
-    drop((slow, quick));
+    let slow_id = slow.id;
+    let quick_id = quick.id;
+    let previous_activity = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap();
+    lock(&session.subscribers).active = previous_activity;
+    drop(slow);
+    {
+        let registry = lock(&session.subscribers);
+        assert!(registry.active > previous_activity);
+        assert!(!registry.diagnostics.contains_key(&slow_id));
+        assert!(registry.diagnostics.contains_key(&quick_id));
+        assert_eq!(registry.senders.len(), 2);
+    }
+    drop(quick);
     let loaded = manager.timing().fanout;
     assert!(loaded.dropped >= 2 && loaded.removed >= 1, "{loaded:?}");
     drop(session);
