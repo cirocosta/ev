@@ -1099,9 +1099,7 @@ fn stop_on_signal(
     close: String,
 ) -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = crate::current_thread_runtime()?;
     // registered before the caller submits, or a signal would end ev and leave
     // the turn.
     let entered = runtime.enter();
