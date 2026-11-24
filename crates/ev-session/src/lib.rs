@@ -1371,6 +1371,8 @@ struct Inner {
     resource_cleanup: ResourceCleanup,
     saving: bool,
     broken: Option<SessionError>,
+    /// A refused opening has no worker, even if its prefix needs repair.
+    opening_refusal: Option<SessionError>,
     partial: String,
     thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
@@ -1643,6 +1645,7 @@ impl Session {
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
                 broken: None,
+                opening_refusal: None,
                 partial: String::new(),
                 thinking: None,
                 recovery_usage: ev_protocol::model::Usage::default(),
@@ -2459,6 +2462,14 @@ impl Session {
             Ok(lines) => lines,
             Err(error) => {
                 self.write_failed(owner, &error);
+                if owner.journal.pending()
+                    && admitted
+                        .first()
+                        .is_some_and(|(kind, _)| *kind == "turn.start")
+                    && refused.is_some()
+                {
+                    owner.opening_refusal = refused;
+                }
                 // the state again holds only durable records; repair applies
                 // the group once it is.
                 Self::restore_durable(owner, &error);
@@ -2588,13 +2599,20 @@ impl Session {
             }
         }
         owner.broken = None;
-        // a turn whose opening was the uncertain write never ran: run it.
+        if let Some(refusal) = &owner.opening_refusal {
+            // retain the refusal if finalizing also fails. On the next repair
+            // this still isn't an interrupted worker, so leave its queue alone.
+            let refusal = refusal.clone();
+            self.end_turn(owner, Default::default(), Some(&refusal.message), false)?;
+            owner.opening_refusal = None;
+            return Ok(());
+        }
+        // a fully admitted opening never ran before repair: run it now.
         if !interrupted_turn
             && kinds.first().is_some_and(|kind| kind == "turn.start")
             && let Some(id) = owner.state.turn.clone()
-            && !owner.stopping
+            && !owner.ending()
             && !owner.saving
-            && !owner.state.closed
             && let Some(session) = self.me.upgrade()
         {
             session.run_turn(owner, id);

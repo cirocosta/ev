@@ -334,6 +334,105 @@ fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
 }
 
 #[test]
+fn a_repaired_refused_opening_does_not_run_its_turn() {
+    for delivery_admitted in [false, true] {
+        let script = Script::new(vec![]);
+        let (root, manager, session) = fixture(&script);
+        let first = input(
+            if delivery_admitted {
+                "short".into()
+            } else {
+                "long".repeat(1024)
+            }
+            .as_str(),
+        );
+        let id = session.id();
+        let child = ev_protocol::child_id(&id, "call_d");
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(first),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+                .unwrap();
+            session
+                .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"answer".repeat(1024)}), AppendClass::Normal)
+                .unwrap();
+            // start and a short delivery fit, but not a long delivery or result.
+            owner.journal.limit = Some(owner.journal.size + 1024);
+            owner.journal.fail_next_sync();
+        }
+        session.start_turn();
+        {
+            let mut owner = lock(&session.inner);
+            assert!(owner.journal.pending());
+            assert!(owner.state.turn.is_none());
+            assert_eq!(owner.state.queue(), std::slice::from_ref(&first));
+            owner.journal.limit = None;
+        }
+        assert!(script.requests().is_empty());
+        let _ = session.decide(
+            "client",
+            Decision {
+                approval: "none".into(),
+                approved: true,
+                reason: String::new(),
+            },
+        );
+        crate::tests::done(&session);
+        session.submit("client", first.clone()).unwrap();
+        assert_eq!(
+            script.requests().len(),
+            0,
+            "delivery admitted: {delivery_admitted}"
+        );
+        let events = session.events();
+        let ended = events
+            .iter()
+            .find_map(|event| event.get("turn_end"))
+            .unwrap();
+        assert_eq!(
+            ended["error"],
+            "the session log reached its size limit; start a new session"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["message"]["input"] == first.id)
+                .count(),
+            usize::from(delivery_admitted)
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["input"]["id"] == first.id)
+                .count(),
+            1
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["message"]["delegation"] == child)
+        );
+        let expected_queue = if delivery_admitted {
+            &[][..]
+        } else {
+            std::slice::from_ref(&first)
+        };
+        assert_eq!(lock(&session.inner).state.queue(), expected_queue);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn closing_after_a_failed_opening_ends_its_turn_without_running_it() {
     let script = Script::new(vec![]);
     let (root, manager, session, first) = failed_opening(&script);
