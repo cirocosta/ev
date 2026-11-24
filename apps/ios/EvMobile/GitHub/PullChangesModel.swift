@@ -55,13 +55,21 @@ final class PullChangesModel {
     @ObservationIgnored private var shown = 0
     @ObservationIgnored private let page: @Sendable (Int) async throws -> GitHub.PullFiles
     @ObservationIgnored private let detail: @Sendable () async throws -> GitHub.Detail
+    /// Parses patches into rows off the main actor; tests hold it.
+    @ObservationIgnored private let prepare: @Sendable ([GitHub.PullFile]) async -> [(String, [Diff.Row])]
 
     init(
         page: @escaping @Sendable (Int) async throws -> GitHub.PullFiles,
-        detail: @escaping @Sendable () async throws -> GitHub.Detail
+        detail: @escaping @Sendable () async throws -> GitHub.Detail,
+        prepare: @escaping @Sendable ([GitHub.PullFile]) async -> [(String, [Diff.Row])] = { files in
+            await Task.detached(priority: .userInitiated) {
+                files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
+            }.value
+        }
     ) {
         self.page = page
         self.detail = detail
+        self.prepare = prepare
     }
 
     convenience init(client: EvClient, repository: GitHub.Repository, number: Int) {
@@ -97,13 +105,21 @@ final class PullChangesModel {
                 shown = 0
             }
             snapshot += 1
+            let committed = snapshot
             first = got
             files = got.items
             next = got.next
             rows = [:]
             stale = false
             error = nil
-            await parse(got.items) { [weak self] in self?.generation == asked }
+            // the page's rows are its snapshot's: a refresh that fails
+            // meanwhile leaves that snapshot current, and its rows come.
+            await parse(got.items) { [weak self] in self?.snapshot == committed }
+            if asked == generation {
+                // the files and their rows are in: paging need not wait
+                // for the discussion, a read of its own.
+                refreshing = false
+            }
             let read: Result<GitHub.Detail, any Error>
             do {
                 read = try await .success(discussion)
@@ -214,9 +230,7 @@ final class PullChangesModel {
     /// Parses `files`' patches off the main actor; published only while
     /// `current` still holds.
     private func parse(_ files: [GitHub.PullFile], current: () -> Bool) async {
-        let parsed = await Task.detached(priority: .userInitiated) {
-            files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
-        }.value
+        let parsed = await prepare(files)
         guard current() else { return }
         for (id, lines) in parsed {
             rows[id] = lines

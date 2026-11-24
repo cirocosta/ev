@@ -68,10 +68,11 @@ final class JiraMineModel {
         loaded = true
     }
 
-    /// Drops what was read: a page still on its way belongs to an older
-    /// generation, and the cursor that would ask for the next is gone.
+    /// Drops what was read: a page still on its way belongs to rows that
+    /// are gone, and the cursor that would ask for the next is gone too. A
+    /// refresh on its way is not retired: if it succeeds, its rows are
+    /// newer than the denial, and its own loading state ends as usual.
     private func forget() {
-        generation += 1
         committed += 1
         items = []
         cursor = nil

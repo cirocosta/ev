@@ -157,6 +157,45 @@ private final class Server: Sendable {
     }
 }
 
+/// Holds a parse of the named files until released.
+private final class ParseGate: Sendable {
+    private struct State {
+        var held: Set<String> = []
+        var waiting: [String: CheckedContinuation<Void, Never>] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func hold(_ path: String) {
+        state.withLock { _ = $0.held.insert(path) }
+    }
+
+    func waiting(_ path: String) -> Bool {
+        state.withLock { $0.waiting[path] != nil }
+    }
+
+    func release(_ path: String) {
+        state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.held.remove(path)
+            return s.waiting.removeValue(forKey: path)
+        }?.resume()
+    }
+
+    func pass(_ paths: [String]) async {
+        guard let path = paths.first(where: { p in state.withLock { $0.held.contains(p) } }) else { return }
+        await withCheckedContinuation { c in
+            let now = state.withLock { s -> Bool in
+                guard s.held.contains(path) else { return true }
+                s.waiting[path] = c
+                return false
+            }
+            if now {
+                c.resume()
+            }
+        }
+    }
+}
+
 /// True once `done` holds, false after five seconds.
 /// Discussion reads by the order they are asked: each answer is fixed
 /// when its read starts, then held until released, so a late answer is
@@ -509,5 +548,44 @@ struct PullChangesTests {
         #expect(!model.refreshing && model.next == 2)
         await model.more()
         #expect(model.files.map(\.path) == ["a.swift", "a2.swift"])
+    }
+
+    /// A's first page is committed and its patches are still parsing; a
+    /// refresh B fails meanwhile. A is still what is shown, so its rows
+    /// come. Had B succeeded, A's parse would publish nothing (#1498).
+    @Test(arguments: [false, true])
+    func aFirstPagesRowsBelongToItsSnapshot(refreshSucceeds: Bool) async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        try server.discussion(detail(head: "h1"))
+        let gate = ParseGate()
+        let model = PullChangesModel(
+            page: { try await server.page($0) },
+            detail: { try await server.read() },
+            prepare: { files in
+                await gate.pass(files.map(\.path))
+                return files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
+            }
+        )
+        gate.hold("a.swift")
+        let first = Task { await model.load() }
+        #expect(await eventually { gate.waiting("a.swift") })
+        if refreshSucceeds {
+            try server.answer(1, files(["b.swift"], head: "h2", base: "b2"))
+            try server.discussion(detail(head: "h2", base: "b2"))
+        } else {
+            server.refuse(1, status: 502)
+        }
+        await model.load()
+        gate.release("a.swift")
+        await first.value
+        if refreshSucceeds {
+            #expect(model.files.map(\.path) == ["b.swift"])
+            #expect(model.rows["a.swift"] == nil, "A's parse published under B")
+        } else {
+            #expect(model.files.map(\.path) == ["a.swift"])
+            #expect(model.rows["a.swift"] != nil, "A's rows were dropped though A is shown")
+        }
+        #expect(!model.refreshing)
     }
 }
