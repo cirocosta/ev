@@ -15,7 +15,10 @@ final class JiraMineModel {
     private(set) var error: EvError?
     /// The next page failed; the rows above it stay.
     private(set) var pageFailed = false
-    @ObservationIgnored private var generation = 0
+    /// Starts again at each refresh. Observed: the footer asks for the
+    /// next page per generation, so a refresh that keeps the cursor, after
+    /// a page of the old generation was dropped, still asks for it.
+    private(set) var generation = 0
     /// The generation whose page is on its way; nil when none is. A
     /// refresh starts a new generation, so an old page never holds back
     /// the new one.
@@ -85,7 +88,9 @@ final class JiraMineModel {
             self.error = error
             forget()
         } catch {
-            guard asked == generation else { return }
+            // a refresh may have brought another cursor meanwhile: this
+            // failure is the old one's, not the new one's.
+            guard asked == generation, cursor == next else { return }
             pageFailed = true
         }
     }

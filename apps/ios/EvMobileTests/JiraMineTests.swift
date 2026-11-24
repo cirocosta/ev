@@ -207,4 +207,78 @@ struct JiraMineTests {
         #expect(!JiraIssuePage.forgets(error("jira_busy", 503)))
         #expect(!JiraIssuePage.forgets(error("", 0)))
     }
+
+    /// A busy refresh while the next page is on its way keeps the cursor
+    /// but drops that page's answer: the generation the footer is keyed to
+    /// moves on, so it asks again, and the page comes.
+    @Test func aBusyRefreshDuringAPageStillPages() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
+        pages.answer("c1", Jira.Page(items: [item("A-2")], cursor: nil))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        let before = model.generation
+
+        pages.hold("c1")
+        let old = Task { await model.more() }
+        while !pages.isWaiting("c1") {
+            await Task.yield()
+        }
+        pages.refuse(nil, code: "jira_busy", status: 503)
+        await model.load()
+        pages.release("c1")
+        await old.value
+        #expect(model.cursor == "c1" && model.items.map(\.key) == ["A-1"], "the old answer was dropped")
+        #expect(model.generation != before, "the footer's key moved, so it asks again")
+
+        await model.more()
+        #expect(model.items.map(\.key) == ["A-1", "A-2"] && !model.pageFailed)
+    }
+
+    /// A retry of the old cursor that fails after a refresh brought a new
+    /// one does not mark the new cursor as failed.
+    @Test func anOldRetrysFailureIsNotTheNewCursors() async {
+        let pages = Pages()
+        pages.answer(nil, Jira.Page(items: [item("A-1")], cursor: "c1"))
+        let model = JiraMineModel { try await pages.fetch($0) }
+        await model.load()
+        pages.failOnce("c1")
+        await model.more()
+        #expect(model.pageFailed)
+
+        // a refresh starts, and is held; the person taps Try Again.
+        pages.answer(nil, Jira.Page(items: [item("B-1")], cursor: "c2"))
+        pages.hold("")
+        let refresh = Task { await model.load() }
+        while !pages.isWaiting("") {
+            await Task.yield()
+        }
+        pages.failOnce("c1")
+        pages.hold("c1")
+        let retry = Task { await model.retry() }
+        while !pages.isWaiting("c1") {
+            await Task.yield()
+        }
+        // the refresh lands with c2, then the old retry fails.
+        pages.release("")
+        await refresh.value
+        pages.release("c1")
+        await retry.value
+        #expect(model.cursor == "c2" && !model.pageFailed)
+    }
+
+    /// One huge bullet first is cut in the preview like a paragraph, so
+    /// the folded row never parses all of it.
+    @Test func aHugeFirstBulletIsCut() {
+        let huge = String(repeating: "x", count: 50000)
+        let blocks = MarkdownBlock.cached("- \(huge)\n- \(huge)\n")
+        let preview = JiraIssuePage.preview(blocks)
+        #expect(preview.blocks.count == 1 && preview.blocks[0].textLength <= 601 && preview.truncated)
+    }
+
+    /// The machine no longer taking the phone's token is a denial too.
+    @Test func anUnauthorizedServerIsADenial() {
+        #expect(Jira.denies(EvError(status: 401, code: "unauthorized", message: "")))
+        #expect(!Jira.denies(EvError(status: 503, code: "jira_busy", message: "")))
+    }
 }

@@ -61,11 +61,12 @@ struct JiraMine: View {
                     .font(.footnote.weight(.semibold))
             }
         } else {
-            // keyed to the cursor: a refresh that brings a new one while
-            // the footer is on screen asks for its page too.
+            // keyed to the generation and cursor: a refresh while the
+            // footer is on screen asks for the page again, a new cursor's
+            // or the same one whose old answer was dropped.
             ProgressView()
                 .frame(maxWidth: .infinity)
-                .task(id: model.cursor) { await model.more() }
+                .task(id: "\(model.generation)/\(model.cursor ?? "")") { await model.more() }
         }
     }
 

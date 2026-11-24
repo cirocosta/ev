@@ -17,6 +17,9 @@ struct JiraIssuePage: View {
     @State private var preview = Preview(blocks: [], truncated: false)
     /// The whole description is shown, not its first blocks.
     @State private var whole = false
+    /// Which load is the latest: an older one that finishes after it
+    /// changes nothing, so it cannot bring back a ticket a denial cleared.
+    @State private var loads = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -197,6 +200,8 @@ struct JiraIssuePage: View {
     }
 
     private func load() async {
+        loads += 1
+        let mine = loads
         do {
             let fetched = if let fetch {
                 try await fetch(key)
@@ -208,10 +213,12 @@ struct JiraIssuePage: View {
                 let all = MarkdownBlock.cached(source)
                 return (all, Self.preview(all))
             }.value
+            guard mine == loads else { return }
             (blocks, preview) = prepared
             issue = fetched
             error = nil
         } catch {
+            guard mine == loads else { return }
             let error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
             self.error = error
             // a ticket that is gone, or a Jira that is denied, is not
@@ -252,17 +259,21 @@ extension MarkdownBlock {
         case let .quote(text): return .quote(short(text))
         case let .code(language, text): return .code(language: language, text: short(text))
         case let .list(items):
+            // the first item too: one huge bullet is cut, not kept whole.
             var used = 0
-            return .list(items.prefix { item in
-                defer { used += item.text.count }
-                return used < limit
-            }.map(\.self))
+            var kept: [ListItem] = []
+            for var item in items where used < limit {
+                item.text = String(item.text.prefix(limit - used)) + (item.text.count > limit - used ? "…" : "")
+                used += item.text.count
+                kept.append(item)
+            }
+            return .list(kept)
         case let .table(header, rows, first, plan):
             var used = header.joined().count
-            return .table(header: header, rows: rows.prefix { row in
+            return .table(header: header.map(short), rows: rows.prefix { row in
                 defer { used += row.joined().count }
                 return used < limit
-            }.map(\.self), first: first, plan: plan)
+            }.map { $0.map(short) }, first: first, plan: plan)
         case .visual, .rule: return self
         }
     }
