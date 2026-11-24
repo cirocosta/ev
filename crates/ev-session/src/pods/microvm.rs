@@ -1,7 +1,21 @@
-//! Linux KVM proof adapter. It is not selectable in a production server.
-use super::*;
-use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec, SessionPod};
+//! Linux KVM worker adapter. Startup recovery does not make it selectable.
+// startup holds this adapter only for its recovery lease; the final export
+// path stays unreachable outside tests until named pools dispatch to it.
+#![cfg_attr(not(test), allow(dead_code))]
+use super::{
+    BTreeMap, BufReader, Duration, Link, Path, Pod, Pods, Read, Result, SessionError, Started,
+    Value, io, lock,
+};
+#[cfg(test)]
+use super::{PodSettings, Pool, session_pod, validate_microvm_image};
+#[cfg(test)]
+use ev_protocol::SessionPod;
+use ev_protocol::{MICROVM_PROVIDER, MICROVM_WORKSPACE, MicrovmSpec};
 use ev_vm::pool::{Generation, Pool as VmPool, wire::Admission};
+#[cfg(test)]
+use serde_json::json;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -9,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 type Outcome<T> = std::result::Result<T, String>;
 const ARCHIVE_LIMIT: u64 = 8 << 20;
 
+#[cfg(test)]
 pub(super) fn placement(
     id: &str,
     image: &str,
@@ -63,18 +78,31 @@ pub(super) struct Microvm {
     pub config: ev_vm::Config,
     pub disk: u64,
     pub name: String,
-    pub runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
+    worker_version: u16,
     instances: Mutex<BTreeMap<String, Instance>>,
     _owner: std::fs::File,
+    #[cfg(test)]
     pub cut_export: AtomicBool,
 }
 
 impl Microvm {
+    #[cfg(test)]
     pub(super) fn open(
         pool: Arc<VmPool>,
         config: ev_vm::Config,
         disk: u64,
         name: String,
+    ) -> Outcome<Self> {
+        Self::open_with_worker_version(pool, config, disk, name, ev_vm::pool::wire::VERSION)
+    }
+
+    pub(super) fn open_with_worker_version(
+        pool: Arc<VmPool>,
+        config: ev_vm::Config,
+        disk: u64,
+        name: String,
+        worker_version: u16,
     ) -> Outcome<Self> {
         let owner = pool.claim_recovery().map_err(string)?;
         let mut instances = BTreeMap::new();
@@ -82,7 +110,7 @@ impl Microvm {
             let binding = pool.session_binding(&generation).map_err(string)?;
             if let Some((session, Some(admission))) = binding
                 && (pool.populated(&generation).map_err(string)?
-                    || pool.final_archive(&generation).map_err(string)?.is_some())
+                    || pool.has_final_archive(&generation).map_err(string)?)
             {
                 let committed = pool.final_committed(generation.name()).map_err(string)?;
                 let live = Live {
@@ -110,11 +138,17 @@ impl Microvm {
             config,
             disk,
             name,
-            runtime,
+            runtime: Some(runtime),
+            worker_version,
             instances: Mutex::new(instances),
             _owner: owner,
+            #[cfg(test)]
             cut_export: AtomicBool::new(false),
         })
+    }
+
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime.as_ref().expect("live MicroVM adapter")
     }
 
     fn instance(&self, name: &str) -> Option<Instance> {
@@ -131,10 +165,17 @@ impl Microvm {
         }
     }
 
+    fn compatible_worker(&self) -> Outcome<()> {
+        if self.worker_version != ev_vm::pool::wire::VERSION {
+            return Err("recorded microVM worker protocol is incompatible; recover the staged export or use the previous EV build".into());
+        }
+        Ok(())
+    }
+
     fn pins(&self) -> MicrovmSpec {
         MicrovmSpec {
             version: 1,
-            worker_version: ev_vm::pool::wire::VERSION,
+            worker_version: self.worker_version,
             firecracker_sha256: self.config.firecracker.sha256.clone(),
             kernel_sha256: self.config.kernel.sha256.clone(),
             rootfs_sha256: self.config.rootfs.sha256.clone(),
@@ -177,7 +218,7 @@ impl Microvm {
             .map_err(string)?;
         let launched = Instant::now();
         progress("Waiting for the microVM supervisor");
-        let ready = self.runtime.block_on(async {
+        let ready = self.runtime().block_on(async {
             loop {
                 if cancelled() {
                     return Err("microVM readiness cancelled or timed out".into());
@@ -204,15 +245,18 @@ impl Microvm {
     }
 
     fn fetch(&self, admission: Option<&Admission>, final_copy: bool) -> Outcome<Vec<u8>> {
+        self.compatible_worker()?;
         let admission = admission.ok_or("microVM import not acknowledged")?;
         // A zero budget drops the response after its header, before reading
         // the archive or accepting completion. The guest has already sealed.
+        let limit = ev_vm::pool::wire::EXPORT_LIMIT;
+        #[cfg(test)]
         let limit = if final_copy && self.cut_export.swap(false, Ordering::Relaxed) {
             0
         } else {
-            ev_vm::pool::wire::EXPORT_LIMIT
+            limit
         };
-        self.runtime
+        self.runtime()
             .block_on(self.pool.export_workspace(admission, final_copy, limit))
             .map_err(string)
     }
@@ -223,6 +267,7 @@ impl Microvm {
         final_copy: bool,
         consume: &mut dyn FnMut(&mut dyn Read) -> Outcome<()>,
     ) -> Outcome<()> {
+        self.compatible_worker()?;
         let entry = self
             .instance(&pod.name)
             .ok_or("microVM generation missing")?;
@@ -256,7 +301,7 @@ impl Microvm {
         }
         let cancel = CancellationToken::new();
         let size = bytes.len() as u64;
-        self.runtime
+        self.runtime()
             .block_on(async {
                 let mut source = bytes.as_slice();
                 let transfer = self
@@ -279,12 +324,22 @@ fn string(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+impl Drop for Microvm {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            // The owning server can drop its startup registry on a Tokio thread.
+            runtime.shutdown_background();
+        }
+    }
+}
+
 impl Pods for Microvm {
     fn microvm_spec(&self, pool: &str) -> Option<MicrovmSpec> {
         (pool == self.name).then(|| self.pins())
     }
 
     fn check(&self, pod: &Pod) -> Outcome<()> {
+        self.compatible_worker()?;
         let spec = self.checked(pod)?;
         self.pool
             .check_vm(&self.config, spec.disk_bytes)
@@ -297,6 +352,7 @@ impl Pods for Microvm {
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
     ) -> Outcome<Started> {
+        self.compatible_worker()?;
         let spec = self.checked(pod)?;
         let entry = Arc::new(Mutex::new(None));
         let mut state = lock(&entry);
@@ -392,6 +448,7 @@ impl Pods for Microvm {
     }
 
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
+        self.compatible_worker().map_err(io::Error::other)?;
         self.checked(pod).map_err(io::Error::other)?;
         let entry = self
             .instance(&pod.name)
@@ -405,7 +462,7 @@ impl Pods for Microvm {
             return Err(io::Error::other("microVM import not acknowledged"));
         };
         let socket = self
-            .runtime
+            .runtime()
             .block_on(self.pool.connect_tools(admitted))?
             .into_std()?;
         socket.set_nonblocking(false)?;
@@ -427,9 +484,8 @@ impl Pods for Microvm {
         if self.pool.populated(&live.generation).map_err(string)?
             || self
                 .pool
-                .final_archive(&live.generation)
+                .has_final_archive(&live.generation)
                 .map_err(string)?
-                .is_some()
         {
             return Ok(Some(live.generation.name().into()));
         }
