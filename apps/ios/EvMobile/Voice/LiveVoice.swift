@@ -106,11 +106,19 @@ final class LiveVoice {
     /// The room the system interrupted, until the server lets it go.
     @ObservationIgnored private var left: CodexRoom?
     /// Starts another room like the one interrupted.
-    @ObservationIgnored private var again: (() -> Void)?
+    @ObservationIgnored private var again: ((_ muted: Bool) -> Void)?
     @ObservationIgnored private var rejoining: Task<Void, Never>?
     @ObservationIgnored private var report: (String) -> Void = { _ in }
 
-    init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
+    /// Makes a room for a session, muted or not; tests make their own.
+    typealias Rooms = @MainActor (_ client: EvClient, _ session: String, _ muted: Bool) -> CodexRoom
+    @ObservationIgnored private let rooms: Rooms
+
+    init(
+        listener: Listening = Dictation.shared, speaker: Speaking = Speaker(),
+        rooms: @escaping Rooms = { CodexRoom(link: ServerLink(client: $0), session: $1, muted: $2) }
+    ) {
+        self.rooms = rooms
         self.listener = listener
         self.speaker = speaker
     }
@@ -140,6 +148,7 @@ final class LiveVoice {
     /// until rows with their records show.
     func start(
         room client: EvClient, session id: String, after rooms: @escaping () -> Int, journalIdentity: Bool,
+        muted: Bool = false,
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
         // swiftlint:enable function_parameter_count
@@ -150,9 +159,10 @@ final class LiveVoice {
         }
         self.hold = hold
         self.report = report
-        again = { [weak self] in
+        again = { [weak self] muted in
             self?.start(
-                room: client, session: id, after: rooms, journalIdentity: journalIdentity, hold: hold, report: report
+                room: client, session: id, after: rooms, journalIdentity: journalIdentity, muted: muted,
+                hold: hold, report: report
             )
         }
         finals = LiveRoom.Finals()
@@ -160,13 +170,13 @@ final class LiveVoice {
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
         }
-        let room = CodexRoom(link: ServerLink(client: client), session: id)
+        let room = self.rooms(client, id, muted)
         self.room = room
         isRoom = true
         exchange = []
         heard = ""
         said = Turn()
-        muted = false
+        self.muted = muted
         repeats = false
         startedAt = .now
         phase = .connecting
@@ -184,22 +194,7 @@ final class LiveVoice {
         }
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
-            self.room = nil
-            said = Turn()
-            // the lines it finished are the session's now, not the room's.
-            self.hold = { _ in }
-            if room.interrupted {
-                // the panel stays and says so, with the way back in.
-                left = room
-                phase = .interrupted
-                return
-            }
-            isRoom = false
-            phase = .off
-            again = nil
-            if let reason {
-                report(reason)
-            }
+            ended(room, reason: reason)
         }
         #if DEBUG
             if RoomDemo.isOn {
@@ -499,6 +494,26 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
 }
 
 extension LiveVoice {
+    /// The room held is over: interrupted, it stays shown with the way
+    /// back in; otherwise it is put away, with why when there is a reason.
+    private func ended(_ room: CodexRoom, reason: String?) {
+        self.room = nil
+        said = Turn()
+        // the lines it finished are the session's now, not the room's.
+        hold = { _ in }
+        if room.interrupted {
+            left = room
+            phase = .interrupted
+            return
+        }
+        isRoom = false
+        phase = .off
+        again = nil
+        if let reason {
+            report(reason)
+        }
+    }
+
     /// Joins the room again after the system interrupted it: a new room,
     /// asked for only once the server has let the old one go.
     func rejoin() {
@@ -515,7 +530,8 @@ extension LiveVoice {
             (rejoining, self.left) = (nil, nil)
             isRoom = false
             phase = .off
-            again()
+            // the person's mute holds across the rejoin.
+            again(muted)
         }
     }
 

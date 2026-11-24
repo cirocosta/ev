@@ -41,9 +41,14 @@ final class CodexRoom {
     /// start there, and be recorded, whatever the phone hears of it.
     var asking: () -> Void = {}
 
+    /// `muted`: the person's word from a room before this one, kept from
+    /// the start: whatever the server says of the new room, its
+    /// microphone opens only once an Unmute is confirmed. `pacing` runs
+    /// the microphone's sends; tests hold it.
     init(
         link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
-        every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled,
+        every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled, muted: Bool = false,
+        pacing: DispatchQueue = DispatchQueue(label: "ev.room.pace", qos: .userInteractive),
         allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
     ) {
         self.link = link
@@ -51,34 +56,12 @@ final class CodexRoom {
         audio = sound
         self.every = every
         self.allowed = allowed
+        self.muted = muted
+        pacer = Pacer(queue: pacing)
         traffic = diagnosing ? LiveRoom.Traffic() : nil
     }
 
-    /// Sends the microphone's packets one every 20 ms, however they come.
-    /// Smoothing a device callback burst keeps the sender's queue bounded.
-    private final class Pacer: Sendable {
-        private let queue = DispatchQueue(label: "ev.room.pace", qos: .userInteractive)
-        private let next = OSAllocatedUnfairLock(initialState: DispatchTime.now())
-        static let step = DispatchTimeInterval.milliseconds(20)
-        /// The most that may wait its turn: 200 ms.
-        static let most = 10
-
-        /// Runs `send` at the packet's turn; false when too many wait.
-        func schedule(_ send: @escaping @Sendable () -> Void) -> Bool {
-            let now = DispatchTime.now()
-            let at: DispatchTime? = next.withLock { next in
-                let turn = max(next, now)
-                guard turn < now + .milliseconds(20 * Self.most) else { return nil }
-                next = turn + Self.step
-                return turn
-            }
-            guard let at else { return false }
-            queue.asyncAfter(deadline: at, execute: send)
-            return true
-        }
-    }
-
-    private let pacer = Pacer()
+    private let pacer: Pacer
 
     /// What the socket's two directions share, off the main actor.
     private final class Media: Sendable {
@@ -110,6 +93,11 @@ final class CodexRoom {
         var captureEpoch: UInt64? {
             get { state.withLock { $0.captureEpoch } }
             set { state.withLock { $0.captureEpoch = newValue } }
+        }
+
+        /// Packets taken from the microphone and not yet given up.
+        var unsent: Int {
+            state.withLock { $0.unsent }
         }
 
         /// Reserve a sequence only for capture from the current tap epoch.
@@ -191,24 +179,7 @@ final class CodexRoom {
             changed(first, false)
             let out = link.socket(key)
             socket = out
-            audio.failed = { [weak self] reason in
-                Task { @MainActor in self?.finish(reason) }
-            }
-            audio.interrupted = { [weak self] in
-                Task { @MainActor in self?.finish("Live voice was interrupted.", interrupted: true) }
-            }
-            audio.captured = { [media, pacer] epoch, sound in
-                guard let sequence = media.next(epoch) else { return }
-                guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
-                else { return media.sent() }
-                let paced = pacer.schedule {
-                    guard media.captureEpoch == epoch else { return media.sent() }
-                    out.send(data) { media.sent(failed: $0) }
-                }
-                if !paced {
-                    media.sent(failed: true)
-                }
-            }
+            wire(to: out)
             // the socket is read from the first moment: the server ends a
             // room whose sound it cannot hand over. and the microphone and
             // speaker come up off the main actor: it takes the system the
@@ -224,6 +195,33 @@ final class CodexRoom {
         } catch {
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
+        }
+    }
+
+    /// The sound's callbacks: its failure and loss end the room, and what
+    /// the microphone hears goes to `out` at its turn.
+    private func wire(to out: any RoomSocket) {
+        audio.failed = { [weak self] reason in
+            Task { @MainActor in self?.finish(reason) }
+        }
+        audio.interrupted = { [weak self, media] in
+            // the last gate before the socket shuts here, on the system's
+            // thread: a packet already waiting its turn is not sent while
+            // the room hears of the loss.
+            media.captureEpoch = nil
+            Task { @MainActor in self?.finish("Live voice was interrupted.", interrupted: true) }
+        }
+        audio.captured = { [media, pacer] epoch, sound in
+            guard let sequence = media.next(epoch) else { return }
+            guard let data = LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: sound).data
+            else { return media.sent() }
+            let paced = pacer.schedule {
+                guard media.captureEpoch == epoch else { return media.sent() }
+                out.send(data) { media.sent(failed: $0) }
+            }
+            if !paced {
+                media.sent(failed: true)
+            }
         }
     }
 
@@ -292,7 +290,12 @@ final class CodexRoom {
     }
 
     /// What the person last asked of the microphone.
-    private(set) var muted = false
+    private(set) var muted: Bool
+    /// Microphone packets not yet sent or given up.
+    var unsent: Int {
+        media.unsent
+    }
+
     /// The controls sent, one after another, in the order they were asked.
     private var controls: Task<Void, Never>?
     private var confirmedCapture: UInt64?
@@ -394,5 +397,33 @@ extension CodexRoom {
             }
         }
         return "Live voice could not start: \(error.localizedDescription)"
+    }
+}
+
+/// Sends the microphone's packets one every 20 ms, however they come.
+/// Smoothing a device callback burst keeps the sender's queue bounded.
+private final class Pacer: Sendable {
+    private let queue: DispatchQueue
+    init(queue: DispatchQueue) {
+        self.queue = queue
+    }
+
+    private let next = OSAllocatedUnfairLock(initialState: DispatchTime.now())
+    static let step = DispatchTimeInterval.milliseconds(20)
+    /// The most that may wait its turn: 200 ms.
+    static let most = 10
+
+    /// Runs `send` at the packet's turn; false when too many wait.
+    func schedule(_ send: @escaping @Sendable () -> Void) -> Bool {
+        let now = DispatchTime.now()
+        let at: DispatchTime? = next.withLock { next in
+            let turn = max(next, now)
+            guard turn < now + .milliseconds(20 * Self.most) else { return nil }
+            next = turn + Self.step
+            return turn
+        }
+        guard let at else { return false }
+        queue.asyncAfter(deadline: at, execute: send)
+        return true
     }
 }
