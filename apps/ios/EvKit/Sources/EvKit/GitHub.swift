@@ -139,6 +139,10 @@ public enum GitHub {
         public var reviews: [Review]?
         public var threads: [Thread]?
         public var complete: Bool
+        /// The head and base the server read before and after the
+        /// discussion, unchanged; nil from a server that did not check.
+        public var headSha: String?
+        public var baseSha: String?
     }
 
     public struct Checks: Decodable, Sendable {

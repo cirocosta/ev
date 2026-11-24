@@ -29,8 +29,12 @@ struct PullChangesPage: View {
                     if model.loaded, !model.files.isEmpty {
                         summary
                     }
-                    if model.threadsHidden {
-                        notice("The discussion changed since the files were read.", action: "Reload")
+                    switch model.threadsHidden {
+                    case .moved: notice("The discussion changed since the files were read.", action: "Reload")
+                    case .unchecked: notice(
+                            "Threads are on the conversation page: this server cannot place them on lines."
+                        )
+                    case nil: EmptyView()
                     }
                     ForEach(model.files) { file in
                         Section {
@@ -119,16 +123,18 @@ struct PullChangesPage: View {
 
     /// A line that says the page and the pull request no longer agree, and
     /// the way back to a consistent read.
-    private func notice(_ text: String, action: String) -> some View {
+    private func notice(_ text: String, action: String? = nil) -> some View {
         HStack(spacing: Space.close) {
-            Image(systemName: "arrow.triangle.2.circlepath")
+            Image(systemName: action == nil ? "text.bubble" : "arrow.triangle.2.circlepath")
                 .foregroundStyle(Theme.inkDim)
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
             Spacer(minLength: Space.close)
-            Button(action) { Task { await model.load() } }
-                .font(.footnote.weight(.semibold))
+            if let action {
+                Button(action) { Task { await model.load() } }
+                    .font(.footnote.weight(.semibold))
+            }
         }
         .padding(.horizontal, Space.block + 4)
         .padding(.vertical, Space.block)

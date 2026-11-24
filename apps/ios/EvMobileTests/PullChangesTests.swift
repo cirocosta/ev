@@ -28,8 +28,12 @@ private func files(_ paths: [String], head: String, base: String = "b1", next: I
     return try decoder.decode(GitHub.PullFiles.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
-private func detail(head: String, base: String = "b1", thread line: Int = 1) throws -> GitHub.Detail {
-    let json: [String: Any] = [
+/// A discussion the server checked at `head` and `base`; `checked: false`
+/// is an older server's, which says only the pull request's own pair.
+private func detail(head: String, base: String = "b1", thread line: Int = 1, checked: Bool = true) throws -> GitHub
+    .Detail
+{
+    var json: [String: Any] = [
         "repository": "o/r", "viewer": ["login": "me", "permission": "write"], "complete": true, "comments": [],
         "item": [
             "id": 1,
@@ -42,6 +46,10 @@ private func detail(head: String, base: String = "b1", thread line: Int = 1) thr
         ],
         "threads": [["id": 9, "path": "a.swift", "side": "RIGHT", "line": line, "outdated": false, "comments": []]],
     ]
+    if checked {
+        json["head_sha"] = head
+        json["base_sha"] = base
+    }
     return try decoder.decode(GitHub.Detail.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
@@ -50,6 +58,7 @@ private final class Server: Sendable {
     private struct State {
         var pages: [Int: Result<GitHub.PullFiles, EvError>] = [:]
         var detail: GitHub.Detail?
+        var detailRefusal: EvError?
         var held: Set<Int> = []
         var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
         var detailHeld = false
@@ -68,6 +77,11 @@ private final class Server: Sendable {
 
     func discussion(_ d: GitHub.Detail?) {
         state.withLock { $0.detail = d }
+    }
+
+    /// The detail is refused with `status`; nil answers it again.
+    func refuseDetail(status: Int?) {
+        state.withLock { $0.detailRefusal = status.map { EvError(status: $0, code: "conflict", message: "changed") } }
     }
 
     func holdDetail() {
@@ -132,6 +146,9 @@ private final class Server: Sendable {
                 }
             }
         }
+        if let refusal = state.withLock({ $0.detailRefusal }) {
+            throw refusal
+        }
         guard let d = state.withLock({ $0.detail }) else { throw EvError(status: 404, code: "", message: "") }
         return d
     }
@@ -180,11 +197,11 @@ struct PullChangesTests {
         try server.discussion(detail(head: "h1", thread: 1))
         let model = model(server)
         await model.load()
-        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 1)]?.count == 1 && !model.threadsHidden)
+        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 1)]?.count == 1 && model.threadsHidden == nil)
 
         try server.discussion(detail(head: "h2", thread: 1))
         await model.reloadThreads()
-        #expect(model.threads.isEmpty && model.threadsHidden)
+        #expect(model.threads.isEmpty && model.threadsHidden == .moved)
     }
 
     @Test func aRefreshDropsAnOldGenerationsPage() async throws {
@@ -246,21 +263,33 @@ struct PullChangesTests {
         #expect(model.threads.isEmpty && model.first?.headSha == "h2")
     }
 
-    /// A discussion that does not say its base is not taken as a match.
-    @Test func anUnknownBaseIsNotAMatch() async throws {
+    /// The pull request's own pair, read before the discussion, is not
+    /// evidence the server checked it: an older server's threads are not
+    /// placed, and the page says where they are.
+    @Test func anUncheckedDiscussionIsNotPlaced() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1"))
-        let detailJSON: [String: Any] = [
-            "repository": "o/r", "viewer": ["login": "me", "permission": "write"], "complete": true, "comments": [],
-            "item": ["id": 1, "number": 3, "kind": "pull", "title": "t", "state": "open", "head": ["sha": "h1"]],
-            "threads": [["id": 9, "path": "a.swift", "side": "RIGHT", "line": 1, "outdated": false, "comments": []]],
-        ]
-        try server.discussion(decoder.decode(
-            GitHub.Detail.self,
-            from: JSONSerialization.data(withJSONObject: detailJSON)
-        ))
+        try server.discussion(detail(head: "h1", checked: false))
         let model = model(server)
         await model.load()
-        #expect(model.threads.isEmpty && model.threadsHidden)
+        #expect(model.threads.isEmpty && model.threadsHidden == .unchecked)
+    }
+
+    /// The pull request moved while the server read its discussion: the
+    /// page says so and offers a reload, which places the threads once
+    /// the pair holds.
+    @Test func aDiscussionConflictAsksForAReload() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1"))
+        server.refuseDetail(status: 409)
+        let model = model(server)
+        await model.load()
+        #expect(model.threads.isEmpty && model.threadsHidden == .moved && model.files.count == 1)
+
+        // the person reloads; the pair held this time.
+        server.refuseDetail(status: nil)
+        try server.discussion(detail(head: "h1"))
+        await model.load()
+        #expect(model.threads["a.swift"]?.isEmpty == false && model.threadsHidden == nil)
     }
 }

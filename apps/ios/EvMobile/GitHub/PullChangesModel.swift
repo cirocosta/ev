@@ -27,9 +27,18 @@ final class PullChangesModel {
     /// The pull request moved on while it was read: pages of different
     /// revisions are not mixed; the person reloads from the first.
     private(set) var stale = false
-    /// The discussion was read at another revision than the files: its
-    /// threads are not placed under lines they may not be about.
-    private(set) var threadsHidden = false
+    /// Why the threads are not placed under lines they may not be about;
+    /// nil while they are placed, or not read yet.
+    private(set) var threadsHidden: HiddenThreads?
+
+    enum HiddenThreads {
+        /// The discussion was read at another revision than the files, or
+        /// the pull request moved while it was read: a reload can fix it.
+        case moved
+        /// The server does not say which revision it read the discussion
+        /// at: the threads stay on the conversation page.
+        case unchecked
+    }
 
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let page: @Sendable (Int) async throws -> GitHub.PullFiles
@@ -62,7 +71,7 @@ final class PullChangesModel {
             // placed for lines of another revision.
             if first?.headSha != got.headSha || first?.baseSha != got.baseSha {
                 threads = [:]
-                threadsHidden = false
+                threadsHidden = nil
             }
             first = got
             files = got.items
@@ -71,7 +80,13 @@ final class PullChangesModel {
             stale = false
             error = nil
             await parse(got.items, generation: asked)
-            await place(try? discussion, generation: asked)
+            let read: Result<GitHub.Detail, any Error>
+            do {
+                read = try await .success(discussion)
+            } catch {
+                read = .failure(error)
+            }
+            await place(read, generation: asked)
         } catch {
             guard asked == generation else { return }
             self.error = error.localizedDescription
@@ -108,21 +123,32 @@ final class PullChangesModel {
     /// The discussion again, after a comment was written.
     func reloadThreads() async {
         let asked = generation
-        await place(try? detail(), generation: asked)
+        await place(Result { try await detail() }, generation: asked)
     }
 
-    /// Places threads by line only when the discussion was read at the
-    /// same head and base as the files on screen.
-    private func place(_ discussion: GitHub.Detail?, generation asked: Int) {
-        guard asked == generation, let discussion, let pinned = first else { return }
-        // both pins must match: an unknown base is no evidence of one.
-        guard discussion.item.head?.sha == pinned.headSha, discussion.item.base?.sha == pinned.baseSha else {
-            threadsHidden = true
-            threads = [:]
+    /// Places threads by line only when the server checked the discussion
+    /// against the same head and base as the files on screen. The pull
+    /// request's own head and base are not that check: they were read
+    /// before the discussion was.
+    private func place(_ read: Result<GitHub.Detail, any Error>, generation asked: Int) {
+        guard asked == generation, let pinned = first else { return }
+        switch read {
+        case let .failure(error as EvError) where error.status == 409:
+            hide(.moved)
+        case .failure:
+            // no discussion: the lines show without threads, as before.
             return
+        case let .success(discussion):
+            guard let head = discussion.headSha, let base = discussion.baseSha else { return hide(.unchecked) }
+            guard head == pinned.headSha, base == pinned.baseSha else { return hide(.moved) }
+            threadsHidden = nil
+            threads = Self.index(discussion.threads ?? [])
         }
-        threadsHidden = false
-        threads = Self.index(discussion.threads ?? [])
+    }
+
+    private func hide(_ why: HiddenThreads) {
+        threadsHidden = why
+        threads = [:]
     }
 
     /// Each file's current threads by side and line.
