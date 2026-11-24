@@ -33,6 +33,14 @@ fn render(node: &Value, depth: usize) -> Result<String> {
         "hardBreak" => return Ok("  \n".into()),
         "codeBlock" => return code(node),
         "bulletList" | "orderedList" => return list(node, depth, kind == "orderedList"),
+        "inlineCard" => {
+            let url = node["attrs"]["url"].as_str().and_then(safe_url);
+            return bounded(url.map_or_else(
+                || "Linked item".into(),
+                |url| format!("[Linked item](<{url}>)"),
+            ));
+        }
+        "status" => return bounded(escape(node["attrs"]["text"].as_str().unwrap_or_default())),
         "media" | "mediaSingle" | "mediaGroup" => return Ok(String::new()),
         _ => (),
     }
@@ -126,41 +134,7 @@ fn inline(node: &Value) -> String {
         };
         format!("{fence}{pad}{text}{pad}{fence}")
     } else {
-        // escape Markdown syntax and HTML delimiters in the literal text.
-        let mut out = String::new();
-        for ch in text.chars() {
-            if matches!(
-                ch,
-                '\\' | '`'
-                    | '*'
-                    | '_'
-                    | '{'
-                    | '}'
-                    | '['
-                    | ']'
-                    | '<'
-                    | '>'
-                    | '#'
-                    | '!'
-                    | '|'
-                    | '~'
-                    | '&'
-                    | '.'
-                    | '-'
-                    | '+'
-                    | '('
-                    | ')'
-            ) {
-                out.push('\\');
-            }
-            // block structure comes from ADF nodes, not text.
-            out.push(if matches!(ch, '\r' | '\n' | '\t') {
-                ' '
-            } else {
-                ch
-            });
-        }
-        out
+        escape(text)
     };
     if let Some(marks) = marks {
         let has = |kind: &str| marks.iter().any(|mark| mark["type"] == kind);
@@ -176,12 +150,37 @@ fn inline(node: &Value) -> String {
     out
 }
 
+fn escape(text: &str) -> String {
+    // block structure comes from ADF nodes, not literal Markdown or HTML.
+    let mut out = String::new();
+    for ch in text.chars() {
+        if r"\`*_{}[]<>#!|~&.-+()".contains(ch) {
+            out.push('\\');
+        }
+        out.push(if matches!(ch, '\r' | '\n' | '\t') {
+            ' '
+        } else {
+            ch
+        });
+    }
+    out
+}
+
 fn link(mark: &Value) -> Option<Url> {
     if mark["type"] != "link" {
         return None;
     }
-    let url = Url::parse(mark["attrs"]["href"].as_str()?).ok()?;
-    (matches!(url.scheme(), "https" | "http")
+    safe_url(mark["attrs"]["href"].as_str()?)
+}
+
+fn safe_url(raw: &str) -> Option<Url> {
+    const MAX_URL: usize = 4096;
+    if raw.len() > MAX_URL {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.as_str().len() <= MAX_URL
+        && matches!(url.scheme(), "https" | "http")
         && url.has_host()
         && url.username().is_empty()
         && url.password().is_none()

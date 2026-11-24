@@ -53,8 +53,9 @@ A list item has `key`, `summary`, `status` (`name`, `category`: `new`,
 `parent`, when present, has `key`, `summary`, and `type`. Details add
 `description` (Markdown or `null`), `assignee` and `reporter` (each
 `{account_id, display_name}` or `null`), `labels`, `created`, and `children`
-(with the list item shape). The description renderer preserves lists, links
-and code blocks; it does not embed Jira media.
+(with the list item shape). The description renderer preserves lists, links,
+code blocks, and status text. It renders inline cards as links without
+fetching previews, and does not embed Jira media.
 
 | HTTP | `code` | Meaning |
 | --- | --- | --- |

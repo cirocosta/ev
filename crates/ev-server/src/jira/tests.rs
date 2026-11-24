@@ -182,7 +182,15 @@ async fn detail(
             {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[
                 {"type":"text","text":"Read "},{"type":"text","text":"runbook","marks":[{"type":"link","attrs":{"href":"https://example.com/runbook"}}]}
             ]}]}]},
-            {"type":"codeBlock","attrs":{"language":"sh"},"content":[{"type":"text","text":"echo hello"}]}
+            {"type":"codeBlock","attrs":{"language":"sh"},"content":[{"type":"text","text":"echo hello"}]},
+            {"type":"paragraph","content":[
+                {"type":"text","text":"Blocked by "},
+                {"type":"inlineCard","attrs":{"url":"https://example.com/browse/PAY-9"}},
+                {"type":"text","text":"; release state: "},
+                {"type":"status","attrs":{"text":"Do not ship <yet>","color":"red"}},
+                {"type":"text","text":"; invalid card: "},
+                {"type":"inlineCard","attrs":{"url":"javascript:alert(1)"}}
+            ]}
         ]},
         "assignee":{"accountId":"abc","displayName":"Fixture User","emailAddress":"fixture@example.com"},
         "reporter":null,"labels":["payments"],"created":"2026-10-01T00:00:00.000+0000"
@@ -259,7 +267,10 @@ async fn detail_walks_epic_story_and_subtask() {
     assert_eq!(epic["children"][1]["key"], "PAY-3");
     assert_eq!(
         epic["description"],
-        "- Read [runbook](<https://example.com/runbook>)\n\n```sh\necho hello\n```"
+        concat!(
+            "- Read [runbook](<https://example.com/runbook>)\n\n```sh\necho hello\n```\n\n",
+            r"Blocked by [Linked item](<https://example.com/browse/PAY-9>); release state: Do not ship \<yet\>; invalid card: Linked item"
+        )
     );
     assert_eq!(
         epic["assignee"],
