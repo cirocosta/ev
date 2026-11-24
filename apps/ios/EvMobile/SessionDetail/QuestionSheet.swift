@@ -76,13 +76,8 @@ struct QuestionSheet: View {
             // system's own sheets put their one action.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Button {
-                    let replies = question.questions.indices.map {
-                        Reply(
-                            options: chosen[$0].sorted(),
-                            text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        )
-                    }
-                    submit { await model.answer(question, replies: replies) }
+                    let sent = replies
+                    submit { await model.answer(question, replies: sent) }
                 } label: {
                     Text(sending ? "Sending" : "Send Answer")
                         .font(.body.weight(.semibold))
@@ -118,9 +113,14 @@ struct QuestionSheet: View {
         }
     }
 
+    private var replies: [Reply] {
+        question.questions.indices.map { Reply(chosen: chosen[$0], note: notes[$0]) }
+    }
+
+    /// By the replies that would be sent, so the button turns on only for
+    /// an answer that says something.
     private var answeredAll: Bool {
-        question.questions.indices
-            .allSatisfy { !chosen[$0].isEmpty || !notes[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+        replies.allSatisfy(\.answers)
     }
 
     private func toggle(_ i: Int, _ j: Int, multiple: Bool) {
