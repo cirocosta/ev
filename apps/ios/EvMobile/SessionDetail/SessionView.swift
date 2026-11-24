@@ -470,11 +470,6 @@ extension AnyTransition {
     static func rise(reduced: Bool) -> AnyTransition {
         reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity)
     }
-
-    /// A round control growing into place.
-    static func grow(reduced: Bool) -> AnyTransition {
-        reduced ? .opacity : .scale.combined(with: .opacity)
-    }
 }
 
 /// A message on its way, drawn as the bubble it is about to become.
