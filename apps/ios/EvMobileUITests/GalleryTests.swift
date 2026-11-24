@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     func testEverySectionInEveryAppearance() {
-        let sections = ["tokens", "tools", "plan", "agents", "voice"]
+        let sections = ["tokens", "tools", "plan", "agents", "voice", "diff"]
         struct Look {
             var name: String
             var appearance: XCUIDevice.Appearance

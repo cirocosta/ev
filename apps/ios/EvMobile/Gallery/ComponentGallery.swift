@@ -12,7 +12,7 @@
         }
 
         enum Section: String, CaseIterable, Identifiable {
-            case tokens, tools, plan, agents, voice
+            case tokens, tools, plan, agents, voice, diff
             var id: String {
                 rawValue
             }
@@ -24,6 +24,7 @@
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
+                case .diff: "Diff"
                 }
             }
         }
@@ -91,6 +92,7 @@
                     }
                     .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
                 }
+            case .diff: diffStates
             case .voice:
                 state("The voice") { SpokenRow(line: SpokenItem(
                     mine: false,
@@ -99,6 +101,25 @@
                 state("The person, as they speak") {
                     SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
                 }
+            }
+        }
+
+        /// A file's diff in each state it has.
+        @ViewBuilder private var diffStates: some View {
+            state("A file with a review thread") {
+                VStack(spacing: 0) {
+                    DiffFileHeader(file: Fixture.file, folded: false) {}
+                    DiffFileBody(file: Fixture.file, rows: Diff.rows(Fixture.patch), threads: [Fixture.thread])
+                }
+                .padding(.horizontal, -(Space.block + 4))
+            }
+            state("Folded, renamed") {
+                DiffFileHeader(file: Fixture.renamed, folded: true) {}
+                    .padding(.horizontal, -(Space.block + 4))
+            }
+            state("No diff to show") {
+                DiffFileBody(file: Fixture.binary, rows: nil, threads: [])
+                    .padding(.horizontal, -(Space.block + 4))
             }
         }
 
@@ -202,6 +223,36 @@
             let texts = ["Read the issue and its comments", "Write the failing test", "Fix the cause", "Run the checks"]
             let steps = zip(texts, states).map { ["text": $0, "status": $1.rawValue] }
             return item(call("plan", ["title": "Fix the archive race", "steps": steps]), result: "ok")
+        }
+
+        static let patch = """
+        @@ -172,6 +172,8 @@ struct JobPage: View {
+             @State private var log = GitHub.LogModel()
+             @State private var attempt: Int
+        -    @State private var annotations: [GitHub.Annotation] = []
+        +    /// Whether the lines above the first error are shown.
+        +    @State private var whole = false
+        +    @State private var annotations: [GitHub.Annotation] = []
+             init(client: EvClient, route: JobRoute) {
+        """
+        static let file = GitHub.PullFile(
+            filename: "apps/ios/EvMobile/GitHub/CheckPages.swift", status: "modified", additions: 3, deletions: 1,
+            patch: patch
+        )
+        static let renamed = GitHub.PullFile(
+            filename: "apps/ios/EvMobile/GitHub/PullChanges.swift", status: "renamed", additions: 12, deletions: 4,
+            previousFilename: "apps/ios/EvMobile/GitHub/Diff.swift", patch: ""
+        )
+        static let binary = GitHub.PullFile(filename: "docs/shot.png", status: "added", additions: 0, deletions: 0)
+        static var thread: GitHub.Thread {
+            let comment = #"{"id":1,"author":{"login":"dot"},"body":"Should this default to the error line instead?"}"#
+            let path = "apps/ios/EvMobile/GitHub/CheckPages.swift"
+            let anchor = #""path":"\#(path)","side":"RIGHT","line":174,"outdated":false,"resolved":false"#
+            let json = #"{"id":7,\#(anchor),"comments":[\#(comment)]}"#
+            guard let thread = try? JSONDecoder().decode(GitHub.Thread.self, from: Data(json.utf8)) else {
+                fatalError("a gallery thread that does not decode")
+            }
+            return thread
         }
 
         static let child = "c1a37f2f52e07d4f24cbf745b2b6fd43"

@@ -391,6 +391,14 @@ public extension EvClient {
         return try await github(path, as: GitHub.Detail.self)
     }
 
+    /// One page of the files a pull request changes, with their patches.
+    func githubPullFiles(_ repository: GitHub.Repository, pull: Int, page: Int = 1) async throws -> GitHub.PullFiles {
+        try await github(
+            Self.repo(repository) + "/pulls/\(pull)/files",
+            query: [URLQueryItem(name: "page", value: String(page))], as: GitHub.PullFiles.self
+        )
+    }
+
     func githubChecks(_ repository: GitHub.Repository, pull: Int) async throws -> GitHub.Checks {
         try await github(Self.repo(repository) + "/pulls/\(pull)/checks", as: GitHub.Checks.self)
     }
