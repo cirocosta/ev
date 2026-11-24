@@ -56,12 +56,16 @@ final class Alerts {
     }
 
     func apply(_ frame: NoticeFrame, from server: URL) {
-        var fold = folds[server] ?? NoticeFold()
-        let raised = fold.apply(frame)
-        folds[server] = fold
-        if let newest = raised.last(where: { SessionRef(server: server, id: $0.session) != onScreen }) {
+        // folded in place: a copy taken out and put back would copy every
+        // slot, and the growing record of what was raised, on each frame.
+        let raised = folds[server, default: NoticeFold()].apply(frame)
+        // the server lists notices newest first, and the fold keeps that
+        // order: the first not on screen is the newest.
+        if let newest = raised.first(where: { SessionRef(server: server, id: $0.session) != onScreen }) {
             shown = Alert(server: server, notice: newest)
-        } else if let shown, shown.server == server, !fold.waits(shown.notice.id, state: shown.notice.state) {
+        } else if let shown, shown.server == server,
+                  folds[server]?.waits(shown.notice.id, state: shown.notice.state) != true
+        {
             // answered elsewhere, or withdrawn: nothing to tell.
             self.shown = nil
         }
