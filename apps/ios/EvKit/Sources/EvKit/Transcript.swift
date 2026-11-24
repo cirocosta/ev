@@ -20,6 +20,8 @@ public struct FeedItem: Identifiable, Sendable {
         case milestone(String)
         /// A line said in a live voice room.
         case spoken(SpokenItem)
+        /// How long the model thought before a request's output, and what.
+        case thinking(ThinkingItem)
     }
 }
 
@@ -223,6 +225,16 @@ public struct Transcript: Sendable {
             runningTurn = t.id
             turnStartedAt = e.date
             editedPaths = []
+        case let .reasoning(r):
+            // a request that started answering at once has nothing to show.
+            if r.durationMs >= 1000 || r.text?.isEmpty == false {
+                let summary = r.text.flatMap { $0.isEmpty ? nil : $0 }
+                append(
+                    e,
+                    id: "reasoning-\(e.seq)",
+                    .thinking(ThinkingItem(seconds: Double(r.durationMs) / 1000, summary: summary))
+                )
+            }
         case let .message(m): message(e, m)
         case let .approval(a): wait(e, a)
         case let .decision(d): decide(d)

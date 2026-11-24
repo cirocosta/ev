@@ -201,3 +201,58 @@ struct TraceRule: View {
             .accessibilityHidden(true)
     }
 }
+
+/// How long the model thought before answering, as a quiet line; when the
+/// provider summarized its reasoning, a tap opens the summary under it.
+struct ThinkingRow: View {
+    let item: ThinkingItem
+    @State private var open: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(item: ThinkingItem, open: Bool = false) {
+        self.item = item
+        _open = State(initialValue: open)
+    }
+
+    var body: some View {
+        if let summary = item.summary {
+            VStack(alignment: .leading, spacing: Space.item) {
+                Button {
+                    withAnimation(Motion.toggle(reduceMotion)) { open.toggle() }
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                        Text(ThinkingLabel.text(item.seconds))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Spacer(minLength: 0)
+                    }
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .contentShape(.rect)
+                    .hitTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(ThinkingLabel.text(item.seconds))
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .accessibilityHint(open ? "Hides the summary" : "Shows a summary of the reasoning")
+                if open {
+                    MarkdownText(source: summary)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.inkDim)
+                        .padding(.leading, Space.block)
+                        .overlay(alignment: .leading) { TraceRule() }
+                        .padding(.leading, 7)
+                        .transition(.opacity)
+                }
+            }
+        } else {
+            // nothing to open: a plain line, not a disabled control.
+            Text(ThinkingLabel.text(item.seconds))
+                .font(.aside)
+                .foregroundStyle(Theme.inkDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}

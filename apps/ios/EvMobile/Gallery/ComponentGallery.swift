@@ -12,7 +12,7 @@
         }
 
         enum Section: String, CaseIterable, Identifiable {
-            case tokens, tools, plan, agents, voice
+            case tokens, tools, plan, agents, voice, thinking
             var id: String {
                 rawValue
             }
@@ -24,6 +24,7 @@
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
+                case .thinking: "Thinking"
                 }
             }
         }
@@ -91,6 +92,7 @@
                     }
                     .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
                 }
+            case .thinking: thinkingStates
             case .voice:
                 state("The voice") { SpokenRow(line: SpokenItem(
                     mine: false,
@@ -100,6 +102,26 @@
                     SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
                 }
             }
+        }
+
+        /// The thinking row with a summary, which opens, and without one.
+        @ViewBuilder private var thinkingStates: some View {
+            state("Thought, with a summary") {
+                ThinkingRow(item: ThinkingItem(
+                    seconds: 5.2,
+                    summary: "Image optimization reruns because its cache key includes the commit."
+                ))
+            }
+            state("Opened") {
+                ThinkingRow(
+                    item: ThinkingItem(
+                        seconds: 5.2,
+                        summary: "Image optimization reruns because its cache key includes the commit."
+                    ),
+                    open: true
+                )
+            }
+            state("Thought, without one") { ThinkingRow(item: ThinkingItem(seconds: 74, summary: nil)) }
         }
 
         private func state(_ name: String, @ViewBuilder _ row: () -> some View) -> some View {
