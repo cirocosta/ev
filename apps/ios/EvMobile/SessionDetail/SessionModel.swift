@@ -154,6 +154,9 @@ final class SessionModel {
         }
         scheduleInfoRefresh(delay: .zero)
         let mine = beginFollowing()
+        // on every way out: an early return is this follower's end too,
+        // and a newer follower's is left to it.
+        defer { endFollowing(mine) }
         for await element in client.follow(id, after: transcript.cursor) {
             // the view came back and follows anew: what this follower
             // still holds of its stream, the new one asked for too.
@@ -164,7 +167,6 @@ final class SessionModel {
             }
             guard await fold(kept: kept, as: mine) else { return }
         }
-        endFollowing(mine)
     }
 
     private func apply(_ e: Event) {
