@@ -24,7 +24,10 @@ struct Composer: View {
     /// Images on their way, picked or pasted: their places in the draft
     /// are held from the moment they are asked for.
     @State private var pending = 0
-    private var uploading: Bool { pending > 0 }
+    private var uploading: Bool {
+        pending > 0
+    }
+
     @State private var sent = 0
     @State private var stops = 0
     /// Small previews of uploaded images, by blob ref, for the draft.
@@ -199,6 +202,9 @@ struct Composer: View {
                 }
             }
         }
+        .modifier(PasteImages { images in
+            Task { await add(images.map { image in { image } }) }
+        })
     }
 
     /// The previews worth holding: those of the draft, and those of the
@@ -292,6 +298,7 @@ struct Composer: View {
     }
 }
 
+/// An image on the pasteboard, as its bytes.
 struct PastedImage: Transferable {
     let data: Data
     static var transferRepresentation: some TransferRepresentation {
@@ -299,14 +306,13 @@ struct PastedImage: Transferable {
     }
 }
 
-struct PasteProbe: ViewModifier {
-    let perform: ([NSItemProvider]) -> Void
+/// Paste, from the edit menu or a hardware keyboard's command-V, hands
+/// images to `perform`; text still pastes into the field.
+struct PasteImages: ViewModifier {
+    let perform: ([Data]) -> Void
     func body(content: Content) -> some View {
         if #available(iOS 27, *) {
-            content.pasteDestination(for: PastedImage.self) { p in
-                NSLog("PASTEPROBE got %d", p.count)
-                perform(p.map { NSItemProvider(item: $0.data as NSData, typeIdentifier: "public.png") })
-            }
+            content.pasteDestination(for: PastedImage.self) { perform($0.map(\.data)) }
         } else {
             content
         }
