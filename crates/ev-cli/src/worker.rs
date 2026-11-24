@@ -139,68 +139,65 @@ fn supervise(
     packing: &Path,
     listener: Option<std::os::unix::net::UnixListener>,
 ) -> Result<i32> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            // install before spawning so an early SIGTERM cannot be lost.
-            use tokio::signal::unix::{SignalKind, signal};
-            let mut terminate = signal(SignalKind::terminate())?;
-            // PID 1 keeps the default, ignored, hangup and interrupt.
-            let mut ends = match listener {
-                Some(_) => Some((
-                    signal(SignalKind::hangup())?,
-                    signal(SignalKind::interrupt())?,
-                )),
-                None => None,
-            };
-            let listener = listener
-                .map(|listener| {
-                    listener.set_nonblocking(true)?;
-                    tokio::net::UnixListener::from_std(listener)
-                })
-                .transpose()?;
-            let tree = listener.is_some();
-            // a child's exit, including an adopted orphan's, wakes PID 1;
-            // nothing polls while the pod is quiet.
-            let mut exited = signal(SignalKind::child())?;
-            let worker = worker.spawn()?;
-            let worker = rustix::process::Pid::from_child(&worker);
-            loop {
-                tokio::select! {
-                    _ = terminate.recv() => {
-                        // the pod is being deleted, which ev does only after
-                        // its pack; a pack's marker must not hold the pod.
-                        let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
-                        if tree {
-                            tear_down();
-                        }
-                        return Ok(0);
-                    }
-                    () = hangup_or_interrupt(&mut ends) => {
-                        let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
+    crate::current_thread_runtime()?.block_on(async {
+        // install before spawning so an early SIGTERM cannot be lost.
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        // PID 1 keeps the default, ignored, hangup and interrupt.
+        let mut ends = match listener {
+            Some(_) => Some((
+                signal(SignalKind::hangup())?,
+                signal(SignalKind::interrupt())?,
+            )),
+            None => None,
+        };
+        let listener = listener
+            .map(|listener| {
+                listener.set_nonblocking(true)?;
+                tokio::net::UnixListener::from_std(listener)
+            })
+            .transpose()?;
+        let tree = listener.is_some();
+        // a child's exit, including an adopted orphan's, wakes PID 1;
+        // nothing polls while the pod is quiet.
+        let mut exited = signal(SignalKind::child())?;
+        let worker = worker.spawn()?;
+        let worker = rustix::process::Pid::from_child(&worker);
+        loop {
+            tokio::select! {
+                _ = terminate.recv() => {
+                    // the pod is being deleted, which ev does only after
+                    // its pack; a pack's marker must not hold the pod.
+                    let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
+                    if tree {
                         tear_down();
-                        return Ok(0);
                     }
-                    // a pack only reads who listens; take its connection so
-                    // the queue never fills.
-                    () = accept(listener.as_ref()) => {}
-                    _ = exited.recv() => {
-                        // signals coalesce: reap every exited child.
-                        while let Some((pid, status)) =
-                            reap_child(rustix::process::WaitOptions::NOHANG)?
-                        {
-                            if pid == worker && !packing.exists() {
-                                if tree {
-                                    tear_down();
-                                }
-                                return Ok(status.exit_status().unwrap_or(1));
+                    return Ok(0);
+                }
+                () = hangup_or_interrupt(&mut ends) => {
+                    let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
+                    tear_down();
+                    return Ok(0);
+                }
+                // a pack only reads who listens; take its connection so
+                // the queue never fills.
+                () = accept(listener.as_ref()) => {}
+                _ = exited.recv() => {
+                    // signals coalesce: reap every exited child.
+                    while let Some((pid, status)) =
+                        reap_child(rustix::process::WaitOptions::NOHANG)?
+                    {
+                        if pid == worker && !packing.exists() {
+                            if tree {
+                                tear_down();
                             }
+                            return Ok(status.exit_status().unwrap_or(1));
                         }
                     }
                 }
             }
-        })
+        }
+    })
 }
 
 /// Waits for a hangup or interrupt; never without the signals.

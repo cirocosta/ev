@@ -51,7 +51,7 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         "guest-bridge" => {
             crate::app::no_words(&Args::plain(rest, &[], &[])?)?;
-            return runtime()?
+            return crate::current_thread_runtime()?
                 .block_on(ev_vm::proxy::guest(Path::new("/data/state/ev.sock")))
                 .map_err(|e| Error::Message(e.to_string()));
         }
@@ -111,7 +111,7 @@ pub fn run(input: &[String]) -> Result<()> {
             } else {
                 args.get("cache").into()
             };
-            runtime()?.block_on(supervise(root, config, cache))
+            crate::current_thread_runtime()?.block_on(supervise(root, config, cache))
         }
         _ => unreachable!(),
     }
@@ -131,13 +131,6 @@ pub fn run(input: &[String]) -> Result<()> {
 fn read_config<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
     let file = std::fs::File::open(path).map_err(|error| Error::at(path, error))?;
     serde_json::from_reader(file).map_err(|error| Error::at(path, error))
-}
-
-#[cfg(target_os = "linux")]
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?)
 }
 
 #[cfg(target_os = "linux")]
