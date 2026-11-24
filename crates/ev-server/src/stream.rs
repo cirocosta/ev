@@ -106,10 +106,19 @@ fn project_replay(
 fn project_lines(piece: &[u8], view: EventView) -> Result<Option<Vec<u8>>, serde_json::Error> {
     // most full replay pieces cannot contain a private field. recognize
     // escaped keys too, including in journals written by older versions.
+    let find = |needle| memchr::memmem::Finder::new(needle);
+    let replay = find(b"\"replay\"".as_slice());
+    let escaped = find(br"\u00".as_slice());
+    let reasoning = find(b"\"reasoning\"".as_slice());
+    let encrypted = find(b"\"encrypted_content\"".as_slice());
+    let checkpoint = find(b"\"compaction".as_slice());
     let may_project = |bytes: &[u8]| {
         matches!(view, EventView::Compact)
-            || memchr::memmem::find(bytes, b"\"replay\"").is_some()
-            || memchr::memmem::find(bytes, br"\u00").is_some()
+            || escaped.find(bytes).is_some()
+            || (replay.find(bytes).is_some()
+                && (reasoning.find(bytes).is_some()
+                    || encrypted.find(bytes).is_some()
+                    || checkpoint.find(bytes).is_some()))
     };
     if !may_project(piece) {
         return Ok(None);
