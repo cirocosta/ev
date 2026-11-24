@@ -643,6 +643,7 @@ async fn journal_editor_save_preserves_later_durable_events() {
 async fn session_errors_preserve_http_status_and_wire_body() {
     use ev_session::{ErrorCode, SessionError};
     for (code, wire, status) in [
+        (ErrorCode::ArchiveTurnMismatch, "archive_turn_mismatch", 409),
         (ErrorCode::Cancelled, "cancelled", 400),
         (ErrorCode::Closed, "closed", 410),
         (ErrorCode::Conflict, "conflict", 409),
@@ -748,6 +749,83 @@ async fn pairing_prefers_the_active_tailnet_and_keeps_the_tcp_token_local() {
         value(tailnet).await,
         json!({"address":"http://100.64.0.1:7448"})
     );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn archive_checks_the_turn_the_client_observed() {
+    let (root, app) = fixture(true);
+    for (digit, final_body) in [("a", "matched"), ("b", "legacy"), ("c", "idle")] {
+        let id = digit.repeat(32);
+        let path = format!("/v1/sessions/{id}");
+        let archive = format!("{path}/archive");
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let before = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(before["status"], "idle");
+        assert_eq!(before["turn"], "");
+        let body = if final_body == "idle" {
+            // A nonempty turn id cannot match an idle session.
+            let refused =
+                request(app.clone(), "PUT", &archive, r#"{"expected_turn":"stale"}"#).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+            json!({"expected_turn": before["turn"]}).to_string()
+        } else {
+            // A second request starts work after the client's idle read.
+            // The shell stays active until archive cancels it.
+            let started = request(
+                app.clone(),
+                "POST",
+                &format!("{path}/commands"),
+                &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec sleep 60"})
+                    .to_string(),
+            )
+            .await;
+            assert_eq!(started.status(), StatusCode::OK);
+            let running = value(request(app.clone(), "GET", &path, "").await).await;
+            assert_eq!(running["status"], "running");
+            let null = request(app.clone(), "PUT", &archive, r#"{"expected_turn":null}"#).await;
+            assert_eq!(null.status(), StatusCode::BAD_REQUEST);
+            for expected in [&before["turn"], &json!("stale")] {
+                let refused = request(
+                    app.clone(), "PUT", &archive,
+                    &json!({"expected_turn": expected, "force": true, "review": {"summary":"not approved"}}).to_string(),
+                ).await;
+                assert_eq!(refused.status(), StatusCode::CONFLICT);
+                assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
+                let still_running = value(request(app.clone(), "GET", &path, "").await).await;
+                assert_eq!(still_running["status"], "running");
+                assert_eq!(still_running["turn"], running["turn"]);
+                assert!(!session.events().iter().any(|event| matches!(
+                    event["type"].as_str(),
+                    Some("archive.review" | "archive" | "close")
+                )));
+            }
+            if final_body == "matched" {
+                json!({"expected_turn": running["turn"], "review":{"summary":"confirmed"}})
+                    .to_string()
+            } else {
+                String::new()
+            }
+        };
+        let archived = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(archived.status(), StatusCode::OK);
+        let after = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_eq!(after["status"], "closed");
+        assert_eq!(after["archive"]["complete"], true);
+    }
     app.sessions.shutdown().unwrap();
 }
 
@@ -1708,11 +1786,21 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
         "no pool matches --on accelerator=t4:\n  gpu: accelerator is l4, not t4\n  kind-ev: accelerator is not set"
     );
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn info_advertises_route_capabilities() {
     // every server serves every route: only goals vary.
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "archive-turn-precondition-v1"),
+        "{info}"
+    );
     assert!(
         capabilities.iter().any(|c| c == "pod-image-hint-v1"),
         "{info}"
@@ -1721,7 +1809,12 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
         capabilities.iter().all(|c| matches!(
             c.as_str(),
             Some(
-                "goals" | "goals-v2" | "goal-milestones-v1" | "voice-room-v1" | "pod-image-hint-v1"
+                "goals"
+                    | "goals-v2"
+                    | "goal-milestones-v1"
+                    | "voice-room-v1"
+                    | "pod-image-hint-v1"
+                    | "archive-turn-precondition-v1"
             )
         )),
         "{info}"
@@ -2816,7 +2909,8 @@ async fn info_keeps_the_provider_row_schema() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -2869,7 +2963,8 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -2895,7 +2990,8 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -2913,7 +3009,8 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -2930,7 +3027,8 @@ async fn info_reads_credentials_on_every_request() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -2950,7 +3048,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goals-v2",
             "goal-milestones-v1",
             "voice-room-v1",
-            "pod-image-hint-v1"
+            "pod-image-hint-v1",
+            "archive-turn-precondition-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
