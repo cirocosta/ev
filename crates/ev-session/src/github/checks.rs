@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 /// Pages read from each source of checks.
 const CHECK_PAGES: u32 = 10;
+/// Pages of one workflow run's jobs, across its attempts.
+const JOB_PAGES: u32 = 5;
 
 impl Service {
     /// The checks of a pull request's head commit. A source that could not
@@ -169,18 +171,29 @@ impl Service {
             .filter_map(|run| run["actions"]["run_id"].as_u64())
             .collect();
         for run_id in ids {
-            let Ok(answer) = self
-                .get(
-                    access,
-                    &format!("/actions/runs/{run_id}/jobs"),
-                    &[("filter", "all".into()), ("per_page", "100".into())],
-                    "workflow jobs",
-                )
-                .await
-            else {
-                continue;
-            };
-            let jobs = answer.body["jobs"].as_array().cloned().unwrap_or_default();
+            // every attempt's jobs: a rerun matrix can pass a page.
+            let mut jobs = Vec::new();
+            for page in 1..=JOB_PAGES {
+                let Ok(answer) = self
+                    .get(
+                        access,
+                        &format!("/actions/runs/{run_id}/jobs"),
+                        &[
+                            ("filter", "all".into()),
+                            ("per_page", "100".into()),
+                            ("page", page.to_string()),
+                        ],
+                        "workflow jobs",
+                    )
+                    .await
+                else {
+                    break;
+                };
+                jobs.extend(answer.body["jobs"].as_array().cloned().unwrap_or_default());
+                if answer.next_page().is_none_or(|next| next <= page) {
+                    break;
+                }
+            }
             // the attempts of a job are the jobs of the same name in the run.
             let mut by_name: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
             for job in &jobs {

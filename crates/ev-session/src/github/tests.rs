@@ -44,6 +44,8 @@ pub(crate) struct World {
     pub listed: Option<usize>,
     /// Reads of one comment are held, to stop a dispatcher before its claim.
     pub hold_reads: bool,
+    /// The status reads of one comment answer with instead, if any.
+    pub read_status: Option<u16>,
     pub statuses_fail: bool,
     /// The download signature that is still valid.
     pub signature: u32,
@@ -288,6 +290,9 @@ pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
         ("GET", p) if p.starts_with("/issues/comments/") => {
             if world.hold_reads {
                 return Reply::Hold;
+            }
+            if let Some(status) = world.read_status {
+                return Reply::Json(status, json!({"message": "no"}));
             }
             let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
             match world.comments.iter().find(|c| c["id"] == id) {
@@ -818,4 +823,93 @@ fn the_settings_file_names_the_repositories_and_never_the_token() {
         run(missing.connection()).unwrap_err().code,
         ErrorCode::Unavailable
     );
+}
+
+fn edit_of_nine(id: &str) -> OperationRequest {
+    OperationRequest {
+        id: id.into(),
+        kind: "comment.update".into(),
+        comment_id: Some(9),
+        body: Some("new".into()),
+        expect: Some(writes::Expect {
+            title: None,
+            body: Some("old".into()),
+        }),
+        ..OperationRequest::default()
+    }
+}
+
+#[test]
+fn a_refused_check_rejects_the_write_so_it_is_never_sent_later() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world
+            .comments
+            .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+        world.read_status = Some(403);
+    }
+    let id = "b8".repeat(16);
+    let service = service(&fixture, home.path(), "t1");
+    let status = run(service.submit(OWNER, REPO, "ios", edit_of_nine(&id))).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    fixture.world.lock().unwrap().read_status = None;
+    // a restart finds nothing to send.
+    assert_eq!(run(service.recover()), 0);
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
+}
+
+#[test]
+fn a_failed_check_leaves_the_write_queued_and_says_so_as_unavailable() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world
+            .comments
+            .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+        world.read_status = Some(502);
+    }
+    let id = "c9".repeat(16);
+    let service = service(&fixture, home.path(), "t1");
+    let error = run(service.submit(OWNER, REPO, "ios", edit_of_nine(&id))).unwrap_err();
+    // not a refusal: the client keeps the write pending under its id.
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    fixture.world.lock().unwrap().read_status = None;
+    let status = run(service.submit(OWNER, REPO, "ios", edit_of_nine(&id))).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 1);
+}
+
+#[test]
+fn a_write_queued_long_before_a_restart_is_not_sent() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    fixture
+        .world
+        .lock()
+        .unwrap()
+        .comments
+        .push(json!({"id": 9, "body": "old", "user": {"login": "owner"}}));
+    fixture.world.lock().unwrap().read_status = Some(502);
+    let id = "d0".repeat(16);
+    let service = service(&fixture, home.path(), "t1");
+    assert!(run(service.submit(OWNER, REPO, "ios", edit_of_nine(&id))).is_err());
+    // age the queued record by two hours.
+    let path = home
+        .path()
+        .join("state/operations")
+        .join(format!("{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(record["phase"], "queued");
+    record["created"] = json!((chrono::Utc::now() - chrono::TimeDelta::hours(2)).to_rfc3339());
+    ev_store::fs::replace(&path, record.to_string().as_bytes()).unwrap();
+    fixture.world.lock().unwrap().read_status = None;
+    // a restart: a new process over the same records.
+    let restarted = super::tests::service(&fixture, home.path(), "t1");
+    assert_eq!(run(restarted.recover()), 1);
+    let status = run(restarted.operation(&id)).unwrap();
+    assert_eq!(status["phase"], "rejected", "{status}");
+    assert_eq!(fixture.count("PATCH", "/repos/o/r/issues/comments/9"), 0);
 }

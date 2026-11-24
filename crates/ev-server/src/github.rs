@@ -128,22 +128,30 @@ pub(crate) fn attempt_jobs(call: Call) -> Pending {
     })
 }
 
+/// Sends a write, or observes it. The work runs as a task of its own: a
+/// client that disconnects must not cancel it between saving a record and
+/// releasing the operation's lock, nor between a request and its receipt.
 pub(crate) fn submit(call: Call) -> Pending {
     Box::pin(async move {
         let request: OperationRequest = call.json()?;
-        let github = &call.app.github;
-        Ok(json_response(
-            github
-                .submit(call.param(0), call.param(1), &call.client, request)
-                .await?,
-        ))
+        let github = call.app.github.clone();
+        let (owner, name) = (call.param(0).to_owned(), call.param(1).to_owned());
+        let client = call.client.clone();
+        let status =
+            tokio::spawn(async move { github.submit(&owner, &name, &client, request).await })
+                .await
+                .map_err(|_| ServerError::internal("the GitHub write task failed"))??;
+        Ok(json_response(status))
     })
 }
 
 pub(crate) fn operation(call: Call) -> Pending {
     Box::pin(async move {
-        Ok(json_response(
-            call.app.github.operation(call.param(0)).await?,
-        ))
+        let github = call.app.github.clone();
+        let id = call.param(0).to_owned();
+        let status = tokio::spawn(async move { github.operation(&id).await })
+            .await
+            .map_err(|_| ServerError::internal("the GitHub write task failed"))??;
+        Ok(json_response(status))
     })
 }

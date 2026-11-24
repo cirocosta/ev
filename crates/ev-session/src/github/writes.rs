@@ -30,6 +30,8 @@ const MAX_TITLE: usize = 256;
 const MAX_BODY: usize = 60_000;
 /// Pages read when looking for an operation's marker.
 const RECONCILE_PAGES: u32 = 10;
+/// A queued write older than this at startup is rejected, not sent.
+const STALE_QUEUE: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 
 /// A write a client asks for. Fields not used by its kind must be absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -211,6 +213,16 @@ impl Service {
                 continue;
             }
             unfinished += 1;
+            // a write queued long before this start is not sent unasked.
+            let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
+                .is_ok_and(|created| chrono::Utc::now() - created.to_utc() > STALE_QUEUE);
+            if record.phase == Phase::Queued && stale {
+                let error = SessionError::unavailable(
+                    "the server restarted long after this write was submitted; nothing was sent",
+                );
+                let _ = self.reject(record, &error).await;
+                continue;
+            }
             let _ = self.drive(record).await;
         }
         unfinished
@@ -250,10 +262,10 @@ impl Service {
                     let (owner, name) = record.repository.split_once('/').unwrap_or_default();
                     let access = match self.access(owner, name).await {
                         Ok(access) => access,
-                        Err(error) if error.code == ErrorCode::Forbidden => {
+                        Err(error) if definitive_error(&error) => {
                             return self.reject(record, &error).await;
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(retryable(error)),
                     };
                     if access.credential != record.credential {
                         let error = SessionError::new(
@@ -262,7 +274,17 @@ impl Service {
                         );
                         return self.reject(record, &error).await;
                     }
-                    if let Some(current) = self.conflict(&access, &record.request).await? {
+                    let checked = match self.conflict(&access, &record.request).await {
+                        Ok(checked) => checked,
+                        // GitHub refused the read: nothing was sent, and the
+                        // client hears a refusal, so the record says so too.
+                        Err(error) if definitive_error(&error) => {
+                            return self.reject(record, &error).await;
+                        }
+                        // still queued: the answer must not read as a refusal.
+                        Err(error) => return Err(retryable(error)),
+                    };
+                    if let Some(current) = checked {
                         record.current = current;
                         let error = SessionError::conflict(
                             "GitHub's copy changed since this edit began; nothing was sent",
@@ -441,6 +463,24 @@ impl Service {
                 "the GitHub operation record was not saved: {error}"
             ))
         })
+    }
+}
+
+/// A refusal that will not change on a retry: the write is rejected.
+fn definitive_error(error: &SessionError) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Invalid
+    )
+}
+
+/// An error for a write that stays queued: never a refusal, which a client
+/// would take for "nothing was recorded".
+fn retryable(error: SessionError) -> SessionError {
+    if error.code == ErrorCode::Unavailable {
+        error
+    } else {
+        SessionError::unavailable(error.message)
     }
 }
 
