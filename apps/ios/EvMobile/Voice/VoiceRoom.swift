@@ -1,88 +1,44 @@
 import SwiftUI
 
-/// A conversation by voice, held in the composer's row of controls as a
-/// call is held in a pill while the phone does other things: the
-/// microphone, a word for what the room is doing with the person's words
-/// under it, and how long it has run. The field stays above it, so a
-/// message can be typed and sent while the room runs. Quiet: the one thing
-/// that moves is a soft ring around the microphone, which breathes while
-/// the room listens and quickens when it hears. It observes the room on
-/// its own, so the room's changes redraw this and not the composer. The
-/// session's feed stays the record of what was asked and answered.
+/// A conversation by voice, shown only by the composer's microphone: in
+/// the accent, with a soft ring that breathes while the room listens and
+/// moves with the voice, the person's as they speak and the session's as
+/// it answers. Nothing else joins the composer; the feed is the record of
+/// what was said. A tap ends the conversation; holding it offers mute,
+/// and cutting in while the session speaks. It observes the room on its
+/// own, so the room's changes redraw this and not the composer.
 struct VoiceRoom: View {
     let live: LiveVoice
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: Space.close) {
-            Button { live.toggleMute() } label: {
-                Image(systemName: live.muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(live.muted ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .frame(width: 28, height: 28)
-                    .background(Theme.fillStrong, in: .circle)
-                    .background { Breath(liveliness: liveliness) }
-                    // a finger's reach, past the pill's edge.
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-                    .padding(.horizontal, -8)
+        Menu {
+            if live.phase == .speaking {
+                Button("Cut In", systemImage: "hand.raised") { live.interrupt() }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(live.muted ? "Unmute" : "Mute")
-            // what the room is doing, in a word, and under it the person's
-            // newest words; while the session speaks, a tap here cuts in.
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: Space.item) {
-                    Text(status)
-                        .font(.caption.weight(.semibold))
-                        .contentTransition(.opacity)
-                    if let started = live.startedAt {
-                        // how long the room has been open.
-                        TimelineView(.periodic(from: started, by: 1)) { context in
-                            let seconds = max(0, Int(context.date.timeIntervalSince(started)))
-                            Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.inkDim)
-                        }
-                        .accessibilityHidden(true)
-                    }
-                }
-                if let words {
-                    Text(words)
-                        .font(.caption)
-                        .foregroundStyle(Theme.inkDim)
-                        .truncationMode(.head)
-                        .transition(.opacity)
-                }
+            Button(live.muted ? "Unmute" : "Mute", systemImage: live.muted ? "mic" : "mic.slash") {
+                live.toggleMute()
             }
-            .lineLimit(1)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
-            .onTapGesture { live.interrupt() }
-            .accessibilityElement(children: .combine)
-            .accessibilityHint(live.phase == .speaking ? "Cuts in" : "")
-            .accessibilityAddTraits(live.phase == .speaking ? .isButton : [])
-            .accessibilityIdentifier("live-voice")
+            Button("End Live Voice", systemImage: "xmark", role: .destructive) { live.end() }
+        } label: {
+            Image(systemName: live.muted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(live.muted ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: 32, height: 32)
+                .background { Breath(liveliness: liveliness) }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        } primaryAction: {
+            live.end()
         }
-        .padding(.leading, Space.item)
-        .padding(.trailing, Space.block)
-        .frame(height: 38)
-        .background(Theme.fill, in: .capsule)
+        .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: live.phase)
-        .animation(Motion.arrive(reduceMotion), value: words == nil)
-        .animation(Motion.arrive(reduceMotion), value: status)
+        .accessibilityLabel("Live Voice")
+        .accessibilityValue(status)
+        .accessibilityHint("Ends the conversation. Hold for more.")
+        .accessibilityIdentifier("live-voice")
         .modifier(NetworkDictationChoice())
-    }
-
-    /// The person's own words: in a room with codex, those of the exchange
-    /// under way, as they are recognized; else what is heard now, or their
-    /// last line. Never the session's: its answer is a message in the feed.
-    private var words: String? {
-        let words = live.isRoom ? live.said.mine : LiveVoice.mine(of: live.exchange, heard: live.heard)
-        return words?.isEmpty == false ? words : nil
     }
 
     private var status: String {
@@ -124,27 +80,6 @@ struct VoiceRoom: View {
         case .listening: return live.heard.isEmpty ? .calm : .lively
         case .speaking: return .lively
         }
-    }
-}
-
-/// The way out of a conversation by voice, where the composer's microphone
-/// is while one runs: plain, and red as a call's end. Leaving is not a
-/// thing to warn about.
-struct EndLiveVoice: View {
-    let live: LiveVoice
-
-    var body: some View {
-        Button { live.end() } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(.red, in: .circle)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("End Live Voice")
     }
 }
 
