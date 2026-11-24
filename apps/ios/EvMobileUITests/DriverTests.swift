@@ -264,7 +264,18 @@ final class DriverTests: XCTestCase {
     }
 
     private func texts(_ app: XCUIApplication) -> String {
-        let labels = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
+        // one snapshot of the tree: resolving element by element races a
+        // live feed, and a text gone between the count and the read fails
+        // the whole drive.
+        guard let root = try? app.snapshot() else { return "error: no snapshot\n" }
+        var labels: [String] = []
+        var stack = [root]
+        while let node = stack.popLast() {
+            if node.elementType == .staticText, !node.label.isEmpty {
+                labels.append(node.label)
+            }
+            stack.append(contentsOf: node.children.reversed())
+        }
         return labels.joined(separator: "\n") + "\n"
     }
 
