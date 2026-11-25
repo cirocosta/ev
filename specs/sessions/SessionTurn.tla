@@ -7,8 +7,10 @@ vars == <<turn, target, phase, attempt, uncertain, wire, journal>>
 
 (* The displayed composer offers Steer for A. Before its action runs, the
    session can finish A or start B. Slots 1 and 2 send the original and
-   its retry. Slot 3 is automatic after a turn mismatch, or a person
-   sending again after taking back an explicitly refused input. *)
+   its retry. Slot 3 is the person sending again after taking back an
+   explicitly refused input, a turn mismatch included: the phone sends
+   nothing by itself, as a mismatch speaks only for the journal that
+   answered. Slot 3 is automatic only in the broken "conflict" variant. *)
 Slots == 1..3
 InputId(i) == IF i = 3 \/ (i = 2 /\ Bug = "fresh") THEN i ELSE 1
 Running == CASE turn \in {"modelA", "shellA"} -> "A"
@@ -33,14 +35,15 @@ Post(i) == /\ \/ /\ i = 1 /\ phase = "ready"
 Admit(i) ==
     /\ wire[i] \in {"inFlight", "editInFlight"}
     /\ LET replay == \E k \in 1..Len(journal) : journal[k].id = InputId(i)
-           response == IF replay /\ Bug # "lateDedupe" THEN "ok"
+           response == IF replay THEN "ok"
                        ELSE IF i = 3 THEN "ok"
                        ELSE IF turn = "shellA" THEN "conflict"
                        ELSE IF target # "none" /\ target # Running THEN "mismatch"
                        ELSE "ok"
            mode == CASE wire[i] = "editInFlight" -> "edit"
                    [] i = 3 -> "queue" [] OTHER -> "steer"
-           entry == [id |-> InputId(i), mode |-> mode,
+           after == IF \E j \in 1..2 : wire[j] = "mismatch" THEN "mismatch" ELSE "other"
+           entry == [id |-> InputId(i), mode |-> mode, after |-> after,
                      running |-> Running, bound |-> IF i = 3 THEN "none" ELSE target]
        IN /\ wire' = [wire EXCEPT ![i] = response]
           /\ journal' = IF response = "ok" /\ (~replay \/ Bug = "appendReplay")
@@ -74,7 +77,6 @@ Receive ==
     /\ phase = "waiting"
     /\ wire[attempt] \in {"ok", "mismatch", "conflict", "denied"}
     /\ phase' = CASE wire[attempt] = "ok" -> "done"
-                  [] wire[attempt] = "mismatch" -> "replace"
                   [] wire[attempt] = "conflict" /\ Bug = "conflict" -> "replace"
                   [] OTHER -> "refused"
     /\ UNCHANGED <<turn, target, attempt, uncertain, wire, journal>>
@@ -96,7 +98,8 @@ AtMostOneInput == Len(journal) <= 1
 QueueOnlyAfterTarget == \A k \in 1..Len(journal) : journal[k].mode = "queue" => journal[k].running # "A"
 OnlySteerDisplayedTurn == \A k \in 1..Len(journal) : journal[k].mode = "steer" => (journal[k].bound = "A" /\ journal[k].running = "A")
 
-(* Reachability check: the corrected client can still queue a replacement. *)
-NoReplacement == \A k \in 1..Len(journal) : journal[k].mode # "queue"
+(* Reachability check: after a definitive turn mismatch the person can
+   still take the input back and send it anew. *)
+NoReplacement == \A k \in 1..Len(journal) : ~(journal[k].mode = "edit" /\ journal[k].after = "mismatch")
 
 ====

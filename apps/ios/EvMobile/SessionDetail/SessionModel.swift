@@ -344,7 +344,7 @@ final class SessionModel {
     }
 
     /// What a steer says when its turn ended before it arrived.
-    static let missedTurn = "Its turn ended before it arrived. Edit it to queue it for the next turn."
+    static let missedTurn = "Its turn ended before it arrived."
 
     func retry(_ item: Outgoing) {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].failure != nil else { return }
