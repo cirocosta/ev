@@ -33,6 +33,13 @@ impl OpenFile {
         let parts = components(path)?;
         Self::open_parts(root, path, &parts, false)
     }
+    fn open_skill(root: &str, path: &str) -> Result<Self> {
+        let relative = components(path)?;
+        // walk the admitted absolute root too; it may have changed during decoding.
+        let mut parts: Vec<_> = root.split('/').filter(|part| !part.is_empty()).collect();
+        parts.extend(relative);
+        Self::open_parts("/", path, &parts, false)
+    }
     fn captured(target: &Path, requested: &str) -> Result<Self> {
         let target = target
             .to_str()
@@ -386,7 +393,7 @@ impl Session {
             ));
         }
         let mut opened = if scoped {
-            OpenFile::open(cwd, &path)?
+            OpenFile::open_skill(cwd, &path)?
         } else {
             OpenFile::captured(key, &path)?
         };
@@ -615,6 +622,38 @@ fn resolves_within(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_open_requires_real_directories_throughout_the_root() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("ev-skill-open-{}", new_id()));
+        fs::create_dir_all(dir.join("parent/skill")).unwrap();
+        let dir = fs::canonicalize(dir).unwrap();
+        symlink(dir.join("parent/skill"), dir.join("skill-link")).unwrap();
+        symlink(dir.join("parent"), dir.join("parent-link")).unwrap();
+        // no file is opened: distinguish rejection of the directory component
+        // from successful traversal followed by an absent leaf.
+        let code = |root| {
+            OpenFile::open_skill(dir.join(root).to_str().unwrap(), "absent")
+                .err()
+                .unwrap()
+                .code
+        };
+        let observed = [
+            code("parent/skill"),
+            code("skill-link"),
+            code("parent-link/skill"),
+        ];
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            observed,
+            [
+                ErrorCode::NotFound,
+                ErrorCode::Unavailable,
+                ErrorCode::Unavailable
+            ]
+        );
+    }
 
     #[test]
     fn accessible_reader_keeps_text_bounds_and_scoped_reader_policy() {
