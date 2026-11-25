@@ -288,35 +288,6 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use ev_host::Time;
-
-    use super::*;
-
-    #[test]
-    fn progress_between_single_frame_gestures_is_not_continuous() {
-        let mut frames = [1, 2, 3].map(|gesture| {
-            let seq = gesture as u64;
-            let time = FrameTime::new(Time::from_nanos(seq), Time::from_nanos(seq + 1), 1);
-            Frame {
-                time: time.with_kind(FrameKind::Resize),
-                size: (900.0, 650.0),
-                seq,
-                tail: Some((seq, 0)),
-                following: true,
-                live: true,
-                transaction: true,
-                gesture,
-                sample: None,
-            }
-        });
-        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 0));
-        frames[2].gesture = frames[1].gesture;
-        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 1));
-    }
-}
-
 fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     if trace.overflow != 0 || !trace.received.is_empty() || !trace.applied.is_empty() {
         fail("draw-only trace overflowed or retained pointer packets");
@@ -405,4 +376,33 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
             Some((at - draw.time.now).as_nanos())
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_host::Time;
+
+    use super::*;
+
+    #[test]
+    fn progress_between_single_frame_gestures_is_not_continuous() {
+        let mut frames = [1, 2, 3].map(|gesture| {
+            let seq = gesture as u64;
+            let time = FrameTime::new(Time::from_nanos(seq), Time::from_nanos(seq + 1), 1);
+            Frame {
+                time: time.with_kind(FrameKind::Resize),
+                size: (900.0, 650.0),
+                seq,
+                tail: Some((seq, 0)),
+                following: true,
+                live: true,
+                transaction: true,
+                gesture,
+                sample: None,
+            }
+        });
+        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 0));
+        frames[2].gesture = frames[1].gesture;
+        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 1));
+    }
 }

@@ -72,6 +72,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     crate::window::run(setup, Some(Box::new(script)), None)
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent capture, edge, watchdog and drain switches of one run.
 struct SelectionRun {
     capture: bool,
     right: SessionKey,
@@ -630,6 +631,7 @@ fn validate_packets(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one report: validate, then print every measured phase in order.
 fn display_report(
     trace: &selection_measure::Report,
     receipts: &[PointerReceipt],
