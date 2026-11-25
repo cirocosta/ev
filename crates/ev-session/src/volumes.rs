@@ -236,7 +236,7 @@ impl Manager {
         if let Some(session) = self.loaded(&request.id) {
             return matches(&lock(&session.inner).state.session);
         }
-        let Some(header) = passive_volume_header(&self.path(&request.id)) else {
+        let Some((header, _)) = passive_volume_header(&self.path(&request.id)) else {
             return Ok(false);
         };
         matches(&header["session"])
@@ -446,6 +446,14 @@ impl Manager {
 
     /// An open session whose directory is inside `path`.
     fn working_in(&self, path: &Path) -> Result<Option<String>> {
+        self.scan_working_in(path, |_| Ok(()))
+    }
+
+    fn scan_working_in(
+        &self,
+        path: &Path,
+        mut before_read: impl FnMut(&str) -> Result<()>,
+    ) -> Result<Option<String>> {
         for entry in fs::read_dir(&self.config.directory)? {
             let name = entry?.file_name();
             let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
@@ -454,12 +462,17 @@ impl Manager {
             if !valid_id(id) {
                 continue;
             }
+            before_read(id)?;
             let within = |closed: bool, links: &Value| {
                 !closed && Path::new(text(links, "cwd")).starts_with(path)
             };
             let working = if let Some(working) = self.with_links(id, within) {
                 working
             } else {
+                #[cfg(test)]
+                if let Some(hook) = BEFORE_WORKING_REPLAY.take() {
+                    hook();
+                }
                 let state = self.readable_state(id)?;
                 within(state.closed, &state.session)
             };
@@ -690,9 +703,18 @@ impl Manager {
     fn retire_volume(&self, handle: &str) -> Result<Retired> {
         let volume = self.get_volume(handle)?;
         if is_jira_capture(&volume) {
+            // Replay may fold whole journals. Record what the scan covered
+            // before taking the fence that excludes creates and loads.
+            let mut checked = BTreeMap::new();
+            let worker = self.scan_working_in(&volume.path, |id| {
+                checked.insert(id.to_owned(), crate::journal_stamp(&self.path(id))?);
+                Ok(())
+            })?;
+            Self::check_volume_worker(worker)?;
+
             let _operation = self.operation();
-            self.check_unrecorded_jira_capture(handle)?;
-            self.check_volume_removal(&volume)?;
+            self.check_volume_owner(&volume)?;
+            self.check_jira_retirement(&volume, &checked)?;
             // Never wait behind an exporter while holding the admission fence.
             return self
                 .volume_store()?
@@ -706,6 +728,11 @@ impl Manager {
     }
 
     fn check_volume_removal(&self, volume: &Volume) -> Result<()> {
+        self.check_volume_owner(volume)?;
+        Self::check_volume_worker(self.working_in(&volume.path)?)
+    }
+
+    fn check_volume_owner(&self, volume: &Volume) -> Result<()> {
         if let Some(owner) = volume.labels.get("session")
             && self.path(owner).exists()
         {
@@ -713,7 +740,11 @@ impl Manager {
                 "session {owner} owns this volume, which goes when that session is deleted with ev sessions delete or the viewer"
             )));
         }
-        if let Some(other) = self.working_in(&volume.path)? {
+        Ok(())
+    }
+
+    fn check_volume_worker(worker: Option<String>) -> Result<()> {
+        if let Some(other) = worker {
             return Err(SessionError::conflict(format!(
                 "close session {other}, which works in this volume, before removing it"
             )));
@@ -721,7 +752,11 @@ impl Manager {
         Ok(())
     }
 
-    fn check_unrecorded_jira_capture(&self, handle: &str) -> Result<()> {
+    fn check_jira_retirement(
+        &self,
+        volume: &Volume,
+        checked: &BTreeMap<String, String>,
+    ) -> Result<()> {
         // the first event records the capture even for unloaded, closed, or
         // not-yet-composed sessions. Do not start replay just to find it.
         for entry in fs::read_dir(&self.config.directory)? {
@@ -734,7 +769,7 @@ impl Manager {
             else {
                 continue;
             };
-            let header = passive_volume_header(&entry.path()).ok_or_else(|| {
+            let (header, metadata) = passive_volume_header(&entry.path()).ok_or_else(|| {
                 SessionError::conflict(format!(
                     "cannot check whether session {id} retains the Jira capture"
                 ))
@@ -743,12 +778,23 @@ impl Manager {
                 .as_array()
                 .is_some_and(|inputs| {
                     inputs.iter().any(|input| {
-                        !text(input, "jira").is_empty() && text(input, "volume") == handle
+                        !text(input, "jira").is_empty() && text(input, "volume") == volume.handle
                     })
                 })
             {
                 return Err(SessionError::conflict(format!(
                     "session {id} retains this Jira capture; delete the session first"
+                )));
+            }
+            // cwd is fixed by the first record. Only a journal working in
+            // this volume needs the scan's proof that it was closed. A new
+            // or changed candidate must be checked on a retry, not replayed
+            // under the fence.
+            if Path::new(text(&header["session"], "cwd")).starts_with(&volume.path)
+                && checked.get(id) != Some(&crate::stamp(&metadata))
+            {
+                return Err(SessionError::conflict(format!(
+                    "session {id} changed during the volume scan; retry removal"
                 )));
             }
         }
@@ -855,7 +901,12 @@ mod pull;
 #[cfg(test)]
 mod tests;
 
-fn passive_volume_header(path: &Path) -> Option<Value> {
+#[cfg(test)]
+thread_local! {
+    static BEFORE_WORKING_REPLAY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
     const LIMIT: u64 = 1 << 20;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -866,7 +917,8 @@ fn passive_volume_header(path: &Path) -> Option<Value> {
         )
         .open(path)
         .ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
         return None;
     }
     let mut line = Vec::new();
@@ -877,5 +929,5 @@ fn passive_volume_header(path: &Path) -> Option<Value> {
         return None;
     }
     let event: Value = serde_json::from_slice(&line).ok()?;
-    (event["seq"] == 1 && event["type"] == "session").then_some(event)
+    (event["seq"] == 1 && event["type"] == "session").then_some((event, metadata))
 }
