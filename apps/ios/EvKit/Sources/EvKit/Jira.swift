@@ -171,17 +171,32 @@ public enum Jira {
         return known + other
     }
 
+    /// The two forms Jira's timestamps come in, with and without
+    /// fractional seconds; made once, not for every date decoded (#1506).
+    /// ISO8601DateFormatter is safe to share across threads.
+    private nonisolated(unsafe) static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private nonisolated(unsafe) static let whole: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// A Jira timestamp, with or without fractional seconds; nil when it
+    /// is neither.
+    static func date(_ text: String) -> Date? {
+        fractional.date(from: text) ?? whole.date(from: text)
+    }
+
     public static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = f.date(from: text) {
-                return date
-            }
-            f.formatOptions = [.withInternetDateTime]
-            if let date = f.date(from: text) {
+            if let date = date(text) {
                 return date
             }
             throw try DecodingError.dataCorruptedError(
