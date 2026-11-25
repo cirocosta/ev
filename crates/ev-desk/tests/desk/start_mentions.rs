@@ -1030,8 +1030,8 @@ fn first_enter_after_a_locked_start_fails_does_not_take_the_old_highlight() {
         .lock()
         .unwrap()
         .push_back("no session".into());
-    // Back through the context controls to Start, without an outside click.
-    for _ in 0..4 {
+    // Back through Sources and the context controls to Start, without an outside click.
+    for _ in 0..5 {
         rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
     }
     assert!(rig.desk().start_picker().is_some());
