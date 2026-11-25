@@ -32,6 +32,9 @@ pub(crate) struct Cache {
     /// others would only wait for `kept` there, so they queue here first,
     /// holding no worker that other routes need.
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
+    projection: Mutex<()>,
+    #[cfg(test)]
+    before_scan: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 #[derive(Default)]
 struct Kept {
@@ -46,8 +49,8 @@ struct Kept {
 /// A session's encoded entry and what it was decorated from. It holds
 /// the summary, so an unchanged one keeps its address.
 struct Entry {
-    #[expect(dead_code, reason = "held for its address, which keys the entry")]
     summary: Arc<Value>,
+    ordinal: usize,
     /// The directory whose origin it shows, and that origin.
     cwd: Option<String>,
     repo: Option<String>,
@@ -63,6 +66,7 @@ struct Listed {
     body: Bytes,
     tag: String,
     gzip: crate::gzip::Memo,
+    rows: Option<Arc<Vec<Row>>>,
 }
 /// What a listing shows besides the time: changes move one of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +84,132 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String, crate::gzip::Memo), S
     let listed = kept.listed.as_ref().expect("a current listing");
     Ok((listed.body.clone(), listed.tag.clone(), listed.gzip.clone()))
 }
+/// Hints can narrow a response, but an unsupported value must not hide rows.
+pub(crate) struct Hint {
+    statuses: u8,
+    top_level: bool,
+}
+impl Hint {
+    pub(crate) fn parse(status: Option<&str>, top_level: Option<&str>) -> Option<Self> {
+        let top_level = match top_level {
+            Some("true") => true,
+            None | Some("false") => false,
+            _ => return None,
+        };
+        let mut statuses = 0;
+        if let Some(status) = status {
+            for status in status.split(',') {
+                let bit = status_bit(status);
+                if bit == 0 {
+                    return None;
+                }
+                statuses |= bit;
+            }
+        }
+        (top_level || statuses != 0).then_some(Self {
+            statuses,
+            top_level,
+        })
+    }
+}
+
+fn status_bit(status: &str) -> u8 {
+    match status {
+        "idle" => 1 << 0,
+        "running" => 1 << 1,
+        "approval" => 1 << 2,
+        "question" => 1 << 3,
+        "closed" => 1 << 4,
+        "provisioning" => 1 << 5,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Default)]
+struct Row {
+    start: usize,
+    len: usize,
+    status: u8,
+    top_level: bool,
+}
+
+pub(crate) fn filtered(
+    app: &App,
+    hint: &Hint,
+    turn: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<(Bytes, String, Option<crate::gzip::Memo>), ServerError> {
+    // a burst of scans must not take the workers that full requests need.
+    let Ok(_projection) = app.listing.projection.try_lock() else {
+        let (body, tag, memo) = listing(app)?;
+        return Ok((body, tag, Some(memo)));
+    };
+    let mut kept = current(app)?;
+    let Kept {
+        listed, entries, ..
+    } = &mut *kept;
+    let listed = listed.as_mut().expect("a current listing");
+    // only hinted callers pay to look up summary fields and build an index.
+    let rows = listed
+        .rows
+        .get_or_insert_with(|| {
+            let mut rows = vec![Row::default(); entries.len()];
+            for entry in entries.values() {
+                rows[entry.ordinal] = Row {
+                    len: entry.bytes.len(),
+                    status: status_bit(entry.summary["status"].as_str().unwrap_or_default()),
+                    top_level: entry.summary["parent"].is_null(),
+                    ..Row::default()
+                };
+            }
+            let mut start = 1;
+            for row in &mut rows {
+                row.start = start;
+                start += row.len + 1;
+            }
+            Arc::new(rows)
+        })
+        .clone();
+    let (body, tag, gzip) = (listed.body.clone(), listed.tag.clone(), listed.gzip.clone());
+    // the scan needs only this generation, not admission to the catalogue.
+    drop(kept);
+    drop(turn);
+
+    #[cfg(test)]
+    {
+        let before_scan = app.listing.before_scan.lock().unwrap().take();
+        if let Some(before_scan) = before_scan {
+            before_scan();
+        }
+    }
+
+    let limit = (64 << 10).min(body.len() / 2);
+    if limit < 3 {
+        return Ok((body, tag, Some(gzip)));
+    }
+    let mut projected = vec![b'['];
+    for row in rows.iter().filter(|row| {
+        (!hint.top_level || row.top_level)
+            && (hint.statuses == 0 || hint.statuses & row.status != 0)
+    }) {
+        let comma = projected.len() > 1;
+        if projected.len() + row.len + usize::from(comma) + 2 > limit {
+            return Ok((body, tag, Some(gzip)));
+        }
+        if comma {
+            projected.push(b',');
+        }
+        projected.extend_from_slice(&body[row.start..row.start + row.len]);
+    }
+    projected.extend_from_slice(b"]\n");
+    let mut hash = std::hash::DefaultHasher::new();
+    hash.write(&projected);
+    Ok((
+        Bytes::from(projected),
+        format!("\"filter-{:016x}\"", hash.finish()),
+        None,
+    ))
+}
+
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
 /// bytes. It describes that session alone, so reading one costs the same
 /// however many sessions there are, and the listing is left as it stands.
@@ -126,7 +256,11 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     {
         return Ok(kept);
     }
-    rebuild(app, &mut kept, key, changed.as_ref())?;
+    if let Err(error) = rebuild(app, &mut kept, key, changed.as_ref()) {
+        // a failed rebuild may have drained entries from the old generation.
+        kept.listed = None;
+        return Err(error);
+    }
     Ok(kept)
 }
 /// List afresh as of `key`, reusing the entries of sessions whose jev
@@ -187,7 +321,7 @@ fn rebuild(
                 && entry.decisions == decisions
                 && entry.lapses.is_none_or(|at| started < at)
         });
-        let entry = match reused {
+        let mut entry = match reused {
             Some(reused) => reused,
             None => decorate(app, info, repo.map(str::to_owned), decisions, now, started)?,
         };
@@ -199,6 +333,7 @@ fn rebuild(
         }
         body.extend_from_slice(&entry.bytes);
         tag = tag.wrapping_add(entry.hash);
+        entry.ordinal = entries.len();
         entries.insert(address, entry);
     }
     drop(origins);
@@ -213,6 +348,7 @@ fn rebuild(
         body,
         tag,
         gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
+        rows: None,
     });
     Ok(())
 }
@@ -247,6 +383,7 @@ fn decorate(
     hash.write(&bytes);
     Ok(Entry {
         summary: info.clone(),
+        ordinal: 0,
         cwd: crate::repositories::directory(info).map(str::to_owned),
         repo,
         decisions,
@@ -668,6 +805,133 @@ mod tests {
         let request = request.body(axum::body::Body::empty()).unwrap();
         let router = crate::router(app.clone());
         Box::pin(async move { Ok(router.oneshot(request).await.unwrap()) })
+    }
+
+    #[tokio::test]
+    async fn session_list_hints_are_advisory() {
+        use axum::http::{StatusCode, header::ETAG};
+        let (root, app) = finished(16);
+        let id = finished_id(16);
+        let child = finished_id(17);
+        for (id, parent) in [
+            (&id, Value::Null),
+            (&child, json!({"session":id,"call":"child"})),
+        ] {
+            let event = json!({"seq":1,"time":"2025-01-02T00:00:00Z","type":"session",
+                "session":{"id":id,"cwd":root.path(),"parent":parent}});
+            let close = json!({"seq":2,"time":"2025-01-02T00:00:00Z","type":"close"});
+            std::fs::write(
+                root.path().join(format!("state/sessions/{id}.jsonl")),
+                format!("{event}\n{close}\n"),
+            )
+            .unwrap();
+        }
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        let tag = full.headers()[ETAG].clone();
+        let body = axum::body::to_bytes(full.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        for hint in [
+            "status=idle",
+            "status=idle,future",
+            "status=closed&top_level=future",
+            "status=closed,idle",
+        ] {
+            let response = get(&app, &format!("/v1/sessions?{hint}")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[ETAG], tag, "{hint}");
+            assert!(response.extensions().get::<crate::gzip::Memo>().is_some());
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+                body
+            );
+        }
+        let path = "/v1/sessions?status=closed%2Cquestion&top_level=true";
+        let response = get(&app, path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let projected_tag = response.headers()[ETAG].to_str().unwrap().to_owned();
+        assert_ne!(projected_tag, tag);
+        assert!(response.extensions().get::<crate::gzip::Memo>().is_none());
+        let projected = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&projected).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], id);
+        assert_eq!(
+            get_with_tag(&app, path, Some(&projected_tag))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_MODIFIED
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn held_zero_match_scan_leaves_the_listing_available() {
+        use axum::http::{StatusCode, header::ETAG};
+        let (_root, app) = finished(16);
+        let path = "/v1/sessions?status=closed";
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        let tag = full.headers()[ETAG].to_str().unwrap();
+        let empty = get(&app, path).await.unwrap();
+        let empty_tag = empty.headers()[ETAG].clone();
+        assert_eq!(
+            axum::body::to_bytes(empty.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+            "[]\n"
+        );
+
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            let _ = resume.recv();
+        }));
+        let held = tokio::spawn(get(&app, path));
+        let deadline = Duration::from_secs(5);
+        let id = finished_id(0);
+        let next = tokio::time::timeout(deadline, async {
+            paused.await.unwrap();
+            assert_eq!(
+                get_with_tag(&app, "/v1/sessions", Some(tag))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_MODIFIED
+            );
+            app.sessions.get(&id).unwrap().close("test").unwrap();
+            let full = get(&app, "/v1/sessions").await.unwrap();
+            assert_ne!(full.headers()[ETAG], tag);
+            let busy = get(&app, path).await.unwrap();
+            assert_eq!(busy.headers()[ETAG], full.headers()[ETAG]);
+        })
+        .await;
+        drop(release);
+        let held = held.await.unwrap().unwrap();
+        next.expect("the full poll and next generation finish before the scan resumes");
+        assert_eq!(held.headers()[ETAG], empty_tag);
+        assert_eq!(
+            axum::body::to_bytes(held.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+            "[]\n"
+        );
+        let next = get(&app, path).await.unwrap();
+        assert_ne!(next.headers()[ETAG], empty_tag);
+        let rows: Vec<Value> = serde_json::from_slice(
+            &axum::body::to_bytes(next.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], id);
+        app.sessions.shutdown().unwrap();
     }
 
     #[tokio::test]

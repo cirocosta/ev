@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use axum::body::Body;
-use axum::http::{Method, Request};
+use axum::http::Request;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use tokio::{
@@ -97,37 +97,20 @@ async fn execute(
     // future keeps across them is what each request allocates.
     let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
-            #[cfg(test)]
-            let queued = std::time::Instant::now();
             // waiting here holds no thread, and a caller that leaves
-            // while waiting never starts its work. listings take their
-            // turn first, so a burst of polls holds one worker, not all.
-            let turn = if route.method == Method::GET && route.path == "/v1/sessions" {
-                Some(call.app.listing.turn.clone().lock_owned().await)
-            } else {
-                None
-            };
+            // while waiting never starts its work.
             let permit = call.app.handlers.clone().acquire_owned().await;
             let histogram = call.app.requests.histogram(Some(route));
-            let reply = blocking(permit, move || {
-                let _turn = turn;
-                #[cfg(test)]
-                {
-                    let queue_time = HandlerQueueTime(queued.elapsed());
-                    handler(&call).map(|mut response| {
-                        response.extensions_mut().insert(queue_time);
-                        response
-                    })
-                }
-                #[cfg(not(test))]
-                handler(&call)
-            })
-            .await;
+            let reply = blocking(permit, move || handler(&call)).await;
             (reply, histogram)
         }
         Handler::Async(handler) => {
             let histogram = call.app.requests.histogram(Some(route));
             (handler(call).await, histogram)
+        }
+        Handler::SessionList => {
+            let histogram = call.app.requests.histogram(Some(route));
+            (crate::sessions::list(call).await, histogram)
         }
     };
     (reply.unwrap_or_else(IntoResponse::into_response), histogram)

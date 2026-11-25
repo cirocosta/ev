@@ -3375,6 +3375,62 @@ fn finished_journal() -> (String, String) {
 /// The frame a server ends the replay of a session's events with.
 const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
 
+#[test]
+fn session_list_hints_still_filter_on_a_legacy_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = "0123456789abcdef0123456789abcdef";
+    let (listener, info, sessions) = fixture_server(root, id);
+    let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
+    let mut child = rows[0].clone();
+    child["id"] = json!("child");
+    child["parent"] = json!({"session":id,"call":"child"});
+    let mut running = rows[0].clone();
+    running["id"] = json!("wrong-status");
+    running["status"] = json!("running");
+    rows.extend([child, running]);
+    let sessions = serde_json::to_string(&rows).unwrap();
+    let (asked, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let target = line.split_whitespace().nth(1).unwrap();
+            let body = match target.split('?').next().unwrap() {
+                "/v1/info" => info.as_str(),
+                "/v1/machines" => "[]",
+                "/v1/sessions" => {
+                    asked.send(target.to_owned()).unwrap();
+                    sessions.as_str()
+                }
+                _ => panic!("unexpected request: {line}"),
+            };
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let output = checked(run(
+        root,
+        &["sessions", "--status", "idle,question", "--top-level"],
+    ));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let visible: Vec<_> = stdout
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(visible, [id]);
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        "/v1/sessions?status=idle%2Cquestion&top_level=true"
+    );
+}
+
 /// A server on the socket of the state under `root` that lists `session`
 /// as idle and answers for its events with `status` and `events`; it
 /// keeps the request line of all it is asked.
