@@ -153,12 +153,16 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: directory.path()))
     }
 
-    @Test func aDayOldStartIsNotSent() async throws {
-        let firsts = store()
-        let then = Date(timeIntervalSince1970: 1_000_000)
-        try await firsts.keep(FirstInput(id: "i1", text: "late"), for: ref, now: then)
-        #expect(await firsts.pending(ref, now: then.addingTimeInterval(60)) != nil)
-        #expect(await firsts.pending(SessionRef(server: ref.server, id: "other"), now: then) == nil)
-        #expect(await firsts.pending(ref, now: then.addingTimeInterval(FirstInputs.lifetime)) == nil)
+    /// An offer the person has not answered goes once the journal shows
+    /// the message arrived after all, as a late delivery would.
+    @Test func anOfferGoesWhenItsInputArrives() async throws {
+        let (id, _) = await store().start("late but there", for: ref)
+        let opened = model(nil, Receipts(), store(), recovers: true)
+        try replay(opened)
+        await until { opened.recovered != nil }
+        try opened.receive(recordedInput(id, seq: 9))
+        await until { await store().pending(ref) == nil }
+        #expect(opened.recovered == nil)
+        #expect(await store().pending(ref) == nil)
     }
 }

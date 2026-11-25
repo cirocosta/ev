@@ -86,14 +86,17 @@ final class FirstInputRelaunchTests: XCTestCase {
 
         app.launchEnvironment = base.merging(["EV_OPEN": session]) { $1 }
         app.launch()
-        let offer = app.otherElements["recovered-first"].firstMatch
+        let offer = app.buttons["recovered-review"].firstMatch
         if point == "send" {
             XCTAssertTrue(offer.waitForExistence(timeout: 20), "the unsent message is offered")
             keep("2-offered-\(point)", of: app)
             try await Task.sleep(for: .seconds(2))
             let sentAlone = try await server.inputs(session)
             XCTAssertEqual(sentAlone, [], "nothing sent on its own")
-            app.buttons["recovered-send"].firstMatch.tap()
+            offer.tap()
+            let send = app.buttons["recovered-send"].firstMatch
+            XCTAssertTrue(send.waitForExistence(timeout: 5), "the review offers Send")
+            send.tap()
         } else {
             XCTAssertTrue(app.staticTexts[prompt].firstMatch.waitForExistence(timeout: 20), "the reopened session")
             XCTAssertFalse(offer.exists, "a message the server took is not offered")

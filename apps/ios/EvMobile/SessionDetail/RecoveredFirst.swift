@@ -1,35 +1,86 @@
 import SwiftUI
 
-/// A session's first message that an earlier launch kept and never sent
-/// (#1566), offered above the composer: the person sends it or lets it
-/// go. It stays on disk until one of those.
+/// A session's first message that an earlier launch kept and may never
+/// have sent (#1566), offered above the composer. The card shows its
+/// start; Review shows all of it, with Send and Discard, so nothing is
+/// sent that the person has not read. It stays until they choose, or
+/// until the journal shows it arrived after all.
 struct RecoveredFirst: View {
-    let model: SessionModel
+    let input: FirstInput
+    let send: () -> Void
+    let discard: () -> Void
+    @State private var reviewing = false
 
     var body: some View {
-        if let input = model.recovered {
+        Button { reviewing = true } label: {
             HStack(alignment: .firstTextBaseline, spacing: Space.block) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Not sent")
+                    Text("Recovered message")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.inkDim)
                     Text(input.text)
                         .font(.callout)
                         .foregroundStyle(Theme.ink)
-                        .lineLimit(3)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
-                Button("Discard") { Task { await model.discardRecovered() } }
-                    .accessibilityIdentifier("recovered-discard")
-                Button("Send") { model.sendRecovered() }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("recovered-send")
+                Text("Review").fontWeight(.semibold)
             }
             .padding(Space.block)
             .background(Theme.raised, in: .rect(cornerRadius: 14))
-            .padding(.horizontal, Space.block)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("recovered-first")
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Space.block)
+        .accessibilityIdentifier("recovered-review")
+        .sheet(isPresented: $reviewing) {
+            RecoveredReview(input: input) {
+                reviewing = false
+                send()
+            } discard: {
+                reviewing = false
+                discard()
+            }
+        }
+    }
+}
+
+/// All of a recovered message, to read before it is sent.
+private struct RecoveredReview: View {
+    let input: FirstInput
+    let send: () -> Void
+    let discard: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(input.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.block + 4)
+                    .accessibilityIdentifier("recovered-text")
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: Space.block) {
+                    Button("Discard", role: .destructive, action: discard)
+                        .accessibilityIdentifier("recovered-discard")
+                    Spacer()
+                    Button("Send", action: send)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("recovered-send")
+                }
+                .padding(Space.block + 4)
+            }
+            .background { Theme.background.ignoresSafeArea() }
+            .navigationTitle("Recovered message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

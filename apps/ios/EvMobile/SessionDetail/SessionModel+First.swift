@@ -42,9 +42,14 @@ extension SessionModel {
         SessionRef(server: client.endpoint.baseURL, id: id)
     }
 
+    /// The server has the kept message, by its receipt, a refusal or its
+    /// journal record: an offer of it goes too.
     func settleFirst(_ id: String) async {
-        guard id == tracked else { return }
+        guard id == tracked || id == recovered?.id else { return }
         tracked = nil
+        if recovered?.id == id {
+            recovered = nil
+        }
         await firsts.settle(id, at: ref)
     }
 

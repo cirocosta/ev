@@ -224,7 +224,7 @@ final class SessionModel {
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
             handoff?.recorded(input.id)
-            if input.id == tracked {
+            if input.id == tracked || input.id == recovered?.id {
                 Task { await settleFirst(input.id) }
             }
             if caughtUp {

@@ -78,7 +78,11 @@ struct SessionView: View {
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.tight) {
-                RecoveredFirst(model: model)
+                if let input = model.recovered {
+                    RecoveredFirst(input: input) { model.sendRecovered() } discard: {
+                        Task { await model.discardRecovered() }
+                    }
+                }
                 SessionBar(
                     model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
                     startLive: startLive

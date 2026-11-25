@@ -33,9 +33,6 @@ actor FirstInputs {
     }
 
     private let directory: URL
-    /// A start older than this is not sent again: the person has moved
-    /// on, and a prompt sent a day late would surprise them.
-    static let lifetime: TimeInterval = 24 * 60 * 60
 
     #if DEBUG
         /// Where a test stops the first send, to end the app there:
@@ -70,15 +67,13 @@ actor FirstInputs {
     }
 
     /// What a start kept for the session at `ref` and has yet to send.
-    func pending(_ ref: SessionRef, now: Date = .now) -> Kept? {
+    /// It stays until the person sends or discards it, or the server is
+    /// seen to have it: never dropped on a timer they cannot see.
+    func pending(_ ref: SessionRef) -> Kept? {
         guard let data = try? Data(contentsOf: file(for: ref)),
               let kept = try? JSONDecoder().decode(Kept.self, from: data),
               kept.server == ref.server, kept.session == ref.id
         else { return nil }
-        guard now.timeIntervalSince(kept.at) < Self.lifetime else {
-            try? FileManager.default.removeItem(at: file(for: ref))
-            return nil
-        }
         return kept
     }
 
