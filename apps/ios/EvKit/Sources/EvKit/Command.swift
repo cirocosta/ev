@@ -12,8 +12,10 @@ public enum Command: Encodable, Sendable {
     /// `takeControl` takes control only if `turn` still runs, with the
     /// interrupt, under one lock (`interrupt-take-control-v1`).
     case interrupt(turn: String?, takeControl: Bool = false)
-    case decide(approval: String, approved: Bool, reason: String? = nil)
-    case answer(question: String, answers: [Reply], reason: String? = nil)
+    /// `takeControl`, on a server with `decision-take-control-v1`, takes
+    /// control only if the server accepts this decision, under one lock.
+    case decide(approval: String, approved: Bool, reason: String? = nil, takeControl: Bool = false)
+    case answer(question: String, answers: [Reply], reason: String? = nil, takeControl: Bool = false)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
     case setPlanning(Bool)
     /// Sets the objective the session works toward until it is done.
@@ -75,19 +77,19 @@ public enum Command: Encodable, Sendable {
             if let turn, !turn.isEmpty {
                 try c.encode(["turn": turn], forKey: .expect)
             }
-            if takeControl {
-                try c.encode(true, forKey: .takeControl)
-            }
-        case let .decide(approval, approved, reason):
+            try c.encodeIfTrue(takeControl, forKey: .takeControl)
+        case let .decide(approval, approved, reason, takeControl):
             try c.encode("approval.decide", forKey: .type)
             try c.encode(approval, forKey: .approval)
             try c.encode(approved, forKey: .approved)
             try c.encodeUnlessEmpty(reason, forKey: .reason)
-        case let .answer(question, answers, reason):
+            try c.encodeIfTrue(takeControl, forKey: .takeControl)
+        case let .answer(question, answers, reason, takeControl):
             try c.encode("question.answer", forKey: .type)
             try c.encode(question, forKey: .question)
             try c.encodeUnlessEmpty(answers, forKey: .answers)
             try c.encodeUnlessEmpty(reason, forKey: .reason)
+            try c.encodeIfTrue(takeControl, forKey: .takeControl)
         case let .changeSettings(provider, model, effort):
             try c.encode("settings.change", forKey: .type)
             try c.encodeIfPresent(provider, forKey: .provider)
@@ -157,6 +159,45 @@ extension KeyedEncodingContainer {
     mutating func encodeUnlessEmpty(_ value: [some Encodable], forKey key: Key) throws {
         if !value.isEmpty {
             try encode(value, forKey: key)
+        }
+    }
+}
+
+extension Command {
+    /// This command sent so it takes control only if the server accepts
+    /// it, and the capability that says the server can: a stop of a named
+    /// turn, an approval decision, an answer. Nil for any other command,
+    /// and for one already sent that way.
+    var takingControl: (command: Command, capability: String)? {
+        switch self {
+        case let .interrupt(turn?, false) where !turn.isEmpty:
+            (.interrupt(turn: turn, takeControl: true), EvClient.interruptTakesControl)
+        case let .decide(approval, approved, reason, false):
+            (.decide(approval: approval, approved: approved, reason: reason, takeControl: true),
+             EvClient.decisionTakesControl)
+        case let .answer(question, answers, reason, false):
+            (.answer(question: question, answers: answers, reason: reason, takeControl: true),
+             EvClient.decisionTakesControl)
+        default: nil
+        }
+    }
+
+    /// Already sent to take control with itself: never followed by a claim.
+    var takesControl: Bool {
+        switch self {
+        case let .interrupt(_, takeControl): takeControl
+        case let .decide(_, _, _, takeControl): takeControl
+        case let .answer(_, _, _, takeControl): takeControl
+        default: false
+        }
+    }
+}
+
+extension KeyedEncodingContainer {
+    /// A flag the server reads as false when absent: sent only when true.
+    mutating func encodeIfTrue(_ value: Bool, forKey key: Key) throws {
+        if value {
+            try encode(true, forKey: key)
         }
     }
 }
