@@ -9,10 +9,14 @@ struct QuestionSheet: View {
     @State private var notes: [String]
     @State private var sending = false
     @State private var failure: String?
+    @State private var detent: PresentationDetent
 
     init(question: Question, model: SessionModel) {
         self.question = question
         self.model = model
+        // tall: more room for the options and less to scroll; a person
+        // can pull it down to see the feed (#1551).
+        _detent = State(initialValue: .large)
         _chosen = State(initialValue: Array(repeating: [], count: question.questions.count))
         _notes = State(initialValue: Array(repeating: "", count: question.questions.count))
     }
@@ -97,7 +101,7 @@ struct QuestionSheet: View {
                 .background(Theme.background)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
     }
 
     /// Sends, and dismisses only once the server accepted: on a failure
