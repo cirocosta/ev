@@ -3,64 +3,67 @@ import SwiftUI
 
 /// Selecting sessions in the list to archive them together (#1484): a
 /// Select button, then native selection with Select All and Done, and
-/// at the bottom the count and Archive, asked once for all of them.
+/// at the bottom the count and Archive, asked once for exactly the picks
+/// shown (see `BulkSelection`).
 struct BulkSelect: ViewModifier {
     let model: SessionsModel
     /// The rows on screen now, after scope and search.
     let shown: [SessionInfo]
-    @Binding var selecting: Bool
-    @Binding var picked: Set<Picked>
+    let bulk: BulkSelection
     @State private var confirming = false
-    @State private var working = false
 
     private var pickable: Set<Picked> {
         Set(shown.filter(\.pickable).compactMap(\.picked))
     }
 
     private var allPicked: Bool {
-        !pickable.isEmpty && pickable.isSubset(of: picked)
+        !pickable.isEmpty && pickable.isSubset(of: bulk.picked)
     }
 
     func body(content: Content) -> some View {
+        let count = bulk.shown(shown).count
         content
-            .environment(\.editMode, .constant(selecting ? .active : .inactive))
+            .environment(\.editMode, .constant(bulk.selecting ? .active : .inactive))
             .toolbar {
-                if selecting {
+                if bulk.selecting {
                     ToolbarItem(placement: .topBarLeading) {
                         Button(allPicked ? "Deselect All" : "Select All") {
-                            picked = allPicked ? [] : pickable
+                            bulk.picked = allPicked ? bulk.picked.subtracting(pickable) : bulk.picked.union(pickable)
                         }
-                        .disabled(pickable.isEmpty)
+                        .disabled(pickable.isEmpty || bulk.working)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") {
-                            selecting = false
-                            picked = []
-                        }
+                        Button("Done") { bulk.done() }
+                            .disabled(bulk.working)
                     }
                     ToolbarItem(placement: .bottomBar) {
-                        Text(picked.isEmpty ? "Select Sessions" : "\(picked.count) Selected")
+                        Text(count == 0 ? "Select Sessions" : "\(count) Selected")
                             .font(.subheadline)
                             .accessibilityIdentifier("bulk-count")
                     }
                     ToolbarSpacer(.flexible, placement: .bottomBar)
                     ToolbarItem(placement: .bottomBar) {
-                        Button("Archive") { confirming = true }
-                            .disabled(picked.isEmpty || working)
-                            .accessibilityIdentifier("bulk-archive")
+                        Button("Archive") {
+                            bulk.confirm(shown)
+                            confirming = true
+                        }
+                        .disabled(count == 0 || bulk.working)
+                        .accessibilityIdentifier("bulk-archive")
                     }
                 } else if model.loaded, !model.sessions.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Select") { selecting = true }
+                        Button("Select") { bulk.begin() }
                             .accessibilityIdentifier("bulk-select")
                     }
                 }
             }
             .confirmationDialog(
-                picked.count == 1 ? "Archive 1 session?" : "Archive \(picked.count) sessions?",
+                bulk.pending.count == 1 ? "Archive 1 session?" : "Archive \(bulk.pending.count) sessions?",
                 isPresented: $confirming, titleVisibility: .visible
             ) {
-                Button("Archive \(picked.count)") { Task { await archive() } }
+                Button("Archive \(bulk.pending.count)") {
+                    Task { await bulk.archive { await model.archive(picked: $0) } }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(Self.explanation)
@@ -71,18 +74,4 @@ struct BulkSelect: ViewModifier {
     static let explanation = "Each one closes and leaves these lists; its conversation is kept. "
         + "A workspace ev made for a session is removed, unless it has changes, which keep that session open. "
         + "Folders you chose are not touched."
-
-    private func archive() async {
-        working = true
-        defer { working = false }
-        let outcome = await model.archive(picked: picked)
-        if outcome.settled {
-            selecting = false
-            picked = []
-        } else {
-            // what did not go stays picked, while it is still listed.
-            let listed = Set(model.sessions.compactMap(\.picked))
-            picked = picked.intersection(listed)
-        }
-    }
 }
