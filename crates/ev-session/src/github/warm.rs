@@ -1,6 +1,6 @@
 //! The bounded, server-local first page of open pull requests.
 use super::{
-    Access, Answer, Kind, Service, Settings, check, list_query, read_bounded, summary, text,
+    Access, Answer, Kind, Service, Settings, list_query, read_bounded, refusal, summary, text,
 };
 use crate::{ErrorCode, Result, SessionError};
 use reqwest::{Method, StatusCode};
@@ -38,6 +38,7 @@ struct Rate {
 
 #[derive(Default)]
 struct Slot {
+    last_attempt: Option<Instant>,
     snapshot: Option<Snapshot>,
     failed: Option<(Instant, SessionError)>,
     flight: Option<watch::Receiver<()>>,
@@ -45,8 +46,10 @@ struct Slot {
     denial: u64,
 }
 
+#[derive(Clone)]
 struct Snapshot {
-    page: Value,
+    page: Arc<Value>,
+    digest: [u8; 32],
     etag: Option<reqwest::header::HeaderValue>,
     revision: String,
     paging: String,
@@ -59,35 +62,10 @@ impl Slot {
         self.failed.is_some() || snapshot.checked_at.elapsed() >= FRESH
     }
 
-    fn view(&self, repo: &str, live: bool) -> Result<Value> {
-        if let Some(snapshot) = &self.snapshot
-            && snapshot.checked_at.elapsed() < LAST_GOOD
-        {
-            let stale = self.stale(snapshot);
-            let live = live && !stale && self.flight.is_none();
-            let mut page = snapshot.page.clone();
-            page["source"] = json!(if live { "live" } else { "warm" });
-            page["stale"] = json!(stale);
-            page["checking"] = json!(self.flight.is_some());
-            page["revision"] = json!(snapshot.revision);
-            page["fetched_at"] = json!(snapshot.fetched_at);
-            if live && !page["next"].is_null() {
-                page["paging"] = json!(snapshot.paging);
-            } else {
-                page["next"] = Value::Null;
-            }
-            return Ok(page);
-        }
-        if self.flight.is_some() {
-            return Ok(
-                json!({"repository": repo, "kind": "pull", "state": "open", "page": 1,
-                "items": [], "next": null, "source": "loading", "checking": true}),
-            );
-        }
-        Err(self.failed.as_ref().map_or_else(
-            || SessionError::unavailable("the open pull request page is not ready"),
-            |(_, error)| error.clone(),
-        ))
+    fn servable(&self) -> Option<&Snapshot> {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.checked_at.elapsed() < LAST_GOOD)
     }
 
     fn fail(&mut self, error: SessionError) {
@@ -141,7 +119,7 @@ impl Rate {
         Ok(())
     }
 
-    fn observe(&mut self, answer: &Answer) -> bool {
+    fn feedback(answer: &Answer) -> (bool, Option<Instant>) {
         let seconds = |name: &str| answer.headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
         let retry = seconds("retry-after");
         let spent = seconds("x-ratelimit-remaining") == Some(0);
@@ -161,9 +139,9 @@ impl Rate {
             let now = Instant::now();
             // an unrepresentable deadline is still a backoff, not a panic.
             let until = now.checked_add(delay).unwrap_or(now + HOUR);
-            self.blocked = Some(self.blocked.map_or(until, |old| old.max(until)));
+            return (limited, Some(until));
         }
-        limited
+        (limited, None)
     }
 }
 
@@ -209,28 +187,44 @@ impl Service {
             let mut warm = crate::lock(&self.warm);
             warm.enter(&scope);
             let slot = warm.slots.entry(repo.clone()).or_default();
-            let wait = refresh
-                || slot
-                    .snapshot
-                    .as_ref()
-                    .is_none_or(|s| s.checked_at.elapsed() >= LAST_GOOD);
+            let wait = refresh || slot.servable().is_none();
             (
                 wait,
                 self.start_page(&mut warm, settings, &scope, &repo, refresh),
             )
         };
         let mut live = false;
-        if wait && let Some(mut flight) = flight {
-            let completed = tokio::time::timeout(WAIT, flight.changed()).await.is_ok();
-            self.confirm_scope(&repo, &scope).await?;
-            live = refresh && completed;
-        }
-        let warm = crate::lock(&self.warm);
-        warm.slots
-            .get(&repo)
-            .filter(|_| warm.scope.as_ref() == Some(&scope))
-            .ok_or_else(scope_changed)?
-            .view(&repo, live)
+        let admission_error = match flight {
+            Ok(Some(mut flight)) if wait => {
+                let completed = tokio::time::timeout(WAIT, flight.changed()).await.is_ok();
+                self.confirm_scope(&repo, &scope).await?;
+                live = refresh && completed;
+                None
+            }
+            other => other.err(),
+        };
+        let (snapshot, checking) = {
+            let warm = crate::lock(&self.warm);
+            let slot = warm
+                .slots
+                .get(&repo)
+                .filter(|_| warm.scope.as_ref() == Some(&scope))
+                .ok_or_else(scope_changed)?;
+            let checking = slot.flight.is_some();
+            let snapshot = slot.servable().map(|s| (s.clone(), slot.stale(s)));
+            if snapshot.is_none() && !checking {
+                return Err(slot
+                    .failed
+                    .as_ref()
+                    .map(|(_, error)| error.clone())
+                    .or(admission_error)
+                    .unwrap_or_else(|| {
+                        SessionError::unavailable("the open pull request page is not ready")
+                    }));
+            }
+            (snapshot, checking)
+        };
+        Ok(render_first(&repo, snapshot, checking, live))
     }
 
     async fn warm_settings(&self, repo: &str) -> Result<(Settings, Scope)> {
@@ -270,10 +264,10 @@ impl Service {
         scope: &Scope,
         repo: &str,
         force: bool,
-    ) -> Option<watch::Receiver<()>> {
+    ) -> Result<Option<watch::Receiver<()>>> {
         let slot = warm.slots.entry(repo.into()).or_default();
         if let Some(flight) = &slot.flight {
-            return Some(flight.clone());
+            return Ok(Some(flight.clone()));
         }
         if slot
             .failed
@@ -281,20 +275,16 @@ impl Service {
             .is_some_and(|(at, _)| at.elapsed() < RETRY)
             || (!force && slot.snapshot.as_ref().is_some_and(|s| !slot.stale(s)))
         {
-            return None;
+            return Ok(None);
         }
-        let Ok(permit) = Arc::clone(&self.warm_reads).try_acquire_owned() else {
-            return None;
-        };
+        let permit = Arc::clone(&self.warm_reads)
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
         let rate_key = rate_key(&settings, scope);
-        if let Err(error) = warm
-            .rate(&rate_key)
-            .admit(settings.warm_pull_requests_per_hour)
-        {
-            warm.slots.get_mut(repo)?.fail(error);
-            return None;
-        }
-        let slot = warm.slots.get_mut(repo)?;
+        warm.rate(&rate_key)
+            .admit(settings.warm_pull_requests_per_hour)?;
+        let slot = warm.slots.get_mut(repo).expect("slot just inserted");
+        slot.last_attempt = Some(Instant::now());
         let etag = slot.snapshot.as_ref().and_then(|s| s.etag.clone());
         let denial = slot.denial;
         let (done, flight) = watch::channel(());
@@ -302,11 +292,13 @@ impl Service {
         let (service, scope, repo) = (Arc::clone(self), *scope, repo.to_owned());
         let started = flight.clone();
         tokio::spawn(async move {
-            let response = service.pull_page(&settings, &repo, 1, etag).await;
+            let update = service
+                .pull_page(&settings, &rate_key, &repo, 1, etag)
+                .await
+                .and_then(|answer| prepare(&repo, &answer));
             let current = service.confirm_scope(&repo, &scope).await;
-            let mut warm = crate::lock(&service.warm);
             drop(permit);
-            let answer = response.and_then(|answer| checked_rate(warm.rate(&rate_key), answer));
+            let mut warm = crate::lock(&service.warm);
             if warm.scope.as_ref() == Some(&scope)
                 && let Some(slot) = warm.slots.get_mut(&repo)
                 && slot
@@ -317,15 +309,19 @@ impl Service {
                 slot.flight = None;
                 if current.is_err() {
                     warm.slots.remove(&repo);
-                } else if slot.denial == denial
-                    && let Err(error) = publish(slot, &repo, answer)
-                {
-                    slot.fail(error);
+                } else if slot.denial == denial {
+                    let mut update = update;
+                    match &mut update {
+                        Ok((page, etag)) => publish(slot, page, etag.take()),
+                        Err(error) => slot.fail(error.clone()),
+                    }
+                    drop(warm);
+                    drop(update);
                 }
             }
             drop(done);
         });
-        Some(flight)
+        Ok(Some(flight))
     }
 
     async fn warm_tail(
@@ -336,9 +332,7 @@ impl Service {
         page: u32,
         paging: &str,
     ) -> Result<Value> {
-        let permit = self.warm_reads.try_acquire().map_err(|_| {
-            SessionError::unavailable("GitHub pull request reads are busy; try again later")
-        })?;
+        let permit = self.warm_reads.try_acquire().map_err(|_| busy())?;
         let rate_key = rate_key(&settings, scope);
         {
             let mut warm = crate::lock(&self.warm);
@@ -346,19 +340,19 @@ impl Service {
             warm.rate(&rate_key)
                 .admit(settings.warm_pull_requests_per_hour)?;
         }
-        let response = self.pull_page(&settings, repo, page, None).await;
+        let reply = self
+            .pull_page(&settings, &rate_key, repo, page, None)
+            .await
+            .and_then(|answer| pull_reply(repo, page, &answer));
         let current = self.confirm_scope(repo, scope).await;
-        let mut warm = crate::lock(&self.warm);
         drop(permit);
-        let answer = response
-            .and_then(|answer| checked_rate(warm.rate(&rate_key), answer))
-            .and_then(|a| check(a, "pull requests"));
+        let mut warm = crate::lock(&self.warm);
         current?;
         if warm.scope.as_ref() != Some(scope) {
             return Err(scope_changed());
         }
-        let answer = match answer {
-            Ok(answer) => answer,
+        let mut reply = match reply {
+            Ok(reply) => reply,
             Err(error) => {
                 if is_denial(&error) {
                     warm.slots
@@ -371,9 +365,9 @@ impl Service {
                 return Err(error);
             }
         };
-        let prefix = live_prefix(&warm, scope, repo, paging)?;
-        let mut reply = pull_reply(repo, page, &answer)?;
-        reply["revision"] = json!(prefix.revision);
+        let revision = live_prefix(&warm, scope, repo, paging)?.revision.clone();
+        drop(warm);
+        reply["revision"] = json!(revision);
         reply["paging"] = json!(paging);
         Ok(reply)
     }
@@ -381,6 +375,7 @@ impl Service {
     async fn pull_page(
         &self,
         settings: &Settings,
+        rate_key: &RateKey,
         repo: &str,
         page: u32,
         etag: Option<reqwest::header::HeaderValue>,
@@ -406,11 +401,29 @@ impl Service {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(Value::Null);
-        Ok(Answer {
+        let mut answer = Answer {
             status,
             headers,
             body,
-        })
+        };
+        let (limited, until) = Rate::feedback(&answer);
+        if let Some(until) = until {
+            let mut warm = crate::lock(&self.warm);
+            let blocked = &mut warm.rate(rate_key).blocked;
+            *blocked = Some(blocked.map_or(until, |old| old.max(until)));
+        }
+        if limited {
+            return Err(SessionError::unavailable(
+                "GitHub is rate limiting pull request reads; try again later",
+            ));
+        }
+        // a spent budget must not hide a definitive access denial.
+        answer.headers.remove("x-ratelimit-remaining");
+        if status.is_success() || (page == 1 && status == StatusCode::NOT_MODIFIED) {
+            Ok(answer)
+        } else {
+            Err(refusal(&answer, "pull requests"))
+        }
     }
 
     /// One slow pass over configured repositories, even when no client is browsing.
@@ -418,7 +431,7 @@ impl Service {
         let Ok(settings) = self.settings() else {
             return;
         };
-        if settings.warm_pull_requests_per_hour == 0 {
+        if settings.warm_pull_requests_per_hour <= 1 {
             return;
         }
         let Ok(settings) = self.credentialed(settings).await else {
@@ -426,8 +439,19 @@ impl Service {
         };
         let scope = scope(&settings);
         let rate_key = rate_key(&settings, &scope);
-        for repo in settings.repositories.iter().take(REPOSITORIES) {
-            let repo = repo.to_ascii_lowercase();
+        let mut repos: Vec<_> = settings
+            .repositories
+            .iter()
+            .take(REPOSITORIES)
+            .map(|repo| repo.to_ascii_lowercase())
+            .collect();
+        {
+            let mut warm = crate::lock(&self.warm);
+            warm.enter(&scope);
+            // never-tried first, then oldest attempt, including failed checks.
+            repos.sort_by_key(|repo| warm.slots.get(repo).and_then(|slot| slot.last_attempt));
+        }
+        for repo in repos {
             if self.confirm_scope(&repo, &scope).await.is_err() {
                 break;
             }
@@ -444,6 +468,8 @@ impl Service {
                 rate.prune_attempts();
                 if due && rate.attempts.len() < settings.warm_pull_requests_per_hour * 7 / 8 {
                     self.start_page(&mut warm, settings.clone(), &scope, &repo, true)
+                        .ok()
+                        .flatten()
                 } else {
                     None
                 }
@@ -455,16 +481,8 @@ impl Service {
     }
 }
 
-fn checked_rate(rate: &mut Rate, mut answer: Answer) -> Result<Answer> {
-    if rate.observe(&answer) {
-        Err(SessionError::unavailable(
-            "GitHub is rate limiting pull request reads; try again later",
-        ))
-    } else {
-        // do not let a spent budget hide a definitive access denial.
-        answer.headers.remove("x-ratelimit-remaining");
-        Ok(answer)
-    }
+fn busy() -> SessionError {
+    SessionError::unavailable("GitHub pull request reads are busy; try again later")
 }
 
 fn scope(settings: &Settings) -> Scope {
@@ -528,6 +546,8 @@ fn live_prefix<'a>(
 }
 
 fn pull_reply(repo: &str, page: u32, answer: &Answer) -> Result<Value> {
+    #[cfg(test)]
+    tests::hold_projection(repo);
     let rows = answer
         .body
         .as_array()
@@ -542,48 +562,90 @@ fn pull_reply(repo: &str, page: u32, answer: &Answer) -> Result<Value> {
     )
 }
 
-fn publish(slot: &mut Slot, repo: &str, answer: Result<Answer>) -> Result<()> {
-    let answer = answer?;
+fn render_first(
+    repo: &str,
+    snapshot: Option<(Snapshot, bool)>,
+    checking: bool,
+    live: bool,
+) -> Value {
+    let Some((snapshot, stale)) = snapshot else {
+        return json!({"repository": repo, "kind": "pull", "state": "open", "page": 1,
+            "items": [], "next": null, "source": "loading", "checking": true});
+    };
+    let live = live && !stale && !checking;
+    let mut page = (*snapshot.page).clone();
+    page["source"] = json!(if live { "live" } else { "warm" });
+    page["stale"] = json!(stale);
+    page["checking"] = json!(checking);
+    page["revision"] = json!(snapshot.revision);
+    page["fetched_at"] = json!(snapshot.fetched_at);
+    if live && !page["next"].is_null() {
+        page["paging"] = json!(snapshot.paging);
+    } else {
+        page["next"] = Value::Null;
+    }
+    page
+}
+
+type Etag = reqwest::header::HeaderValue;
+
+fn prepare(repo: &str, answer: &Answer) -> Result<(Option<Snapshot>, Option<Etag>)> {
     let etag = answer
         .headers
         .get("etag")
         .filter(|tag| tag.len() <= 1024)
         .cloned();
     if answer.status == StatusCode::NOT_MODIFIED {
-        let snapshot = slot
-            .snapshot
-            .as_mut()
-            .filter(|s| s.etag.is_some())
-            .ok_or_else(|| {
-                SessionError::unavailable("GitHub returned 304 without a saved pull request page")
-            })?;
-        snapshot.etag = etag.or_else(|| snapshot.etag.take());
-    } else {
-        let page = pull_reply(repo, 1, &check(answer, "pull requests")?)?;
-        if page.to_string().len() > 128 << 10 {
-            return Err(SessionError::unavailable(
-                "GitHub's projected pull request page exceeds its size limit",
-            ));
-        }
-        if let Some(snapshot) = &mut slot.snapshot
-            && snapshot.page == page
-        {
-            snapshot.etag = etag;
-        } else {
-            slot.snapshot = Some(Snapshot {
-                page,
-                etag,
-                revision: crate::new_id(),
-                paging: crate::new_id(),
-                fetched_at: chrono::Utc::now(),
-                checked_at: Instant::now(),
-            });
-        }
+        return Ok((None, etag));
     }
-    if let Some(snapshot) = &mut slot.snapshot {
-        snapshot.fetched_at = chrono::Utc::now();
-        snapshot.checked_at = Instant::now();
+    let page = pull_reply(repo, 1, answer)?;
+    let bytes = page.to_string();
+    if bytes.len() > 128 << 10 {
+        return Err(SessionError::unavailable(
+            "GitHub's projected pull request page exceeds its size limit",
+        ));
     }
-    slot.failed = None;
-    Ok(())
+    Ok((
+        Some(Snapshot {
+            page: Arc::new(page),
+            digest: Sha256::digest(bytes.as_bytes()).into(),
+            etag: None,
+            revision: crate::new_id(),
+            paging: crate::new_id(),
+            fetched_at: chrono::Utc::now(),
+            checked_at: Instant::now(),
+        }),
+        etag,
+    ))
 }
+
+fn publish(slot: &mut Slot, page: &mut Option<Snapshot>, etag: Option<Etag>) {
+    let unchanged = page.as_ref().is_none_or(|page| {
+        slot.snapshot
+            .as_ref()
+            .is_some_and(|old| old.digest == page.digest)
+    });
+    if !unchanged {
+        // drop the displaced page after releasing the shared cache lock.
+        std::mem::swap(&mut slot.snapshot, page);
+    } else if page.is_none() && slot.snapshot.as_ref().is_none_or(|s| s.etag.is_none()) {
+        slot.fail(SessionError::unavailable(
+            "GitHub returned 304 without a saved pull request page",
+        ));
+        return;
+    }
+    let snapshot = slot
+        .snapshot
+        .as_mut()
+        .expect("checked or installed snapshot");
+    if !unchanged || page.is_some() || etag.is_some() {
+        snapshot.etag = etag;
+    }
+    snapshot.fetched_at = chrono::Utc::now();
+    snapshot.checked_at = Instant::now();
+    slot.failed = None;
+}
+
+#[cfg(test)]
+#[path = "tests/warm_review.rs"]
+mod tests;
