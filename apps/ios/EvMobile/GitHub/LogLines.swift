@@ -41,12 +41,54 @@ struct LogLines: Sendable {
         focused = AttributedString(whole[starts[start]...])
     }
 
-    /// Which segment of which log these were made from: a segment made
-    /// ready late, after another was chosen, is not shown.
+    /// Which segment of which log these were made from: the accepted
+    /// segment, not the request for it, so a page still loading leaves
+    /// the text on screen as it is.
     struct Key: Hashable {
         var job: GitHub.JobKey?
-        var generation: Int
         var offset: Int
         var end: Int
+        var total: Int
+    }
+}
+
+/// Makes each accepted log segment ready once, away from the main actor,
+/// and gives it to the page while that segment is still the one shown.
+@MainActor @Observable
+final class LogPreparer {
+    private var ready: (key: LogLines.Key, lines: LogLines)?
+    /// The segment being made ready now: an older one, done later, is not
+    /// kept.
+    @ObservationIgnored private var wanted: LogLines.Key?
+    @ObservationIgnored private let make: @Sendable (String) async -> LogLines
+
+    init(make: @escaping @Sendable (String) async -> LogLines = { text in
+        await Task.detached(priority: .userInitiated) { LogLines(text) }.value
+    }) {
+        self.make = make
+    }
+
+    /// The segment `log` shows, if it shows one.
+    static func key(_ log: GitHub.LogModel) -> LogLines.Key? {
+        guard case let .readable(segment) = log.state else { return nil }
+        return LogLines.Key(job: log.selected, offset: segment.offset, end: segment.end, total: segment.total)
+    }
+
+    /// The lines of the segment `log` shows, once made ready.
+    func lines(for log: GitHub.LogModel) -> LogLines? {
+        guard let key = Self.key(log), let ready, ready.key == key else { return nil }
+        return ready.lines
+    }
+
+    /// Makes the segment `log` shows ready, unless it is or is on its way.
+    func prepare(_ log: GitHub.LogModel) async {
+        guard let key = Self.key(log), ready?.key != key, wanted != key,
+              case let .readable(segment) = log.state
+        else { return }
+        wanted = key
+        let made = await make(segment.text)
+        guard wanted == key else { return }
+        wanted = nil
+        ready = (key, made)
     }
 }

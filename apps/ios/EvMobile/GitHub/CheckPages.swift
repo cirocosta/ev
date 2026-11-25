@@ -174,8 +174,8 @@ struct JobPage: View {
     @State private var annotations: [GitHub.Annotation] = []
     /// Whether the lines above the first error are shown.
     @State private var whole = false
-    /// The segment on screen, made ready once, and which one it is.
-    @State private var lines: (key: LogLines.Key, lines: LogLines)?
+    /// Makes each segment shown ready once, off the main actor.
+    @State private var preparer = LogPreparer()
 
     init(client: EvClient, route: JobRoute) {
         self.client = client
@@ -255,7 +255,7 @@ struct JobPage: View {
         // not a task tied to the attempt: an answer for an attempt no
         // longer chosen still arrives, and the log model drops it.
         .onChange(of: attempt, initial: true) { Task { await select() } }
-        .task(id: linesKey) { await prepare() }
+        .task(id: LogPreparer.key(log)) { await preparer.prepare(log) }
     }
 
     @ViewBuilder
@@ -264,8 +264,8 @@ struct JobPage: View {
         case .idle, .loading:
             ProgressView().frame(maxWidth: .infinity)
         case let .readable(segment):
-            if let ready = lines, ready.key == linesKey {
-                readable(segment, ready.lines)
+            if let lines = preparer.lines(for: log) {
+                readable(segment, lines)
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }
@@ -330,23 +330,6 @@ struct JobPage: View {
         .accessibilityIdentifier("log-text")
         if segment.end < segment.total {
             Button("Later lines") { page(segment.end) }.font(.footnote)
-        }
-    }
-
-    /// The segment on screen, if one is: what `lines` must have been made from.
-    private var linesKey: LogLines.Key? {
-        guard case let .readable(segment) = log.state else { return nil }
-        return LogLines.Key(job: log.selected, generation: log.generation, offset: segment.offset, end: segment.end)
-    }
-
-    /// Makes the segment on screen ready, away from the main actor, and
-    /// shows it only if it is still the one on screen.
-    private func prepare() async {
-        guard let key = linesKey, lines?.key != key, case let .readable(segment) = log.state else { return }
-        let text = segment.text
-        let made = await Task.detached(priority: .userInitiated) { LogLines(text) }.value
-        if linesKey == key {
-            lines = (key, made)
         }
     }
 
