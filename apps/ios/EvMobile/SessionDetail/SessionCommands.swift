@@ -8,7 +8,34 @@ extension SessionModel {
     }
 
     func decide(_ approval: Approval, approved: Bool) async {
-        await run(.decide(approval: approval.id, approved: approved))
+        do {
+            try await client.commandClaiming(id, .decide(approval: approval.id, approved: approved))
+            error = nil
+        } catch {
+            self.error = Self.saying(error)
+        }
+    }
+
+    /// What a decision refused for control says, here and in the question
+    /// sheet: the page offers Take Control beside it (#1500).
+    static let controlRefusal = "Another client controls this session. Take control, then decide again."
+
+    static func saying(_ error: Error) -> String {
+        (error as? EvError)?.refusesControl == true ? controlRefusal : error.localizedDescription
+    }
+
+    /// Takes control of the session, as the person asked: the decision
+    /// they were refused is theirs to make again. Nil when it went through.
+    @discardableResult
+    func takeControl() async -> String? {
+        do {
+            try await client.command(id, .claimControl)
+            error = nil
+            return nil
+        } catch {
+            self.error = error.localizedDescription
+            return error.localizedDescription
+        }
     }
 
     /// Sets, pauses, resumes or clears the goal; the server's refusal,
@@ -61,7 +88,7 @@ extension SessionModel {
             try await client.commandClaiming(id, command)
             return nil
         } catch {
-            return error.localizedDescription
+            return Self.saying(error)
         }
     }
 

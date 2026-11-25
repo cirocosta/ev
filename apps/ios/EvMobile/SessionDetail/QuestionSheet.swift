@@ -27,6 +27,13 @@ struct QuestionSheet: View {
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Theme.failed)
+                    // control is the person's to take: then they answer again.
+                    if failure == SessionModel.controlRefusal {
+                        Button("Take Control") {
+                            Task { self.failure = await model.takeControl() }
+                        }
+                        .accessibilityIdentifier("take-control")
+                    }
                 }
                 ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
                     Section {

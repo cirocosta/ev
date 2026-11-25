@@ -40,6 +40,12 @@ struct SessionBar: View {
             }
             if let error = model.error {
                 SessionErrorLine(text: error) { model.error = nil }
+                if error == SessionModel.controlRefusal {
+                    Button("Take Control") { Task { await model.takeControl() } }
+                        .font(.meta.weight(.semibold))
+                        .padding(.horizontal, Space.block)
+                        .accessibilityIdentifier("take-control")
+                }
             }
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
                 UnsentRow(
