@@ -239,7 +239,8 @@ import Testing
 /// attempt lets an unattached room go by itself: neither is asked.
 @MainActor @Test func aRefusedOrLegacyAdmissionIsNotReleasedByAttempt() async {
     let refused = FakeLink()
-    refused.openFailure.withLock { $0 = EvError(status: 409, code: "busy", message: "already on") }
+    // the server's own refusal: a code a gateway could also send is not one.
+    refused.openFailure.withLock { $0 = EvError(status: 409, code: "conflict", message: "already on") }
     refused.releaseAnswer.withLock { $0 = false }
     let first = CodexRoom(link: refused, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
     await first.start()

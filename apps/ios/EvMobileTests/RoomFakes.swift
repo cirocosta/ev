@@ -228,7 +228,7 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         }
         if holdsOpens {
             var go = heldOpen.stream.makeAsyncIterator()
-            _ = await go.next()
+            guard await go.next() != nil else { throw URLError(.networkConnectionLost) }
         }
         return try (RoomKey(session: session, room: "r", generation: 1, attempt: attempt), snapshot())
     }
