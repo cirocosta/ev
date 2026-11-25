@@ -179,10 +179,12 @@ final class RoomAudio: @unchecked Sendable {
             $0.format = "in \(Int(format.sampleRate))Hz x\(format.channelCount) "
                 + "out \(Int(speakerFormat.sampleRate))Hz x\(speakerFormat.channelCount)"
         }
-        // the tap owns its converter: a restart makes another of each.
+        // the tap owns its converter and its output buffer: a restart makes
+        // another of each.
         nonisolated(unsafe) let mine = converter
+        let scratch = Scratch(format: wire)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.heard(buffer, with: mine, as: wire)
+            self?.heard(buffer, with: mine, into: scratch)
         }
         engine.prepare()
         try engine.start()
@@ -236,7 +238,8 @@ final class RoomAudio: @unchecked Sendable {
         playout.flush()
     }
 
-    private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, as wire: AVAudioFormat) {
+    private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, into scratch: Scratch) {
+        let wire = scratch.format
         tally.withLock { $0.taps += 1 }
         let epoch = captureEpoch
         if pendingEpoch != epoch {
@@ -248,7 +251,7 @@ final class RoomAudio: @unchecked Sendable {
         Loudness.shared.hear(buffer)
         let ratio = wire.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
+        guard let out = scratch.buffer(holding: capacity) else { return }
         var given = false
         var failure: NSError?
         converter.convert(to: out, error: &failure) { _, status in
@@ -278,6 +281,28 @@ final class RoomAudio: @unchecked Sendable {
         tally.withLock {
             $0.packets += count
             $0.loudest = max($0.loudest, peak)
+        }
+    }
+
+    /// The converted sound of one tap callback: one buffer, made once and
+    /// used again by every callback after, so the audio thread does not
+    /// allocate as it hears. Larger only if a callback ever needs more.
+    /// Only the tap's thread touches it.
+    final class Scratch: @unchecked Sendable {
+        let format: AVAudioFormat
+        private var reused: AVAudioPCMBuffer?
+
+        init(format: AVAudioFormat) {
+            self.format = format
+        }
+
+        func buffer(holding frames: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+            if let reused, reused.frameCapacity >= frames {
+                reused.frameLength = 0
+                return reused
+            }
+            reused = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+            return reused
         }
     }
 
