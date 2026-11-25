@@ -7,8 +7,8 @@
 //! removed repository takes effect at once, and it never returns the token.
 //! A file without a token uses the machine's GitHub CLI login, from
 //! `gh auth token`.
-//! Every request names a repository the file authorizes; nothing is cached,
-//! so a denial applies to the next read.
+//! Every request names a repository the file authorizes, including reads
+//! of the optional in-memory open pull request page.
 use crate::{ErrorCode, Result, SessionError};
 use ev_protocol::valid_github_segment as valid_segment;
 use reqwest::{Method, StatusCode, header::HeaderMap};
@@ -24,8 +24,10 @@ pub mod capture;
 mod checks;
 mod files;
 mod logs;
+mod warm;
 mod writes;
 
+pub use warm::CAPABILITY as WARM_PULLS_CAPABILITY;
 pub use writes::{OperationRequest, Phase};
 
 /// The settings file, `$EV_HOME/github.json`.
@@ -69,6 +71,13 @@ struct Settings {
     api_url: String,
     #[serde(default = "default_web")]
     web_url: String,
+    #[serde(default = "default_warm_budget")]
+    warm_pull_requests_per_hour: usize,
+    #[serde(skip)]
+    generation: [u8; 32],
+}
+fn default_warm_budget() -> usize {
+    900
 }
 fn default_api() -> String {
     "https://api.github.com".into()
@@ -156,6 +165,8 @@ pub struct Service {
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Bounds full-size files responses held for decoding.
     file_reads: Arc<tokio::sync::Semaphore>,
+    warm: Mutex<warm::Warm>,
+    warm_reads: Arc<tokio::sync::Semaphore>,
 }
 
 impl Service {
@@ -187,6 +198,8 @@ impl Service {
             gh_deadline: GH_DEADLINE,
             claims: Mutex::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
+            warm: Mutex::default(),
+            warm_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
     }
 
@@ -206,6 +219,7 @@ impl Service {
         };
         let mut settings: Settings = serde_json::from_slice(&bytes)
             .map_err(|error| SessionError::unavailable(format!("{SETTINGS_FILE}: {error}")))?;
+        settings.warm_pull_requests_per_hour = settings.warm_pull_requests_per_hour.min(1200);
         for url in [&settings.api_url, &settings.web_url] {
             if !secure_url(url) {
                 return Err(SessionError::unavailable(format!(
@@ -237,6 +251,7 @@ impl Service {
                 "{SETTINGS_FILE}: repositories are owner/name"
             )));
         }
+        settings.generation = Sha256::digest(&bytes).into();
         Ok(settings)
     }
 
@@ -381,14 +396,7 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
-        let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
-        let mut request = self
-            .client
-            .request(method, &url)
-            .query(query)
-            .bearer_auth(settings.token.trim())
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28");
+        let mut request = self.github_request(settings, method, path, query);
         if let Some(body) = body {
             request = request
                 .header("content-type", "application/json")
@@ -409,6 +417,22 @@ impl Service {
         Ok((status, headers, bytes))
     }
 
+    fn github_request(
+        &self,
+        settings: &Settings,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> reqwest::RequestBuilder {
+        let url = format!("{}{path}", settings.api_url.trim_end_matches('/'));
+        self.client
+            .request(method, &url)
+            .query(query)
+            .bearer_auth(settings.token.trim())
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+    }
+
     /// A read of the repository: transport failures and refusals are errors.
     pub(crate) async fn get(
         &self,
@@ -427,6 +451,9 @@ impl Service {
             )
             .await
             .map_err(transport_error)?;
+        if rest == "/pulls" {
+            self.note_pull_list_denial(access, &answer);
+        }
         check(answer, what)
     }
 
@@ -517,13 +544,7 @@ impl Service {
         // shows nothing, so follow a few upstream pages for one that shows.
         for _ in 0..3 {
             let Some(current) = cursor else { break };
-            let query = [
-                ("state", state.to_owned()),
-                ("per_page", "30".into()),
-                ("page", current.to_string()),
-                ("sort", "updated".into()),
-                ("direction", "desc".into()),
-            ];
+            let query = list_query(state, current);
             let answer = self
                 .get(&access, kind.list_path(), &query, kind.plural())
                 .await?;
@@ -676,6 +697,16 @@ impl Kind {
             Self::Pull => "pull",
         }
     }
+}
+
+fn list_query(state: &str, page: u32) -> [(&str, String); 5] {
+    [
+        ("state", state.into()),
+        ("per_page", "30".into()),
+        ("page", page.to_string()),
+        ("sort", "updated".into()),
+        ("direction", "desc".into()),
+    ]
 }
 
 /// A row of a list: the same shape for both kinds. A pull request's state

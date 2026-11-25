@@ -4,6 +4,7 @@
 use super::*;
 
 mod review_comment;
+mod warm;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Condvar;
@@ -19,6 +20,7 @@ pub(crate) struct Request {
     pub path: String,
     pub query: HashMap<String, String>,
     pub authorization: Option<String>,
+    pub etag: Option<String>,
     pub body: Value,
 }
 
@@ -27,6 +29,8 @@ pub(crate) enum Reply {
     Paged(Value, Option<u32>),
     Redirect(String),
     Text(u16, String),
+    Headers(u16, String, Value),
+    HeldHeaders(u16, String, Value),
     /// Close the connection without an answer.
     Drop,
     /// Wait until the gate opens, then close without an answer.
@@ -144,6 +148,7 @@ fn serve(
     let target = parts.next().unwrap_or_default().to_owned();
     let mut length = 0;
     let mut authorization = None;
+    let mut etag = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
@@ -153,6 +158,7 @@ fn serve(
         match name.to_ascii_lowercase().as_str() {
             "content-length" => length = value.trim().parse().unwrap_or(0),
             "authorization" => authorization = Some(value.trim().to_owned()),
+            "if-none-match" => etag = Some(value.trim().to_owned()),
             _ => {}
         }
     }
@@ -172,6 +178,7 @@ fn serve(
         path: path.to_owned(),
         query,
         authorization,
+        etag,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
     let reply = {
@@ -205,6 +212,14 @@ fn serve(
         }
         Reply::Redirect(location) => (302, format!("Location: {location}\r\n"), String::new()),
         Reply::Text(status, text) => (status, String::new(), text),
+        Reply::HeldHeaders(status, headers, value) => {
+            let mut open = gate.0.lock().unwrap();
+            while !*open {
+                open = gate.1.wait(open).unwrap();
+            }
+            (status, headers, value.to_string())
+        }
+        Reply::Headers(status, headers, value) => (status, headers, value.to_string()),
     };
     let _ = write!(
         stream,

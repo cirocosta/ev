@@ -2475,6 +2475,10 @@ async fn info_advertises_route_capabilities() {
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "voice-room-v1"), "{info}");
     assert!(
+        capabilities.iter().any(|c| c == "github-warm-pulls-v1"),
+        "{info}"
+    );
+    assert!(
         capabilities
             .iter()
             .any(|c| c == "voice-room-journal-identity-v1"),
@@ -2527,6 +2531,7 @@ async fn info_advertises_route_capabilities() {
                     | "file-head-defer-v1"
                     | "journal-lineage-v1"
                     | "decision-take-control-v1"
+                    | "github-warm-pulls-v1"
             )
         )),
         "{info}"
@@ -4098,7 +4103,8 @@ async fn info_keeps_the_provider_row_schema() {
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1"
+            "decision-take-control-v1",
+            "github-warm-pulls-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -4160,7 +4166,8 @@ async fn info_reads_credentials_on_every_request() {
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1"
+            "decision-take-control-v1",
+            "github-warm-pulls-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -4226,7 +4233,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "journal-lineage-v1",
-            "decision-take-control-v1"
+            "decision-take-control-v1",
+            "github-warm-pulls-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

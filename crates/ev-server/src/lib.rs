@@ -246,6 +246,18 @@ where
     // whose reply was lost are looked for. none is sent twice.
     let github = app.github.clone();
     tokio::spawn(async move { github.recover().await });
+    let github = app.github.clone();
+    let stop = shutdown.subscribe();
+    tokio::spawn(async move {
+        let warm = async {
+            loop {
+                github.warm_pull_pass().await;
+                let jitter = chrono::Utc::now().timestamp_subsec_nanos() % 31;
+                tokio::time::sleep(std::time::Duration::from_secs(300 + u64::from(jitter))).await;
+            }
+        };
+        tokio::select! { () = warm => {}, () = wait_shutdown(stop) => {} }
+    });
     let notices = notifications::start(app.clone());
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
