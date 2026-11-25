@@ -127,7 +127,6 @@ impl App {
 /// The server's parts, composed once at startup.
 struct Shared {
     config: Arc<Config>,
-    jira: ev_session::jira::Service,
     sessions: Arc<ev_session::Manager>,
     providers: Arc<ev_provider::config::Store>,
     memory: Arc<ev_store::memory::Store>,
@@ -522,7 +521,6 @@ fn make_app(
     ));
     let shared = Shared {
         owner_domain,
-        jira: ev_session::jira::Service::new(&config.config_dir),
         config,
         sessions,
         providers,

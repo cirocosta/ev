@@ -2374,23 +2374,35 @@ pub struct VolumeInput {
     /// the head as `commit`, and the volume of its captured discussion.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pull_request: String,
+    /// A Jira issue by its browse URL; the recorded input also has the
+    /// SHA-256 handle of its capture in `volume`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jira: String,
 }
 
 impl VolumeInput {
     /// Parses `NAME=git:ENDPOINT#BRANCH[#COMMIT]`,
     /// `NAME=volume:HANDLE[/PATH]`, `NAME=dir:PATH` or
-    /// `NAME=github-pr:URL`. A `dir:` path is kept as written; Git's `@`
+    /// `NAME=github-pr:URL` or `NAME=jira:https://SITE/browse/KEY`.
+    /// A `dir:` path is kept as written; Git's `@`
     /// characters are never treated as separators.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (name, source) = spec.split_once('=').ok_or_else(|| {
-            format!(
-                "input {spec:?} needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH], NAME=dir:PATH or NAME=github-pr:URL"
-            )
+            "input needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH], NAME=dir:PATH, NAME=github-pr:URL or NAME=jira:https://SITE/browse/KEY".to_owned()
         })?;
         let mut input = Self {
             name: name.into(),
             ..Self::default()
         };
+        if let Some(url) = source.strip_prefix("jira:") {
+            if !valid_input_name(name, false) || jira_issue_url(url).is_none() {
+                return Err(
+                    "expected NAME=jira:https://SITE/browse/KEY with a valid input name".into(),
+                );
+            }
+            url.clone_into(&mut input.jira);
+            return Ok(input);
+        }
         if let Some(url) = source.strip_prefix("github-pr:") {
             if input.name.is_empty() || !url.starts_with("https://") {
                 return Err(format!(
@@ -2427,15 +2439,54 @@ impl VolumeInput {
                 return Err(format!("input {spec:?} needs git:ENDPOINT#BRANCH[#COMMIT]"));
             }
         } else {
-            return Err(format!(
-                "input {spec:?} has an unknown source; use git:, volume:, dir: or github-pr:"
-            ));
+            return Err(
+                "input has an unknown source; use git:, volume:, dir:, github-pr: or jira:".into(),
+            );
         }
         if input.name.is_empty() || (input.repository.is_empty() && input.volume.is_empty()) {
             return Err(format!("input {spec:?} is incomplete"));
         }
         Ok(input)
     }
+}
+
+/// Parses an exact browse path and returns the URL and its validated issue key.
+/// HTTP is allowed only for loopback IPs, as in the Jira service configuration.
+#[must_use]
+pub fn jira_issue_url(raw: &str) -> Option<(url::Url, &str)> {
+    let (scheme, address) = raw.split_once("://")?;
+    let (authority, path) = address.split_once('/')?;
+    let key = path.strip_prefix("browse/")?;
+    if raw.len() > 2048
+        || !valid_jira_issue_key(key)
+        || authority.is_empty()
+        || authority.contains(['@', '\\', '%'])
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(_) => false,
+    };
+    (scheme == "https" || (scheme == "http" && loopback)).then_some((url, key))
+}
+
+#[must_use]
+pub fn valid_jira_issue_key(key: &str) -> bool {
+    key.len() <= 64
+        && key.split_once('-').is_some_and(|(project, issue)| {
+            project.starts_with(|c: char| c.is_ascii_alphabetic())
+                && project
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !issue.is_empty()
+                && issue.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// Whether `name` can name a recorded input: historical `.` alone, or one
@@ -3118,6 +3169,32 @@ mod input_tests {
     fn directory_inputs_need_a_name() {
         assert!(super::VolumeInput::parse("=dir:/srv/app").is_err());
         assert!(super::VolumeInput::parse("app=dir:/srv/app").is_ok());
+    }
+
+    #[test]
+    fn jira_inputs_require_an_exact_browse_address_without_secrets() {
+        let url = "https://acme.atlassian.net/browse/PAY-123";
+        let parsed = VolumeInput::parse(&format!("ticket=jira:{url}")).unwrap();
+        assert_eq!(parsed.jira, url);
+        assert_eq!(parsed.volume, "");
+        for bad in [
+            "https://token@acme.atlassian.net/browse/PAY-123",
+            "https://acme.atlassian.net/browse/PAY-123?token=query",
+            "https://acme.atlassian.net/browse/PAY-123#token",
+            "https://acme.atlassian.net/other/../browse/PAY-123",
+            "https://acme.atlassian.net/browse/PAY%2D123",
+            "https://acme.atlassian.net/browse/PAY-123/",
+            "http://acme.atlassian.net/browse/PAY-123",
+        ] {
+            let error = VolumeInput::parse(&format!("ticket=jira:{bad}")).unwrap_err();
+            assert!(!error.contains(bad));
+        }
+        let serialized =
+            serde_json::to_value(VolumeInput::parse("src=git:/repo#main").unwrap()).unwrap();
+        assert_eq!(
+            serialized,
+            serde_json::json!({"name":"src","repository":"/repo","branch":"main"})
+        );
     }
 
     #[test]

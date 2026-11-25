@@ -7,11 +7,15 @@ use crate::error::ServerError;
 use crate::routes::{Call, Pending, json_response};
 
 pub(crate) fn mine(call: Call) -> Pending {
-    Box::pin(async move { Ok(reply(call.app.jira.mine(call.query("cursor")).await)) })
+    Box::pin(async move {
+        Ok(reply(
+            call.app.sessions.jira().mine(call.query("cursor")).await,
+        ))
+    })
 }
 
 pub(crate) fn issue(call: Call) -> Pending {
-    Box::pin(async move { Ok(reply(call.app.jira.issue(call.param(0)).await)) })
+    Box::pin(async move { Ok(reply(call.app.sessions.jira().issue(call.param(0)).await)) })
 }
 
 fn reply(result: Result<Value, Error>) -> Response {
@@ -49,6 +53,11 @@ fn error(error: Error) -> ServerError {
         }
         Error::InvalidKey => {
             return ServerError::invalid("expected a Jira issue key, such as PAY-123");
+        }
+        Error::InvalidUrl | Error::WrongOrigin => {
+            return ServerError::invalid(
+                "expected a Jira browse URL on the server's configured Jira site",
+            );
         }
         Error::InvalidCursor => {
             return ServerError::invalid("expected a Jira cursor from next_cursor");
