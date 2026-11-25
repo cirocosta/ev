@@ -349,7 +349,7 @@ async fn legacy_shutdown_joins_after_dropped_replacement() {
     app.sessions.shutdown().unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn legacy_replacement_drains_final_frame_before_connecting() {
     let (_root, app) = crate::api::tests::fixture(false);
     let service = Service::new(&app);
@@ -407,6 +407,87 @@ async fn legacy_replacement_drains_final_frame_before_connecting() {
         finished.try_recv().unwrap();
         drop(input);
         service.close().await;
+    })
+    .await
+    .unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_stop_supersedes_replacement_during_drain() {
+    legacy_stop_during_drain(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_stop_clears_state_after_drain_timeout() {
+    legacy_stop_during_drain(true).await;
+}
+
+async fn legacy_stop_during_drain(stall_relay: bool) {
+    let (_root, app) = crate::api::tests::fixture(false);
+    let service = Service::new(&app);
+    service
+        .fixture
+        .set((
+            Arc::new(Credentials {
+                token: String::new(),
+                account_id: String::new(),
+            }),
+            RealtimeConfig::default(),
+        ))
+        .ok()
+        .unwrap();
+    let owner = Arc::new(VoiceOwner::new(service.remote_config().await.unwrap()));
+    let (resume, release) = tokio::sync::oneshot::channel();
+    let seal = CancellationToken::new();
+    let receiver = owner.subscribe();
+    let sender = service.frames.clone();
+    let state = service.state.clone();
+    let relay_seal = seal.clone();
+    let relay = tokio::spawn(async move {
+        release.await.unwrap();
+        relay_frames(receiver, sender, state, relay_seal, VoiceState::default).await;
+    });
+    *service.current.lock().await = Some(Running {
+        owner,
+        relay,
+        seal: seal.clone(),
+        closing: false,
+    });
+    service.transition(&VoiceState {
+        status: "live".into(),
+        session: "A".into(),
+        ..VoiceState::default()
+    });
+    let (_, mut frames) = service.subscribe();
+    let mut start = std::pin::pin!(service.control("client", legacy_start("B")));
+    assert!(futures_util::poll!(&mut start).is_pending());
+    assert!(seal.is_cancelled(), "start must be waiting for A's relay");
+
+    let stop = Control {
+        action: "stop".into(),
+        ..legacy_start("B")
+    };
+    let mut stop = std::pin::pin!(service.control("client", stop));
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    if !stall_relay {
+        resume.send(()).unwrap();
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let result = start.await;
+        assert_eq!(stop.await.unwrap().status, "off");
+        assert_eq!(service.state().status, "off");
+        assert!(service.current.lock().await.is_none(), "B was installed");
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            json!({"type":"state", "state":VoiceState::default()})
+        );
+        assert!(matches!(
+            frames.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(result.unwrap_err().status, axum::http::StatusCode::CONFLICT);
     })
     .await
     .unwrap();
