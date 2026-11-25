@@ -107,4 +107,59 @@ struct InterruptControlTests {
         #expect(Self.asked(client).count == 1)
         #expect(!Self.asked(client).contains { $0.contains("control.claim") })
     }
+
+    /// An answer and an approval decision from a phone that does not
+    /// control the session (#1500): on a server that can, control comes
+    /// only with the accepted decision, never as a claim of its own.
+    @Test(arguments: [
+        Command.answer(question: "q1", answers: [Reply(options: [0])]),
+        Command.decide(approval: "a1", approved: true),
+    ])
+    func aGuardedServerTakesControlOnlyWithTheDecision(_ decision: Command) async throws {
+        let client = ServerStub.client { n, _ in
+            switch n {
+            case 0: Self.notController
+            case 1: Self.info([EvClient.decisionTakesControl])
+            default: ServerStub.Answer(body: Data(#"{"seq":0}"#.utf8))
+            }
+        }
+        try await client.commandClaiming("s", decision)
+        let asked = Self.asked(client)
+        #expect(asked.count == 3)
+        #expect(!asked.contains { $0.contains("control.claim") }, "no claim of its own")
+        #expect(asked.last?.contains(#""take_control":true"#) == true)
+    }
+
+    /// A stale decision the guarded server refuses moves no control.
+    @Test func aStaleGuardedDecisionChangesNoController() async throws {
+        let client = ServerStub.client { n, _ in
+            switch n {
+            case 0: Self.notController
+            case 1: Self.info([EvClient.decisionTakesControl])
+            default: ServerStub.Answer(
+                    status: 409, body: Data(#"{"error":"answer for a question that does not wait"}"#.utf8)
+                )
+            }
+        }
+        await #expect(throws: EvError.self) {
+            try await client.commandClaiming("s", .answer(question: "q1", answers: [Reply(options: [0])]))
+        }
+        #expect(!Self.asked(client).contains { $0.contains("control.claim") })
+    }
+
+    /// The interrupt's capability does not stand for the decision's.
+    @Test func aDecisionOnAServerThatGuardsOnlyStopsIsClaimed() async throws {
+        let client = ServerStub.client { n, _ in
+            switch n {
+            case 0: Self.notController
+            case 1: Self.info([EvClient.interruptTakesControl])
+            default: ServerStub.Answer(body: Data(#"{"seq":0}"#.utf8))
+            }
+        }
+        try await client.commandClaiming("s", .decide(approval: "a1", approved: false))
+        let asked = Self.asked(client)
+        #expect(asked.count == 4)
+        #expect(asked[2].contains("control.claim"))
+        #expect(!asked[3].contains("take_control"))
+    }
 }

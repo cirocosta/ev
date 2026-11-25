@@ -253,24 +253,23 @@ public final class EvClient: Sendable {
     /// server's own refusal, a 409 `not_controller`, says nothing was done:
     /// any other answer is passed on, never followed by a second command.
     ///
-    /// A stop of a named turn takes control only with the stop, on a
-    /// server that can (#1567): a stale stop then leaves the controller as
-    /// it was. A stop already sent that way is never followed by a claim.
-    /// An older server, without `interrupt-take-control-v1`, gets the claim
-    /// and then the stop, as before: there a stale stop can still move
-    /// control.
+    /// A stop of a named turn, an approval decision and an answer take
+    /// control only with themselves, on a server that can (#1567, #1500):
+    /// one the server refuses, as stale, leaves the controller as it was,
+    /// and one already sent that way is never followed by a claim. An
+    /// older server, without the capability, gets the claim and then the
+    /// command, as before: there a stale one can still move control.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
         do {
             return try await self.command(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
-            if case let .interrupt(turn, takeControl) = command {
-                if takeControl {
-                    throw e
-                }
-                if let turn, !turn.isEmpty, try await info().capabilities.contains(Self.interruptTakesControl) {
-                    return try await self.command(session, .interrupt(turn: turn, takeControl: true))
-                }
+            if command.takesControl {
+                throw e
+            }
+            if let (guarded, capability) = command.takingControl,
+               try await info().capabilities.contains(capability) {
+                return try await self.command(session, guarded)
             }
             try await self.command(session, .claimControl)
             return try await self.command(session, command)
@@ -279,6 +278,8 @@ public final class EvClient: Sendable {
 
     /// The server takes control with a stop, under one lock.
     static let interruptTakesControl = "interrupt-take-control-v1"
+    /// The server takes control with an accepted decision or answer.
+    static let decisionTakesControl = "decision-take-control-v1"
 
     /// Uploads an image for `input.submit`.
     public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
