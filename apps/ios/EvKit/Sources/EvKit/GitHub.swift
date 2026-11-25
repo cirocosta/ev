@@ -77,24 +77,6 @@ public enum GitHub {
         public var repository: String?
     }
 
-    public struct Page: Decodable, Sendable {
-        public var repository: String
-        public var kind: Kind
-        public var state: String
-        public var page: Int
-        public var next: Int?
-        public var items: [Item]
-
-        public init(repository: String, kind: Kind, state: String, page: Int, next: Int?, items: [Item]) {
-            self.repository = repository
-            self.kind = kind
-            self.state = state
-            self.page = page
-            self.next = next
-            self.items = items
-        }
-    }
-
     public struct Viewer: Hashable, Codable, Sendable {
         public var login: String
         public var permission: String
@@ -359,6 +341,49 @@ public enum GitHub {
     }()
 }
 
+public extension GitHub {
+    /// The capability of a server that serves open pull requests warm.
+    static let warmPullsCapability = "github-warm-pulls-v1"
+
+    struct Page: Decodable, Sendable {
+        public var repository: String
+        public var kind: Kind
+        public var state: String
+        public var page: Int
+        public var next: Int?
+        public var items: [Item]
+        /// A warm list only (docs/http-api.md): `warm`, `live`, or
+        /// `loading`, which has no rows yet and is not an empty list.
+        public var source: String?
+        public var fetchedAt: String?
+        /// The version of page 1's rows and continuation; a tail echoes it.
+        public var revision: String?
+        public var stale: Bool?
+        public var checking: Bool?
+        /// The live run a later page continues, passed back unchanged.
+        public var paging: String?
+
+        public init(
+            repository: String, kind: Kind, state: String, page: Int, next: Int?, items: [Item],
+            source: String? = nil, fetchedAt: String? = nil, revision: String? = nil, stale: Bool? = nil,
+            checking: Bool? = nil, paging: String? = nil
+        ) {
+            self.repository = repository
+            self.kind = kind
+            self.state = state
+            self.page = page
+            self.next = next
+            self.items = items
+            self.source = source
+            self.fetchedAt = fetchedAt
+            self.revision = revision
+            self.stale = stale
+            self.checking = checking
+            self.paging = paging
+        }
+    }
+}
+
 public extension EvClient {
     private func github<T: Decodable>(
         _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, as _: T.Type
@@ -378,16 +403,25 @@ public extension EvClient {
     }
 
     /// One page of issues or pull requests; `page` is the cursor a page
-    /// gave as `next`.
+    /// gave as `next`. `warm` asks for the warm open pull request list:
+    /// `refresh` revalidates its page 1, and a later page passes the
+    /// `paging` of the live page 1 it continues.
     func githubList(
-        _ repository: GitHub.Repository, kind: GitHub.Kind, state: String, page: Int
+        _ repository: GitHub.Repository, kind: GitHub.Kind, state: String, page: Int,
+        warm: Bool = false, refresh: Bool = false, paging: String? = nil
     ) async throws -> GitHub.Page {
         let path = Self.repo(repository) + (kind == .issue ? "/issues" : "/pulls")
-        return try await github(
-            path,
-            query: [URLQueryItem(name: "state", value: state), URLQueryItem(name: "page", value: String(page))],
-            as: GitHub.Page.self
-        )
+        var query = [URLQueryItem(name: "state", value: state), URLQueryItem(name: "page", value: String(page))]
+        if warm {
+            query.append(URLQueryItem(name: "warm", value: "1"))
+            if refresh {
+                query.append(URLQueryItem(name: "refresh", value: "1"))
+            }
+            if let paging {
+                query.append(URLQueryItem(name: "paging", value: paging))
+            }
+        }
+        return try await github(path, query: query, as: GitHub.Page.self)
     }
 
     func githubDetail(_ repository: GitHub.Repository, kind: GitHub.Kind, number: Int) async throws -> GitHub.Detail {
