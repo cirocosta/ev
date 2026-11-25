@@ -122,8 +122,8 @@ fn drag_selects_rendered_markdown_in_split_mode() {
         let preview = rig.desk().shown_preview().expect("preview");
         let mut rows = preview.view.surface().shown_rows();
         (
-            common::text_point(rows.next().unwrap(), 4),
-            common::text_point(rows.next().unwrap(), 21),
+            common::text_point(&rows.next().unwrap(), 4),
+            common::text_point(&rows.next().unwrap(), 21),
         )
     };
     rig.drag_text(start, end);
@@ -148,7 +148,7 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
         let preview = rig.desk().shown_preview().unwrap();
         let surface = preview.view.surface();
         let mut rows = surface.shown_rows();
-        let start = common::text_point(rows.next().unwrap(), 0);
+        let start = common::text_point(&rows.next().unwrap(), 0);
         (start, rows.last().unwrap().index)
     };
     let below = (1420.0, common::HEIGHT + 85.0);
@@ -186,7 +186,7 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
         let preview = rig.desk().shown_preview().unwrap();
         let row = preview.view.surface().shown_rows().nth(2).unwrap();
         (
-            common::text_point(row, 4),
+            common::text_point(&row, 4),
             preview.view.layout().unwrap().scroll,
         )
     };
@@ -233,7 +233,7 @@ fn an_edge_drag_can_extend_over_an_append_but_rejects_an_interior_edit() {
         let (start, last_visible) = {
             let preview = rig.desk().shown_preview().unwrap();
             let mut rows = preview.view.surface().shown_rows();
-            let start = common::text_point(rows.next().unwrap(), 0);
+            let start = common::text_point(&rows.next().unwrap(), 0);
             (start, rows.last().unwrap().index)
         };
         let below = (start.x + 250.0, common::HEIGHT + 85.0);
@@ -287,8 +287,8 @@ fn selection_does_not_copy_a_replaced_interior_row() {
         let preview = rig.desk().shown_preview().unwrap();
         let mut rows = preview.view.surface().shown_rows();
         (
-            common::text_point(rows.next().unwrap(), 0),
-            common::text_point(rows.nth(1).unwrap(), 4),
+            common::text_point(&rows.next().unwrap(), 0),
+            common::text_point(&rows.nth(1).unwrap(), 4),
         )
     };
     rig.drag_text(start, end);
@@ -962,7 +962,10 @@ fn the_previews_own_rows_are_as_tall_as_their_estimate() {
 
 #[test]
 fn height_only_resize_adopts_one_pending_preview_build() {
-    let source: String = (0..1024).map(|n| format!("Paragraph {n}\n\n")).collect();
+    let mut source = String::new();
+    for n in 0..1024 {
+        writeln!(source, "Paragraph {n}\n").unwrap();
+    }
     for delta in [0.0, 120.0, -120.0] {
         let (mut rig, _) = with_file("large.md", &source);
         let gate = rig.desk().md_gate().clone();
@@ -1001,6 +1004,7 @@ fn height_only_resize_adopts_one_pending_preview_build() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // the preparation key uses exact width and scale
 fn pending_preview_still_rejects_incompatible_width_scale_and_theme() {
     for change in ["width", "scale", "theme"] {
         let (mut rig, _) = with_file("notes.md", "Wrapped paragraph words.\n");
@@ -1052,7 +1056,10 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
     use ev_host::Host as _;
     use ev_ui::surface::Anchor;
 
-    let source: String = (0..128).map(|n| format!("Paragraph {n:03}.\n\n")).collect();
+    let mut source = String::new();
+    for n in 0..128 {
+        writeln!(source, "Paragraph {n:03}.\n").unwrap();
+    }
     for split in [false, true] {
         let (mut rig, _) = with_file("notes.md", &source);
         let gate = rig.desk().md_gate().clone();
@@ -1066,8 +1073,11 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
         shown(&mut rig);
         if !split {
             let wakes = common::wakes::Notifications::new();
-            let waker = wakes.observe(rig.script.host().waker());
-            rig.desk().shown_preview_mut().unwrap().start_search(&waker);
+            let search_waker = wakes.observe(rig.script.host().waker());
+            rig.desk()
+                .shown_preview_mut()
+                .unwrap()
+                .start_search(&search_waker);
             rig.nudge();
             rig.type_text("Paragraph 127");
             // Installing Find matches changes the reader state a build captures.

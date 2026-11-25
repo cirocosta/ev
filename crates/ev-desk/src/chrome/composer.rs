@@ -1268,6 +1268,8 @@ impl Composer {
     /// the draft and shows its error, an acceptance clears the field. Only
     /// the outcome of the composer's own request counts, and it is
     /// acknowledged once acted on.
+    // reconcile request outcomes against the same draft in one pass
+    #[allow(clippy::too_many_lines)]
     pub fn observe(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         self.loose.retain(|id| match requests.fate(session, *id) {
             Fate::Accepted | Fate::Failed(_) => {
@@ -1773,7 +1775,7 @@ pub fn show(
                     out.plan = crate::chrome::plan::show(ui, plan, marks);
                 }
                 if let Some((text, slot)) = mode.look() {
-                    ui.container(Id::new("mode-box"), &line.clone().gap(space::S8), |ui| {
+                    ui.container(Id::new("mode-box"), &line.gap(space::S8), |ui| {
                         ui.label(
                             Id::new("mode"),
                             text,

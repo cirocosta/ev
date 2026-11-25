@@ -258,14 +258,6 @@ impl Presentation {
             return;
         }
         match event {
-            Event::Focus(false)
-            | Event::Pointer(ev_host::Pointer {
-                kind: PointerKind::Down,
-                ..
-            }) => {
-                self.forwarding = false;
-                self.focus_cancelled = true;
-            }
             Event::Key(key) if key.state == KeyState::Down && key.key == Key::Tab => {
                 self.forwarding = false;
                 self.focus_cancelled = true;
@@ -274,7 +266,13 @@ impl Presentation {
                 // preserve normal field editing, clipboard and IME handling.
                 cx.forward_field_input(field);
             }
-            Event::Key(_) | Event::Text(..) => {
+            Event::Focus(false)
+            | Event::Pointer(ev_host::Pointer {
+                kind: PointerKind::Down,
+                ..
+            })
+            | Event::Key(_)
+            | Event::Text(..) => {
                 self.forwarding = false;
                 self.focus_cancelled = true;
             }

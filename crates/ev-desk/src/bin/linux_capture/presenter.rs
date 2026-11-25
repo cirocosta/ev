@@ -79,7 +79,7 @@ impl Backend {
         match self {
             Self::Gl(d) => d.renderer.enable_window_events().map_err(io::Error::other),
             Self::Worker(w) => w.enable_window_events(),
-            _ => Err(io::Error::other("SDL requires direct GL")),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -109,7 +109,7 @@ impl Backend {
         match self {
             Self::Gl(direct) => direct.renderer.publish_copy(text).map_err(io::Error::other),
             Self::Worker(worker) => worker.publish_copy(text),
-            _ => Err(io::Error::other("clipboard requires a native window")),
+            Self::Cpu(_) => Err(io::Error::other("clipboard requires a native window")),
         }
     }
 
@@ -125,7 +125,7 @@ impl Backend {
                 .window_event(ms, measure)
                 .map_err(io::Error::other),
             Self::Worker(w) => w.window_event(ms, measure),
-            _ => Err(io::Error::other("SDL requires direct GL")),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -134,7 +134,7 @@ impl Backend {
         match self {
             Self::Gl(direct) => direct.renderer.swap_window().map_err(io::Error::other),
             Self::Worker(_) => Ok(()), // Worker has already swapped the proof frame.
-            _ => Err(io::Error::other("SDL requires direct GL")),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -265,7 +265,11 @@ impl Backend {
             report("GL frame-local upload", |f| f.frame_local_upload);
             report("GL draw/fence/flush", |f| f.draw_flush);
             if direct.pipelined {
-                let mut t: Vec<_> = direct.completions.iter().map(|t| t.as_micros()).collect();
+                let mut t: Vec<_> = direct
+                    .completions
+                    .iter()
+                    .map(std::time::Duration::as_micros)
+                    .collect();
                 t.sort_unstable();
                 if !t.is_empty() {
                     let p = |k: usize| t[(t.len() * k).div_ceil(100) - 1];
@@ -309,10 +313,10 @@ impl Backend {
             );
             let (buffers, mask) = direct.renderer.allocated_gl_bytes();
             println!("allocated GL buffers={buffers} mask={mask} bytes (not physical GPU usage)");
-            if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-                if let Some(peak) = status.lines().find(|line| line.starts_with("VmHWM:")) {
-                    println!("process peak {peak} including Desk and llvmpipe");
-                }
+            if let Ok(status) = std::fs::read_to_string("/proc/self/status")
+                && let Some(peak) = status.lines().find(|line| line.starts_with("VmHWM:"))
+            {
+                println!("process peak {peak} including Desk and llvmpipe");
             }
         }
     }

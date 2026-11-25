@@ -141,7 +141,7 @@ impl Timeline {
         let serial = r.serial;
         let submit = r.admitted_at;
         let dequeue = submit + r.queue;
-        let lane = if submit < self.queue_free[0] { 1 } else { 0 };
+        let lane = usize::from(submit < self.queue_free[0]);
         self.queue_free[lane] = dequeue;
         self.mark("Packet in queue", [3, 4][lane], serial, submit, r.queue);
         if let Some(draw) = r.draw_at {
@@ -174,7 +174,7 @@ impl Timeline {
                 "SDL swap API (not scanout)",
                 2,
                 serial,
-                ack - duration,
+                ack.checked_sub(duration).expect("swap start precedes ack"),
                 duration,
             );
         }

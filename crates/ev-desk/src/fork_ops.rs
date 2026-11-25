@@ -38,6 +38,8 @@ struct Attempt {
 
 /// Replies travel even if the source tab or pane has closed.
 #[derive(Clone, Debug, PartialEq)]
+// keep the prepared request inline to avoid allocating on handoff
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Loaded(Vec<ForkIntent>, bool),
     Prepared(Result<(ForkIntent, ForkRequest), String>),
@@ -131,6 +133,8 @@ impl Desk {
         }
     }
 
+    // keep validation and capture ordered before starting work
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
         let Some(prompt) = crate::slash::fork_prompt(text) else {
             return;
@@ -328,7 +332,7 @@ impl Desk {
                         self.forks.active = Some(Attempt { source, target });
                     }
                     Err(error) => {
-                        self.fork_notice(&source, format!("Could not recover fork: {error}"))
+                        self.fork_notice(&source, format!("Could not recover fork: {error}"));
                     }
                 }
                 break;
@@ -344,6 +348,8 @@ impl Desk {
         }
     }
 
+    // reconcile worker replies against the same pending fork state
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn fork_event(&mut self, event: Event) {
         self.again = true;
         if let Event::Loaded(saved, invalid) = event {

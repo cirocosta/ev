@@ -522,7 +522,7 @@ fn changing_codex_model_keeps_a_supported_effort() {
     typed(&mut rig, "/model gpt-6.2-sol");
     press(&mut rig, Key::Tab, code::TAB);
     assert_eq!(composer(&mut rig).staged.model, "gpt-6.2-sol");
-    assert!(composer(&mut rig).staged.effort.is_empty());
+    assert_eq!(composer(&mut rig).staged.effort, "");
 
     rig.type_text("/effort ");
     let items = composer(&mut rig).slash_items().unwrap();

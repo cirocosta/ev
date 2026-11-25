@@ -28,7 +28,7 @@ fn diagram_row(desk: &mut Desk, preview: bool) -> Option<ShownRow<'_>> {
     }
 }
 
-fn toggle_at(row: ShownRow<'_>) -> Point {
+fn toggle_at(row: &ShownRow<'_>) -> Point {
     let hit = row.chunk.unwrap().hit_rect(Hit::Source.id()).unwrap();
     Point::new(
         row.rect.x + hit.x + hit.w / 2.0,
@@ -55,16 +55,16 @@ fn diagram_source_supports_precise_and_whole_block_copy_in_both_surfaces() {
         rig.settle("the Diagram source button is painted", |desk| {
             diagram_row(desk, preview).is_some()
         });
-        let point = toggle_at(diagram_row(rig.desk(), preview).unwrap());
+        let point = toggle_at(&diagram_row(rig.desk(), preview).unwrap());
         rig.click(point.x, point.y);
         rig.nudge();
         let start = source.find("A --> B").unwrap();
         let end = source.len() - 1;
         for reverse in [false, true] {
             let row = diagram_row(rig.desk(), preview).unwrap();
-            let a = common::text_point(row, u32::try_from(start).unwrap());
+            let a = common::text_point(&row, u32::try_from(start).unwrap());
             let row = diagram_row(rig.desk(), preview).unwrap();
-            let b = common::text_point(row, u32::try_from(end).unwrap());
+            let b = common::text_point(&row, u32::try_from(end).unwrap());
             let (from, to) = if reverse { (b, a) } else { (a, b) };
             rig.drag_text(from, to);
             rig.cmd('c', code::C);
@@ -78,7 +78,7 @@ fn diagram_source_supports_precise_and_whole_block_copy_in_both_surfaces() {
             rig.script.host().clipboard.as_deref(),
             Some(source.as_str())
         );
-        let point = toggle_at(diagram_row(rig.desk(), preview).unwrap());
+        let point = toggle_at(&diagram_row(rig.desk(), preview).unwrap());
         rig.click(point.x, point.y);
         rig.nudge();
         assert!(
@@ -135,8 +135,8 @@ fn a_selection_copies_displayed_fallback_source_even_after_it_scrolls_away() {
                 && text_visible(desk, "After.")
         });
         assert!(svg_hit(rig.desk(), broken_svg, Hit::ExpandSvg).is_none());
-        let first = common::text_point(feed_text(rig.desk(), "Before.").unwrap(), 0);
-        let last = common::text_point(feed_text(rig.desk(), "After.").unwrap(), 5);
+        let first = common::text_point(&feed_text(rig.desk(), "Before.").unwrap(), 0);
+        let last = common::text_point(&feed_text(rig.desk(), "After.").unwrap(), 5);
         let (from, to) = if reverse {
             (last, first)
         } else {
@@ -243,6 +243,8 @@ fn ready_feed_svg_opens_the_shared_preview() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // fit and reopen use the same in-flight crop
+#[allow(clippy::float_cmp)] // only draws with the exact overlay clip count
 fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
@@ -419,6 +421,7 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one pane exercises the initial load and subsequent reload
 fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;

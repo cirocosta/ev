@@ -639,13 +639,14 @@ fn opening_files_twice_for_one_folder_shows_the_one_view() {
 
 #[test]
 fn a_hidden_files_view_asks_nothing_and_a_shown_one_lists_again() {
+    use ev_desk::keys::{Action, PaneAction};
+
     let (mut rig, bus) = rig();
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     bus.answer_dir(0, Ok(&["a.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
     // switch tabs in the same pane so Files is no longer visible
-    use ev_desk::keys::{Action, PaneAction};
     rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().activate_tab(0);
     rig.pump();

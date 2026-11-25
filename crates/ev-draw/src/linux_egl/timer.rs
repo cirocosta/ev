@@ -51,7 +51,7 @@ impl Timer {
                 gl.get_query_parameter_u64_with_offset(
                     query,
                     glow::QUERY_RESULT,
-                    (&mut ns as *mut u64) as usize,
+                    (&raw mut ns) as usize,
                 );
                 ns
             };

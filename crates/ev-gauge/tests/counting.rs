@@ -1,7 +1,9 @@
 //! The counting allocator and the instruction counter, installed for real.
 
 use ev_gauge::alloc::{self, Counting};
-use ev_gauge::{cpu, measure};
+#[cfg(target_os = "macos")]
+use ev_gauge::cpu;
+use ev_gauge::measure;
 
 #[global_allocator]
 static ALLOC: Counting = Counting;

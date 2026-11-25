@@ -362,6 +362,10 @@ fn a_copied_focused_field_preserves_its_blink_timer_without_continuous_frames() 
 // Siblings have the same local block IDs, but receive separate geometry and
 // navigation. A cached block must rejoin its own page in the next frame.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "exercise both flows through one continuous sequence"
+)]
 fn sibling_flows_resolve_and_scroll_independently() {
     use std::sync::Arc;
 

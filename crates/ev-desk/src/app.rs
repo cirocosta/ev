@@ -519,7 +519,10 @@ impl Desk {
 
     #[cfg(feature = "probe")]
     pub fn sample_idle_refinement(&mut self) {
-        assert!(self.pictures.changed().is_empty());
+        assert_eq!(
+            self.pictures.changed(),
+            [] as [(ev_live::SessionKey, u64); 0]
+        );
         assert!(!self.pictures_changed());
     }
 
@@ -614,7 +617,7 @@ fn open_url(url: &str) {
 fn fetch_of(wiring: &Wiring) -> Fetch {
     let blobs = wiring.hub().blobs();
     Arc::new(move |session, reference, cancel, done| {
-        blobs.load_until(session, reference, cancel, done)
+        blobs.load_until(session, reference, cancel, done);
     })
 }
 
@@ -726,7 +729,7 @@ impl Desk {
             draft_frames: 0,
             attach_worker: None,
             attach_consumed: 0,
-            forks: Default::default(),
+            forks: crate::fork_ops::Forks::default(),
             sidebar_drag: None,
             filters: Filters::default(),
             filter_dirty: false,
@@ -1498,6 +1501,8 @@ impl Desk {
     }
 
     /// Sends the decision of the approval that waits.
+    // used by the macOS viewer only
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn decide(&mut self, approved: bool) {
         let Some(tab_index) = self.tabs.active() else {
             return;
@@ -2073,7 +2078,7 @@ impl App for Desk {
         let canvas = self
             .canvas
             .as_mut()
-            .is_some_and(|canvas| canvas.cancel_gesture());
+            .is_some_and(super::canvas::Canvas::cancel_gesture);
         if expansion || tab_drag || canvas {
             cx.request_frame();
         }

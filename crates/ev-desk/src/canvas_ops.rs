@@ -393,7 +393,7 @@ impl Desk {
         }
         if let Answer::Glyphs(reply) = answer {
             let canvas = self.canvas.as_mut().expect("current drawing");
-            canvas.glyph_reply(reply, self.cx.atlas.epoch());
+            canvas.glyph_reply(&reply, self.cx.atlas.epoch());
             // A stale reply still releases the reservation for the next edit.
             self.again = true;
             return;

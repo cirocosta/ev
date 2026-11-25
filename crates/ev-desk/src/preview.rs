@@ -499,6 +499,8 @@ impl Desk {
         })
     }
 
+    // used by the macOS viewer only
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn preview_texture_ready(&self) -> bool {
         self.preview_overview_key()
             .is_some_and(|key| matches!(self.pictures.store().peek(key), ImageState::Ready(_)))
@@ -506,6 +508,8 @@ impl Desk {
 
     /// Declares the modal for one frame, and closes the preview on the
     /// reader's request.
+    // keep modal controls and focus in declaration order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn declare_preview(&mut self, ui: &mut Ui) {
         let Some((preview, origin)) = self.preview.clone() else {
             return;

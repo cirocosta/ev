@@ -218,7 +218,7 @@ impl Sdl {
             }
             out.make_current()?;
             let (mut real_w, mut real_h) = (0, 0);
-            SDL_GL_GetDrawableSize(out.window, &mut real_w, &mut real_h);
+            SDL_GL_GetDrawableSize(out.window, &raw mut real_w, &raw mut real_h);
             if (real_w, real_h) != (w, h) {
                 return Err(format!(
                     "SDL drawable size: wanted {w}×{h}, got {real_w}×{real_h}"
@@ -323,8 +323,8 @@ impl Sdl {
         // SAFETY: queries initialized scalar output parameters; no GL call.
         unsafe {
             let (mut w, mut h, mut dw, mut dh) = (0, 0, 0, 0);
-            SDL_GetWindowSize(self.window, &mut w, &mut h);
-            SDL_GL_GetDrawableSize(self.window, &mut dw, &mut dh);
+            SDL_GetWindowSize(self.window, &raw mut w, &raw mut h);
+            SDL_GL_GetDrawableSize(self.window, &raw mut dw, &raw mut dh);
             SdlSize {
                 logical: (w, h),
                 pixels: (dw, dh),
@@ -332,6 +332,7 @@ impl Sdl {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // keep the native poll, event decoding, and timestamps together
     pub(super) fn event(
         &self,
         timeout_ms: i32,
@@ -366,9 +367,9 @@ impl Sdl {
                     n
                 }
             } else if timeout_ms == 0 {
-                SDL_PollEvent(&mut raw)
+                SDL_PollEvent(&raw mut raw)
             } else {
-                SDL_WaitEventTimeout(&mut raw, timeout_ms)
+                SDL_WaitEventTimeout(&raw mut raw, timeout_ms)
             };
             if n < 0 {
                 return Err(error());
@@ -418,8 +419,10 @@ impl Sdl {
                     14 => SdlEvent::Close,
                     _ => SdlEvent::Other,
                 },
-                0x300 if raw.i32(20) == (1 << 30) | 69 => SdlEvent::Capture,
-                0x300 if raw.i32(20) == (1 << 30) | 68 && raw.bytes[13] == 0 => SdlEvent::HitProbe,
+                0x300 if raw.i32(20) == (1 << 30) | 0x45 => SdlEvent::Capture,
+                0x300 if raw.i32(20) == (1 << 30) | 0x44 && raw.bytes[13] == 0 => {
+                    SdlEvent::HitProbe
+                }
                 0x300 | 0x301 => SdlEvent::Key {
                     down: kind == 0x300,
                     scancode: raw.i32(16),
@@ -501,6 +504,10 @@ impl Sdl {
         }
     }
 
+    #[allow(
+        clippy::unused_self,
+        reason = "require a borrow of the SDL video owner"
+    )]
     pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
         let text = CString::new(text).map_err(|_| "clipboard text contains a NUL byte")?;
         // SAFETY: SDL video/event owner thread; SDL copies the UTF-8
@@ -632,7 +639,7 @@ pub enum SdlEvent {
     },
 }
 
-/// SDL_TextInputEvent's inline, null-terminated UTF-8, without a heap
+/// `SDL_TextInputEvent`'s inline, null-terminated UTF-8, without a heap
 /// allocation until the EV host takes ownership of the decoded commit.
 #[derive(Debug, Clone, Copy)]
 pub struct SdlText {
@@ -758,6 +765,8 @@ fn decode_wheel(
         return SdlEvent::Other;
     };
     let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
+    #[allow(clippy::cast_precision_loss)]
+    // legacy SDL integer wheel deltas use the same f32 units as precise deltas
     let delta = |precise, integer| {
         if fields.precise || replay {
             let value = f32::from_bits(raw.u32(precise));
@@ -848,7 +857,7 @@ mod tests {
         let mut blur = raw(0x200, 0, 0);
         blur.bytes[12] = 13;
         ordered.observe(&raw(0x400, 10, 20)); // pointer over A
-        ordered.observe(&raw(0x300, (1 << 30) | 225, 1)); // Shift down
+        ordered.observe(&raw(0x300, (1 << 30) | 0xe1, 1)); // Shift down
         let wheel = raw(0x403, 1, 0);
         assert!(!ordered.observe(&wheel));
         let fields = WheelFields::from_version([2, 24, 0]);
@@ -858,10 +867,10 @@ mod tests {
         assert_eq!(at, (10, 20));
         assert_eq!(ordered.modifiers, 1);
         ordered.observe(&raw(0x400, 80, 70)); // then pointer moves to B
-        ordered.observe(&raw(0x301, (1 << 30) | 225, 0));
+        ordered.observe(&raw(0x301, (1 << 30) | 0xe1, 0));
         assert_eq!(ordered.position, Some((80, 70)));
         assert_eq!(ordered.modifiers, 0);
-        ordered.observe(&raw(0x300, (1 << 30) | 225, 1));
+        ordered.observe(&raw(0x300, (1 << 30) | 0xe1, 1));
         ordered.observe(&blur);
         assert_eq!(ordered.position, None);
         assert_eq!(ordered.modifiers, 0);
@@ -904,7 +913,7 @@ pub struct SdlSize {
 }
 
 /// Cloneable wake signal with no window or context handle. SDL documents
-/// PushEvent as safe from other threads; Script coalesces calls to this.
+/// `SDL_PushEvent` as safe from other threads; Script coalesces calls to this.
 #[derive(Clone)]
 pub struct SdlWake {
     kind: u32,
@@ -916,6 +925,7 @@ pub struct SdlWake {
 impl SdlWake {
     /// A diagnostic event travels through SDL's normal input queue. This
     /// is a synthetic benchmark, not a hardware event.
+    #[allow(clippy::cast_precision_loss)] // encode the precise SDL wheel field as f32
     pub fn push_replay_wheel(&self, (x, y): (i32, i32), lines: i32) -> bool {
         if !self.active.load(Ordering::Acquire) {
             return false;
@@ -925,10 +935,10 @@ impl SdlWake {
             (0, 0x403),
             (8, self.window),
             (12, REPLAY_WHEEL),
-            (20, lines as u32),
+            (20, lines.cast_unsigned()),
             (32, (lines as f32).to_bits()),
-            (36, x as u32),
-            (40, y as u32),
+            (36, x.cast_unsigned()),
+            (40, y.cast_unsigned()),
         ] {
             raw.bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
         }
@@ -970,7 +980,7 @@ impl SdlWake {
 
     fn push_replay(&self, mut raw: RawEvent) -> bool {
         // SAFETY: the event queue copies the initialized SDL2 buffer.
-        let queued = unsafe { SDL_PushEvent(&mut raw) == 1 };
+        let queued = unsafe { SDL_PushEvent(&raw mut raw) == 1 };
         if queued && let Some(signal) = &self.signal {
             signal.notify();
         }
@@ -991,7 +1001,7 @@ impl SdlWake {
             // SAFETY: SDL copies this initialized event before returning.
             // A full queue already contains events that wake the reader.
             unsafe {
-                SDL_PushEvent(&mut raw);
+                SDL_PushEvent(&raw mut raw);
             }
         }
     }

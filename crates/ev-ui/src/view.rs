@@ -286,6 +286,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         self.read_input(ui, response, false)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep selection and scroll handling in event order"
+    )]
     fn read_input(&mut self, ui: &mut Ui, response: Response, scroll_here: bool) -> ViewResponse {
         let view_height = response.rect().map_or(0.0, |r| r.h);
         let mut click_at = None;
@@ -562,7 +566,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             cx.request_frame();
         }
         self.draw_rows(cx, clip, edge, true, |surface, frame| {
-            surface.paint_clipped_with(frame, clip, draw)
+            surface.paint_clipped_with(frame, clip, draw);
         });
         self.last = Some(layout);
     }
@@ -629,7 +633,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             self.hover = None;
         } else {
             self.draw_rows(cx, clip, edge, false, |surface, frame| {
-                surface.paint_clipped(frame, clip)
+                surface.paint_clipped(frame, clip);
             });
         }
     }

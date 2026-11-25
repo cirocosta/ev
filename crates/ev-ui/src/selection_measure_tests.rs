@@ -515,14 +515,16 @@ fn record_limits_preserve_coverage_counts() {
     for n in 1..=PENDING + 2 {
         draw(window, record(Some(n)));
     }
-    let presented = stamp(10);
-    let mut presenter = Tracking::default();
-    presenter.available = (1..=PENDING + 2)
-        .map(|n| (stamp(n).as_nanos(), presented))
-        .collect();
+    let shown_at = stamp(10);
+    let mut presenter = Tracking {
+        available: (1..=PENDING + 2)
+            .map(|n| (stamp(n).as_nanos(), shown_at))
+            .collect(),
+        ..Tracking::default()
+    };
     poll(window, &presenter);
     draw(window, record(Some(PENDING + 3)));
-    presenter.available = vec![(stamp(PENDING + 3).as_nanos(), presented)];
+    presenter.available = vec![(stamp(PENDING + 3).as_nanos(), shown_at)];
     poll(window, &presenter);
     for _ in PENDING + 4..=RECORDS + 3 {
         draw(window, record(None));
@@ -548,7 +550,7 @@ fn record_limits_preserve_coverage_counts() {
     assert!(
         report.draws[2..PENDING + 3]
             .iter()
-            .all(|draw| draw.presented == Some(presented))
+            .all(|draw| draw.presented == Some(shown_at))
     );
     assert_eq!(report.received[RECORDS - 1].pointer.time, stamp(RECORDS));
     assert_eq!(report.applied[RECORDS - 1].pointer.time, stamp(RECORDS));

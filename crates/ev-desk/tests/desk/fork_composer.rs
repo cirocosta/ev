@@ -96,7 +96,7 @@ fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
             .serial,
     );
     assert_eq!(desk.panes().panes()[1].selected(), Some(resource));
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
     assert!(first.created);
     assert_eq!(first.target, create.target);
     let input = first.input.as_ref().unwrap();
-    assert!(input.text.is_empty());
+    assert_eq!(input.text, "");
     assert_eq!(input.images[0].attachment, attachment);
     assert_eq!(&*input.images[0].bytes, raw.as_slice());
     let saved = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
@@ -182,7 +182,7 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
         "/fork a later edit"
     );
     assert_eq!(bus.forks.lock().unwrap().len(), 3);
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn an_enter_followed_by_a_replacement_fork_paste_cannot_send_to_the_source() {
     // The source is controlled by another client, so an erroneous ordinary send
     // would at least arm a takeover.
     assert!(!rig.desk().feed().unwrap().composer.confirming());
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
     assert!(bus.forks.lock().unwrap().is_empty());
 }
 
@@ -437,5 +437,5 @@ fn unsent_review_comments_block_forking_without_consuming_the_draft() {
         "/fork alternative"
     );
     assert!(bus.forks.lock().unwrap().is_empty());
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 }

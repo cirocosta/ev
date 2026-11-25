@@ -17,10 +17,17 @@ const MAX_CROP_BYTES: u64 = 16 << 20;
 const GRID: u32 = 128;
 const MAX_CACHED_BLOB: usize = 16 << 20;
 
+type CachedBlob = (SessionKey, Arc<str>, Arc<[u8]>);
+type CacheBinding = (
+    Arc<BlobCache>,
+    (SessionKey, Arc<str>),
+    tokio_util::sync::CancellationToken,
+);
+
 // One successfully decoded attachment per fetch binding. Full session
 // identity keeps identical references from unrelated routes apart.
 #[derive(Default)]
-pub(super) struct BlobCache(Mutex<Option<(SessionKey, Arc<str>, Arc<[u8]>)>>);
+pub(super) struct BlobCache(Mutex<Option<CachedBlob>>);
 
 #[derive(Default)]
 struct Backing {
@@ -90,11 +97,7 @@ impl PreviewRaster {
     fn open_with_cache(
         store: &ImageStore,
         fallback: ImageKey,
-        cache: Option<(
-            Arc<BlobCache>,
-            (SessionKey, Arc<str>),
-            tokio_util::sync::CancellationToken,
-        )>,
+        cache: Option<CacheBinding>,
         bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
     ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -305,17 +308,24 @@ impl Crop {
     #[allow(clippy::cast_precision_loss)] // bounded sides
     fn screen_clip(self, image: Rect, scale: f32, (w, h): (u32, u32)) -> Rect {
         let axis = |at: f32, extent: f32, lo: u32, hi: u32, size: u32| {
-            let a = at * scale;
-            let b = (at + extent) * scale;
-            let edge = |px: u32, a: f32, b: f32| a + (b - a) * px as f32 / size as f32;
+            let start = at * scale;
+            let end = (at + extent) * scale;
+            let edge =
+                |px: u32, start: f32, end: f32| start + (end - start) * px as f32 / size as f32;
             // Exclude an artificial edge's guard texel. Account for both
             // the snapped and unsnapped image transform, as in visible().
             let lo = lo + u32::from(lo > 0);
             let hi = hi - u32::from(hi < size);
             let snap = |v: f32| (v + 0.5).floor();
-            let l = edge(lo, a, b).max(edge(lo, snap(a), snap(b))).ceil() / scale;
-            let r = edge(hi, a, b).min(edge(hi, snap(a), snap(b))).floor() / scale;
-            (l, (r - l).max(0.0))
+            let left = edge(lo, start, end)
+                .max(edge(lo, snap(start), snap(end)))
+                .ceil()
+                / scale;
+            let right = edge(hi, start, end)
+                .min(edge(hi, snap(start), snap(end)))
+                .floor()
+                / scale;
+            (left, (right - left).max(0.0))
         };
         let (x, w) = axis(image.x, image.w, self.left, self.right, w);
         let (y, h) = axis(image.y, image.h, self.top, self.bottom, h);

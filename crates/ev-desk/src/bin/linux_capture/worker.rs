@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::presenter::{Backend, Snapshot};
 
+// these flags track separate requests, modes, and packet state.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Worker {
     renderer: GraphicsWorker,
     width: usize,
@@ -218,33 +220,36 @@ impl Worker {
             }
             if let Some(pixels) = report.pixels.take() {
                 let (w, h) = report.pixel_size;
+                // a pixel readback carries nonnegative surface dimensions.
+                #[allow(clippy::cast_sign_loss)]
+                let (w, h) = (w as usize, h as usize);
                 #[cfg(feature = "linux-sdl-capture")]
                 if let Some(path) = self.live.as_mut().and_then(|live| live.capture.take()) {
                     self.png
                         .as_mut()
                         .expect("diagnostic writer requested")
-                        .submit(path, pixels, (w as usize, h as usize))?;
+                        .submit(path, pixels, (w, h))?;
                 } else {
-                    self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
+                    self.pixels = Some(Snapshot::from_gl(pixels, w, h));
                 }
                 #[cfg(not(feature = "linux-sdl-capture"))]
                 {
-                    self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
+                    self.pixels = Some(Snapshot::from_gl(pixels, w, h));
                 }
             }
             #[cfg(feature = "linux-sdl-capture")]
-            if let Some(live) = &mut self.live {
-                if let Some(swap) = report.swap {
-                    live.note_swap(swap);
-                    if let Some(metrics) = &mut live.timing {
-                        metrics.worker.queue.record(report.queue);
-                        metrics.worker.issue.record(report.issue);
-                        metrics.worker.fence.record(report.fence_wait);
-                        if let Some(ack) = report.swap_ack {
-                            metrics.worker.note_ack(ack);
-                        }
-                        metrics.worker.retire.record(report.complete_from_admission);
+            if let Some(live) = &mut self.live
+                && let Some(swap) = report.swap
+            {
+                live.note_swap(swap);
+                if let Some(metrics) = &mut live.timing {
+                    metrics.worker.queue.record(report.queue);
+                    metrics.worker.issue.record(report.issue);
+                    metrics.worker.fence.record(report.fence_wait);
+                    if let Some(ack) = report.swap_ack {
+                        metrics.worker.note_ack(ack);
                     }
+                    metrics.worker.retire.record(report.complete_from_admission);
                 }
             }
             if report.image_upload_pending && report.serial == self.newest {
@@ -281,36 +286,33 @@ impl Worker {
         let start = Instant::now();
         let before = self.measuring.then(ev_gauge::alloc::thread_counts);
         self.reap().expect("healthy graphics worker");
-        let skipped = match self
+        let skipped = if let Some(serial) = self
             .renderer
             .try_submit(frame, palette, self.capture)
             .expect("submitted frame layout")
         {
-            Some(serial) => {
-                self.newest = serial;
-                self.has_current_packet = true;
-                self.queued += 1;
-                if std::mem::take(&mut self.capture) {
-                    self.capture_serial = Some(serial);
-                }
-                self.retry = false;
-                false
+            self.newest = serial;
+            self.has_current_packet = true;
+            self.queued += 1;
+            if std::mem::take(&mut self.capture) {
+                self.capture_serial = Some(serial);
             }
-            None => {
-                self.has_current_packet = false;
-                self.retry = true;
-                if self.measuring {
-                    self.busy += 1;
-                }
-                #[cfg(feature = "linux-sdl-capture")]
-                if let Some(live) = &mut self.live {
-                    live.frames_saturated += 1;
-                }
-                if !self.native {
-                    window.request_frame();
-                }
-                true
+            self.retry = false;
+            false
+        } else {
+            self.has_current_packet = false;
+            self.retry = true;
+            if self.measuring {
+                self.busy += 1;
             }
+            #[cfg(feature = "linux-sdl-capture")]
+            if let Some(live) = &mut self.live {
+                live.frames_saturated += 1;
+            }
+            if !self.native {
+                window.request_frame();
+            }
+            true
         };
         if let Some(before) = before {
             let after = ev_gauge::alloc::thread_counts();

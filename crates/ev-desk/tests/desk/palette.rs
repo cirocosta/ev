@@ -120,6 +120,7 @@ fn the_palette_is_modal_and_a_click_outside_closes_it() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // match the exact palette shadow, not a nearby blur
 fn hovering_and_pressing_palette_chrome_do_not_paint_wrapper_overlays() {
     let mut tinted = Vec::new();
     for appearance in [Appearance::Light, Appearance::Dark] {

@@ -427,7 +427,7 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
             .stats()
             .prepares_inline
     };
-    let prepared = prepares(&mut rig);
+    let baseline = prepares(&mut rig);
     let before = rig
         .rect_of("View more (253)")
         .expect("disclosure is a button");
@@ -441,7 +441,7 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
         Some(false)
     );
     assert!(screen::row_with(&mut rig, "Recorded test note 4.").is_some());
-    let added = prepares(&mut rig) - prepared;
+    let added = prepares(&mut rig) - baseline;
     assert!(added < 64, "opening prepared {added} rows on the UI thread");
     assert!(
         screen::row(&mut rig, last_first.1).is_none(),
@@ -519,7 +519,7 @@ fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
                 .shown_rows()
                 .find(|row| row.id == first_hidden.1)
                 .unwrap();
-            common::text_point(row, byte)
+            common::text_point(&row, byte)
         };
         (point(0), point(18))
     };
@@ -599,8 +599,8 @@ fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
             row
         };
         (
-            common::text_point(piece(0, prefix.as_str()), 1197),
-            common::text_point(piece(1, "e\u{301}zthen"), 4),
+            common::text_point(&piece(0, prefix.as_str()), 1197),
+            common::text_point(&piece(1, "e\u{301}zthen"), 4),
         )
     };
     for (start, end) in [(left, right), (right, left)] {

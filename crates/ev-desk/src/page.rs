@@ -774,7 +774,7 @@ impl Desk {
         self.settle_plans();
         if let Some(tab) = self.tabs.get(index) {
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
-                self.fork_controls(ui, index)
+                self.fork_controls(ui, index);
             });
         }
         let Some(tab) = self.tabs.get_mut(index) else {

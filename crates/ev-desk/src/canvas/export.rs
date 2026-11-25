@@ -189,7 +189,9 @@ mod tests {
             .expect("the source-clipped glyph meets the stroke");
         assert!(
             labeled.data()[64 * 24 * 4..]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[3] > 0)
         );
         assert_eq!(

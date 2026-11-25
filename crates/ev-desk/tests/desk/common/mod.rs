@@ -187,7 +187,7 @@ impl Rig {
             Driver::new(
                 desk,
                 NullPresenter(renderer),
-                Arc::clone(&shaper),
+                shaper,
                 atlas.clone(),
                 arena.clone(),
                 options,
@@ -1512,7 +1512,7 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
     drop(writer);
     out
 }
-pub fn text_point(row: ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
+pub fn text_point(row: &ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
     let text = row
         .chunk
         .expect("prepared row")
