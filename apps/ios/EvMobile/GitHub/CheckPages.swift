@@ -174,6 +174,8 @@ struct JobPage: View {
     @State private var annotations: [GitHub.Annotation] = []
     /// Whether the lines above the first error are shown.
     @State private var whole = false
+    /// The segment on screen, made ready once, and which one it is.
+    @State private var lines: (key: LogLines.Key, lines: LogLines)?
 
     init(client: EvClient, route: JobRoute) {
         self.client = client
@@ -253,6 +255,7 @@ struct JobPage: View {
         // not a task tied to the attempt: an answer for an attempt no
         // longer chosen still arrives, and the log model drops it.
         .onChange(of: attempt, initial: true) { Task { await select() } }
+        .task(id: linesKey) { await prepare() }
     }
 
     @ViewBuilder
@@ -261,23 +264,10 @@ struct JobPage: View {
         case .idle, .loading:
             ProgressView().frame(maxWidth: .infinity)
         case let .readable(segment):
-            let (hidden, shown) = visible(segment)
-            if hidden > 0 {
-                // the failing line first: what came before is a tap away.
-                Button("Show \(hidden) earlier lines") { whole = true }.font(.footnote)
-                    .accessibilityIdentifier("log-earlier")
-            } else if segment.offset > 0 {
-                Button("Earlier lines") { page(max(0, segment.offset - 48 * 1024)) }.font(.footnote)
-            }
-            ScrollView(.horizontal) {
-                Text(highlighted(shown))
-                    .font(.caption2.monospaced())
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .accessibilityIdentifier("log-text")
-            if segment.end < segment.total {
-                Button("Later lines") { page(segment.end) }.font(.footnote)
+            if let ready = lines, ready.key == linesKey {
+                readable(segment, ready.lines)
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
             }
         case .notYet:
             Text("The job has not finished; its log is not available yet.").font(.footnote)
@@ -321,29 +311,43 @@ struct JobPage: View {
         }
     }
 
-    /// The lines to show: from a few above the segment's first error line,
-    /// unless the person asked for all of them. Also how many are hidden.
-    private func visible(_ segment: GitHub.Segment) -> (Int, String) {
-        let lines = segment.text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard !whole, let first = lines.firstIndex(where: { $0.contains("##[error]") }) else {
-            return (0, segment.text)
+    @ViewBuilder
+    private func readable(_ segment: GitHub.Segment, _ lines: LogLines) -> some View {
+        let hidden = whole ? 0 : lines.hidden
+        if hidden > 0 {
+            // the failing line first: what came before is a tap away.
+            Button("Show \(hidden) earlier lines") { whole = true }.font(.footnote)
+                .accessibilityIdentifier("log-earlier")
+        } else if segment.offset > 0 {
+            Button("Earlier lines") { page(max(0, segment.offset - 48 * 1024)) }.font(.footnote)
         }
-        let start = max(0, first - 6)
-        return (start, lines[start...].joined(separator: "\n"))
+        ScrollView(.horizontal) {
+            Text(hidden > 0 ? lines.focused : lines.whole)
+                .font(.caption2.monospaced())
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .accessibilityIdentifier("log-text")
+        if segment.end < segment.total {
+            Button("Later lines") { page(segment.end) }.font(.footnote)
+        }
     }
 
-    /// The error lines GitHub marks, in the failure color.
-    private func highlighted(_ text: String) -> AttributedString {
-        var styled = AttributedString()
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            var part = AttributedString(line + "\n")
-            if line.contains("##[error]") {
-                part.foregroundColor = Theme.failed
-                part.font = .caption2.monospaced().bold()
-            }
-            styled.append(part)
+    /// The segment on screen, if one is: what `lines` must have been made from.
+    private var linesKey: LogLines.Key? {
+        guard case let .readable(segment) = log.state else { return nil }
+        return LogLines.Key(job: log.selected, generation: log.generation, offset: segment.offset, end: segment.end)
+    }
+
+    /// Makes the segment on screen ready, away from the main actor, and
+    /// shows it only if it is still the one on screen.
+    private func prepare() async {
+        guard let key = linesKey, lines?.key != key, case let .readable(segment) = log.state else { return }
+        let text = segment.text
+        let made = await Task.detached(priority: .userInitiated) { LogLines(text) }.value
+        if linesKey == key {
+            lines = (key, made)
         }
-        return styled
     }
 
     private func key() -> GitHub.JobKey {
