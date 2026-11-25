@@ -139,6 +139,14 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     let heldOpen = AsyncStream<Void>.makeStream()
     var holdsOpens = false
     private let counts = OSAllocatedUnfairLock(initialState: (opens: 0, ends: 0))
+    private let attempts = OSAllocatedUnfairLock(initialState: [String]())
+    /// What the next open throws, once: the server admitted the room and
+    /// its answer was lost, or it refused.
+    let openFailure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+
+    var openedAttempts: [String] {
+        attempts.withLock { $0 }
+    }
 
     var opened: Int {
         counts.withLock { $0.opens }
@@ -186,6 +194,10 @@ final class FakeLink: RoomLink, @unchecked Sendable {
 
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
         counts.withLock { $0.opens += 1 }
+        attempts.withLock { $0.append(attempt) }
+        if let lost = openFailure.withLock({ failure in defer { failure = nil }; return failure }) {
+            throw lost
+        }
         if holdsOpens {
             var go = heldOpen.stream.makeAsyncIterator()
             _ = await go.next()

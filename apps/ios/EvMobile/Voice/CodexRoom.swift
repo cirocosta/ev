@@ -22,6 +22,11 @@ final class CodexRoom {
     private let every: Duration
     private let media = Media()
     private var key: RoomKey?
+    /// This room's admission request, under one id for each explicit
+    /// Start, and when it went out if its answer was lost (#1495).
+    private let attempt = UUID().uuidString.lowercased()
+    private var uncertainSince: ContinuousClock.Instant?
+    private let admission: Duration
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
@@ -49,8 +54,10 @@ final class CodexRoom {
         link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
         every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled, muted: Bool = false,
         pacing: DispatchQueue = DispatchQueue(label: "ev.room.pace", qos: .userInteractive),
+        admission: Duration = LiveRoom.admissionWindow,
         allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
     ) {
+        self.admission = admission
         self.link = link
         self.session = session
         audio = sound
@@ -185,8 +192,9 @@ final class CodexRoom {
         // ended while the person was asked: the server never hears of it.
         guard !over else { return }
         asking()
+        let sent = ContinuousClock.now
         do {
-            let (key, first) = try await link.open(session: session, attempt: UUID().uuidString.lowercased())
+            let (key, first) = try await link.open(session: session, attempt: attempt)
             self.key = key
             guard !over else {
                 // opened after it ended: let it go, and keep the answer for
@@ -218,6 +226,10 @@ final class CodexRoom {
             }
             HangWatch.note("room audio started")
         } catch {
+            // only the server's own refusal says nothing was admitted.
+            if key == nil, (error as? EvError)?.isRefusal != true {
+                uncertainSince = sent
+            }
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
         }
@@ -375,7 +387,9 @@ final class CodexRoom {
             }
         }
     }
+}
 
+extension CodexRoom {
     /// The person ends the room.
     func end() {
         finish(nil)
@@ -427,10 +441,28 @@ extension CodexRoom {
     /// once, when its first answer was lost. Another room of the session
     /// waits for this: the server holds one room per session at a time.
     func release() async -> Bool {
-        guard over, let key else { return over }
+        guard over else { return false }
+        guard let key else { return await reconcile() }
         if await ending?.value == true {
             return true
         }
+        return await link.end(key)
+    }
+
+    /// A room whose admission answer was lost may still hold the
+    /// session's room on the server, unattached, until its admission window
+    /// passes. Well within it, the same attempt asked again finds that
+    /// admission (or makes one, if the first never arrived), and it is ended
+    /// at once: no socket and no microphone for it. Near its end nothing is
+    /// asked, and it is held until the window has surely passed.
+    private func reconcile() async -> Bool {
+        guard let sent = uncertainSince else { return true }
+        let margin = Duration.seconds(2)
+        let elapsed = ContinuousClock.now - sent
+        guard elapsed < admission - margin else { return elapsed > admission + margin }
+        guard let (key, _) = try? await link.open(session: session, attempt: attempt) else { return false }
+        self.key = key
+        uncertainSince = nil
         return await link.end(key)
     }
 

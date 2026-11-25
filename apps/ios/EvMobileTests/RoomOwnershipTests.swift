@@ -186,3 +186,48 @@ import Testing
     #expect(after.room == nil)
     #expect(after.ends == 1)
 }
+
+/// The server admitted room A and its answer was lost (#1495): A is let go
+/// before the next room, by asking again under A's own attempt and ending
+/// what that finds, with no socket and no microphone for A.
+@MainActor @Test func aRoomWhoseAdmissionAnswerWasLostIsLetGo() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    await room.start()
+    #expect(link.opened == 1 && link.ended == 0)
+    #expect(await room.release(), "let go once its admission is found and ended")
+    #expect(link.opened == 2 && link.ended == 1)
+    #expect(Set(link.openedAttempts).count == 1, "asked again as itself, not as a new room")
+    sound.hear()
+    #expect(link.socket.sends == 0 && sound.captureEpoch == nil, "no socket or capture for A")
+}
+
+/// A refused admission held nothing; one whose window has passed holds
+/// nothing any more; one near the end of its window is waited for.
+@MainActor @Test func aRefusedOrExpiredAdmissionIsNotAskedAgain() async {
+    let refused = FakeLink()
+    refused.openFailure.withLock { $0 = EvError(status: 409, code: "busy", message: "already on") }
+    let first = CodexRoom(link: refused, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
+    await first.start()
+    #expect(await first.release())
+    #expect(refused.opened == 1)
+
+    let expired = FakeLink()
+    expired.openFailure.withLock { $0 = URLError(.timedOut) }
+    let late = CodexRoom(
+        link: expired, session: "s", sound: FakeSound(), every: .milliseconds(20), admission: .seconds(-3)
+    ) { true }
+    await late.start()
+    #expect(await late.release())
+    #expect(expired.opened == 1, "past its window: nothing to find")
+
+    let nearly = FakeLink()
+    nearly.openFailure.withLock { $0 = URLError(.timedOut) }
+    let edge = CodexRoom(
+        link: nearly, session: "s", sound: FakeSound(), every: .milliseconds(20), admission: .seconds(1)
+    ) { true }
+    await edge.start()
+    #expect(await !edge.release(), "near the window's end: held, not asked again")
+    #expect(nearly.opened == 1)
+}

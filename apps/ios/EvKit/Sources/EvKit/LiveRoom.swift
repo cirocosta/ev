@@ -9,6 +9,9 @@ public enum LiveRoom {
     public static let journalIdentityCapability = "voice-room-journal-identity-v1"
     public static let version = 1
     public static let format = "pcm_s16le_24000_mono_20ms"
+    /// How long the server keeps an admission for its attempt id, and an
+    /// admitted room waits for its socket (docs/voice-room-protocol.md).
+    public static let admissionWindow: Duration = .seconds(10)
     public static let sampleRate = 24000.0
     /// The samples of one packet: 20 ms.
     public static let samples = 480
