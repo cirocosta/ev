@@ -43,7 +43,35 @@ pub(crate) struct Service {
 struct Running {
     owner: Arc<VoiceOwner>,
     relay: tokio::task::JoinHandle<()>,
+    seal: CancellationToken,
+    closing: bool,
 }
+
+// whether the relay finished normally (or there was no owner).
+async fn close_current(current: &mut Option<Running>) -> bool {
+    if let Some(previous) = current.as_mut() {
+        // keep both joins in the slot if the caller goes away.
+        previous.closing = true;
+        if !previous.seal.is_cancelled() {
+            previous.owner.close().await;
+            previous.seal.cancel();
+        }
+        let drained = if let Ok(result) =
+            tokio::time::timeout(Duration::from_secs(1), &mut previous.relay).await
+        {
+            result.is_ok()
+        } else {
+            previous.relay.abort();
+            let _ = (&mut previous.relay).await;
+            false
+        };
+        *current = None;
+        drained
+    } else {
+        true
+    }
+}
+
 impl Service {
     pub fn new(app: &App) -> Self {
         let home = std::env::var_os("HOME")
@@ -144,25 +172,29 @@ impl Service {
             let mut config = self.remote_config().await?;
             let mut current = self.current.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
-                return Err(ServerError::new(
-                    axum::http::StatusCode::CONFLICT,
-                    "conflict",
+                return Err(ServerError::conflict(
                     "voice start was superseded by another control",
                 ));
             }
             if self.rooms.busy(&control.session)
                 || current.as_ref().is_some_and(|r| {
                     let state = r.owner.state();
-                    state.session == control.session
+                    !r.closing
+                        && state.session == control.session
                         && !matches!(state.status.as_str(), "off" | "error")
                 })
             {
                 return Err(ServerError::conflict("session already has a voice room"));
             }
-            if let Some(previous) = current.take() {
-                previous.owner.close().await;
-                previous.relay.abort();
-                let _ = previous.relay.await;
+            if !close_current(&mut current).await {
+                // a failed drain may not have published the terminal state.
+                self.transition(&VoiceState::default());
+            }
+            // a newer control can supersede this start while teardown waits.
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Err(ServerError::conflict(
+                    "voice start was superseded by another control",
+                ));
             }
             config.audio = ev_voice::audio::device::Config {
                 input: std::env::var_os("EV_VOICE_INPUT")
@@ -178,12 +210,22 @@ impl Service {
             let sender = self.frames.clone();
             let state = self.state.clone();
             let relay_owner = owner.clone();
-            let relay = tokio::spawn(relay_frames(receiver, sender, state, move || {
-                relay_owner.state()
-            }));
+            let seal = CancellationToken::new();
+            let relay = tokio::spawn(relay_frames(
+                receiver,
+                sender,
+                state,
+                seal.clone(),
+                move || relay_owner.state(),
+            ));
             // kept before the start is awaited: a caller that leaves then
             // drops this future, and a later stop must still find the owner.
-            let running = current.insert(Running { owner, relay });
+            let running = current.insert(Running {
+                owner,
+                relay,
+                seal,
+                closing: false,
+            });
             running
                 .owner
                 .control(client, control)
@@ -193,7 +235,13 @@ impl Service {
             if control.action == "stop" {
                 self.generation.fetch_add(1, Ordering::AcqRel);
             }
-            let current = self.current.lock().await;
+            let mut current = self.current.lock().await;
+            if control.action == "stop" && current.as_ref().is_some_and(|r| r.closing) {
+                close_current(&mut current).await;
+                let off = VoiceState::default();
+                self.transition(&off);
+                return Ok(off);
+            }
             if let Some(running) = current.as_ref() {
                 running
                     .owner
@@ -212,11 +260,7 @@ impl Service {
         self.rooms.close().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         let mut current = self.current.lock().await;
-        if let Some(previous) = current.take() {
-            previous.owner.close().await;
-            previous.relay.abort();
-            let _ = previous.relay.await;
-        }
+        close_current(&mut current).await;
         self.transition(&VoiceState::default());
     }
 }
@@ -224,24 +268,35 @@ async fn relay_frames(
     mut receiver: broadcast::Receiver<Value>,
     sender: broadcast::Sender<Value>,
     state: Arc<Mutex<VoiceState>>,
-    snapshot: impl Fn() -> VoiceState + Send + 'static,
+    seal: CancellationToken,
+    snapshot: impl Fn() -> VoiceState + Send + Sync + 'static,
 ) {
-    loop {
-        let frame = match receiver.recv().await {
-            Ok(frame) => frame,
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                json!({"type":"state","state":snapshot()})
+    let forward = async |receiver: &mut broadcast::Receiver<Value>, sealed: bool| {
+        while !sealed || !receiver.is_empty() {
+            let frame = match receiver.recv().await {
+                Ok(frame) => frame,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    json!({"type":"state","state":snapshot()})
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            if frame["type"] == "state"
+                && let Ok(next) = serde_json::from_value::<VoiceState>(frame["state"].clone())
+            {
+                *state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
             }
-            Err(broadcast::error::RecvError::Closed) => break,
-        };
-        if frame["type"] == "state"
-            && let Ok(next) = serde_json::from_value::<VoiceState>(frame["state"].clone())
-        {
-            *state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+            let _ = sender.send(frame);
         }
-        let _ = sender.send(frame);
+    };
+    if seal
+        .run_until_cancelled(forward(&mut receiver, false))
+        .await
+        .is_none()
+    {
+        // the owner has joined; no new frames can arrive after the seal.
+        forward(&mut receiver, true).await;
     }
 }
 

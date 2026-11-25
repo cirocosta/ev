@@ -13,7 +13,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 pub const PORTS: [u16; 10] = [7448, 7449, 7450, 7451, 7452, 7453, 7454, 7455, 7456, 7457];
@@ -80,17 +80,55 @@ struct Cache {
     last: HashMap<String, String>,
 }
 
+impl Cache {
+    fn fresh(&self, asked: Instant, refresh: bool) -> bool {
+        // a refresh that finished while this caller waited is fresh enough.
+        self.at
+            .is_some_and(|at| at >= asked || (!refresh && at.elapsed() < Duration::from_secs(5)))
+    }
+}
+
+pub enum Resolution {
+    Scoped(Server),
+    Snapshot(u64, Vec<Server>),
+}
+
 pub struct Discovery {
     daemon: Arc<Daemon>,
-    cache: Mutex<Cache>,
+    #[cfg(feature = "test-support")]
+    fixture_port: Option<u16>,
+    cache: RwLock<Cache>,
+    full: Mutex<()>,
+    scoped: Mutex<()>,
 }
 
 impl Discovery {
     pub fn new(daemon: Arc<Daemon>) -> Self {
         Self {
             daemon,
-            cache: Mutex::new(Cache::default()),
+            #[cfg(feature = "test-support")]
+            fixture_port: None,
+            cache: RwLock::default(),
+            full: Mutex::default(),
+            scoped: Mutex::default(),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fixture(daemon: Arc<Daemon>, port: u16) -> Self {
+        Self {
+            fixture_port: Some(port),
+            ..Self::new(daemon)
+        }
+    }
+
+    #[cfg_attr(not(feature = "test-support"), allow(clippy::unused_self))]
+    fn ports(&self) -> &[u16] {
+        #[cfg(feature = "test-support")]
+        if let Some(port) = &self.fixture_port {
+            return std::slice::from_ref(port);
+        }
+        &PORTS
     }
 
     pub fn list(&self, refresh: bool) -> Result<Vec<Server>, Error> {
@@ -101,28 +139,84 @@ impl Discovery {
     /// Return both values under the same owner so concurrent refreshes cannot
     /// attach a newer generation to an older list.
     pub fn snapshot(&self, refresh: bool) -> Result<(u64, Vec<Server>), Error> {
-        self.snapshot_with_ports(refresh, &PORTS)
+        self.snapshot_from(refresh, Instant::now(), None, self.ports())
     }
 
-    fn snapshot_with_ports(
+    /// Use the full snapshot when warm or ambiguous. A scoped result never
+    /// publishes a snapshot, even when the selected peer does not answer.
+    pub fn resolve_dns(&self, name: &str) -> Result<Resolution, Error> {
+        let asked = Instant::now();
+        let name = name.trim_end_matches('.');
+        if !name.contains('.')
+            || name
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("ssh:"))
+        {
+            let (generation, servers) = self.snapshot_from(false, asked, None, self.ports())?;
+            return Ok(Resolution::Snapshot(generation, servers));
+        }
+        let cached = || -> Result<Option<Resolution>, Error> {
+            let cache = self.read_cache()?;
+            Ok(cache
+                .fresh(asked, false)
+                .then(|| Resolution::Snapshot(cache.generation, cache.servers.clone())))
+        };
+        if let Some(snapshot) = cached()? {
+            return Ok(snapshot);
+        }
+        // bound cold scoped work separately so it can run during a full refresh.
+        let scoped = self.scoped.lock().map_err(|_| lock_error())?;
+        if let Some(snapshot) = cached()? {
+            return Ok(snapshot);
+        }
+        let machines = self.daemon.machines();
+        if let Ok(machines) = &machines {
+            let mut matches = machines
+                .iter()
+                .filter(|machine| machine.dns.trim_end_matches('.').eq_ignore_ascii_case(name));
+            if let (Some(machine), None) = (matches.next(), matches.next()) {
+                let cache = self.read_cache()?;
+                if cache.fresh(asked, false) {
+                    return Ok(Resolution::Snapshot(
+                        cache.generation,
+                        cache.servers.clone(),
+                    ));
+                }
+                let hint = cache.last.get(&machine.dns).cloned();
+                drop(cache);
+                return Ok(Resolution::Scoped(discover_machine(
+                    machine,
+                    hint.as_deref(),
+                    self.ports(),
+                )));
+            }
+        }
+        // let an in-flight full refresh satisfy this lookup even if status failed.
+        drop(scoped);
+        let (generation, servers) =
+            self.snapshot_from(false, asked, Some(machines), self.ports())?;
+        Ok(Resolution::Snapshot(generation, servers))
+    }
+
+    fn read_cache(&self) -> Result<RwLockReadGuard<'_, Cache>, Error> {
+        self.cache.read().map_err(|_| lock_error())
+    }
+
+    fn snapshot_from(
         &self,
         refresh: bool,
-        ports: &[u16; PORTS.len()],
+        asked: Instant,
+        machines: Option<Result<Vec<Machine>, Error>>,
+        ports: &[u16],
     ) -> Result<(u64, Vec<Server>), Error> {
-        let asked = Instant::now();
-        // one owner covers a refresh so simultaneous clients share its probes.
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| Error("discovery lock poisoned".into()))?;
-        // a refresh that finished while this caller waited is fresh enough.
-        let fresh = cache
-            .at
-            .is_some_and(|at| at >= asked || (!refresh && at.elapsed() < Duration::from_secs(5)));
-        if fresh {
+        // only the full refresh owner publishes; scoped reads can borrow hints
+        // even while this owner is probing peers.
+        let _full = self.full.lock().map_err(|_| lock_error())?;
+        let cache = self.read_cache()?;
+        if cache.fresh(asked, refresh) {
             return Ok((cache.generation, cache.servers.clone()));
         }
-        let machines = self.daemon.machines()?;
+        let machines = machines.unwrap_or_else(|| self.daemon.machines())?;
         // At most four machines and ten ports per machine are probed at once.
         // A large tailnet cannot allocate one thread for every device. a free
         // worker takes the next machine, so a slow peer holds only its slot.
@@ -147,8 +241,7 @@ impl Discovery {
                     })
                 })
                 .collect();
-            // join every worker: an unjoined panic would re-panic here and
-            // poison the cache lock.
+            // join every worker so an unjoined panic cannot re-panic here.
             let panicked = workers
                 .into_iter()
                 .map(std::thread::ScopedJoinHandle::join)
@@ -163,11 +256,14 @@ impl Discovery {
         servers.sort_by(|a, b| b.self_.cmp(&a.self_).then_with(|| a.name.cmp(&b.name)));
         // keep only addresses that answered now: a remembered one that
         // stops answering slowly would spend the whole probe budget.
-        cache.last = servers
+        let last = servers
             .iter()
             .filter(|server| !server.url.is_empty())
             .map(|server| (server.dns.clone(), server.url.clone()))
             .collect();
+        drop(cache);
+        let mut cache = self.cache.write().map_err(|_| lock_error())?;
+        cache.last = last;
         cache.at = Some(Instant::now());
         cache.servers.clone_from(&servers);
         cache.generation = cache.generation.wrapping_add(1);
@@ -175,7 +271,11 @@ impl Discovery {
     }
 }
 
-fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16; PORTS.len()]) -> Server {
+fn lock_error() -> Error {
+    Error("discovery lock poisoned".into())
+}
+
+fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16]) -> Server {
     let mut server = Server {
         name: machine.name.clone(),
         dns: machine.dns.clone(),
@@ -225,7 +325,7 @@ fn scan_ports(
     ip: IpAddr,
     last: Option<&str>,
     until: Instant,
-    ports: &[u16; PORTS.len()],
+    ports: &[u16],
 ) -> Option<(String, Value)> {
     let (cancelled, cancel) = UnixStream::pair().ok()?;
     // HTTP uses blocking I/O; keep a handle to shut it down. Taking the
@@ -582,7 +682,7 @@ mod tests {
         std::thread::scope(|scope| {
             let snapshot = scope.spawn(move || {
                 Discovery::new(daemon)
-                    .snapshot_with_ports(true, &ports)
+                    .snapshot_from(true, Instant::now(), None, &ports)
                     .unwrap()
             });
             let winner = test(&listeners);
@@ -849,13 +949,13 @@ mod tests {
         let discovery = Discovery::new(daemon);
         discovery
             .cache
-            .lock()
+            .write()
             .unwrap()
             .last
             .insert("peer.example".into(), "http://100.64.0.2:7448".into());
         let (_, servers) = discovery.snapshot(true).unwrap();
         assert!(servers.iter().any(|s| s.name == "peer" && s.url.is_empty()));
-        assert!(discovery.cache.lock().unwrap().last.is_empty());
+        assert!(discovery.cache.read().unwrap().last.is_empty());
         server.join().unwrap();
     }
 
@@ -874,7 +974,7 @@ mod tests {
         let (_temporary, daemon, server) = fixture(vec![(200, status.clone()), (200, status)]);
         let (first, second) = (peer("first", || {}), peer("second", || {}));
         let discovery = Discovery::new(daemon);
-        let mut cache = discovery.cache.lock().unwrap();
+        let mut cache = discovery.cache.write().unwrap();
         cache
             .last
             .insert("same.first.example".into(), first.clone());
@@ -946,7 +1046,7 @@ mod tests {
             .collect();
         let discovery = Discovery::new(daemon);
         for (dns, url) in names.iter().zip(&urls) {
-            let mut cache = discovery.cache.lock().unwrap();
+            let mut cache = discovery.cache.write().unwrap();
             cache
                 .last
                 .insert(dns.trim_end_matches('.').into(), url.clone());

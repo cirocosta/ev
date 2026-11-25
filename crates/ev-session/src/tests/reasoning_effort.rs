@@ -83,6 +83,7 @@ impl Provider for Adapter {
                     provider: "codex".into(),
                     model: self.model().into(),
                     items: vec![json!({"type":"compaction","encrypted_content":"checkpoint"})],
+                    ..Default::default()
                 }),
                 ..Message::default()
             },

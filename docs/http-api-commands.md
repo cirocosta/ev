@@ -34,7 +34,8 @@ body strictly: an unknown `type` or an unknown field answers `400` with
 
 Commands other than `control.claim` and `voice.record` run these checks.
 A guarded `turn.interrupt` with `take_control: true` checks the named turn
-instead of requiring the client to already control the session:
+instead of requiring existing control. [Opt-in decisions](#take-control-with-a-decision)
+may also bypass the controller check:
 
 | Check | Failure |
 | --- | --- |
@@ -43,7 +44,8 @@ instead of requiring the client to already control the session:
 | A session with a server-managed workspace has finished preparing it | `503` `unavailable`: `the managed workspace is not ready` |
 
 A session without a controller accepts commands from any client. The
-client is the `X-Ev-Client` header of the request.
+client is the `X-Ev-Client` header of the request. An [atomic decision](#take-control-with-a-decision)
+can bypass the controller check without a separate claim.
 
 Three design rules make commands safe to send again after a lost
 response:
@@ -192,6 +194,7 @@ some children may already have been interrupted. The parent is not archived.
 | `approval` | Yes | The `id` from the waiting `approval` record. |
 | `approved` | Yes | `true` to allow the tool call, `false` to deny it. |
 | `reason` | No | Text recorded with the decision. |
+| `take_control` | No | Boolean, defaults to `false`. With `true`, [take control only when accepting a new local decision](#take-control-with-a-decision). |
 
 ```json
 {"type": "approval.decide", "approval": "0d752670d4fbf76a0d2eb0b41ba4e394", "approved": true}
@@ -216,6 +219,7 @@ forwards the decision to the child first.
 | `question` | Yes | The `id` from the waiting `question` record. |
 | `answers` | No | One reply per query in the question, in order. A reply has `options` (indexes of chosen options) and `text` (the person's own words); either may be empty. |
 | `reason` | No | Why the question is withdrawn. |
+| `take_control` | No | Boolean, defaults to `false`. With `true`, [take control only when accepting a new answer or withdrawal](#take-control-with-a-decision). |
 
 Example, with the answers of a session log that the protocol tests
 replay ([question.jsonl](../crates/ev-protocol/tests/fixtures/question.jsonl)):
@@ -228,10 +232,32 @@ server generates longer ids.
  "answers": [{"options": [0]}, {"options": [0, 2], "text": "keep it small"}]}
 ```
 
-An empty or absent `answers` withdraws the question. The question must
-be the one that waits. Otherwise the server answers `409` with
-`answer for a question that does not wait`, unless the log already holds
-the same answers for that question.
+For a new withdrawal, send empty or absent `answers` and a nonblank
+`reason`. The question must be the one that waits. Otherwise the server
+answers `409` with `answer for a question that does not wait`, unless the
+log already holds the same answers for that question. That historical
+match acknowledges the recorded outcome; it does not validate a new withdrawal.
+
+### Take control with a decision
+
+Send `take_control: true` only when `/v1/info` advertises
+`decision-take-control-v1`. For a new answer, withdrawal, or local approval
+decision, the server validates the target and payload, records the decision,
+and transfers control to the caller if needed, all under the session lock.
+An invalid, stale, or otherwise refused decision does not transfer control.
+For a pending delegated approval that would require a transfer, the server
+returns `409`; use explicit `control.claim` if the user wants to take control.
+
+A matching recorded outcome returns `200` without writing another decision
+or transferring control, even if another client now controls the session.
+This matches the target and answers or approval value, not the caller or
+`reason`. After a storage error, recovery can find a recorded outcome even
+though the failed request did not transfer control. Control is live, not
+journaled, and starts unclaimed after restart.
+
+Omit the field on older servers. Without the capability there is no atomic
+takeover; do not automatically claim control to retry a refused decision.
+Standalone `control.claim` is unchanged.
 
 ## Settings and metadata
 

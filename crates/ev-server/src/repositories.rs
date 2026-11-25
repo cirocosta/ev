@@ -37,11 +37,9 @@ impl Drop for Claim<'_> {
 }
 impl Cache {
     #[cfg(test)]
-    /// Set each info's `repo` from its cwd's origin. Returns when the
-    /// next decoration of the same infos may differ: once an origin is
-    /// due, or now when some were left for a later one.
-    pub fn decorate(&self, infos: &mut [Value]) -> Option<Instant> {
-        let next = self.refresh(infos.iter());
+    /// Set each info's `repo` from its cwd's origin.
+    pub fn decorate(&self, infos: &mut [Value]) {
+        self.refresh(infos.iter());
         let cache = self.origins().0;
         for info in infos
             .iter_mut()
@@ -51,7 +49,6 @@ impl Cache {
                 info["repo"] = serde_json::json!(repo);
             }
         }
-        next
     }
 
     /// The origins as cached now, for one listing to read under one lock.

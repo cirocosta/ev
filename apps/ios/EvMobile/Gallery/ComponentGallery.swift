@@ -17,6 +17,7 @@
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
             case question, questionShort = "question-short"
+            case recovered
             var id: String {
                 rawValue
             }
@@ -39,6 +40,7 @@
                 case .jiraTree: "Jira, Story to Epic to Sibling"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
+                case .recovered: "Recovered Message"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 }
@@ -106,6 +108,8 @@
                 if let part = QuestionGallery.Part(rawValue: section.rawValue) {
                     QuestionGallery(part: part)
                 }
+            case .recovered:
+                RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}
             case .thinking: thinkingStates
             case .diff: diffStates
             case .voice:
@@ -239,6 +243,14 @@
 
     /// Tool calls as a session's events give them.
     private enum Fixture {
+        /// A prompt whose last line matters, past what the card shows.
+        static let recovered = """
+        Fix the flaky archive test in SessionsModel.
+        Read the failing run first.
+        Keep the change small.
+        Do not touch the server: only the iOS client.
+        """
+
         static func call(_ name: String, _ args: [String: Any], id: String = UUID().uuidString) -> ToolCall {
             guard let json = try? JSONSerialization.data(withJSONObject: ["id": id, "name": name, "arguments": args]),
                   let call = try? JSONDecoder().decode(ToolCall.self, from: json)

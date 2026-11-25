@@ -1,11 +1,13 @@
 use std::collections::HashMap;
-use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
-use tokio::sync::{AcquireError, OwnedSemaphorePermit};
+use tokio::{
+    sync::{AcquireError, OwnedSemaphorePermit},
+    time::Instant,
+};
 
 use crate::auth::{Admission, authenticate};
 use crate::routes::{self, Call, Handler, Pending, Reply, Route, done, json_response};
@@ -35,14 +37,18 @@ pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
     // compression and any write, so a stream counts once. only the
     // start waits here: each request allocates what its future holds.
     let start = Instant::now();
-    let (response, histogram) = execute(app, request).await;
+    let (response, histogram) = execute(app, request, start).await;
     histogram.record(start.elapsed());
     response
 }
 
 /// Answers `request`, with the histogram that times it: its route's, or
 /// `other`'s when no route matched.
-async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histogram) {
+async fn execute(
+    app: App,
+    request: Request<Body>,
+    started: Instant,
+) -> (Response, &'static Histogram) {
     let admission = if app.trusted {
         Admission::TrustedUnix
     } else {
@@ -78,6 +84,7 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     };
     let call = Call {
         app,
+        started,
         params,
         query,
         upgrade: head.extensions.remove::<hyper::upgrade::OnUpgrade>(),
@@ -91,7 +98,7 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
             #[cfg(test)]
-            let queued = Instant::now();
+            let queued = std::time::Instant::now();
             // waiting here holds no thread, and a caller that leaves
             // while waiting never starts its work. listings take their
             // turn first, so a burst of polls holds one worker, not all.
@@ -182,16 +189,20 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(8);
+    let mut capabilities = Vec::with_capacity(13);
     if providers.goals {
         capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
     }
     capabilities.extend([
         ev_protocol::voice_room::CAPABILITY,
         ev_protocol::voice_room::JOURNAL_IDENTITY,
+        "voice-room-release-by-attempt-v1",
         ev_protocol::POD_IMAGE_HINT,
         ev_protocol::ARCHIVE_TURN_PRECONDITION,
+        ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
         ev_protocol::INTERRUPT_TAKE_CONTROL,
+        "file-head-defer-v1",
+        ev_protocol::DECISION_TAKE_CONTROL,
     ]);
     if app.jira.configured() {
         capabilities.push(ev_session::jira::CAPABILITY);

@@ -3,6 +3,8 @@ use crate::sessions::expand_home;
 
 mod github_discussion;
 mod github_files;
+#[cfg(target_os = "linux")]
+mod target_dns;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
@@ -854,6 +856,60 @@ async fn archive_checks_the_turn_the_client_observed() {
 }
 
 #[tokio::test]
+async fn a_delayed_ios_archive_leaves_the_replacement_open() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let path = format!("/v1/sessions/{id}");
+    let archive = format!("{path}/archive");
+
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let a = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(a["status"], "idle");
+    assert_eq!(a["turn"], "");
+    assert_ne!(a["incarnation"].as_str().unwrap(), "");
+    let held = json!({"expected_turn":a["turn"], "expected_incarnation":a["incarnation"]});
+
+    for malformed in [json!(null), json!(7), json!("")] {
+        let body = json!({"expected_incarnation": malformed}).to_string();
+        let refused = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    assert_eq!(
+        request(app.clone(), "PUT", &archive, "").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let b = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(b["status"], "idle");
+    assert_eq!(b["turn"], a["turn"]);
+    assert_ne!(b["incarnation"], a["incarnation"]);
+
+    let delayed = request(app.clone(), "PUT", &archive, &held.to_string()).await;
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(
+        (delayed.status(), after["status"].as_str()),
+        (StatusCode::CONFLICT, Some("idle"))
+    );
+    assert_eq!(value(delayed).await["code"], "archive_incarnation_mismatch");
+    assert_eq!(after["incarnation"], b["incarnation"]);
+
+    let current = json!({"expected_turn":b["turn"], "expected_incarnation":b["incarnation"]});
+    let archived = request(app.clone(), "PUT", &archive, &current.to_string()).await;
+    assert_eq!(archived.status(), StatusCode::OK);
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(after["status"], "closed");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     use ev_store::project::{Definition, Provisioner, recipe_key};
     use std::{fs, path::Path};
@@ -1511,6 +1567,246 @@ async fn identity_owner_device_uses_the_same_domain() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "both clients share one ordered command and receipt scenario"
+)]
+async fn decision_take_control_is_target_bound_and_receipts_do_not_claim() {
+    use ev_protocol::model::{Message, ToolCall};
+
+    #[derive(Clone)]
+    struct DecisionModel(ToolCall);
+    impl ev_session::RuntimeFactory for DecisionModel {
+        fn provider(
+            &self,
+            _: &ev_protocol::Settings,
+        ) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+    impl ev_provider::Provider for DecisionModel {
+        fn model(&self) -> &'static str {
+            "decision-fixture"
+        }
+        fn complete(
+            &self,
+            request: &ev_provider::Request,
+            _: &std::sync::atomic::AtomicBool,
+            _: &mut dyn FnMut(ev_provider::Progress),
+        ) -> Result<ev_provider::Response, ev_provider::Error> {
+            let tool_calls = if request
+                .messages
+                .iter()
+                .rev()
+                .find(|m| matches!(m.role.as_str(), "user" | "tool"))
+                .is_some_and(|m| m.role == "tool")
+            {
+                vec![]
+            } else {
+                vec![self.0.clone()]
+            };
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "fixture".into(),
+                    tool_calls,
+                    ..Default::default()
+                },
+                usage: ev_protocol::model::Usage::default(),
+                stats: ev_provider::Stats::default(),
+            })
+        }
+    }
+
+    for target in ["question", "approval"] {
+        let (root, mut app) = fixture(true);
+        let (name, arguments) = if target == "question" {
+            (
+                "ask",
+                json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]}),
+            )
+        } else {
+            (
+                "write_file",
+                json!({"path":"fixture-output","content":"fixture"}),
+            )
+        };
+        let mut config = ev_session::Config::new(root.path().join("decision-sessions"));
+        config.user_home = root.path().to_owned();
+        config.config_directory = root.path().to_owned();
+        config.runtime = Some(std::sync::Arc::new(DecisionModel(ToolCall {
+            id: "decision-call".into(),
+            name: name.into(),
+            arguments,
+        })));
+        app.shared_mut().sessions = std::sync::Arc::new(ev_session::Manager::open(config).unwrap());
+        let id = "a".repeat(32);
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                ev_protocol::Settings {
+                    provider: "fixture".into(),
+                    model: "decision-fixture".into(),
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let route = crate::router(app.clone());
+        let command = |client: &str, body: Value| {
+            let request = Request::post(format!("/v1/sessions/{id}/commands"))
+                .header("X-Ev-Client", client)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            route.clone().oneshot(request)
+        };
+        let wait_for = |status| {
+            let session = session.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        let info = session.info();
+                        if info["status"] == status {
+                            return info;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let decision = |id: &Value, outcome, take_control| {
+            let mut body = if target == "question" {
+                if outcome {
+                    json!({"type":"question.answer","question":id,"answers":[{"text":"small"}]})
+                } else {
+                    json!({"type":"question.answer","question":id,"reason":"not now"})
+                }
+            } else {
+                json!({"type":"approval.decide","approval":id,"approved":outcome})
+            };
+            if take_control {
+                body["take_control"] = json!(true);
+            }
+            body
+        };
+
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let input =
+            |id| json!({"type":"input.submit","id":id,"text":"request a decision","mode":"steer"});
+        assert_eq!(
+            command("desk", input("b".repeat(32)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let first = wait_for(target).await[target]["id"].clone();
+        assert_eq!(
+            command("desk", decision(&first, false, false))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        wait_for("idle").await;
+        assert_eq!(
+            command("desk", input("c".repeat(32)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let second = wait_for(target).await[target]["id"].clone();
+        assert_ne!(first, second);
+        let sub = session.subscribe(0).unwrap();
+        let control_frames = || {
+            sub.receiver
+                .try_iter()
+                .filter(|p| p.event["type"] == "control")
+                .count()
+        };
+        let stale = command("phone", decision(&first, true, true))
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(value(stale).await["code"], "conflict");
+        assert_eq!(session.info()[target]["id"], second);
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+
+        let accepted = decision(&second, true, true);
+        let mut malformed = accepted.clone();
+        malformed["take_control"] = json!("true");
+        assert_eq!(
+            command("phone", malformed).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let refused = command("phone", decision(&second, true, false))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(value(refused).await["code"], "not_controller");
+        if target == "question" {
+            let mut invalid = accepted.clone();
+            invalid["answers"] = json!([{"options":[99]}]);
+            assert_eq!(
+                command("phone", invalid).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(session.info()[target]["id"], second);
+        assert_eq!(control_frames(), 0);
+        assert_eq!(
+            command("phone", accepted.clone()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "phone");
+        assert_eq!(control_frames(), 1);
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(control_frames(), 1);
+        assert_eq!(
+            command("phone", accepted).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        let record = if target == "question" {
+            "answer"
+        } else {
+            "decision"
+        };
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|e| e["type"] == record)
+                .count(),
+            2
+        );
+        app.sessions.shutdown().unwrap();
+    }
+}
+
 async fn claim(app: &App, id: &str) -> Response {
     let path = format!("/v1/sessions/{id}/commands");
     request(app.clone(), "POST", &path, r#"{"type":"control.claim"}"#).await
@@ -2150,6 +2446,12 @@ async fn info_advertises_route_capabilities() {
     assert!(
         capabilities
             .iter()
+            .any(|c| c == "voice-room-release-by-attempt-v1"),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
             .any(|c| c == "archive-turn-precondition-v1"),
         "{info}"
     );
@@ -2172,9 +2474,13 @@ async fn info_advertises_route_capabilities() {
                     | "goal-milestones-v1"
                     | "voice-room-v1"
                     | "voice-room-journal-identity-v1"
+                    | "voice-room-release-by-attempt-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
+                    | "archive-incarnation-precondition-v1"
                     | "interrupt-take-control-v1"
+                    | "file-head-defer-v1"
+                    | "decision-take-control-v1"
             )
         )),
         "{info}"
@@ -2939,7 +3245,7 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
         assert_eq!(status, StatusCode::OK);
         assert_ne!(next, tag);
         // the body is the one a listing built now shows.
-        let (fresh, _) = crate::listing::sessions(&app, false).unwrap();
+        let fresh = crate::listing::sessions(&app, false).unwrap();
         let mut expected = serde_json::to_vec(&json!(fresh)).unwrap();
         expected.push(b'\n');
         assert_eq!(body, expected);
@@ -3122,6 +3428,107 @@ async fn native_editor_accessible_paths_round_trip() {
             .file_type()
             .is_symlink()
     );
+}
+
+#[tokio::test]
+async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
+    let (root, app) = fixture(true);
+    let repo = root.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        std::process::Command::new("sh")
+            .current_dir(&repo)
+            .args([
+                "-ec",
+                "git init -q; printf first > a; printf second > b; \
+                git add a b; git -c user.name=fixture -c user.email=fixture@example.invalid \
+                commit -qm baseline; printf working > a; printf working > b; printf new > untracked"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let alias = repo.join("alias");
+    std::os::unix::fs::symlink("a", &alias).unwrap();
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":repo}).to_string()
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    claim(&app, id).await;
+    let get = |url: String| {
+        let app = app.clone();
+        async move {
+            let response = request(app, "GET", &url, "").await;
+            assert_eq!(response.status(), StatusCode::OK, "{url}");
+            value(response).await
+        }
+    };
+    let url = format!("/v1/sessions/{id}/file");
+    let head = |path, file: &Value| {
+        get(format!(
+            "{url}/head?path={path}&version={}",
+            file["head_version"].as_str().unwrap()
+        ))
+    };
+    let git_calls = &crate::files::GIT_CALLS;
+    let calls = || git_calls.lock().unwrap()[&repo];
+    git_calls.lock().unwrap().insert(repo.clone(), 0);
+    let working = get(format!("{url}?path=alias&git_head=defer")).await;
+    assert_eq!(calls(), 0, "deferred read ran Git");
+    assert_eq!(working["content"], "working");
+    assert!(working.get("git_head").is_none());
+    let combined = get(format!("{url}?path=alias")).await;
+    assert!(calls() > 0, "the counter must see combined reads");
+    assert_eq!(working["version"], combined["version"]);
+    assert!(combined.get("head_version").is_none());
+    assert_eq!(combined["git_head"], "first");
+    assert_eq!(
+        head("alias", &working).await,
+        json!({"git_head": combined["git_head"]})
+    );
+
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink("b", &alias).unwrap();
+    let before = calls();
+    assert_eq!(head("alias", &working).await, json!({"git_head": null}));
+    assert_eq!(calls(), before, "version mismatch ran Git");
+    let retargeted = get(format!("{url}?path=alias")).await;
+    assert_eq!(retargeted["content"], working["content"]);
+    assert_ne!(retargeted["version"], working["version"]);
+    assert_eq!(retargeted["git_head"], "second");
+
+    // Git keys its baseline by path, even when the working inode is shared.
+    std::fs::remove_file(repo.join("b")).unwrap();
+    std::fs::hard_link(repo.join("a"), repo.join("b")).unwrap();
+    let linked = get(format!("{url}?path=alias&git_head=defer")).await;
+    assert_eq!(linked["version"], working["version"]);
+    let before = calls();
+    assert_eq!(head("alias", &working).await, json!({"git_head": null}));
+    assert_eq!(calls(), before, "resolved path mismatch ran Git");
+
+    let untracked = get(format!("{url}?path=untracked&git_head=defer")).await;
+    assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
+    std::fs::remove_file(repo.join("untracked")).unwrap();
+    let before = calls();
+    let version = untracked["head_version"].as_str().unwrap();
+    let response = request(
+        app,
+        "GET",
+        &format!("{url}/head?path=untracked&version={version}"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(calls(), before, "missing file ran Git");
+    git_calls.lock().unwrap().remove(&repo);
 }
 
 #[tokio::test]
@@ -3587,9 +3994,13 @@ async fn info_keeps_the_provider_row_schema() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "archive-incarnation-precondition-v1",
+            "interrupt-take-control-v1",
+            "file-head-defer-v1",
+            "decision-take-control-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -3643,9 +4054,13 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "archive-incarnation-precondition-v1",
+            "interrupt-take-control-v1",
+            "file-head-defer-v1",
+            "decision-take-control-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -3664,19 +4079,7 @@ async fn info_reads_credentials_on_every_request() {
 
     audit_key("logged-out", "");
     let logged_out = info_now(&app).await;
-    assert_eq!(
-        logged_out["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
-        ])
-    );
+    assert_eq!(logged_out["capabilities"], signed_in["capabilities"]);
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
 
     // a record saved for another connection stays refused.
@@ -3685,19 +4088,7 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
     );
     let mismatched = info_now(&app).await;
-    assert_eq!(
-        mismatched["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
-        ])
-    );
+    assert_eq!(mismatched["capabilities"], signed_in["capabilities"]);
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
     assert!(
         problem.as_str().unwrap().contains("another connection"),
@@ -3707,16 +4098,7 @@ async fn info_reads_credentials_on_every_request() {
     audit_key("key", INFO_KEY);
     assert_eq!(
         info_now(&app).await["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
-        ])
+        signed_in["capabilities"]
     );
     app.sessions.shutdown().unwrap();
 }
@@ -3736,9 +4118,13 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1"
+            "archive-incarnation-precondition-v1",
+            "interrupt-take-control-v1",
+            "file-head-defer-v1",
+            "decision-take-control-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");
@@ -4831,6 +5217,42 @@ async fn missing_files_and_blobs_are_not_found() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
 }
+#[tokio::test]
+async fn skill_put_resolves_the_installed_root_once() {
+    let (root, app) = fixture(true);
+    let skill = root.path().join(".agents/skills/probe");
+    std::fs::create_dir_all(&skill).unwrap();
+    let manifest = skill.join("SKILL.md");
+    std::fs::write(&manifest, "---\nname: probe\n---\n").unwrap();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let location = manifest.canonicalize().unwrap();
+    let route = format!("/v1/sessions/{id}/skill/file?skill={}", location.display());
+    let invalid = request(app.clone(), "PUT", &format!("{route}.missing"), "{").await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        value(invalid).await["error"],
+        "this session's captured catalog does not list that skill location"
+    );
+    let read = request(app.clone(), "GET", &format!("{route}&path=SKILL.md"), "").await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let body =
+        json!({"path":"SKILL.md","version":value(read).await["version"],"content":"updated"});
+    let session = app.sessions.get(&id).unwrap();
+    let before = session.skill_root_resolutions();
+    let saved = request(app.clone(), "PUT", &route, &body.to_string()).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(value(saved).await["content"], "updated");
+    assert_eq!(session.skill_root_resolutions() - before, 1);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn both_file_listings_keep_the_row_cap_and_defer_git() {
     let (root, app) = fixture(true);

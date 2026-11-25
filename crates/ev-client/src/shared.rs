@@ -481,6 +481,7 @@ impl Transport {
             question: answer.question.clone(),
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
+            take_control: false,
         };
         self.post(session, encode(&Command::Answer(answer))?.into())
             .await
@@ -567,7 +568,30 @@ impl Transport {
     /// the session's directory, and the same refusals (a file that is
     /// binary, not UTF-8 or over 1 MB is refused `invalid`).
     pub async fn file(&self, session: &str, path: &str) -> Result<ev_protocol::FileContent, Error> {
-        self.get_json(&crate::file::file_path(session, path)).await
+        self.get_json(&crate::file::file_path(session, path, false))
+            .await
+    }
+
+    /// Read working text without Git, as [`Client::file_working`] does.
+    pub async fn file_working(
+        &self,
+        session: &str,
+        path: &str,
+    ) -> Result<crate::WorkingFile, Error> {
+        self.get_json(&crate::file::file_path(session, path, true))
+            .await
+    }
+
+    /// Fetch the optional baseline for a working version, as [`Client::file_head`] does.
+    pub async fn file_head(
+        &self,
+        session: &str,
+        working: &crate::WorkingFile,
+    ) -> Result<Option<String>, Error> {
+        let reply: crate::file::FileHead = self
+            .get_json(&crate::file::file_head_path(session, working))
+            .await?;
+        Ok(reply.git_head)
     }
 
     /// Bounded encoded attachment bytes. Dropping the future cancels the read.

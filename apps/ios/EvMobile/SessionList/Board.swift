@@ -43,6 +43,8 @@ enum Route: Hashable {
 struct Started: Hashable {
     let ref: SessionRef
     let message: String
+    /// The id its message is kept under until the server has it.
+    var input = ""
     /// Started to talk to, with no message: its room starts as it opens.
     var live = false
 }
@@ -62,8 +64,6 @@ struct Board: View {
     @State private var opening = Launch.Opening.typing
     /// The new session page is the one on screen.
     @State private var composing = false
-    /// Ties a started session to the composer it grew out of.
-    @Namespace private var hero
 
     init(clients: [EvClient]) {
         _model = State(initialValue: SessionsModel(clients: clients))
@@ -95,10 +95,9 @@ struct Board: View {
                 .navigationDestination(for: Started.self) { started in
                     if let client = model.client(for: started.ref.server) {
                         SessionView(
-                            client: client, id: started.ref.id,
-                            initial: model.session(started.ref), first: started.message, live: started.live
+                            client: client, id: started.ref.id, initial: model.session(started.ref),
+                            first: started.message, firstID: started.input, live: started.live
                         )
-                        .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
                     }
@@ -117,9 +116,10 @@ struct Board: View {
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
-                        SessionView(client: client, id: ref.id, initial: model.session(ref))
-                            .onAppear { opened(ref) }
-                            .onDisappear { closed(ref) }
+                        // a start the app ended before it sent: sent now (#1566).
+                        SessionView(client: client, id: ref.id, initial: model.session(ref), recovers: true)
+                        .onAppear { opened(ref) }
+                        .onDisappear { closed(ref) }
                     }
                 }
         }
@@ -209,16 +209,15 @@ struct Board: View {
         case let .new(scope):
             NewSessionView(
                 opening: $opening,
-                model: model, scope: scope, hero: hero,
-                // the page stays beneath, so back returns the
-                // session into the composer it came from.
+                model: model, scope: scope,
+                // the page stays beneath: back returns to it.
                 open: { path.append($0) },
                 showSessions: { path.removeLast() }
             )
         case let .pull(server, url):
             NewSessionView(
                 opening: $opening,
-                model: model, scope: .machine(server), hero: hero,
+                model: model, scope: .machine(server),
                 open: { path.append($0) },
                 showSessions: { path.removeLast() },
                 preset: EvClient.Repository(pullRequest: url)

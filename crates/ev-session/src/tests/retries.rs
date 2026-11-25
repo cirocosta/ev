@@ -72,13 +72,219 @@ fn a_repeated_answer_succeeds_and_a_different_one_conflicts() {
     wait(|| session.info()["status"] == "question");
     let question = session.info()["question"]["id"].clone();
     let answer = json!({"question":question,"answers":[{"text":"small","options":[]}]});
-    session.answer_raw("client", answer.clone()).unwrap();
+    session.answer_raw("client", answer.clone(), false).unwrap();
     done(&session);
-    session.answer_raw("client", answer).unwrap();
+    session.answer_raw("client", answer, false).unwrap();
     assert_eq!(kinds(&session.events(), "answer"), 1);
     let other = json!({"question":question,"answers":[{"text":"large","options":[]}]});
-    let error = session.answer_raw("client", other).unwrap_err();
+    let error = session.answer_raw("client", other, false).unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
+    for (target, record) in [("question", "answer"), ("approval", "decision")] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        let sub = session.subscribe(0).unwrap();
+        // use a workerless turn so an uncertain write can be repaired immediately.
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"turn"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let pending = |id: &str| {
+            session.append(&mut lock(&session.inner), target, target,
+                json!({"id":id,"call_id":"call","tool":"fixture","questions":[{"question":"Which scope?"}]}),
+                AppendClass::Normal).unwrap();
+        };
+        let decide = |session: &Session, client, id, outcome, take_control| {
+            if target == "question" {
+                session.answer_with_control(
+                    client,
+                    ev_protocol::Answer {
+                        question: id,
+                        answers: if outcome {
+                            vec![ev_protocol::Reply {
+                                text: "small".into(),
+                                ..Default::default()
+                            }]
+                        } else {
+                            vec![]
+                        },
+                        reason: if outcome {
+                            String::new()
+                        } else {
+                            "not now".into()
+                        },
+                    },
+                    take_control,
+                )
+            } else {
+                session.decide_with_control(
+                    client,
+                    Decision {
+                        approval: id,
+                        approved: outcome,
+                        reason: String::new(),
+                    },
+                    take_control,
+                )
+            }
+        };
+        let control_frames = || {
+            sub.receiver
+                .try_iter()
+                .filter(|p| p.event["type"] == "control")
+                .count()
+        };
+        session.claim("desk").unwrap();
+        assert_eq!(control_frames(), 1);
+        pending("first");
+        decide(&session, "desk", "first".into(), true, false).unwrap();
+        pending("replacement");
+        let stale = decide(&session, "phone", "first".into(), false, true).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Conflict);
+        assert_eq!(session.info()[target]["id"], "replacement");
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        decide(&session, "phone", "replacement".into(), false, true).unwrap();
+        assert_eq!(session.info()["controller"], "phone");
+        assert_eq!(control_frames(), 1);
+        session.claim("desk").unwrap();
+        assert_eq!(control_frames(), 1);
+        decide(&session, "phone", "replacement".into(), false, true).unwrap();
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        assert_eq!(kinds(&session.events(), record), 2);
+
+        pending("uncertain");
+        lock(&session.inner).journal.fail_next_sync();
+        decide(&session, "phone", "uncertain".into(), true, true).unwrap_err();
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        decide(&session, "phone", "uncertain".into(), false, true).unwrap_err();
+        assert_eq!(session.info()[target]["id"], "uncertain");
+        assert!(lock(&session.inner).journal.pending());
+        assert_eq!(control_frames(), 0);
+        decide(&session, "phone", "uncertain".into(), true, true).unwrap();
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        assert_eq!(kinds(&session.events(), record), 3);
+
+        let id = text(&session.info(), "id").to_owned();
+        manager.shutdown().unwrap();
+        drop(manager);
+        let reopened = Manager::open(private_config(root.join("sessions"))).unwrap();
+        let session = reopened.get(&id).unwrap();
+        decide(&session, "phone", "uncertain".into(), true, true).unwrap();
+        assert_eq!(session.info()["controller"], "");
+        assert_eq!(kinds(&session.events(), record), 3);
+        reopened.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn stale_takeovers_do_not_repair_unrelated_writes() {
+    for (target, record) in [("question", "answer"), ("approval", "decision")] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        session.claim("desk").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"turn"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .append(
+                    &mut owner,
+                    target,
+                    target,
+                    json!({"id":"replacement","call_id":"call","tool":"fixture","questions":[{"question":"Which scope?"}]}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        lock(&session.inner).journal.fail_next_sync();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "planning",
+                "planning",
+                json!({"enabled":true,"client":"desk"}),
+                AppendClass::Normal,
+            )
+            .unwrap_err();
+        let sub = session.subscribe(0).unwrap();
+        let result = if target == "question" {
+            session.answer_raw(
+                "phone",
+                json!({"question":"stale","reason":"not now"}),
+                true,
+            )
+        } else {
+            session.decide_with_control(
+                "phone",
+                Decision {
+                    approval: "stale".into(),
+                    approved: false,
+                    reason: String::new(),
+                },
+                true,
+            )
+        };
+        assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(session.info()[target]["id"], "replacement");
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(kinds(&session.events(), record), 0);
+        assert!(lock(&session.inner).journal.pending());
+        assert!(sub.receiver.try_recv().is_err());
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn a_delegated_approval_cannot_take_control() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    session.claim("desk").unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "approval",
+            "approval",
+            json!({"id":"child-approval","tool":"fixture","delegation":new_id()}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let sub = session.subscribe(0).unwrap();
+    let error = session
+        .decide_with_control(
+            "phone",
+            Decision {
+                approval: "child-approval".into(),
+                approved: true,
+                reason: String::new(),
+            },
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["approval"]["id"], "child-approval");
+    assert!(sub.receiver.try_recv().is_err());
+    assert_eq!(kinds(&session.events(), "decision"), 0);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

@@ -9,7 +9,8 @@
 //! `id` the client chose for it, which makes a repeat safe. One that must
 //! not overwrite a newer change carries `expect`, what the client last saw.
 //! Commands check session control except `control.claim`, `voice.record`,
-//! and a guarded interrupt with `take_control`.
+//! guarded interrupts with `take_control`, and decisions that opt in to
+//! taking control on acceptance.
 use serde::{Deserialize, Serialize};
 
 use crate::event::is_zero;
@@ -172,6 +173,9 @@ pub struct ExpectTurn {
 pub struct Decide {
     pub approval: String,
     pub approved: bool,
+    /// Take control only when recording a fresh local decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
 }
@@ -190,6 +194,9 @@ impl From<Decide> for crate::Decision {
 #[serde(deny_unknown_fields)]
 pub struct AnswerCommand {
     pub question: String,
+    /// Take control only when recording a fresh answer or withdrawal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Reply>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

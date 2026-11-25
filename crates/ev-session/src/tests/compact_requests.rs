@@ -56,6 +56,7 @@ fn reasoning_reply(text: &str, reasoning: &str) -> Message {
             provider: "router".into(),
             model: "test-model".into(),
             items: vec![json!({"reasoning_content":reasoning})],
+            ..Default::default()
         }),
         ..Message::default()
     }
@@ -131,6 +132,7 @@ impl Provider for CheckpointWire {
                         "type":"message","role":"assistant",
                         "content":[{"type":"output_text","text":"answer"}],
                     })],
+                    ..Default::default()
                 }),
                 ..Message::default()
             },
@@ -151,6 +153,7 @@ impl Provider for CheckpointWire {
                     provider: "codex".into(),
                     model: self.model().into(),
                     items: vec![json!({"type":"compaction","encrypted_content":"opaque-fixture"})],
+                    ..Default::default()
                 }),
                 ..Message::default()
             },

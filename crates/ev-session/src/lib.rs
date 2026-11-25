@@ -47,7 +47,7 @@ use ev_protocol::authority::{AuthoritativeState, text};
 use ev_protocol::command::{MetaExpect, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
-pub use files::{file_version, read_file};
+pub use files::{SkillRoot, file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
 use manager_state::ManagerState;
@@ -1458,6 +1458,8 @@ pub struct Session {
     summary_version: AtomicU64,
     /// Version of the cached state, independent of watcher membership.
     state_version: AtomicU64,
+    #[cfg(feature = "test-support")]
+    skill_root_resolutions: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
     /// a listing need not take `inner` while nothing it shows changed.
     summary: Mutex<Option<(u64, Value)>>,
@@ -1695,6 +1697,8 @@ impl Session {
             observer_cancel: Arc::default(),
             summary_version: AtomicU64::new(0),
             state_version: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            skill_root_resolutions: AtomicU64::new(0),
             summary: Mutex::new(None),
             summaries_read: manager.summaries_read.clone(),
             generation: manager.generation.clone(),
@@ -2239,23 +2243,40 @@ impl Session {
         ev_provider::wake_cancelled();
     }
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
+        self.decide_with_control(client, decision, false)
+    }
+    pub fn decide_with_control(
+        &self,
+        client: &str,
+        decision: Decision,
+        take_control: bool,
+    ) -> Result<()> {
         let mut owner = lock(&self.inner);
-        self.action(&owner, client)?;
-        if owner.broken.is_some() {
+        let transfer = self.admit_decision(&owner, client, take_control)?;
+        if !take_control && owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
+        let matches = |e: &Value| {
+            text(e, "type") == "decision"
+                && text(&e["decision"], "approval") == decision.approval
+                && e["decision"]["approved"].as_bool() == Some(decision.approved)
+        };
         if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
         {
-            if owner.journal.mentioning("\"decision\"").any(|e| {
-                text(&e, "type") == "decision"
-                    && text(&e["decision"], "approval") == decision.approval
-                    && e["decision"]["approved"].as_bool() == Some(decision.approved)
-            }) {
+            if owner
+                .journal
+                .mentioning("\"decision\"")
+                .any(|e| matches(&e))
+            {
                 return Ok(());
             }
             return Err(SessionError::conflict(
                 "decision for an approval that does not wait",
             ));
+        }
+        if take_control && owner.broken.is_some() {
+            let other_pending = owner.state.question.is_some();
+            return self.repair_decision(&mut owner, other_pending, matches);
         }
         let delegated = owner
             .state
@@ -2263,6 +2284,11 @@ impl Session {
             .as_ref()
             .map(|a| text(a, "delegation").to_owned())
             .unwrap_or_default();
+        if transfer && !delegated.is_empty() {
+            return Err(SessionError::conflict(
+                "take control explicitly before deciding a delegated approval",
+            ));
+        }
         let machine = owner
             .state
             .view
@@ -2318,31 +2344,45 @@ impl Session {
         if delegated.is_empty() {
             owner.decision = Some(approved);
         }
+        if transfer {
+            self.claim_locked(&mut owner, client);
+        }
         self.changed.notify_all();
         Ok(())
     }
     pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
-        self.answer_raw(client, serde_json::to_value(answer)?)
+        self.answer_with_control(client, answer, false)
     }
-    pub(crate) fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
+    pub fn answer_with_control(
+        &self,
+        client: &str,
+        answer: ev_protocol::Answer,
+        take_control: bool,
+    ) -> Result<()> {
+        self.answer_raw(client, serde_json::to_value(answer)?, take_control)
+    }
+    fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
         let mut owner = lock(&self.inner);
-        self.action(&owner, client)?;
+        let transfer = self.admit_decision(&owner, client, take_control)?;
         let question = text(&answer, "question");
+        let matches = |e: &Value| {
+            text(e, "type") == "answer"
+                && text(&e["answer"], "question") == question
+                && e["answer"]["answers"] == answer["answers"]
+        };
         if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
             // a retry of a recorded answer succeeds; question ids are random,
             // so few records mention one.
-            if !question.is_empty()
-                && owner.journal.mentioning(question).any(|e| {
-                    text(&e, "type") == "answer"
-                        && text(&e["answer"], "question") == question
-                        && e["answer"]["answers"] == answer["answers"]
-                })
-            {
+            if !question.is_empty() && owner.journal.mentioning(question).any(|e| matches(&e)) {
                 return Ok(());
             }
             return Err(SessionError::conflict(
                 "answer for a question that does not wait",
             ));
+        }
+        if take_control && owner.broken.is_some() {
+            let other_pending = owner.state.approval.is_some();
+            return self.repair_decision(&mut owner, other_pending, matches);
         }
         let queries: Vec<ev_protocol::Query> = serde_json::from_value(
             owner
@@ -2362,8 +2402,37 @@ impl Session {
             AppendClass::Normal,
         )?;
         owner.answer = Some(answer);
+        if transfer {
+            self.claim_locked(&mut owner, client);
+        }
         self.changed.notify_all();
         Ok(())
+    }
+    // recovery can end the turn and discard pending work. only a retry of
+    // the uncertain decision may trigger it, and never for a takeover.
+    fn repair_decision(
+        &self,
+        owner: &mut Inner,
+        other_pending: bool,
+        matches: impl FnOnce(&Value) -> bool,
+    ) -> Result<()> {
+        if !other_pending && owner.journal.pending_first().as_ref().is_some_and(matches) {
+            return self.repair_storage(owner);
+        }
+        check_loaded(owner)
+    }
+    /// Authorize a decision without changing control. Only a fresh durable
+    /// local decision may apply the returned transfer, under the same lock.
+    fn admit_decision(&self, owner: &Inner, client: &str, take_control: bool) -> Result<bool> {
+        if !take_control {
+            self.action(owner, client)?;
+            return Ok(false);
+        }
+        Self::admit_action(owner, client)?;
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        Ok(owner.controller != client)
     }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
         self.verify_workspace()?;

@@ -10,13 +10,24 @@ const ATTEMPT: &str = "e126eaf0-9ae5-4eb2-8a30-0448defacccc";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn call(app: &App, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    call_as(app, method, path, body, CLIENT, ATTEMPT).await
+}
+
+async fn call_as(
+    app: &App,
+    method: &str,
+    path: &str,
+    body: Value,
+    client: &str,
+    attempt: &str,
+) -> (StatusCode, Value) {
     let response = crate::network_router(app.clone())
         .oneshot(
             Request::builder()
                 .method(method)
                 .uri(path)
-                .header("X-Ev-Client", CLIENT)
-                .header("X-Ev-Voice-Attempt", ATTEMPT)
+                .header("X-Ev-Client", client)
+                .header("X-Ev-Voice-Attempt", attempt)
                 .header("Authorization", "Bearer secret")
                 .body(Body::from(body.to_string()))
                 .unwrap(),
@@ -37,7 +48,7 @@ struct Endpoint {
     app: App,
     address: std::net::SocketAddr,
     session: String,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 impl Endpoint {
     async fn new() -> Self {
@@ -73,7 +84,7 @@ impl Endpoint {
             app,
             address,
             session,
-            _root: root,
+            root,
         }
     }
     fn base(&self) -> String {
@@ -133,6 +144,266 @@ impl Endpoint {
         }
         self.app.sessions.shutdown().unwrap();
     }
+}
+
+#[tokio::test]
+async fn release_by_attempt_ends_an_unattached_room() {
+    let endpoint = Endpoint::new().await;
+    let (room, _) = endpoint.start().await;
+    let base = endpoint.base();
+    let (status, _) = call(&endpoint.app, "DELETE", &base, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, state) = call(&endpoint.app, "GET", &room, Value::Null).await;
+    assert_eq!(state["state"], "ended");
+    let (status, _) = call(
+        &endpoint.app,
+        "POST",
+        &base,
+        json!({
+            "attempt":"e126eaf0-9ae5-4eb2-8a30-0448defacccd", "version":VERSION, "format":FORMAT
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn release_by_attempt_of_unknown_attempt_admits_nothing() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    for _ in 0..2 {
+        let (status, _) = call(&endpoint.app, "DELETE", &base, Value::Null).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let service = crate::voice::service(&endpoint.app);
+    assert_eq!(
+        service.next_room.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(!service.rooms.busy(&endpoint.session));
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn release_by_attempt_rejects_wrong_scope_and_missing_credentials() {
+    let endpoint = Endpoint::new().await;
+    endpoint.start().await;
+    let base = endpoint.base();
+    let other_session = ev_session::new_id();
+    endpoint
+        .app
+        .sessions
+        .create(
+            &other_session,
+            endpoint.root.path().to_str().unwrap(),
+            Vec::new(),
+            ev_protocol::Settings {
+                permissions: "read-only".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let other_session = format!("/v1/sessions/{other_session}/voice/rooms");
+    let missing_session = format!("/v1/sessions/{}/voice/rooms", ev_session::new_id());
+    for (path, client, attempt) in [
+        (&base, "other-client", ATTEMPT),
+        (&base, CLIENT, ""),
+        (&other_session, CLIENT, ATTEMPT),
+        (
+            &missing_session,
+            CLIENT,
+            "e126eaf0-9ae5-4eb2-8a30-0448defacccd",
+        ),
+    ] {
+        let (status, _) =
+            call_as(&endpoint.app, "DELETE", path, Value::Null, client, attempt).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    for (header, value, expected) in [
+        ("X-Ev-Client", CLIENT, StatusCode::UNAUTHORIZED),
+        ("Authorization", "Bearer secret", StatusCode::BAD_REQUEST),
+    ] {
+        let response = crate::network_router(endpoint.app.clone())
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(&base)
+                    .header(header, value)
+                    .header("X-Ev-Voice-Attempt", ATTEMPT)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    assert!(!lease(&endpoint).stop.is_cancelled());
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_by_attempt_prevents_racing_admission() {
+    let endpoint = Endpoint::new().await;
+    let service = crate::voice::service(&endpoint.app);
+    // Stall POST before admission so DELETE wins even though POST starts first.
+    let legacy = service.current.lock().await;
+    let base = endpoint.base();
+    let app = endpoint.app.clone();
+    let post = call(
+        &app,
+        "POST",
+        &base,
+        json!({
+            "attempt":ATTEMPT, "version":VERSION, "format":FORMAT
+        }),
+    );
+    tokio::pin!(post);
+    assert!(futures_util::poll!(&mut post).is_pending());
+    let (status, _) = tokio::time::timeout(
+        Duration::from_secs(2),
+        call(&endpoint.app, "DELETE", &base, Value::Null),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The POST is still fresh enough to admit without the cancellation fence.
+    drop(legacy);
+    assert_eq!(post.await.0, StatusCode::CONFLICT);
+    assert!(!service.rooms.busy(&endpoint.session));
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_by_attempt_retries_after_full_history_timeout() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    for index in 0..RECEIPTS {
+        let attempt = format!("e126eaf0-9ae5-4eb2-8a30-{index:012x}");
+        assert_eq!(
+            call_as(
+                &endpoint.app,
+                "DELETE",
+                &base,
+                Value::Null,
+                CLIENT,
+                &attempt
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    // Filling cancellation history must not consume admission capacity.
+    let fresh = "e126eaf0-9ae5-4eb2-8a30-0448defacccd";
+    let (status, room) = call(
+        &endpoint.app,
+        "POST",
+        &base,
+        json!({"attempt":fresh,"version":VERSION,"format":FORMAT}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let room = format!(
+        "{base}/{}?generation={}",
+        room["room"].as_str().unwrap(),
+        room["generation"]
+    );
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &room, Value::Null, CLIENT, fresh)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+
+    // A caller that times out has no 204 and must not start a replacement.
+    assert!(
+        tokio::time::timeout(JOIN, call(&endpoint.app, "DELETE", &base, Value::Null))
+            .await
+            .is_err()
+    );
+    // The retry itself waits for space and wakes when the oldest receipts expire.
+    assert_eq!(
+        call(&endpoint.app, "DELETE", &base, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &endpoint.app,
+            "POST",
+            &base,
+            json!({"attempt":ATTEMPT,"version":VERSION,"format":FORMAT})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_by_attempt_prunes_receipt_but_stale_post_cannot_admit() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    let service = crate::voice::service(&endpoint.app);
+    assert_eq!(
+        call(&endpoint.app, "DELETE", &base, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+
+    // Start a POST just before the fence cutoff, and hold it until its receipt is pruned.
+    let tick = Duration::from_millis(1);
+    tokio::time::advance(JOIN.checked_sub(tick).unwrap()).await;
+    let legacy = service.current.lock().await;
+    let app = endpoint.app.clone();
+    let post = call(
+        &app,
+        "POST",
+        &base,
+        json!({"attempt":ATTEMPT,"version":VERSION,"format":FORMAT}),
+    );
+    tokio::pin!(post);
+    assert!(futures_util::poll!(&mut post).is_pending());
+    let other = "e126eaf0-9ae5-4eb2-8a30-0448defacccd";
+    tokio::time::advance(JOIN).await;
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &base, Value::Null, CLIENT, other)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        service
+            .rooms
+            .admissions
+            .lock()
+            .unwrap()
+            .cancelled
+            .iter()
+            .any(|entry| entry.attempt == ATTEMPT)
+    );
+    tokio::time::advance(tick).await;
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &base, Value::Null, CLIENT, other)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        !service
+            .rooms
+            .admissions
+            .lock()
+            .unwrap()
+            .cancelled
+            .iter()
+            .any(|entry| entry.attempt == ATTEMPT)
+    );
+    drop(legacy);
+    assert_eq!(post.await.0, StatusCode::CONFLICT);
+    assert!(!service.rooms.busy(&endpoint.session));
+    endpoint.close().await;
 }
 
 async fn joined(provider: &Transport) -> (Endpoint, String, u64, Socket) {
@@ -252,15 +523,7 @@ async fn selected_server_bridges_duplex_and_ends_with_a_stalled_writer() {
     }
 
     // Arm the stall at the socket writer, not the provider or control path.
-    let service = crate::voice::service(&selected.app);
-    let lease = service
-        .rooms
-        .admissions
-        .lock()
-        .unwrap()
-        .front()
-        .unwrap()
-        .clone();
+    let lease = lease(&selected);
     let stalled = Arc::new(tokio::sync::Notify::new());
     *lease.media.stalled_writer.lock().unwrap() = Some(stalled.clone());
     for _ in 0..3 {
@@ -633,18 +896,7 @@ async fn room_stays_joined_with_repeated_100ms_capture_bursts() {
         .unwrap_or_else(|_| {
             panic!(
                 "capture was not forwarded; snapshot: {:?}",
-                endpoint
-                    .app
-                    .voice
-                    .get()
-                    .unwrap()
-                    .rooms
-                    .admissions
-                    .lock()
-                    .unwrap()
-                    .front()
-                    .unwrap()
-                    .snapshot()
+                lease(&endpoint).snapshot()
             )
         });
         tokio::time::sleep_until(sent + Duration::from_millis(100)).await;
@@ -723,14 +975,7 @@ fn capture_queue_requires_a_full_second_of_repeated_capacity_loss() {
 async fn sustained_capture_overflow_sends_a_close_reason() {
     let provider = Transport::start().await;
     let (endpoint, room, _, mut socket) = joined(&provider).await;
-    let lease = crate::voice::service(&endpoint.app)
-        .rooms
-        .admissions
-        .lock()
-        .unwrap()
-        .front()
-        .unwrap()
-        .clone();
+    let lease = lease(&endpoint);
     // prevent TCP segmentation or consumer scheduling from draining the queue mid-burst.
     lease
         .media
@@ -776,6 +1021,7 @@ fn lease(endpoint: &Endpoint) -> Arc<Room> {
         .admissions
         .lock()
         .unwrap()
+        .rooms
         .front()
         .unwrap()
         .clone()

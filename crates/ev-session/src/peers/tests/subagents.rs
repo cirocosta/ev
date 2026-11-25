@@ -164,6 +164,44 @@ fn parent_cascade_archive_conflict_names_every_child() {
 }
 
 #[test]
+fn stale_archive_refuses_a_replacement_before_child_preflight() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let original = fixture.session("parent", &id, None);
+    let incarnation = original.info()["incarnation"].clone();
+    fixture.manager.archive(&id, "client", true, false).unwrap();
+    fixture.manager.delete(&id).unwrap();
+
+    let parent = fixture.session("parent", &id, None);
+    hold(&fixture.script("held"));
+    fixture
+        .script("parent")
+        .reply(spawn(&fixture.root, &[("held", "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    let child = child_of(&parent, "held");
+    wait(|| {
+        fixture
+            .manager
+            .get(&child)
+            .is_ok_and(|child| child.info()["status"] == "running")
+    });
+    let child = fixture.manager.get(&child).unwrap();
+    let turn = child.info()["turn"].clone();
+    assert_ne!(parent.info()["incarnation"], incarnation);
+
+    let request = serde_json::from_value(json!({"expected_incarnation": incarnation})).unwrap();
+    let error = fixture
+        .manager
+        .archive_with(&id, "client", request)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ArchiveIncarnationMismatch);
+    assert!(error.children.is_none());
+    assert_ne!(parent.info()["status"], "closed");
+    assert_eq!(child.info()["status"], "running");
+    assert_eq!(child.info()["turn"], turn);
+}
+
+#[test]
 fn parent_cascade_archive_stops_owned_children() {
     let fixture = Fixture::new();
     let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));

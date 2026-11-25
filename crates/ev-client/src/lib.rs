@@ -14,7 +14,7 @@ mod ids;
 pub use ids::{new_client_id, new_input_id};
 
 mod file;
-pub use file::WorkspaceFiles;
+pub use file::{WorkingFile, WorkspaceFiles};
 mod follow;
 mod http;
 mod management;
@@ -439,6 +439,7 @@ impl Client {
             question: answer.question.clone(),
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
+            take_control: false,
         };
         self.accepted(session, &Command::Answer(answer))
     }
@@ -649,6 +650,7 @@ fn decide(decision: &Decision) -> Command {
         approval: decision.approval.clone(),
         approved: decision.approved,
         reason: decision.reason.clone(),
+        take_control: false,
     })
 }
 fn interrupt(turn: &str) -> Command {
