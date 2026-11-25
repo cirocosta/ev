@@ -17,30 +17,10 @@ const CAPTURE_PAGES: u32 = 50;
 
 /// A pull request named by its web address.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PullRef {
-    pub owner: String,
-    pub name: String,
-    pub number: u64,
-}
-
-impl PullRef {
-    /// `https://github.com/OWNER/NAME/pull/N`, on the configured host.
-    pub fn parse(url: &str) -> Option<Self> {
-        let rest = url.trim().strip_prefix("https://")?;
-        let mut parts = rest.split(['/', '?', '#']);
-        let _host = parts.next()?;
-        let owner = parts.next()?;
-        let name = parts.next()?;
-        if parts.next()? != "pull" {
-            return None;
-        }
-        let number: u64 = parts.next()?.parse().ok().filter(|n| *n > 0)?;
-        (super::valid_segment(owner) && super::valid_segment(name)).then(|| Self {
-            owner: owner.into(),
-            name: name.into(),
-            number,
-        })
-    }
+struct PullRef<'a> {
+    owner: &'a str,
+    name: &'a str,
+    number: u64,
 }
 
 /// What a capture read, before its commits are fetched.
@@ -64,7 +44,7 @@ impl Service {
     /// be on the configured host and name an authorized repository.
     pub async fn capture(&self, url: &str) -> Result<Captured> {
         let pull = self.pull_ref(url)?;
-        let access = self.access(&pull.owner, &pull.name).await?;
+        let access = self.access(pull.owner, pull.name).await?;
         let number = pull.number;
         let detail = self
             .get(
@@ -157,7 +137,7 @@ impl Service {
     /// The base and head commits a pull request names now.
     pub async fn pins(&self, url: &str) -> Result<(String, String)> {
         let pull = self.pull_ref(url)?;
-        let access = self.access(&pull.owner, &pull.name).await?;
+        let access = self.access(pull.owner, pull.name).await?;
         let detail = self
             .get(
                 &access,
@@ -173,19 +153,24 @@ impl Service {
         ))
     }
 
-    fn pull_ref(&self, url: &str) -> Result<PullRef> {
+    fn pull_ref<'a>(&self, url: &'a str) -> Result<PullRef<'a>> {
         let settings = self.settings()?;
         let host = reqwest::Url::parse(&settings.web_url)
             .ok()
             .and_then(|web| web.host_str().map(str::to_owned))
             .unwrap_or_default();
-        let on_host = reqwest::Url::parse(url.trim())
-            .is_ok_and(|parsed| parsed.host_str() == Some(host.as_str()));
-        PullRef::parse(url).filter(|_| on_host).ok_or_else(|| {
-            SessionError::invalid(format!(
-                "a pull request input is a web address like https://{host}/OWNER/NAME/pull/NUMBER"
-            ))
-        })
+        if let Some((parsed, owner, name, number)) = ev_protocol::github_pull_url(url)
+            && parsed.host_str() == Some(host.as_str())
+        {
+            return Ok(PullRef {
+                owner,
+                name,
+                number,
+            });
+        }
+        Err(SessionError::invalid(format!(
+            "a pull request input is a web address like https://{host}/OWNER/NAME/pull/NUMBER"
+        )))
     }
 
     /// Whether each review thread is resolved and outdated, by the id of
@@ -282,17 +267,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pull_addresses_parse() {
-        let pull = PullRef::parse("https://github.com/cirocosta/ev/pull/123").unwrap();
-        assert_eq!(
-            (pull.owner.as_str(), pull.name.as_str(), pull.number),
-            ("cirocosta", "ev", 123)
-        );
-        assert!(PullRef::parse("https://github.com/cirocosta/ev/pull/123/files").is_some());
-        assert!(PullRef::parse("https://github.com/cirocosta/ev").is_none());
-        assert!(PullRef::parse("https://github.com/cirocosta/ev/issues/3").is_none());
-        assert!(PullRef::parse("http://github.com/cirocosta/ev/pull/3").is_none());
-        assert!(PullRef::parse("https://github.com/cirocosta/ev/pull/0").is_none());
+    fn pull_addresses_must_use_the_configured_host() {
+        let home = crate::github::tests::home();
+        let settings = home.path().join(super::super::SETTINGS_FILE);
+        ev_store::fs::replace(
+            &settings,
+            br#"{"token":"fixture","repositories":["o/r"],"web_url":"https://github.example","api_url":"https://github.example/api/v3"}"#,
+        ).unwrap();
+        let service = Service::new(settings, home.path().join("state"));
+        let pull = service
+            .pull_ref(" https://github.example:8443/o/r/pull/123/files?diff=split#top ")
+            .unwrap();
+        assert_eq!((pull.owner, pull.name, pull.number), ("o", "r", 123));
+        let error = service
+            .pull_ref("https://github.com/o/r/pull/123")
+            .unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Invalid);
     }
 
     #[test]

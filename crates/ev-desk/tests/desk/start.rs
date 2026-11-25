@@ -23,7 +23,7 @@ struct Ledger {
     created: Mutex<Vec<(String, Create)>>,
     volumes: Mutex<Vec<(String, VolumeSessionCreate)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
-    refusals: Mutex<VecDeque<String>>,
+    failures: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
 }
 
@@ -114,10 +114,10 @@ impl Source for Starter {
             .lock()
             .unwrap()
             .push((machine.to_string(), create));
-        let refusal = self.0.refusals.lock().unwrap().pop_front();
+        let failure = self.0.failures.lock().unwrap().pop_front();
         Box::pin(async move {
-            match refusal {
-                Some(why) => Err(RequestError::new(&why)),
+            match failure {
+                Some(error) => Err(error),
                 None => Ok(SessionKey { machine, id }),
             }
         })
@@ -139,8 +139,8 @@ impl Source for Starter {
                 .lock()
                 .expect("created")
                 .push((machine.to_string(), create));
-            match ledger.refusals.lock().expect("refusals").pop_front() {
-                Some(why) => Err(RequestError::new(&why)),
+            match ledger.failures.lock().expect("failures").pop_front() {
+                Some(error) => Err(error),
                 None => Ok(SessionKey {
                     machine,
                     id: id.as_str().into(),
@@ -318,6 +318,62 @@ fn sources_refuse_directory_collisions_and_bad_locators_locally() {
 }
 
 #[test]
+fn stage_checks_pull_request_shape_without_requiring_a_specific_host() {
+    let (mut rig, ledger) = rig();
+    rig.click_label("Sources");
+    rig.type_text("review=github-pr:https://github.example/acme/app/issues/42");
+    rig.click_label("Stage sources");
+    assert!(
+        rig.center_of("Line 1: expected github-pr:https://HOST/OWNER/REPO/pull/NUMBER.")
+            .is_some()
+    );
+    rig.cmd('a', code::A);
+    rig.type_text("review=github-pr:https://github.example/acme/app/pull/42/files?diff=split#top");
+    rig.click_label("Stage sources");
+    assert!(rig.center_of("Stage sources").is_none());
+    nothing_created(&ledger);
+}
+
+#[test]
+fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_changes() {
+    let (mut rig, ledger) = rig();
+    rig.click_label("Sources");
+    rig.type_text(GIT);
+    rig.click_label("Stage sources");
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::Uncertain("connection dropped".into()));
+    rig.click_label("Start");
+    rig.settle("the lost answer is visible", |desk| {
+        desk.start_failure()
+            .is_some_and(|why| why.starts_with("The answer was lost"))
+    });
+    rig.click_label("Sources (1)");
+    rig.cmd('a', code::A);
+    rig.type_text(JIRA);
+    rig.click_label("Stage sources");
+    rig.type_text("updated message");
+    rig.click_label("All machines");
+    rig.click_label("beta");
+    assert!(rig.center_of("Start").is_none());
+    rig.click_label("Retry");
+    rig.settle("the original session opens", |desk| {
+        desk.active_key().is_some()
+    });
+    assert!(created(&ledger).is_empty());
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(volumes[0], volumes[1]);
+    assert_eq!(volumes[0].0, "alpha");
+    assert_eq!(
+        volumes[0].1.inputs,
+        [ev_protocol::VolumeInput::parse(GIT).unwrap()]
+    );
+}
+
+#[test]
 fn source_only_start_opens_without_sending_a_message() {
     let (mut rig, ledger) = rig();
     rig.click_label("Sources");
@@ -372,10 +428,10 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.click_label("Permissions: ask");
     rig.click_label("read-only");
     ledger
-        .refusals
+        .failures
         .lock()
         .unwrap()
-        .push_back("prepare failed".into());
+        .push_back(RequestError::new("prepare failed"));
     rig.click_label("New session message");
     rig.type_text("first message");
     assert_eq!(rig.desk().start_message(), Some("first message"));
@@ -478,7 +534,11 @@ fn a_refusal_shows_its_words_and_a_retry_asks_again_under_the_same_id() {
         "The provider could not prepare the workspace. ".repeat(35)
     );
     let failure = format!("Could not start the session: {why}");
-    ledger.refusals.lock().expect("refusals").push_back(why);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new(&why));
     rig.resize(640.0, 400.0);
     rig.type_text("hello");
     let before = rig.rect_of("New session message").expect("draft");

@@ -23,9 +23,11 @@ material appropriate for the session's readers.
    Closing the editor or leaving Home keeps the draft in the window.
 4. Type a first message separately and press Enter in the message box, or
    choose **Start** with no message. The viewer waits for preparation before
-   handing off a message; a source-only start sends no message. If preparation
-   fails, **Retry** on the unchanged page resends the same creation request
-   to the same machine.
+   handing off a message; a source-only start sends no message. If the server
+   refuses the start, **Retry** on the unchanged page resends the same request.
+   If the answer is lost, **Retry** is the only start action on that page, even
+   after edits or filter changes. It sends the original request to the original
+   machine, because the session may already exist.
 
 An `@repo:OWNER/REPO[#BRANCH]` mention still works and comes before the lines
 in **Sources**. Its checkout name must not collide with an explicit name.

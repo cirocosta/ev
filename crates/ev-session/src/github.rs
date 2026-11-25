@@ -10,6 +10,7 @@
 //! Every request names a repository the file authorizes; nothing is cached,
 //! so a denial applies to the next read.
 use crate::{ErrorCode, Result, SessionError};
+use ev_protocol::valid_github_segment as valid_segment;
 use reqwest::{Method, StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -890,17 +891,6 @@ fn secure_url(url: &str) -> bool {
             .is_some_and(|ip| ip.is_loopback()),
         _ => false,
     }
-}
-
-/// A GitHub owner or repository name.
-pub(crate) fn valid_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment.len() <= 100
-        && segment != "."
-        && segment != ".."
-        && segment
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 fn split_repository(full: &str) -> Option<(String, String)> {

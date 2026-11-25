@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ev_client::{Create, VolumeSessionCreate};
-use ev_live::{Models, SessionKey};
+use ev_live::{Models, RequestError, SessionKey};
 use ev_ui::{TextFieldState, Ui};
 
 use crate::app::{Desk, Notice, NoticeHost};
@@ -72,6 +72,8 @@ pub(crate) struct Prep {
     create: StartRequest,
     /// Why the server did not start it, or that its answer was lost.
     pub failed: Option<String>,
+    /// An earlier send may have started this session. Only resend this request.
+    uncertain: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -146,7 +148,7 @@ pub(crate) struct Start {
     pub credentials_in: bool,
     /// The last attempt failed and nothing changed since: Start reads
     /// Retry and asks for the same session again.
-    pub retry: bool,
+    retry: bool,
 }
 
 /// The picker of Home's mentions.
@@ -257,6 +259,12 @@ impl Start {
     /// The server is still asked and has not answered: the page waits.
     pub(crate) fn busy(&self) -> bool {
         self.prep.as_ref().is_some_and(|p| p.failed.is_none())
+    }
+
+    fn can_retry(&self) -> bool {
+        self.retry
+            || self.kind == Kind::Directory
+            || self.prep.as_ref().is_some_and(|p| p.uncertain)
     }
 
     /// The mentions cannot change: a session is being made of them, or
@@ -481,6 +489,7 @@ impl Desk {
                 machine,
                 create: StartRequest::Plain(Create::default()),
                 failed: failed.map(str::to_owned),
+                uncertain: false,
             });
             // as a refusal leaves it: nothing changed since
             start.retry = failed.is_some();
@@ -1303,6 +1312,7 @@ impl Desk {
             status,
             create,
             failed: None,
+            uncertain: false,
         };
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         // sent: nothing is kept for the next page
@@ -1336,16 +1346,7 @@ impl Desk {
         prep.failed = None;
         let (id, machine, create) = (prep.id.clone(), prep.machine.clone(), prep.create.clone());
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
-        let done = move |answer: Result<SessionKey, ev_live::RequestError>| {
-            let answer = answer.map_err(|e| {
-                if e.is_uncertain() {
-                    format!("{LOST}: {e}")
-                } else {
-                    format!("Could not start the session: {e}")
-                }
-            });
-            inbox.push(Mail::Created(id, answer), &waker);
-        };
+        let done = move |answer| inbox.push(Mail::Created(id, answer), &waker);
         let hub = self.wiring.hub();
         match create {
             StartRequest::Plain(create) => hub.create_session(&machine, create, done),
@@ -1356,7 +1357,7 @@ impl Desk {
 
     /// The server's answer to a start. One for a page the reader left is
     /// dropped: the session it made shows in the sidebar.
-    pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, String>) {
+    pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, RequestError>) {
         let Some(start) = &mut self.start else {
             return;
         };
@@ -1410,8 +1411,14 @@ impl Desk {
                 }
                 self.again = true;
             }
-            Err(why) => {
-                prep.failed = Some(why);
+            Err(error) => {
+                // Even a refusal of a retry need not account for an earlier send.
+                prep.uncertain |= error.is_uncertain();
+                prep.failed = Some(if prep.uncertain {
+                    format!("{LOST}: {error}")
+                } else {
+                    format!("Could not start the session: {error}")
+                });
                 start.retry = true;
                 self.again = true;
             }
@@ -1471,8 +1478,7 @@ impl Desk {
             failed: &p.failed,
             listed: p.listed,
         });
-        // the directory page's session can only be asked again
-        let retry = start.retry || start.kind == Kind::Directory;
+        let retry = start.can_retry();
         let prep = start.prep.as_ref().map(|p| empty::HomePrep {
             status: &p.status,
             failed: p.failed.as_deref(),
@@ -1602,7 +1608,7 @@ impl Desk {
             self.again = true;
             return HomeDid::Nothing;
         }
-        self.home_action(start, &out, start.retry || start.kind == Kind::Directory)
+        self.home_action(start, &out, start.can_retry())
     }
 
     /// Keeps the folder rows this frame painted, under `route`, for the keys
