@@ -228,3 +228,10 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let late = forks.end(at: 9, made: true)
     #expect(!late)
 }
+
+@MainActor @Test func aMissingForwardTargetWasNeverSent() async {
+    let model = SessionsModel(clients: [])
+    await model.forwards.send("note", answer: answer("t1"), to: there, place: "there")?.value
+    #expect(model.forwards.attempts.isEmpty)
+    #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: its machine is not connected"))
+}

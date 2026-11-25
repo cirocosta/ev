@@ -60,7 +60,14 @@ private let edited = #"{"text":"Pairing fix","client":"ev-desk-1","time":"2026-1
     // another text is another request, against the same revision.
     #expect(form.request("C", id: { "b" }) == Rename(id: "b", title: "C", revision: 3))
 
-    form.failed(first, EvError(status: 409, code: "conflict", message: "session title changed"))
+    let mismatch = EvError(
+        status: 409,
+        code: "conflict",
+        message: "session title changed",
+        reason: "title_revision_mismatch"
+    )
+    let mustRebase = form.failed(first, mismatch)
+    #expect(mustRebase)
     #expect(form.unconfirmed == nil && form.revision == 3)
     try form.rebase(title: "Theirs", info: session(#""meta":{"title":{"text":"Theirs"},"title_revision":8}"#))
     #expect(form.request("B", id: { "c" }) == Rename(id: "c", title: "B", revision: 8))
@@ -79,4 +86,15 @@ private let edited = #"{"text":"Pairing fix","client":"ev-desk-1","time":"2026-1
     #expect(!Rename.tooLong(String(repeating: "é", count: 200)))
     #expect(Rename.tooLong(String(repeating: "é", count: 201)))
     #expect(!Rename.tooLong("  " + String(repeating: "a", count: 200) + "  "))
+}
+
+@Test func anUnrelatedConflictOnRetryKeepsTheRenameIdentity() {
+    var form = RenameForm(title: "First", info: nil)
+    let request = form.request("Second")
+    form.failed(request, URLError(.timedOut))
+    let gateway = form.failed(request, EvError(status: 409, code: "upstream_error", message: "Proxy refused the retry"))
+    #expect(!gateway)
+    let busy = form.failed(request, EvError(status: 409, code: "conflict", message: "Another operation is pending"))
+    #expect(!busy)
+    #expect(form.request("Second") == request)
 }

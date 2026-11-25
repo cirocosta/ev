@@ -82,15 +82,14 @@ struct RenameSheet: View {
         saving = true
         error = nil
         Task {
+            defer { saving = false }
             let failure = await model.rename(request)
-            saving = false
             guard let failure else {
                 dismiss()
                 return
             }
-            form.failed(request, failure)
             error = failure.localizedDescription
-            if (failure as? EvError)?.status == 409 {
+            if form.failed(request, failure) {
                 // someone else renamed it: say what it is now, and only
                 // then check the next save against it.
                 await model.refreshInfo()

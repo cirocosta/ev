@@ -159,6 +159,9 @@ func session(_ fields: String) throws -> SessionInfo {
     #expect(EvError(status: 409, code: "not_controller", message: "").isRefusal)
     // a gateway in front of the server, or the server failing, proves nothing.
     #expect(!EvError(status: 504, code: "", message: "Gateway Timeout").isRefusal)
+    #expect(!EvError(status: 408, code: "upstream_timeout", message: "read timed out").isRefusal)
+    #expect(!EvError(status: 409, code: "upstream_error", message: "").isRefusal)
+    #expect(!EvError(status: 408, code: "conflict", message: "").isRefusal)
     #expect(!EvError(status: 404, code: "", message: "Not Found").isRefusal)
     #expect(!EvError(status: 500, code: "internal", message: "").isRefusal)
 }
@@ -334,4 +337,20 @@ func session(_ fields: String) throws -> SessionInfo {
     #expect(try launch("ev://connect?url=http://a:1") == nil)
     #expect(try launch("https://new") == nil)
     #expect(try launch("ev://elsewhere") == nil)
+}
+
+@Test(arguments: [false, true])
+func commandConflictKeepsTheOptionalReason(typed: Bool) throws {
+    let url = try #require(URL(string: "http://localhost/commands"))
+    let response = try #require(HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil))
+    let json = typed
+        ? #"{"code":"conflict","reason":"steer_turn_mismatch","error":"changed"}"#
+        : #"{"code":"conflict","error":"changed"}"#
+    do {
+        try EvClient.check(response, Data(json.utf8))
+        Issue.record("the 409 response was accepted")
+    } catch let error as EvError {
+        #expect(error.code == "conflict")
+        #expect(error.reason == (typed ? "steer_turn_mismatch" : nil))
+    }
 }

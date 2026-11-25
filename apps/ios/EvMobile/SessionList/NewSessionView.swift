@@ -344,7 +344,9 @@ struct NewSessionView: View {
                 return
             }
             started += 1
-            if kept { _ = field.consume(sent) }
+            if kept {
+                _ = field.consume(sent)
+            }
             open(Started(ref: ref, message: message, input: input, live: live))
         } catch {
             self.error = error.localizedDescription
@@ -436,7 +438,8 @@ private extension NewSessionView {
             self.attempt = nil
             return (session, attempt)
         } catch {
-            self.attempt = attempt.settle(after: error) ? nil : attempt
+            let finished = await attempt.settle(after: error) { _ = try await client.session($0) }
+            self.attempt = finished ? nil : attempt
             throw error
         }
     }
