@@ -98,7 +98,9 @@ impl From<ev_session::SessionError> for ServerError {
             | ErrorCode::Conflict
             | ErrorCode::NotController
             | ErrorCode::Cursor => StatusCode::CONFLICT,
-            ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::SourceUnavailable | ErrorCode::Unavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             ErrorCode::SavedUncertain => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorCode::Forbidden => StatusCode::FORBIDDEN,
             ErrorCode::Cancelled | ErrorCode::Invalid => StatusCode::BAD_REQUEST,

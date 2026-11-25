@@ -17,9 +17,9 @@ const CAPTURE_PAGES: u32 = 50;
 
 /// A pull request named by its web address.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PullRef<'a> {
-    owner: &'a str,
-    name: &'a str,
+struct PullRef {
+    owner: String,
+    name: String,
     number: u64,
 }
 
@@ -44,7 +44,7 @@ impl Service {
     /// be on the configured host and name an authorized repository.
     pub async fn capture(&self, url: &str) -> Result<Captured> {
         let pull = self.pull_ref(url)?;
-        let access = self.access(pull.owner, pull.name).await?;
+        let access = self.access(&pull.owner, &pull.name).await?;
         let number = pull.number;
         let detail = self
             .get(
@@ -137,7 +137,7 @@ impl Service {
     /// The base and head commits a pull request names now.
     pub async fn pins(&self, url: &str) -> Result<(String, String)> {
         let pull = self.pull_ref(url)?;
-        let access = self.access(pull.owner, pull.name).await?;
+        let access = self.access(&pull.owner, &pull.name).await?;
         let detail = self
             .get(
                 &access,
@@ -153,7 +153,7 @@ impl Service {
         ))
     }
 
-    fn pull_ref<'a>(&self, url: &'a str) -> Result<PullRef<'a>> {
+    fn pull_ref(&self, url: &str) -> Result<PullRef> {
         let settings = self.settings()?;
         let host = reqwest::Url::parse(&settings.web_url)
             .ok()
@@ -278,7 +278,10 @@ mod tests {
         let pull = service
             .pull_ref(" https://github.example:8443/o/r/pull/123/files?diff=split#top ")
             .unwrap();
-        assert_eq!((pull.owner, pull.name, pull.number), ("o", "r", 123));
+        assert_eq!(
+            (pull.owner.as_str(), pull.name.as_str(), pull.number),
+            ("o", "r", 123)
+        );
         let error = service
             .pull_ref("https://github.com/o/r/pull/123")
             .unwrap_err();

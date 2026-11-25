@@ -428,6 +428,8 @@ pub(super) async fn create_volume_session(
         .map_err(|_| {
             RequestError::Uncertain("the preparation worker did not return a result".into())
         })?
+        // a volume start's generic `unavailable` might follow admission.
+        // `source_unavailable` only comes from a source read before admission.
         .map_err(|error| failure(&error, true, true))?;
     Ok(SessionKey {
         machine,
@@ -1123,6 +1125,24 @@ mod provider_tests {
             status: 502,
             code: code.into(),
             text: "bad gateway".into(),
+        }
+    }
+
+    #[test]
+    fn volume_start_distinguishes_source_refusal_from_uncertain_create() {
+        let refusal = |code| Error::Refused {
+            status: 503,
+            code: String::from(code),
+            text: "source read failed".into(),
+        };
+        assert!(!failure(&refusal("source_unavailable"), true, true).is_uncertain());
+        for error in [
+            refusal("unavailable"),
+            refusal(""),
+            Error::Io(std::io::Error::other("reset")),
+            Error::Decode("missing result".into()),
+        ] {
+            assert!(failure(&error, true, true).is_uncertain(), "{error}");
         }
     }
 

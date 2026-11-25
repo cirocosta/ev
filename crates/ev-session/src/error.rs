@@ -17,6 +17,8 @@ pub enum ErrorCode {
     NotFound,
     /// A file was replaced, but confirmation failed. Reload before retrying.
     SavedUncertain,
+    /// A transient source read failed before session admission.
+    SourceUnavailable,
     Unavailable,
 }
 
@@ -36,6 +38,7 @@ impl ErrorCode {
             Self::NotController => "not_controller",
             Self::NotFound => "not_found",
             Self::SavedUncertain => "saved_uncertain",
+            Self::SourceUnavailable => "source_unavailable",
             Self::Unavailable => "unavailable",
         }
     }

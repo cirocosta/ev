@@ -2454,18 +2454,18 @@ impl VolumeInput {
 /// Tabs such as `/files`, queries, and fragments are allowed. Only the server
 /// can decide whether the host and repository are authorized.
 #[must_use]
-pub fn github_pull_url(raw: &str) -> Option<(url::Url, &str, &str, u64)> {
+pub fn github_pull_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
     let raw = raw.trim();
-    let rest = raw.strip_prefix("https://")?;
-    let mut parts = rest.split(['/', '?', '#']);
-    parts.next()?; // authority
+    raw.strip_prefix("https://")?;
+    let url = url::Url::parse(raw).ok()?;
+    let mut parts = url.path_segments()?;
     let owner = parts.next()?;
     let name = parts.next()?;
     if parts.next()? != "pull" || !valid_github_segment(owner) || !valid_github_segment(name) {
         return None;
     }
     let number = parts.next()?.parse().ok().filter(|n| *n > 0)?;
-    let url = url::Url::parse(raw).ok()?;
+    let (owner, name) = (owner.to_owned(), name.to_owned());
     Some((url, owner, name, number))
 }
 
@@ -3249,12 +3249,23 @@ mod input_tests {
         assert_eq!(input.pull_request, tab);
         let (url, owner, repo, number) = super::github_pull_url(tab).unwrap();
         assert_eq!(url.host_str(), Some("github.example"));
-        assert_eq!((owner, repo, number), ("o", "a.b-c_d", 123));
+        assert_eq!(
+            (owner.as_str(), repo.as_str(), number),
+            ("o", "a.b-c_d", 123)
+        );
+        for suffix in ["?diff=split", "#top", "/files?diff=split#top"] {
+            let link = format!("https://github.com/o/r/pull/42{suffix}");
+            let (url, owner, repo, number) = super::github_pull_url(&link).unwrap();
+            assert_eq!(url.as_str(), link);
+            assert_eq!((owner.as_str(), repo.as_str(), number), ("o", "r", 42));
+        }
         for bad in [
             "cirocosta/ev#123",
             "http://github.com/o/r/pull/1",
             "https://github.com/o/r",
             "https://github.com/o/r/issues/1",
+            "https://github.com/o/r/issues/1?view=compact",
+            "https://github.com/o/r/issues/1#top",
             "https://github.com/o/r/pull/0",
             "https://github.com/o/r/pull/18446744073709551616",
             "https://github.com/o/../pull/1",
