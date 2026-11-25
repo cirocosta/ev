@@ -242,7 +242,8 @@ operate on that skill's directory instead.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with `git_head` when the file is in a Git work tree. |
+| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with optional `git_head`. Use `git_head=defer` for working text without Git. |
+| `GET /v1/sessions/{id}/file/head` | client | The deferred Git baseline. Pass `path` and the earlier `head_version` as the `version` query parameter. |
 | `PUT /v1/sessions/{id}/file` | client | Saves a text file. Body: `path`, `content`, `version`, `git_head`; at most 6 MiB plus 64 KiB. A `version` that is no longer current answers `409`. |
 | `GET /v1/sessions/{id}/files` | client | One directory's entries (`name`, `directory`). At most 2000 entries; `truncated` says when more exist. |
 | `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
@@ -255,6 +256,15 @@ operate on that skill's directory instead.
 | `GET /v1/sessions/{id}/skill/files` | client | As `files`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
+
+If `GET /v1/info` advertises `file-head-defer-v1`, request
+`GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then
+`GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`.
+Use the returned `head_version`, not the save `version`. It binds the working
+version and resolved path, not the commit; the follow-up reads current HEAD.
+`git_head: ""` means known empty, `null` means unavailable or stale, and `404`
+means deleted. A mismatch or deletion runs no Git. Keep the working draft on
+failure and apply a baseline only to the load generation that requested it.
 
 ## Session visual previews
 

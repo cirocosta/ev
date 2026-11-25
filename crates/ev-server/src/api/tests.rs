@@ -3213,6 +3213,18 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
 
     let untracked = get(format!("{url}?path=untracked&git_head=defer")).await;
     assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
+    std::fs::remove_file(repo.join("untracked")).unwrap();
+    let before = calls();
+    let version = untracked["head_version"].as_str().unwrap();
+    let response = request(
+        app,
+        "GET",
+        &format!("{url}/head?path=untracked&version={version}"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(calls(), before, "missing file ran Git");
     git_calls.lock().unwrap().remove(&repo);
 }
 
