@@ -131,13 +131,22 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Interrupt(interrupt) => {
             let turn = interrupt.expect.as_ref().map(|expect| expect.turn.as_str());
             if let Some(confirmation) = &interrupt.stop_children {
+                if interrupt.take_control {
+                    return Err(ServerError::invalid(
+                        "take_control cannot be combined with stop_children",
+                    ));
+                }
                 session.interrupt_with_children(client, turn, confirmation)?;
             } else if turn == Some("") {
                 return Err(ServerError::invalid(
                     "expect.turn names a turn; omit expect to interrupt whichever runs",
                 ));
             } else {
-                session.interrupt(client, turn.unwrap_or_default())?;
+                session.interrupt_with_control(
+                    client,
+                    turn.unwrap_or_default(),
+                    interrupt.take_control,
+                )?;
             }
         }
         Command::Decide(decision) => session.decide(client, decision.into())?,

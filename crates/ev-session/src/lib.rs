@@ -2173,17 +2173,36 @@ impl Session {
         )
     }
     pub fn interrupt(&self, client: &str, turn: &str) -> Result<()> {
-        let owner = lock(&self.inner);
-        self.action(&owner, client)?;
+        self.interrupt_with_control(client, turn, false)
+    }
+    pub fn interrupt_with_control(
+        &self,
+        client: &str,
+        turn: &str,
+        take_control: bool,
+    ) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        if take_control {
+            if turn.is_empty() {
+                return Err(SessionError::invalid("take_control requires expect.turn"));
+            }
+        } else {
+            self.action(&owner, client)?;
+        }
         if !turn.is_empty() && owner.state.turn.as_deref() != Some(turn) {
             return Err(SessionError::conflict(
                 "the turn changed; reload before interrupting",
             ));
         }
-        if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-            self.changed.notify_all();
-            self.wake_tools();
+        if take_control {
+            check_loaded(&owner)?;
+            Self::admit_action(&owner, client)?;
+            if owner.controller != client {
+                self.claim_locked(&mut owner, client);
+            }
+        }
+        if owner.cancel.is_some() {
+            self.cancel_work(&owner);
         }
         Ok(())
     }
