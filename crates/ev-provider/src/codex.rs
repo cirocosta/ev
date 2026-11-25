@@ -663,10 +663,20 @@ fn message_items(
         r.model == model && ["", "codex", "codex-output"].contains(&r.provider.as_str())
     });
     let full = replay.is_some_and(|r| r.provider == "codex-output" && message.role == "assistant");
+    let mut argument_overrides = Vec::new();
     if let Some(replay) = replay {
         for raw in &replay.items {
-            if raw["type"] == "configuration_update" {
-                continue;
+            match raw["type"].as_str() {
+                Some("configuration_update") => continue,
+                Some("function_call_arguments") if replay.provider == "codex" => {
+                    if let (Some(id), Some(arguments)) =
+                        (raw["call_id"].as_str(), raw["arguments"].as_str())
+                    {
+                        argument_overrides.push((id, arguments));
+                    }
+                    continue;
+                }
+                _ => {}
             }
             let mut raw = raw.clone();
             if full
@@ -698,7 +708,14 @@ fn message_items(
         input.push(value);
     }
     for call in &message.tool_calls {
-        input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}));
+        let arguments = if let Some((_, arguments)) =
+            argument_overrides.iter().find(|(id, _)| *id == call.id)
+        {
+            (*arguments).into()
+        } else {
+            serde_json::to_string(&call.arguments)?
+        };
+        input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":arguments}));
     }
     Ok(())
 }
@@ -809,6 +826,21 @@ struct Item {
     unindexed_part: Option<String>,
 }
 impl Item {
+    fn into_replay(self, full: bool) -> Option<Value> {
+        let mut value = self.value.filter(|_| self.complete)?;
+        if !full && value["type"] != "reasoning" {
+            if value["type"] != "function_call" || value.get("arguments").is_none() {
+                return None;
+            }
+            // generic lowering owns call order; retain only the argument override.
+            value
+                .as_object_mut()
+                .expect("validated object")
+                .retain(|key, _| matches!(key.as_str(), "type" | "call_id" | "arguments"));
+            value["type"] = "function_call_arguments".into();
+        }
+        Some(value)
+    }
     fn has_deltas(&self) -> bool {
         !self.parts.is_empty() || self.unindexed_part.is_some()
     }
@@ -913,17 +945,27 @@ impl<'a> Stream<'a> {
         self.observed = true;
         self.first.get_or_insert_with(|| self.start.elapsed());
     }
-    fn item(&mut self, index: usize, value: Value, complete: bool) -> Result<(), Error> {
+    fn item(&mut self, index: usize, mut value: Value, complete: bool) -> Result<(), Error> {
         check_output_index(index)?;
-        if !value.is_object() {
+        let Some(object) = value.as_object_mut() else {
             return Err(Error::Protocol("invalid Codex output item".into()));
-        }
-        let arguments = value["arguments"].as_str().unwrap_or_default().to_owned();
-        if arguments.len() > 4 << 20 {
+        };
+        if object
+            .get("arguments")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() > 4 << 20)
+        {
             return Err(Error::Protocol(
                 "function arguments exceed byte limit".into(),
             ));
         }
+        let arguments = if object.get("type").and_then(Value::as_str) == Some("function_call")
+            && let Some(Value::String(arguments)) = object.remove("arguments")
+        {
+            arguments
+        } else {
+            String::new()
+        };
         let kind = value["type"].as_str();
         let output = match kind {
             Some("reasoning" | "function_call") => true,
@@ -1196,13 +1238,8 @@ impl<'a> Stream<'a> {
                         arguments,
                     };
                     if item.complete {
-                        // only omit arguments that replay can reconstruct exactly.
-                        if serde_json::to_string(&call.arguments)? == item.arguments {
-                            value
-                                .as_object_mut()
-                                .expect("validated object")
-                                .remove("arguments");
-                        } else {
+                        // only store arguments that replay cannot reconstruct exactly.
+                        if serde_json::to_string(&call.arguments)? != item.arguments {
                             value["arguments"] = Value::String(std::mem::take(&mut item.arguments));
                         }
                     }
@@ -1219,15 +1256,11 @@ impl<'a> Stream<'a> {
             }
         }
         full &= completed_message || message.text.is_empty();
-        let mut replay = Vec::new();
-        for item in self.items.into_values() {
-            if item.complete
-                && let Some(value) = item.value
-                && (full || value["type"] == "reasoning")
-            {
-                replay.push(value);
-            }
-        }
+        let replay: Vec<_> = self
+            .items
+            .into_values()
+            .filter_map(|item| item.into_replay(full))
+            .collect();
         if !replay.is_empty() {
             message.replay = Some(Replay {
                 provider: if full { "codex-output" } else { "codex" }.into(),
@@ -1697,19 +1730,50 @@ mod tests {
         assert_eq!(wire["input"], output);
     }
     #[test]
-    fn replay_preserves_service_argument_text_after_reload() {
+    fn partial_replay_preserves_completed_call_arguments() {
+        let arguments = r#"{ "x" : 1 }"#;
+        let call =
+            json!({"type":"function_call","call_id":"c","name":"read","arguments":arguments});
+        let text = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking."}]});
+        let response = run(
+            vec![
+                json!({"type":"response.output_text.delta","delta":"Checking."}),
+                json!({"type":"response.output_item.done","output_index":0,"item":call}),
+                json!({"type":"response.completed","response":{}}),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(response.message.tool_calls[0].arguments, json!({"x":1}));
+        let message: Message =
+            serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
+        let request = Request {
+            messages: vec![Arc::new(message)],
+            ..Request::default()
+        };
+        assert_eq!(
+            body("test-model", "high", false, &request).unwrap()["input"],
+            json!([text, call])
+        );
+        assert_eq!(
+            body("other-model", "high", false, &request).unwrap()["input"],
+            json!([text, {"type":"function_call","call_id":"c","name":"read","arguments":"{\"x\":1}"}])
+        );
+    }
+    #[test]
+    fn replay_preserves_service_argument_text_after_message_round_trip() {
         let arguments = r#"{ "x" : 1 }"#;
         let call =
             json!({"type":"function_call","call_id":"c","name":"read","arguments":arguments});
         let terminal = vec![json!({"type":"response.completed","response":{"output":[call]}})];
-        let streamed = vec![
+        let item_completion = vec![
             json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"read","arguments":""}}),
             json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":r#"{ "x" : "#}),
             json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"1 }"}),
             json!({"type":"response.output_item.done","output_index":0,"item":call}),
             json!({"type":"response.completed","response":{}}),
         ];
-        for (path, events) in [("terminal", terminal), ("streamed", streamed)] {
+        for (path, events) in [("terminal", terminal), ("item completion", item_completion)] {
             let response = run(events, false).unwrap();
             assert_eq!(
                 response.message.tool_calls[0].arguments,
