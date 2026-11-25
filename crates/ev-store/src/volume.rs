@@ -270,13 +270,39 @@ impl Volumes {
     /// removal of its data to [`Retired::remove`]; a crash between the two
     /// leaves an entry that recovery removes.
     pub fn retire(&self, handle: &str) -> Result<Retired> {
-        let Some(_lock) = self.try_lock(handle)? else {
+        self.retire_locked(handle, None, self.try_lock(handle)?)
+    }
+
+    /// Retire the checked volume with the ordinary lock wait policy.
+    pub fn retire_current(&self, volume: &Volume) -> Result<Retired> {
+        self.retire_locked(&volume.handle, Some(volume), self.try_lock(&volume.handle)?)
+    }
+
+    /// Retire the checked volume only if its exclusive lock is free now.
+    pub fn retire_current_now(&self, volume: &Volume) -> Result<Retired> {
+        self.retire_locked(
+            &volume.handle,
+            Some(volume),
+            self.try_lock_now(&volume.handle)?,
+        )
+    }
+
+    fn retire_locked(
+        &self,
+        handle: &str,
+        expected: Option<&Volume>,
+        lock: Option<Lock>,
+    ) -> Result<Retired> {
+        let Some(_lock) = lock else {
             return Err(Error::Conflict(
                 "the volume is being copied or exported; retry".into(),
             ));
         };
-        if self.get(handle)?.is_none() {
-            return Err(Error::NotFound("volume not found".into()));
+        let volume = self
+            .get(handle)?
+            .ok_or_else(|| Error::NotFound("volume not found".into()))?;
+        if expected.is_some_and(|expected| expected != &volume) {
+            return Err(Error::Conflict("the volume changed; retry".into()));
         }
         let dead = self.root.join("dead").join(handle);
         stdfs::rename(self.root.join("live").join(handle), &dead)?;
@@ -332,7 +358,7 @@ impl Volumes {
         }
     }
 
-    /// An exclusive lock only if it is free now, for recovery at startup.
+    /// An exclusive lock only if it is free now.
     fn try_lock_now(&self, handle: &str) -> Result<Option<Lock>> {
         let file = self.lock_file(handle)?;
         match file.try_lock() {
