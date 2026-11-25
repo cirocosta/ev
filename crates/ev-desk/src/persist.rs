@@ -854,20 +854,9 @@ fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
     (&view.kind, &view.session.0, &view.session.1, &view.root)
 }
 
-fn placement_session(tab: &Tab) -> Option<&workbench::SessionKey> {
-    match tab {
-        Tab::FileReference { file, .. } => file.session.as_ref(),
-        Tab::ViewReference {
-            view: workbench::ViewReference::Files { session, .. },
-            ..
-        } => session.as_ref(),
-        _ => None,
-    }
-}
-
 // a sessionless reference can resolve to a route, but is not itself that route
 fn same_placement(a: &Tab, b: &Tab) -> bool {
-    placement_session(a) == placement_session(b) && a.same_resource(b)
+    a.route_session() == b.route_session() && a.same_resource(b)
 }
 
 fn legacy_placement<'a>(
@@ -876,12 +865,12 @@ fn legacy_placement<'a>(
     live: &workbench::Workbench,
     claimed: &[Tab],
 ) -> Option<&'a Tab> {
-    placement_session(tab)?;
+    tab.route_session()?;
     let old = original
         .columns
         .iter()
         .flat_map(|column| &column.tabs)
-        .find(|old| placement_session(old).is_none() && old.same_resource(tab))?;
+        .find(|old| old.route_session().is_none() && old.same_resource(tab))?;
     // a closed route still counts: the survivor must not inherit ambiguous metadata
     let unique = live
         .columns
@@ -892,7 +881,7 @@ fn legacy_placement<'a>(
         .count()
         == 1
         && !claimed.iter().any(|one| {
-            placement_session(one).is_some() && one.same_resource(old) && !same_placement(one, tab)
+            one.route_session().is_some() && one.same_resource(old) && !same_placement(one, tab)
         });
     unique.then_some(old)
 }

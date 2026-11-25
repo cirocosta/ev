@@ -113,7 +113,18 @@ pub enum Tab {
 }
 
 impl Tab {
-    /// Identity excludes extension fields and request-session metadata.
+    pub(crate) fn route_session(&self) -> Option<&SessionKey> {
+        match self {
+            Self::FileReference { file, .. } => file.session.as_ref(),
+            Self::ViewReference {
+                view: ViewReference::Files { session, .. },
+                ..
+            } => session.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Identity excludes extension fields; older file and Files references may omit the session.
     pub(crate) fn same_resource(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Terminal { owner: a, id: ai }, Self::Terminal { owner: b, id: bi }) => {

@@ -231,10 +231,25 @@ impl Desk {
             };
             self.push_view(&owner, body);
         }
+        let records = || bench.columns.iter().flat_map(|column| &column.tabs);
+        let resolve_placement = |desk: &Self, record: &Tab| {
+            let resource = desk.resolve_record(record)?;
+            // a legacy alias must not take the exact record's pane or claim
+            if record.route_session().is_none()
+                && let Some(live) = desk.resource_record(resource)
+                && let Some(session) = live.route_session()
+                && records().any(|exact| {
+                    exact.route_session() == Some(session) && exact.same_resource(&live)
+                })
+            {
+                return None;
+            }
+            Some(resource)
+        };
         let focused = bench
             .focused
             .as_ref()
-            .and_then(|record| self.resolve_record(record));
+            .and_then(|record| resolve_placement(self, record));
         let columns = bench
             .columns
             .iter()
@@ -244,12 +259,12 @@ impl Desk {
                     column
                         .tabs
                         .iter()
-                        .filter_map(|record| self.resolve_record(record))
+                        .filter_map(|record| resolve_placement(self, record))
                         .collect(),
                     column
                         .active
                         .as_ref()
-                        .and_then(|record| self.resolve_record(record)),
+                        .and_then(|record| resolve_placement(self, record)),
                     column.width,
                 )
             })
@@ -283,10 +298,8 @@ impl Desk {
                 }
             }
         }
-        for record in bench.columns.iter().flat_map(|column| &column.tabs) {
-            if self.resolve_record(record).is_some()
-                && let Some(persist) = &self.persist
-            {
+        if let Some(persist) = &self.persist {
+            for record in records().filter(|record| resolve_placement(self, record).is_some()) {
                 persist.claim(record.clone());
             }
         }
