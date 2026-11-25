@@ -486,8 +486,28 @@ impl Client {
     }
 
     pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {
+        self.list_at(SESSIONS)
+    }
+
+    /// A server may ignore these hints; callers still filter the rows.
+    pub fn list_with_hints(
+        &self,
+        status: &str,
+        top_level: bool,
+    ) -> Result<Vec<SessionInfo>, Error> {
+        match (status.is_empty(), top_level) {
+            (true, false) => self.list(),
+            (true, true) => self.list_at(&format!("{SESSIONS}?top_level=true")),
+            (false, _) => self.list_at(&format!(
+                "{SESSIONS}?status={}&top_level={top_level}",
+                escape(status),
+            )),
+        }
+    }
+
+    fn list_at(&self, path: &str) -> Result<Vec<SessionInfo>, Error> {
         // go encodes an empty list as null.
-        let list: Option<Vec<SessionInfo>> = self.get_json(SESSIONS)?;
+        let list: Option<Vec<SessionInfo>> = self.get_json(path)?;
         Ok(list.unwrap_or_default())
     }
 

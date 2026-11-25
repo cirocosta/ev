@@ -65,9 +65,10 @@ pub fn lists(servers: &[Server]) -> Vec<(Server, Listing)> {
 /// already handed out and request nothing more.
 pub fn visit_lists<E>(
     servers: &[Server],
+    list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
     visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
-    ordered(servers, LOOKAHEAD, Client::list, visit)
+    ordered(servers, LOOKAHEAD, list, visit)
 }
 
 /// What `visit_lists` does, handing out a request only when it is fewer
@@ -75,7 +76,7 @@ pub fn visit_lists<E>(
 fn ordered<E>(
     servers: &[Server],
     lookahead: usize,
-    list: fn(&Client) -> Listing,
+    list: impl Fn(&Client) -> Listing + Clone + Send + 'static,
     mut visit: impl FnMut(&Server, Listing) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
     let (senders, results): (Vec<_>, Vec<_>) =
@@ -93,6 +94,7 @@ fn ordered<E>(
     // up a caller that stopped visiting.
     for _ in 0..LISTERS.min(servers.len()) {
         let queue = Arc::clone(&queue);
+        let list = list.clone();
         std::thread::spawn(move || {
             loop {
                 let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -265,7 +267,7 @@ mod tests {
             let (finished, outcome) = mpsc::channel();
             let visited = Arc::clone(&self.visited);
             std::thread::spawn(move || {
-                let result = visit_lists(&servers, |server, sessions| {
+                let result = visit_lists(&servers, Client::list, |server, sessions| {
                     visited.fetch_add(1, SeqCst);
                     let ids = match sessions {
                         Ok(sessions) => Some(sessions.into_iter().map(|s| s.id).collect()),

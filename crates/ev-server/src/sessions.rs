@@ -24,14 +24,37 @@ fn workspace(call: &Call) -> Result<Arc<Session>, ServerError> {
     Ok(session)
 }
 
-pub(crate) fn list(call: &Call) -> Reply {
-    let (body, tag, memo) = crate::listing::listing(&call.app)?;
-    let mut response = tagged_response(body, &tag, &call.headers)?;
-    // an unchanged poll carries no body to compress.
-    if response.status() == axum::http::StatusCode::OK {
-        response.extensions_mut().insert(memo);
-    }
-    Ok(response)
+pub(crate) async fn list(call: Call) -> Reply {
+    #[cfg(test)]
+    let queued = std::time::Instant::now();
+    // queue catalogue readers before taking a blocking worker.
+    let turn = call.app.listing.turn.clone().lock_owned().await;
+    let permit = call.app.handlers.clone().acquire_owned().await;
+    crate::api::blocking(permit, move || {
+        #[cfg(test)]
+        let queue_time = crate::api::HandlerQueueTime(queued.elapsed());
+        let hint = crate::listing::Hint::parse(
+            call.query.get("status").map(String::as_str),
+            call.query.get("top_level").map(String::as_str),
+        );
+        let (body, tag, memo) = if let Some(hint) = hint {
+            crate::listing::filtered(&call.app, &hint, turn)?
+        } else {
+            let (body, tag, memo) = crate::listing::listing(&call.app)?;
+            (body, tag, Some(memo))
+        };
+        let mut response = tagged_response(body, &tag, &call.headers)?;
+        // an unchanged poll carries no body to compress.
+        if response.status() == axum::http::StatusCode::OK
+            && let Some(memo) = memo
+        {
+            response.extensions_mut().insert(memo);
+        }
+        #[cfg(test)]
+        response.extensions_mut().insert(queue_time);
+        Ok(response)
+    })
+    .await
 }
 
 pub(crate) fn create(call: &Call) -> Reply {

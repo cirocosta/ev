@@ -65,6 +65,8 @@ pub(crate) enum Handler {
     Blocking(fn(&Call) -> Reply),
     /// Runs on the runtime: streams and work that awaits.
     Async(fn(Call) -> Pending),
+    /// Takes a catalogue turn before it takes a blocking worker.
+    SessionList,
 }
 
 pub(crate) struct Route {
@@ -248,7 +250,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::describe)),
         route(M::DELETE, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::close)),
         // sessions
-        route(M::GET, "/v1/sessions", CLIENT, Empty, Blocking(sessions::list)),
+        route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
         // every command a client sends a session; each takes any client.

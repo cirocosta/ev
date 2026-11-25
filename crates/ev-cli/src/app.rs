@@ -469,7 +469,11 @@ impl App {
         )?;
         // each machine's rows show once they and the machines before them
         // have arrived, rather than after the slowest machine.
-        crate::selection::visit_lists(&servers, |server, sessions| {
+        let status_hint = args.get("status").to_owned();
+        let top_level = args.flag("top-level");
+        let list =
+            move |client: &ev_client::Client| client.list_with_hints(&status_hint, top_level);
+        crate::selection::visit_lists(&servers, list, |server, sessions| {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,
                 Err(error) if !server.local => {
