@@ -20,6 +20,7 @@ impl Configure {
     }
 
     fn pack(epoch: u64, size: Option<(i32, i32)>) -> Option<Self> {
+        #[allow(clippy::cast_sign_loss)] // the size guard accepts only positive dimensions
         let dims = match size {
             Some((w, h)) if (1..=4096).contains(&w) && (1..=4096).contains(&h) => {
                 ((w as u64) << BITS) | h as u64

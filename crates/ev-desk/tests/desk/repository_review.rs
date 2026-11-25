@@ -345,6 +345,7 @@ fn a_ref_change_retires_a_file_click_from_the_old_rail() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // all resize checks use the same visible source line
 fn comparison_resize_preserves_the_visible_source_line() {
     use ev_desk::{app::Desk, theme::Type};
     use ev_draw::geom::Rect;
@@ -904,6 +905,7 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // the pending jump and its resolution share one patch request
 fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
     use ev_draw::geom::{Point, Rect};
     use ev_host::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
@@ -953,7 +955,7 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             if let Some(source) = row
                 .chunk
                 .into_iter()
-                .flat_map(|chunk| chunk.texts())
+                .flat_map(ev_draw::chunk::Chunk::texts)
                 .filter_map(|text| text.shaped.source())
                 .find(|source| source.starts_with("continuation"))
             {
@@ -1201,6 +1203,13 @@ fn answer(bus: &Bus, index: usize, value: Answer) {
 
 #[test]
 fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
+    fn body_rows(desk: &ev_desk::app::Desk) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
+        match &desk.views().get(desk.views().shown.unwrap()).unwrap().body {
+            Body::Review(review) => review.commit_body_rows(),
+            _ => panic!("expected the pinned commit"),
+        }
+    }
+
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
@@ -1256,12 +1265,6 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
     rig.pump();
     rig.click_label("View more");
 
-    fn body_rows(desk: &ev_desk::app::Desk) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
-        match &desk.views().get(desk.views().shown.unwrap()).unwrap().body {
-            Body::Review(review) => review.commit_body_rows(),
-            _ => panic!("expected the pinned commit"),
-        }
-    }
     rig.settle("both commit body spans are painted", |desk| {
         body_rows(desk).filter(|row| row.chunk.is_some()).count() == 2
     });
@@ -1271,7 +1274,7 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
         let second = rows.next().unwrap();
         let text = &second.chunk.unwrap().texts()[0];
         assert_eq!(text.shaped.source(), Some("e\u{301}z!"));
-        (text_point(first, 2045), text_point(second, 4))
+        (text_point(&first, 2045), text_point(&second, 4))
     };
     for (start, end) in [(before, after), (after, before)] {
         rig.drag_text(start, end);

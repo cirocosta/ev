@@ -9,7 +9,7 @@ description = "Verified worker bundles, private SSH workers and same-owner tailn
 ev-client.workspace = true
 ev-protocol.workspace = true
 base64 = "0.22"
-nix = { version = "0.31", features = ["signal", "process", "user", "fs"] }
+nix = { version = "0.31", features = ["signal", "process", "user", "fs", "poll"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

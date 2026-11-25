@@ -9,3 +9,32 @@ extension SessionsModel {
         return info.capabilities.contains(EvClient.archiveTurnGuard)
     }
 }
+
+extension SessionInfo {
+    /// This row is the session `id` an archive of `incarnation` closed: a
+    /// row of another incarnation is a replacement made since (#1565). An
+    /// archive that does not say which incarnation, as from a page whose
+    /// details had not arrived, takes out only rows that do not say either;
+    /// the refresh after it settles the rest. A row that does not say
+    /// matches any archive.
+    func isArchived(_ id: String, _ incarnation: String?) -> Bool {
+        guard self.id == id else { return false }
+        guard let incarnation, !incarnation.isEmpty else { return self.incarnation.isEmpty }
+        return self.incarnation.isEmpty || self.incarnation == incarnation
+    }
+}
+
+extension Machine {
+    /// Counts what of `rows`, its sessions, is at work or waits on the
+    /// person, writing only what changed: each write redraws every view
+    /// that lists machines.
+    mutating func tally(_ rows: [SessionInfo]) {
+        let (atWork, needing) = (rows.count(where: \.isAtWork), rows.count(where: \.needsAttention))
+        if running != atWork {
+            running = atWork
+        }
+        if waiting != needing {
+            waiting = needing
+        }
+    }
+}

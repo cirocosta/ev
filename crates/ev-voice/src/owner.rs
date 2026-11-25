@@ -213,7 +213,10 @@ impl VoiceOwner {
             }
             "mute" | "unmute" | "interrupt" => {
                 let current = self.current.lock().await;
-                let attachment = current.as_ref().ok_or("no voice attachment is active")?;
+                let attachment = current
+                    .as_ref()
+                    .filter(|attachment| !attachment.cancel.is_cancelled())
+                    .ok_or("no voice attachment is active")?;
                 let controller = attachment
                     .controller
                     .lock()
@@ -239,10 +242,12 @@ impl VoiceOwner {
         let _ = self.frames.send(json!({"type":"state","state":state}));
     }
     async fn stop_current(&self) {
-        let attachment = self.current.lock().await.take();
-        if let Some(attachment) = attachment {
+        let mut current = self.current.lock().await;
+        if let Some(attachment) = current.as_mut() {
             attachment.cancel.cancel();
-            let _ = attachment.task.await;
+            // keep the task joinable if this control future is dropped.
+            let _ = (&mut attachment.task).await;
+            *current = None;
         }
     }
     pub async fn close(&self) {
@@ -769,6 +774,7 @@ mod lifecycle_tests {
         source: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Arc<Value>>>>,
         _sender: std::sync::mpsc::Sender<Arc<Value>>,
         fail_record: bool,
+        hold_submit: StdMutex<Option<(tokio::sync::oneshot::Sender<()>, Receiver<()>)>>,
         log: StdMutex<Vec<Value>>,
     }
     impl VoiceHost for Host {
@@ -783,6 +789,12 @@ mod lifecycle_tests {
             _: &str,
             request: Request,
         ) -> Result<(), Error> {
+            if let Some((entered, release)) = self.hold_submit.lock().unwrap().take() {
+                let _ = entered.send(());
+                release
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test must explicitly release the held submission");
+            }
             self.log
                 .lock()
                 .unwrap()
@@ -812,6 +824,7 @@ mod lifecycle_tests {
             source: std::sync::Mutex::new(Some(source)),
             _sender: sender,
             fail_record,
+            hold_submit: StdMutex::new(None),
             log: StdMutex::new(Vec::new()),
         })
     }
@@ -897,6 +910,120 @@ mod lifecycle_tests {
         owner.close().await;
         fixture.close().await;
     }
+    struct TestDevice(Arc<std::sync::atomic::AtomicBool>);
+    impl media::Port for TestDevice {
+        fn generation(&self) -> u64 {
+            0
+        }
+        fn play(&self, _: Vec<u8>, _: u64) -> Result<(), Error> {
+            Ok(())
+        }
+        fn interrupt(&self, _: u64) {}
+        fn set_muted(&self, _: bool) {}
+        fn error(&self) -> Option<String> {
+            None
+        }
+        fn close(&mut self) -> Result<(), Error> {
+            assert!(self.0.swap(false, Ordering::AcqRel));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_end_still_joins_before_same_session_start() {
+        use crate::test_support::Transport;
+
+        let a = Transport::with_final_events(vec![json!({
+            "type":"response.output_text.done", "item_id":"late", "text":"late from A"
+        })])
+        .await;
+        let b = Transport::start().await;
+        let host_a = host(false);
+        let (entered, submitting) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *host_a.hold_submit.lock().unwrap() = Some((entered, release));
+        let config = |transport: &Transport, host: Arc<Host>| OwnerConfig {
+            host,
+            auth: transport.auth.clone(),
+            realtime: transport.config.clone(),
+            audio: AudioConfig::default(),
+        };
+        let occupied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let device = occupied.clone();
+        let mut owner = VoiceOwner::new(config(&a, host_a));
+        owner.media = Some(Arc::new(move |_| {
+            assert!(
+                !device.swap(true, Ordering::AcqRel),
+                "device opened before release"
+            );
+            Ok(media::Opened {
+                capture: Box::pin(futures_util::stream::pending()),
+                port: Box::new(TestDevice(device.clone())),
+            })
+        }));
+        let command = |action: &str| Control {
+            action: action.into(),
+            machine: String::new(),
+            session: "s".into(),
+        };
+        let mut frames = owner.subscribe();
+        owner.control("client", command("start")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while frames.recv().await.unwrap()["state"]["status"] != "live" {}
+        })
+        .await
+        .unwrap();
+        a.events.send(json!({"type":"delegation.created","delegation":{"id":"d","target":"client","input":"fixture"}})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), submitting)
+            .await
+            .unwrap()
+            .unwrap();
+        {
+            let mut end = std::pin::pin!(owner.control("client", command("stop")));
+            assert!(futures_util::poll!(&mut end).is_pending());
+        }
+
+        // each loopback transport accepts one call; A still holds its own config.
+        owner.config = Arc::new(config(&b, host(false)));
+        {
+            let mut start = std::pin::pin!(owner.control("client", command("start")));
+            assert!(
+                futures_util::poll!(&mut start).is_pending(),
+                "Start did not wait for A"
+            );
+            assert!(occupied.load(Ordering::Acquire));
+            resume.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), start)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut late = false;
+            let mut statuses = Vec::new();
+            loop {
+                let frame = frames.recv().await.unwrap();
+                late |= frame["text"] == "late from A";
+                if let Some(status) = frame["state"]["status"].as_str() {
+                    assert!(late, "A's late frame must precede B's start");
+                    statuses.push(status.to_owned());
+                    if status == "live" {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(statuses, ["off", "connecting", "live"]);
+        })
+        .await
+        .unwrap();
+        assert!(occupied.load(Ordering::Acquire));
+        assert_eq!(owner.state().status, "live");
+        assert_eq!(owner.state().session, "s");
+        owner.close().await;
+        a.close().await;
+        b.close().await;
+    }
+
     #[tokio::test]
     async fn human_line_precedes_submission_is_not_duplicated_and_final_lines_drain_on_stop() {
         let fixture = crate::test_support::Transport::with_final_events(vec![json!({"type":"response.output_text.done","item_id":"close-final","text":"only emitted during close"})]).await;

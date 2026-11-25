@@ -15,7 +15,8 @@
             case tokens, tools, plan, agents, voice, thinking, diff
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
-            case jiraStale = "jira-stale", jiraDenied = "jira-denied"
+            case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
+            case question, questionShort = "question-short"
             var id: String {
                 rawValue
             }
@@ -35,6 +36,9 @@
                 case .jiraRetry: "Jira Paging"
                 case .jiraStale: "Jira, Refresh Failed"
                 case .jiraDenied: "Jira, Access Denied"
+                case .jiraTree: "Jira, Story to Epic to Sibling"
+                case .question: "Question, Two Parts"
+                case .questionShort: "Question, Short"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 }
@@ -53,6 +57,8 @@
                                     .foregroundStyle(Theme.ink)
                                 content(section)
                             }
+                            // one element, so a test finds the section shown.
+                            .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("gallery-\(section.rawValue)")
                         }
                     }
@@ -92,9 +98,13 @@
                 state("Half way") { ToolLine(tool: Fixture.plan([.done, .done, .working, .pending])) }
                 state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
             case .agents: agentStates
-            case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied:
+            case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 if let part = JiraGallery.Part(rawValue: section.rawValue) {
                     JiraGallery(part: part)
+                }
+            case .question, .questionShort:
+                if let part = QuestionGallery.Part(rawValue: section.rawValue) {
+                    QuestionGallery(part: part)
                 }
             case .thinking: thinkingStates
             case .diff: diffStates

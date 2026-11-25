@@ -47,7 +47,8 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn start(settings: Settings, wake: SdlWake, at: (i32, i32)) -> io::Result<Self> {
+    pub fn start(settings: &Settings, wake: SdlWake, at: (i32, i32)) -> io::Result<Self> {
+        let Settings { count, interval } = *settings;
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let thread = thread::Builder::new()
@@ -55,8 +56,8 @@ impl Replay {
             .spawn(move || {
                 let start = Instant::now() + Duration::from_millis(250);
                 let mut sent = 0;
-                for i in 0..settings.count {
-                    let at_time = start + settings.interval * i;
+                for i in 0..count {
+                    let at_time = start + interval * i;
                     thread::sleep(at_time.saturating_duration_since(Instant::now()));
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -82,14 +83,15 @@ impl Replay {
                 let mut sent = 0;
                 for i in 0..SELECTION_ROUNDS {
                     let point = targets[i as usize % 2];
-                    for step in 0..6 {
-                        let at = start + Duration::from_millis(u64::from(i * 200 + step * 8));
+                    for step in 0_u8..6 {
+                        let at =
+                            start + Duration::from_millis(u64::from(i * 200 + u32::from(step) * 8));
                         thread::sleep(at.saturating_duration_since(Instant::now()));
                         if stop.load(Ordering::Acquire) {
                             return sent;
                         }
                         let queued = if step < 4 {
-                            wake.push_replay_button(point, step % 2 == 0, 1 + (step / 2) as u8)
+                            wake.push_replay_button(point, step % 2 == 0, 1 + step / 2)
                         } else {
                             wake.push_replay_copy(step == 4)
                         };

@@ -321,7 +321,7 @@ impl Toolbar {
     fn colors(&mut self, ui: &mut Ui, opening: bool) -> Option<Choice> {
         let row = Style::row().gap(space::S4);
         let mut picked = None;
-        for (index, colors) in Ink::ALL.chunks_exact(5).enumerate() {
+        for (index, colors) in Ink::ALL.as_chunks::<5>().0.iter().enumerate() {
             ui.container(Id::new("colors").with(index as u64), &row, |ui| {
                 for &ink in colors {
                     let id = Id::new(ink.name());

@@ -20,6 +20,7 @@ use tokio::sync::mpsc::error::TrySendError;
 /// What Claude is told of a denied call when the host has no reason of its
 /// own.
 pub const DENIED: &str = "ev denied this tool call; do not retry it unchanged";
+pub(crate) const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub trait Host {
     fn progress(&mut self, progress: Progress);
@@ -92,6 +93,16 @@ fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>)
 pub(crate) fn is_alias(model: &str) -> bool {
     ["default", "opus", "sonnet", "haiku", "fable"].contains(&model)
 }
+pub(crate) fn is_exact_model(model: &str) -> bool {
+    // versioned IDs end in a numeric version or date, never a rolling alias.
+    let version = model.rsplit('-').next().unwrap_or_default();
+    model.starts_with("claude-")
+        && !version.is_empty()
+        && version.bytes().all(|c| c.is_ascii_digit())
+        && !model
+            .split('-')
+            .any(|part| ["default", "latest"].contains(&part))
+}
 impl Claude {
     fn start(
         &self,
@@ -99,21 +110,12 @@ impl Claude {
         cwd: &Path,
         environment: &BTreeMap<String, String>,
     ) -> Result<Process, Error> {
-        // versioned IDs end in a numeric version or date, never a rolling alias.
-        let version = self.model.rsplit('-').next().unwrap_or_default();
-        if !self.model.starts_with("claude-")
-            || version.is_empty()
-            || !version.bytes().all(|c| c.is_ascii_digit())
-            || self
-                .model
-                .split('-')
-                .any(|part| ["default", "latest"].contains(&part))
-        {
+        if !is_exact_model(&self.model) {
             return Err(Error::Protocol(
                 "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
             ));
         }
-        if !["low", "medium", "high", "xhigh", "max"].contains(&self.effort.as_str()) {
+        if !EFFORTS.contains(&self.effort.as_str()) {
             return Err(Error::Protocol(
                 "select explicit Claude effort: low, medium, high, xhigh, or max".into(),
             ));

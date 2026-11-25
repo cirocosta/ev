@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure};
 use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
-use ev_session::Session;
+use ev_session::{Session, SessionError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -131,13 +131,22 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Interrupt(interrupt) => {
             let turn = interrupt.expect.as_ref().map(|expect| expect.turn.as_str());
             if let Some(confirmation) = &interrupt.stop_children {
+                if interrupt.take_control {
+                    return Err(ServerError::invalid(
+                        "take_control cannot be combined with stop_children",
+                    ));
+                }
                 session.interrupt_with_children(client, turn, confirmation)?;
             } else if turn == Some("") {
                 return Err(ServerError::invalid(
                     "expect.turn names a turn; omit expect to interrupt whichever runs",
                 ));
             } else {
-                session.interrupt(client, turn.unwrap_or_default())?;
+                session.interrupt_with_control(
+                    client,
+                    turn.unwrap_or_default(),
+                    interrupt.take_control,
+                )?;
             }
         }
         Command::Decide(decision) => session.decide(client, decision.into())?,
@@ -199,18 +208,62 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         model: change.model,
         effort: change.effort,
     };
-    if !change.provider.is_empty() {
-        let mut settings = Settings::default();
-        select_model(
-            &mut settings,
-            &call.app.providers.catalog()?,
-            &change.provider,
-            &change.model,
-        )?;
-        change.model = settings.model;
+    if change == Change::default() {
+        session.configure(&call.client, change)?;
+        return Ok(());
     }
-    session.configure(&call.client, change)?;
+    let catalog = call.app.providers.settings_catalog()?;
+    session.configure_checked(&call.client, |current| {
+        if !change.provider.is_empty() {
+            let mut settings = Settings::default();
+            select_model(&mut settings, &catalog, &change.provider, &change.model)?;
+            change.model = settings.model;
+        }
+        validate_effort(&catalog, current, &change)?;
+        Ok(change)
+    })?;
     Ok(())
+}
+
+fn validate_effort(catalog: &Value, current: &Settings, change: &Change) -> ev_session::Result<()> {
+    let current_provider = nonempty(&current.provider).unwrap_or("codex");
+    let provider = nonempty(&change.provider).unwrap_or(current_provider);
+    let model = nonempty(&change.model).unwrap_or(&current.model);
+    if change.effort.is_empty() && provider == current_provider && model == current.model {
+        // leave existing settings alone when the command changes no selection.
+        return Ok(());
+    }
+    let Some(entry) = catalog_provider(catalog, provider) else {
+        return Ok(());
+    };
+    let model = nonempty(model)
+        .or_else(|| entry["default_model"].as_str())
+        .unwrap_or_default();
+    let Some(allowed) = entry["model_efforts"][model]
+        .as_array()
+        .or_else(|| entry["efforts"].as_array())
+    else {
+        return Ok(());
+    };
+    let effort = nonempty(&change.effort).unwrap_or(&current.effort);
+    let accepts = |values: &[Value]| values.iter().any(|value| value.as_str() == Some(effort));
+    if !allowed.is_empty()
+        && !accepts(allowed)
+        && !entry["legacy_efforts"]
+            .as_array()
+            .is_some_and(|values| accepts(values))
+    {
+        let allowed = allowed.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        return Err(SessionError::invalid(format!(
+            "effort {effort:?} is not supported for model {model:?} on provider {provider:?}; allowed efforts: {}",
+            allowed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn nonempty(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
 }
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
@@ -408,21 +461,22 @@ struct Fork {
     id: String,
     seq: u64,
 }
+fn catalog_provider<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Value> {
+    catalog["providers"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"].as_str() == Some(provider))
+}
+
 fn select_model(
     settings: &mut Settings,
     catalog: &Value,
     provider: &str,
     model: &str,
-) -> Result<(), ServerError> {
+) -> ev_session::Result<()> {
     if !provider.is_empty() && provider != settings.provider {
-        let providers = catalog.get("providers").and_then(Value::as_array);
-        let entry = providers
-            .and_then(|providers| {
-                providers
-                    .iter()
-                    .find(|p| p.get("name").and_then(Value::as_str) == Some(provider))
-            })
-            .ok_or_else(|| ServerError::invalid(format!("unknown provider {provider:?}")))?;
+        let entry = catalog_provider(catalog, provider)
+            .ok_or_else(|| SessionError::invalid(format!("unknown provider {provider:?}")))?;
         settings.provider = provider.into();
         settings.model = entry
             .get("models")
@@ -431,12 +485,18 @@ fn select_model(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .into();
+        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
+            return Err(SessionError::invalid(format!(
+                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
+                settings.model
+            )));
+        }
     }
     if !model.is_empty() {
         settings.model = model.into();
     }
     if settings.model.is_empty() {
-        return Err(ServerError::invalid(
+        return Err(SessionError::invalid(
             "provider has no default model; specify a model",
         ));
     }

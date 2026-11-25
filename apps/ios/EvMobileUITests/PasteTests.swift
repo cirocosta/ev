@@ -32,7 +32,7 @@ final class PasteTests: XCTestCase {
         composer.typeKey("v", modifierFlags: .command)
         XCTAssertTrue(removes.firstMatch.waitForExistence(timeout: 20), "command-V attached no image")
         XCTAssertEqual(composer.value as? String, "look", "pasting an image changed the words")
-        attach(app, "1-command-v")
+        keep("1-command-v", of: app)
 
         // the edit menu's Paste.
         UIPasteboard.general.image = Self.image(.systemOrange)
@@ -41,7 +41,7 @@ final class PasteTests: XCTestCase {
         XCTAssertTrue(paste.waitForExistence(timeout: 5), "no Paste in the edit menu")
         paste.tap()
         XCTAssertTrue(waitFor(removes, count: 2), "the edit menu's Paste attached no image")
-        attach(app, "2-edit-menu")
+        keep("2-edit-menu", of: app)
 
         // text is pasted as text, and attaches nothing.
         UIPasteboard.general.string = " here"
@@ -79,12 +79,5 @@ final class PasteTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
         return false
-    }
-
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

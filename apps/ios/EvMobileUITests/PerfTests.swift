@@ -64,8 +64,19 @@ final class PerfTests: XCTestCase {
     /// whatever its rows are. Rows of plain text lost 36 of 1,386 frames
     /// with gaps over 100 ms, these rows between 25 and 89 across runs,
     /// so the number says little about the rows and is no finger's scroll.
+    /// In the simulator the feed measurement above already ran this as
+    /// its control, so alone it runs only when asked for
+    /// (`TEST_RUNNER_EV_LIST_ONLY=1`). On a device it is the only measure
+    /// of the list while machines poll, and always runs.
     @MainActor
     func testTheListScrollsItself() throws {
+        #if targetEnvironment(simulator)
+            guard ProcessInfo.processInfo.environment["EV_LIST_ONLY"] != nil else {
+                throw XCTSkip(
+                    "in the simulator the long-feed test runs this control; TEST_RUNNER_EV_LIST_ONLY=1 runs it alone"
+                )
+            }
+        #endif
         _ = try listRatio()
     }
 

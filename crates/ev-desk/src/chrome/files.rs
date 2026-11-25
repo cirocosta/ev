@@ -75,6 +75,8 @@ pub struct Tree {
     asked: FxHashMap<String, FolderRequest>,
     /// The ticket of the listing each folder shows.
     listed_from: FxHashMap<String, u64>,
+    /// Last accepted change to names, reachability or listing completeness.
+    pub(crate) names_ticket: Option<u64>,
     revision: u64,
 }
 
@@ -258,14 +260,6 @@ impl Presentation {
             return;
         }
         match event {
-            Event::Focus(false)
-            | Event::Pointer(ev_host::Pointer {
-                kind: PointerKind::Down,
-                ..
-            }) => {
-                self.forwarding = false;
-                self.focus_cancelled = true;
-            }
             Event::Key(key) if key.state == KeyState::Down && key.key == Key::Tab => {
                 self.forwarding = false;
                 self.focus_cancelled = true;
@@ -274,7 +268,13 @@ impl Presentation {
                 // preserve normal field editing, clipboard and IME handling.
                 cx.forward_field_input(field);
             }
-            Event::Key(_) | Event::Text(..) => {
+            Event::Focus(false)
+            | Event::Pointer(ev_host::Pointer {
+                kind: PointerKind::Down,
+                ..
+            })
+            | Event::Key(_)
+            | Event::Text(..) => {
                 self.forwarding = false;
                 self.focus_cancelled = true;
             }
@@ -520,8 +520,10 @@ impl Tree {
         if latest != 0 && (answer.is_err() || dispatched_refresh != Some(latest)) {
             return Listed::Refresh;
         }
+        if self.set_listing(path, answer) {
+            self.names_ticket = Some(ticket);
+        }
         self.listed_from.insert(path.to_owned(), ticket);
-        self.set_listing(path, answer);
         Listed::Applied
     }
 
@@ -546,8 +548,36 @@ impl Tree {
         }
     }
 
-    /// The listing `path` came back with, or why it did not.
-    pub fn set_listing(&mut self, path: &str, answer: Result<Arc<DirectoryListing>, String>) {
+    /// Installs a listing and reports whether the picker inputs changed.
+    pub fn set_listing(
+        &mut self,
+        path: &str,
+        answer: Result<Arc<DirectoryListing>, String>,
+    ) -> bool {
+        let previous = self.dirs.get(path);
+        let changed = match (previous, &answer) {
+            (Some(Dir::Loaded { entries, .. }), Ok(next)) => {
+                entries.truncated != next.truncated
+                    || !entries
+                        .entries
+                        .iter()
+                        .map(|e| (&e.name, e.directory))
+                        .eq(next.entries.iter().map(|e| (&e.name, e.directory)))
+            }
+            (Some(Dir::Failed(old)), Err(why)) => old != why,
+            _ => true,
+        };
+        if changed && let Ok(next) = &answer {
+            let may_have_removals = match previous {
+                Some(Dir::Loaded { entries, .. }) => {
+                    entries.truncated || entries.entries.iter().any(|e| e.directory)
+                }
+                _ => self.listed_from.contains_key(path),
+            };
+            if may_have_removals {
+                self.retire_missing(path, next);
+            }
+        }
         let dir = match answer {
             Ok(listing) => Dir::Loaded {
                 entries: listing,
@@ -557,6 +587,36 @@ impl Tree {
         };
         self.dirs.insert(path.to_owned(), dir);
         self.dirty = true;
+        changed
+    }
+
+    fn retire_missing(&mut self, parent: &str, listing: &DirectoryListing) {
+        // A complete listing proves which directories remain; a truncated
+        // one can only prove that a name now reported as a file is gone.
+        let names: FxHashSet<&str> = listing
+            .entries
+            .iter()
+            .filter(|e| e.directory != listing.truncated)
+            .map(|e| e.name.as_str())
+            .collect();
+        let keep = |path: &str| {
+            let relative = if parent.is_empty() {
+                Some(path)
+            } else {
+                path.strip_prefix(parent)
+                    .and_then(|tail| tail.strip_prefix('/'))
+            };
+            relative.is_none_or(|tail| {
+                tail.is_empty()
+                    || names.contains(tail.split('/').next().unwrap_or(tail)) != listing.truncated
+            })
+        };
+        // Reconcile retained state too: a previous truncated reply may have
+        // hidden a child without proving it was removed.
+        self.dirs.retain(|path, _| keep(path));
+        self.asked.retain(|path, _| keep(path));
+        self.listed_from.retain(|path, _| keep(path));
+        self.open.retain(|path| keep(path));
     }
 
     /// The git status of the names of `path`.
@@ -578,42 +638,30 @@ impl Tree {
         matches!(self.dirs.get(path), Some(Dir::Loaded { entries, .. }) if entries.git_deferred)
     }
 
-    /// Every file of the folders listed so far, by path from the
-    /// workspace, in order: what the palette searches. Folders that were
-    /// never listed contribute nothing.
-    pub fn known_files(&self) -> Vec<String> {
-        let mut files = Vec::new();
-        for (path, dir) in &self.dirs {
-            if let Dir::Loaded { entries, .. } = dir {
-                files.extend(
-                    entries
-                        .entries
-                        .iter()
-                        .filter(|e| !e.directory)
-                        .map(|e| join(path, &e.name)),
-                );
-            }
-        }
-        files.sort();
-        files
-    }
-
-    /// The folders that were listed and have folders in them that were
-    /// never asked for: the palette lists those too.
-    pub fn unasked_folders(&self) -> Vec<String> {
-        let mut folders = Vec::new();
-        for (path, dir) in &self.dirs {
-            if let Dir::Loaded { entries, .. } = dir {
-                for entry in entries.entries.iter().filter(|e| e.directory) {
-                    let child = join(path, &entry.name);
-                    if entry.name != ".git" && !self.asked.contains_key(&child) {
-                        folders.push(child);
+    /// The picker paths, unasked folders, and truncation from the current
+    /// root-reachable listings, independent of which folders are expanded.
+    pub(crate) fn picker_paths(&self) -> (Vec<String>, Vec<String>, bool) {
+        let (mut files, mut folders, mut partial) = (Vec::new(), Vec::new(), false);
+        let mut pending = vec![String::new()];
+        while let Some(path) = pending.pop() {
+            if let Some(Dir::Loaded { entries, .. }) = self.dirs.get(&path) {
+                partial |= entries.truncated;
+                for entry in &entries.entries {
+                    let child = join(&path, &entry.name);
+                    if entry.directory {
+                        if entry.name != ".git" && !self.asked.contains_key(&child) {
+                            folders.push(child.clone());
+                        }
+                        pending.push(child);
+                    } else {
+                        files.push(child);
                     }
                 }
             }
         }
-        folders.sort();
-        folders
+        files.sort_unstable();
+        folders.sort_unstable();
+        (files, folders, partial)
     }
 
     /// How the root folder stands: `None` while it loads or was not
@@ -1221,6 +1269,50 @@ mod tests {
         let mut out = Out::default();
         tree.activate(0, &mut out);
         assert_eq!(out.file.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_truncated_parent_hides_but_does_not_retire_omitted_children() {
+        let mut tree = Tree::default();
+        let root = listing(&[("old", true, ""), ("older", true, "")], false);
+        let cut = listing(&[("older", true, "")], true);
+        tree.set_listing("", Ok(Arc::clone(&root)));
+        let (first, _) = tree.ask("old", false).unwrap();
+        tree.set_listing("", Ok(Arc::clone(&cut)));
+        assert_eq!(tree.picker_paths(), (vec![], vec!["older".into()], true));
+        assert_eq!(
+            tree.listed(
+                "old",
+                first,
+                None,
+                Ok(listing(&[("gone.rs", false, "")], false))
+            ),
+            Listed::Applied
+        );
+        tree.set_listing("", Ok(Arc::clone(&root)));
+        assert_eq!(tree.picker_paths().0, ["old/gone.rs"]);
+
+        let (late, _) = tree.ask("old", true).unwrap();
+        let (sibling, _) = tree.ask("older", false).unwrap();
+        tree.set_listing("", Ok(cut));
+        tree.set_listing("", Ok(listing(&[("older", true, "")], false)));
+        tree.set_listing("", Ok(root));
+        assert_eq!(
+            tree.listed("old", late, None, Ok(listing(&[], false))),
+            Listed::Stale
+        );
+        assert_eq!(
+            tree.listed("older", sibling, None, Ok(listing(&[], false))),
+            Listed::Applied
+        );
+        assert_eq!(tree.picker_paths(), (vec![], vec!["old".into()], false));
+
+        let (replaced, _) = tree.ask("old", false).unwrap();
+        tree.set_listing("", Ok(listing(&[("old", false, "")], true)));
+        assert_eq!(
+            tree.listed("old", replaced, None, Ok(listing(&[], false))),
+            Listed::Stale
+        );
     }
 
     #[test]

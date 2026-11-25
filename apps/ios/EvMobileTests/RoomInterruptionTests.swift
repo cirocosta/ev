@@ -321,3 +321,119 @@ import Testing
     #expect(links[1].opened == 1)
     live.end()
 }
+
+/// The network goes: the sound socket closes and the server cannot be
+/// asked. The room is interrupted, and can be joined again, as after a
+/// call (#1405).
+@MainActor @Test func aLostNetworkInterruptsTheRoom() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    var reasons: [String?] = []
+    room.ended = { reasons.append($0) }
+    await room.start()
+    await settle()
+    link.failsStatus = true
+    link.socket.close()
+    await settle()
+    #expect(room.interrupted && reasons.count == 1)
+}
+
+/// The server ends the room and closes its socket: the room's end, not
+/// an interruption to rejoin.
+@MainActor @Test func aRoomTheServerEndedIsNotInterrupted() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(200)) { true }
+    var ends = 0
+    room.ended = { _ in ends += 1 }
+    await room.start()
+    await settle(40)
+    link.endsRoom()
+    link.socket.close()
+    await settle()
+    #expect(!room.interrupted && ends == 1)
+}
+
+/// The server stops answering while the socket stays: after ten polls in
+/// a row the room is interrupted, with the way back in.
+@MainActor @Test func aServerThatStopsAnsweringInterruptsTheRoom() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(10)) { true }
+    await room.start()
+    await settle(40)
+    link.failsStatus = true
+    await settle(400)
+    #expect(room.interrupted)
+}
+
+/// A handoff breaks the media socket while the new network already
+/// answers: the server reports the room over because its media dropped.
+/// That is an interruption to rejoin, whichever notices first, the poll
+/// or the socket (#1405).
+@MainActor @Test(arguments: [true, false])
+func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(pollFirst ? 10 : 400)) { true }
+    await room.start()
+    await settle(40)
+    link.dropsMedia()
+    if pollFirst {
+        await settle(80)
+    } else {
+        link.socket.close()
+        await settle()
+    }
+    #expect(room.interrupted, pollFirst ? "poll first" : "socket first")
+}
+
+/// The socket drops while the server's answer is still on its way: the
+/// microphone and queued sends stop at once, and a status that still
+/// says joined does not open them again.
+@MainActor @Test func aLostSocketStopsCaptureBeforeTheServerAnswers() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(400)) { true }
+    await room.start()
+    await settle(40)
+    let epoch = sound.captureEpoch
+    #expect(epoch != nil)
+    link.holdsStatus = true
+    link.socket.close()
+    await settle(40)
+    // a capture from the old epoch arrives while the probe waits.
+    if let epoch {
+        sound.captured?(epoch, Data(count: LiveRoom.samples * 2))
+    }
+    await settle(40)
+    #expect(link.socket.sends == 0 && sound.captureEpoch == nil)
+    link.heldStatus.continuation.yield()
+    await settle()
+    #expect(room.interrupted)
+}
+
+/// An Unmute reply already on its way when the socket drops: it would
+/// open the microphone again, on the sound as well as for sends. The loss
+/// latch holds for both: the sound's epoch stays empty, and nothing is
+/// queued (#1405).
+@MainActor @Test func aLateUnmuteDoesNotReopenCaptureAfterTheSocketDrops() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(400)) { true }
+    await room.start()
+    await settle(40)
+    link.answers(muted: true)
+    room.mute(true)
+    await settle(40)
+    #expect(sound.captureEpoch == nil)
+    link.heldAction = "unmute"
+    link.answers(muted: false, capture: 3)
+    room.mute(false)
+    await settle(40)
+    link.holdsStatus = true
+    link.socket.close()
+    await settle(40)
+    link.reply.continuation.yield(true)
+    await settle(40)
+    #expect(sound.captureEpoch == nil, "the late Unmute opened the sound again")
+    sound.hear()
+    sound.captured?(3, Data(count: LiveRoom.samples * 2))
+    await settle(40)
+    #expect(link.socket.sends == 0)
+}

@@ -1,6 +1,6 @@
 //! An explicit wait on the X socket and a private in-process wake pipe.
 //! SDL still owns input decoding and reads the X socket. This backend
-//! does not use SDL's cross-thread wake via X11 ClientMessage.
+//! does not use SDL's cross-thread wake via X11 `ClientMessage`.
 
 use core::ffi::c_void;
 use std::cell::Cell;
@@ -67,7 +67,7 @@ impl Wait {
         };
         // SAFETY: the request/output is ABI-compatible and initialized.
         let x11 = unsafe {
-            if SDL_GetWindowWMInfo(window, &mut info) == 0
+            if SDL_GetWindowWMInfo(window, &raw mut info) == 0
                 || info.subsystem != 2
                 || info.payload[0] == 0
             {
@@ -102,6 +102,7 @@ impl Wait {
             .get()
             .map(|until| until.saturating_duration_since(Instant::now()))
             .filter(|d| !d.is_zero());
+        #[allow(clippy::cast_possible_truncation)] // the backoff is at most one millisecond
         let timeout_ms = backoff.map_or(timeout_ms, |d| {
             timeout_ms.min(d.as_nanos().div_ceil(1_000_000) as i32)
         });
@@ -143,10 +144,7 @@ impl Wait {
                     if matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 Err(e) => return Err(e),
             }
         }

@@ -22,10 +22,19 @@ fn answered(rig: &mut Rig, answer: impl FnOnce()) {
 /// A bus rig with a second conversation `b` open and the first, `a`,
 /// active.
 fn two() -> (Rig, Bus, SessionKey, SessionKey) {
-    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
+    let journal = journal_titled("A named session", &[("hi", "hello")]);
+    let (mut rig, bus) = Rig::with_children(&journal, "", &[("other", &journal)]);
     let a = rig.desk().active_key().expect("a").clone();
     let b = SessionKey::new(&a.machine, "other");
     rig.desk().open_session(&b);
+    rig.settle("both native workspaces are known", |desk| {
+        [&a, &b].into_iter().all(|key| {
+            desk.tabs().iter().any(|tab| {
+                let facts = &tab.data.facts().facts;
+                &tab.key == key && facts.native_file_root && &*facts.cwd == "/w"
+            })
+        })
+    });
     rig.desk().open_session(&a);
     (rig, bus, a, b)
 }

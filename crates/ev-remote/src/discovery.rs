@@ -3,10 +3,15 @@
 use crate::Error;
 use crate::http::{self, Endpoint};
 use crate::tailnet::{Daemon, Machine};
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, poll};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::io;
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -96,6 +101,14 @@ impl Discovery {
     /// Return both values under the same owner so concurrent refreshes cannot
     /// attach a newer generation to an older list.
     pub fn snapshot(&self, refresh: bool) -> Result<(u64, Vec<Server>), Error> {
+        self.snapshot_with_ports(refresh, &PORTS)
+    }
+
+    fn snapshot_with_ports(
+        &self,
+        refresh: bool,
+        ports: &[u16; PORTS.len()],
+    ) -> Result<(u64, Vec<Server>), Error> {
         let asked = Instant::now();
         // one owner covers a refresh so simultaneous clients share its probes.
         let mut cache = self
@@ -129,7 +142,7 @@ impl Discovery {
                                 break;
                             };
                             let hint = last.get(&machine.dns).map(String::as_str);
-                            let _ = slot.set(discover_machine(machine, hint));
+                            let _ = slot.set(discover_machine(machine, hint, ports));
                         }
                     })
                 })
@@ -162,7 +175,7 @@ impl Discovery {
     }
 }
 
-fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
+fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16; PORTS.len()]) -> Server {
     let mut server = Server {
         name: machine.name.clone(),
         dns: machine.dns.clone(),
@@ -195,48 +208,138 @@ fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
         server.answered(&info);
         return server;
     }
-    let remaining = Duration::from_millis(800).saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-        return server;
-    }
-    let answers = std::thread::scope(|scope| {
-        let tasks: Vec<_> = PORTS
-            .iter()
-            .map(|port| {
-                scope.spawn(move || {
-                    let address = SocketAddr::new(ip, *port).to_string();
-                    let url = format!("http://{address}");
-                    if Some(url.as_str()) == last {
-                        return None;
-                    }
-                    probe_tcp(&address, remaining).ok().map(|info| (url, info))
-                })
-            })
-            .collect();
-        tasks
-            .into_iter()
-            .filter_map(|task| task.join().ok().flatten())
-            .collect::<Vec<_>>()
-    });
-    if let Some((url, info)) = answers.into_iter().next() {
+    let until = started + Duration::from_millis(800);
+    if Instant::now() < until
+        && let Some((url, info)) = scan_ports(ip, last, until, ports)
+    {
         server.url = url;
         server.answered(&info);
     }
     server
 }
 
+const INFO_PATH: &str = "/v1/info";
+const INFO_LIMIT: usize = 1 << 20;
+
+fn scan_ports(
+    ip: IpAddr,
+    last: Option<&str>,
+    until: Instant,
+    ports: &[u16; PORTS.len()],
+) -> Option<(String, Value)> {
+    let (cancelled, cancel) = UnixStream::pair().ok()?;
+    // HTTP uses blocking I/O; keep a handle to shut it down. Taking the
+    // array prevents a just-connected probe from starting HTTP after cancel.
+    let active = Mutex::new(Some([const { None }; PORTS.len()]));
+    std::thread::scope(|scope| {
+        let mut tasks = ports
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(rank, port)| {
+                let address = SocketAddr::new(ip, port);
+                if Instant::now() >= until
+                    || last.is_some_and(|last| last == format!("http://{address}"))
+                {
+                    return None;
+                }
+                // Start connects here so a late worker cannot dial after cancel.
+                let socket = socket2::Socket::new(
+                    socket2::Domain::for_address(address),
+                    socket2::Type::STREAM,
+                    None,
+                )
+                .ok()?;
+                socket.set_nonblocking(true).ok()?;
+                let pending = match socket.connect(&address.into()) {
+                    Ok(()) => false,
+                    Err(e) if e.raw_os_error() == Some(Errno::EINPROGRESS as i32) => true,
+                    Err(_) => return None,
+                };
+                let (cancelled, active) = (&cancelled, &active);
+                Some(scope.spawn(move || {
+                    if pending {
+                        await_connect(&socket, cancelled, until).ok()?;
+                    }
+                    socket.set_nonblocking(false).ok()?;
+                    let stream = TcpStream::from(socket);
+                    active.lock().unwrap().as_mut()?[rank] = Some(stream.try_clone().ok()?);
+                    let result = ev_client::get_on(
+                        ev_client::Conn::Tcp(stream),
+                        INFO_PATH,
+                        http::HOST,
+                        None,
+                        INFO_LIMIT,
+                        until,
+                    );
+                    if let Some(sockets) = active.lock().unwrap().as_mut() {
+                        sockets[rank] = None;
+                    }
+                    let (status, bytes) = result.ok()?;
+                    compatible_info(status, &bytes)
+                        .ok()
+                        .map(|info| (address, info))
+                }))
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+        // Joining in rank order proves that no higher port can still win.
+        let winner = tasks.find_map(|task| task.join().ok().flatten());
+        if winner.is_some() {
+            let sockets = active.lock().unwrap().take().unwrap();
+            drop(cancel); // wakes every pending connect
+            for socket in sockets.into_iter().flatten() {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
+        for task in tasks {
+            let _ = task.join();
+        }
+        winner.map(|(address, info)| (format!("http://{address}"), info))
+    })
+}
+
+fn await_connect(
+    socket: &socket2::Socket,
+    cancelled: &UnixStream,
+    until: Instant,
+) -> io::Result<()> {
+    let mut fds = [
+        PollFd::new(cancelled.as_fd(), PollFlags::POLLIN),
+        PollFd::new(socket.as_fd(), PollFlags::POLLOUT),
+    ];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // Round up so poll does not time out before the shared deadline.
+        let millis = u16::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u16::MAX);
+        match poll(&mut fds, millis) {
+            Err(Errno::EINTR) | Ok(0) => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) if fds[0].any() == Some(true) => return Err(io::ErrorKind::Interrupted.into()),
+            Ok(_) => return socket.take_error()?.map_or(Ok(()), Err),
+        }
+    }
+}
+
 fn probe_tcp(address: &str, timeout: Duration) -> Result<Value, Error> {
     let (status, bytes) = http::get(
         &Endpoint::Tcp(address.into()),
-        "/v1/info",
+        INFO_PATH,
         None,
-        1 << 20,
+        INFO_LIMIT,
         timeout,
     )?;
+    compatible_info(status, &bytes)
+}
+
+fn compatible_info(status: u16, bytes: &[u8]) -> Result<Value, Error> {
     if status != 200 {
         return Err(Error("peer did not admit this machine".into()));
     }
-    let info: Value = serde_json::from_slice(&bytes)?;
+    let info: Value = serde_json::from_slice(bytes)?;
     if info.get("api").and_then(Value::as_u64) != Some(ev_protocol::API.into()) {
         return Err(Error("peer uses incompatible API".into()));
     }
@@ -450,6 +553,229 @@ mod tests {
             Vec::<IpAddr>::new(),
         );
         server.join().unwrap();
+    }
+
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpStream;
+
+    // keep every candidate bound, including the ones a test doesn't answer.
+    fn cold_fixture(count: usize, test: impl FnOnce(&[TcpListener]) -> Option<usize>) {
+        let listeners = PORTS.map(|_| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let ports = listeners
+            .each_ref()
+            .map(|listener| listener.local_addr().unwrap().port());
+        let peers: serde_json::Map<_, _> = (0..count)
+            .map(|i| (i.to_string(), serde_json::json!({
+                "DNSName": format!("peer{i}.example."), "Online": true, "TailscaleIPs": ["127.0.0.1"]
+            })))
+            .collect();
+        let (_temporary, daemon, server) = fixture(vec![(
+            200,
+            serde_json::json!({
+                "Self": {"DNSName": "self.example.", "UserID": 42}, "Peer": peers
+            }),
+        )]);
+        std::thread::scope(|scope| {
+            let snapshot = scope.spawn(move || {
+                Discovery::new(daemon)
+                    .snapshot_with_ports(true, &ports)
+                    .unwrap()
+            });
+            let winner = test(&listeners);
+            let (_, servers) = snapshot.join().unwrap();
+            assert_eq!(servers.len(), count + 1);
+            for peer in servers.iter().filter(|server| !server.self_) {
+                assert_eq!(
+                    peer.url,
+                    winner.map_or_else(String::new, |rank| format!(
+                        "http://127.0.0.1:{}",
+                        ports[rank]
+                    ))
+                );
+            }
+        });
+        server.join().unwrap();
+    }
+
+    fn info_request(listener: &TcpListener) -> TcpStream {
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("accept info request: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&mut stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /v1/info HTTP/1.1\r\n");
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        stream
+    }
+
+    fn reply(mut stream: &TcpStream, status: u16, api: u64) {
+        let body = serde_json::json!({"api": api}).to_string();
+        write!(
+            stream,
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_connect_poll_observes_cancellation() {
+        // Fill the send buffer without reading the other end, so POLLOUT
+        // cannot win the poll even on hosts without a pending TCP connect.
+        let (mut blocked, _peer) = UnixStream::pair().unwrap();
+        blocked.set_nonblocking(true).unwrap();
+        let error = loop {
+            if let Err(error) = blocked.write_all(&[0; 4096]) {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let socket = socket2::Socket::from(std::os::fd::OwnedFd::from(blocked));
+        let mut fds = [PollFd::new(socket.as_fd(), PollFlags::POLLOUT)];
+        assert_eq!(poll(&mut fds, 0u16).unwrap(), 0);
+        let (cancelled, cancel) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                await_connect(&socket, &cancelled, Instant::now() + Duration::from_secs(2))
+            });
+            drop(cancel);
+            assert_eq!(
+                waiting.join().unwrap().unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+        });
+    }
+
+    #[test]
+    fn cold_winner_closes_silent_lower_port_before_snapshot_returns() {
+        cold_fixture(1, |listeners| {
+            let winner = info_request(&listeners[0]);
+            let mut silent = info_request(&listeners[1]);
+            // watchdog is well inside the scan budget: a budget-expiry EOF
+            // would pass a plain check for closure before snapshot return.
+            silent
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            reply(&winner, 200, ev_protocol::API.into());
+            assert_eq!(
+                silent
+                    .read(&mut [0])
+                    .expect("winner must close the silent port"),
+                0
+            );
+            Some(0)
+        });
+    }
+
+    #[test]
+    fn cold_winner_waits_for_silent_higher_port() {
+        cold_fixture(1, |listeners| {
+            let mut silent = info_request(&listeners[0]);
+            let mut lower = info_request(&listeners[1]);
+            reply(&lower, 200, ev_protocol::API.into());
+            assert_eq!(lower.read(&mut [0]).unwrap(), 0);
+            silent.set_nonblocking(true).unwrap();
+            assert!(
+                matches!(silent.peek(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+            );
+            silent.set_nonblocking(false).unwrap();
+            assert_eq!(silent.read(&mut [0]).unwrap(), 0);
+            Some(1)
+        });
+    }
+
+    #[test]
+    fn cold_winner_prefers_higher_port_even_when_it_answers_last() {
+        cold_fixture(1, |listeners| {
+            let first = info_request(&listeners[0]);
+            let mut second = info_request(&listeners[1]);
+            reply(&second, 200, ev_protocol::API.into());
+            assert_eq!(second.read(&mut [0]).unwrap(), 0);
+            reply(&first, 200, ev_protocol::API.into());
+            Some(0)
+        });
+    }
+
+    #[test]
+    fn cold_scan_can_exhaust_all_ports_without_a_winner() {
+        cold_fixture(1, |listeners| {
+            for (i, listener) in listeners.iter().enumerate() {
+                let stream = info_request(listener);
+                if i % 2 == 0 {
+                    reply(&stream, 403, ev_protocol::API.into());
+                } else {
+                    reply(&stream, 200, u64::MAX);
+                }
+            }
+            None
+        });
+    }
+
+    #[test]
+    fn cold_scan_drains_its_ports_before_reusing_a_machine_slot() {
+        cold_fixture(5, |listeners| {
+            let active: Vec<Vec<_>> = listeners
+                .iter()
+                .map(|listener| (0..4).map(|_| info_request(listener)).collect())
+                .collect();
+            // All 40 probes are held open. The fifth machine cannot dial yet.
+            for listener in listeners {
+                assert!(
+                    matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            }
+            reply(&active[0][0], 200, ev_protocol::API.into());
+            let next = info_request(&listeners[0]);
+            // allow the winning machine's FIN to reach each lower rank.
+            for rank in &active[1..] {
+                let mut fds: Vec<_> = rank
+                    .iter()
+                    .map(|stream| PollFd::new(stream.as_fd(), PollFlags::POLLIN))
+                    .collect();
+                assert_ne!(
+                    poll(&mut fds, 100u16).unwrap(),
+                    0,
+                    "missing losing socket EOF"
+                );
+                let closed = rank
+                    .iter()
+                    .filter(|stream| {
+                        stream.set_nonblocking(true).unwrap();
+                        match stream.peek(&mut [0]) {
+                            Ok(0) => true,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+                            result => panic!("expected silent port or EOF, got {result:?}"),
+                        }
+                    })
+                    .count();
+                assert_eq!(closed, 1);
+            }
+            for stream in active[0][1..].iter().chain([&next]) {
+                reply(stream, 200, ev_protocol::API.into());
+            }
+            Some(0)
+        });
     }
 
     /// A loopback ev peer that answers each info request once `hold` returns.

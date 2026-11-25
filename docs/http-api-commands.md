@@ -32,8 +32,9 @@ with `no such session` before the body is decoded. It then decodes the
 body strictly: an unknown `type` or an unknown field answers `400` with
 `invalid command: ...`.
 
-All commands except `control.claim` and `voice.record` then run these
-checks, in order:
+Commands other than `control.claim` and `voice.record` run these checks.
+A guarded `turn.interrupt` with `take_control: true` checks the named turn
+instead of requiring the client to already control the session:
 
 | Check | Failure |
 | --- | --- |
@@ -151,18 +152,30 @@ change. An id that the session never saw answers `400` with
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `expect.turn` | With `stop_children` | The id of the turn that the client saw running; with `stop_children`, `""` confirms an idle parent. |
+| `expect.turn` | With `stop_children` or `take_control: true` | The id of the turn that the client saw running; with `stop_children`, `""` confirms an idle parent. |
+| `take_control` | No | When `true`, take control only if the named turn is still running and the interrupt is accepted. Defaults to `false`. |
 | `stop_children` | No | The confirmed parent incarnation and directly owned child ids, as for [conditional archive](http-api.md#conditional-archive). |
 
 Without `stop_children`, requests cancellation of the running turn. It appends nothing itself:
 the turn records its `turn.end` with status `interrupted` afterward.
-With no turn running, it answers `200` and does nothing.
-
-Without `expect`, it cancels whichever turn runs. With `expect`, a
-different running turn answers `409` with
+Without `expect`, it cancels whichever turn runs, or answers `200` and does
+nothing if the session is idle. With `expect`, a missing or different turn
+answers `409` with
 `the turn changed; reload before interrupting`, so a late interrupt
 cannot cancel a newer turn. An empty `expect.turn` answers `400` without
 `stop_children`.
+
+Send `take_control: true` only when `GET /v1/info` advertises
+`interrupt-take-control-v1`. It requires a nonempty `expect.turn` and
+cannot be combined with `stop_children`; either violation answers `400`.
+If the named turn has ended or been replaced, the server answers `409`
+without changing the controller, publishing a `control` frame, or
+cancelling the replacement turn. A fresh request takes control and requests
+cancellation under the same session lock. If cancellation has already been
+requested and the named turn is still settling, the server answers `200`
+without changing the controller or publishing a `control` frame. If the
+named turn is still recorded but can no longer be interrupted, the server
+answers `409`, also without a control transfer.
 
 With `stop_children`, the server also interrupts the confirmed delegated
 tasks and waits for their terminal outcomes. It fences new parent turns
@@ -233,9 +246,14 @@ the same answers for that question.
 An empty or absent field keeps its value. The change applies from the
 next turn. With a `provider` and no `model`, the server picks that
 provider's first listed model; an unknown provider answers `400` with
-`unknown provider "<name>"`. The permission mode is not a field of
-this command; sending `permissions` answers `400`, so no client can
-widen a `read-only` session or narrow another one.
+`unknown provider "<name>"`. If the target has known effort limits, an
+incompatible supplied or retained effort returns `400` with code `invalid`
+and the allowed choices. The server appends no settings record. Resubmit
+with a compatible effort.
+
+The permission mode is not a field of this command; sending `permissions`
+answers `400`, so no client can widen a `read-only` session or narrow another
+one.
 
 ### `meta.change`
 

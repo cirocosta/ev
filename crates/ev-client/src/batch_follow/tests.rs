@@ -1,7 +1,5 @@
 use super::*;
-use crate::Client;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use crate::scripted::{ok, refused, serve};
 
 const SESSION: &str = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#;
 const INPUT: &str = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"first","mode":"queue"}}"#;
@@ -9,46 +7,6 @@ const MESSAGE: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"message"
 const LIVE: &str = r#"{"time":"2026-10-18T10:00:00Z","type":"live"}"#;
 const CLOSE: &str = r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
 const BAD: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":7}"#;
-
-/// Serves `responses` in turn, one connection each, and returns the
-/// request lines it saw.
-async fn scripted(responses: Vec<String>) -> (Transport, tokio::task::JoinHandle<Vec<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let mut seen = Vec::new();
-        for response in responses {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await.unwrap();
-                head.push(byte[0]);
-            }
-            let head = String::from_utf8(head).unwrap();
-            seen.push(head.lines().next().unwrap().to_owned());
-            stream.write_all(response.as_bytes()).await.unwrap();
-        }
-        seen
-    });
-    let client = Client::from_url(&format!("http://{address}"), "test").unwrap();
-    (client.transport().unwrap(), task)
-}
-
-fn ok(body: &str) -> String {
-    format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-fn refused(status: &str, code: &str) -> String {
-    let body = format!("{{\"error\":\"no\",\"code\":\"{code}\"}}");
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-}
 
 async fn run(transport: &Transport, after: u64) -> (Vec<Vec<Signal>>, Result<(), Error>) {
     let mut batches = Vec::new();
@@ -78,7 +36,7 @@ fn shown(batches: &[Vec<Signal>]) -> Vec<String> {
 async fn reconnects_from_the_cursor_and_ends_at_close() {
     let first = format!("{SESSION}\n{INPUT}\n{{\"seq\":3,\"ty");
     let second = format!("{INPUT}\n{MESSAGE}\n{LIVE}\n{CLOSE}\n");
-    let (transport, server) = scripted(vec![ok(&first), ok(&second)]).await;
+    let (transport, mut seen, server) = serve(vec![ok(&first), ok(&second)]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
@@ -96,15 +54,24 @@ async fn reconnects_from_the_cursor_and_ends_at_close() {
     );
     // one callback for the whole read, not one for each frame.
     assert_eq!(batches[1].len(), 2);
-    let seen = server.await.unwrap();
-    assert!(seen[0].contains("after=0"), "{seen:?}");
-    assert!(seen[1].contains("after=2"), "{seen:?}");
+    server.await.unwrap();
+    for after in [0, 2] {
+        let head = seen.recv().await.unwrap().head;
+        assert_eq!(
+            head.lines().next().unwrap(),
+            format!("GET /v1/sessions/s1/events?after={after} HTTP/1.1")
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_refused_cursor_resets_and_restarts_from_zero() {
     let body = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
-    let (transport, server) = scripted(vec![refused("409 Conflict", "cursor"), ok(&body)]).await;
+    let (transport, mut seen, server) = serve(vec![
+        refused("409 Conflict", r#"{"error":"no","code":"cursor"}"#),
+        ok(&body),
+    ])
+    .await;
     let (batches, result) = run(&transport, 9).await;
     result.unwrap();
     assert_eq!(
@@ -118,25 +85,33 @@ async fn a_refused_cursor_resets_and_restarts_from_zero() {
             "4:close"
         ]
     );
-    let seen = server.await.unwrap();
-    assert!(
-        seen[0].contains("after=9") && seen[1].contains("after=0"),
-        "{seen:?}"
-    );
+    server.await.unwrap();
+    for after in [9, 0] {
+        let head = seen.recv().await.unwrap().head;
+        assert_eq!(
+            head.lines().next().unwrap(),
+            format!("GET /v1/sessions/s1/events?after={after} HTTP/1.1")
+        );
+    }
 }
 
 #[tokio::test]
 async fn an_unknown_session_ends_the_follow_with_the_refusal() {
-    let (transport, _server) = scripted(vec![refused("404 Not Found", "not_found")]).await;
+    let (transport, _seen, server) = serve(vec![refused(
+        "404 Not Found",
+        r#"{"error":"no","code":"not_found"}"#,
+    )])
+    .await;
     let (batches, result) = run(&transport, 0).await;
     assert_eq!(shown(&batches), Vec::<String>::new());
     assert_eq!(result.unwrap_err().code(), Some("not_found"));
+    server.await.unwrap();
 }
 
 #[tokio::test]
 async fn an_unreadable_event_is_reported_and_passed() {
     let body = format!("{SESSION}\n{INPUT}\n{BAD}\n{CLOSE}\n");
-    let (transport, _server) = scripted(vec![ok(&body)]).await;
+    let (transport, _seen, server) = serve(vec![ok(&body)]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
@@ -149,13 +124,14 @@ async fn an_unreadable_event_is_reported_and_passed() {
             "4:close"
         ]
     );
+    server.await.unwrap();
 }
 
 #[tokio::test]
 async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
     // the real server ends a replay with the `live` frame, after the close.
     let first = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
-    let (transport, _server) = scripted(vec![ok(&format!("{first}{LIVE}\n"))]).await;
+    let (transport, _seen, server) = serve(vec![ok(&format!("{first}{LIVE}\n"))]).await;
     let (batches, result) = run(&transport, 0).await;
     result.unwrap();
     assert_eq!(
@@ -169,4 +145,5 @@ async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
             "0:live"
         ]
     );
+    server.await.unwrap();
 }

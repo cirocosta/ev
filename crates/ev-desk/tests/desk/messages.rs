@@ -338,7 +338,7 @@ fn drag_selects_rendered_text_across_prose_and_code_in_both_directions() {
                 .shown_rows()
                 .find(|row| row.id == ids[index].1)
                 .unwrap();
-            common::text_point(row, byte)
+            common::text_point(&row, byte)
         };
         (point(0, 9), point(1, 8))
     };
@@ -368,7 +368,7 @@ fn double_click_selects_the_word_and_dragging_keeps_whole_words() {
         let surface = rig.desk().feed().unwrap().view().surface();
         let point = |byte| {
             let row = surface.shown_rows().find(|row| row.id == id).unwrap();
-            common::text_point(row, byte)
+            common::text_point(&row, byte)
         };
         let (a, space) = (point(9), point(10));
         // the second half of the final glyph rounds to the following space
@@ -404,7 +404,7 @@ fn consecutive_clicks_preserve_links_and_copy_unicode_and_code_identifiers() {
         let surface = rig.desk().feed().unwrap().view().surface();
         let point = |row: usize, byte| {
             let row = surface.shown_rows().find(|r| r.id == ids[row].1).unwrap();
-            common::text_point(row, byte)
+            common::text_point(&row, byte)
         };
         (point(0, 0), point(1, 0), point(2, 7))
     };
@@ -455,7 +455,7 @@ fn triple_click_keeps_wrapped_and_blank_code_lines_at_a_chunk_boundary() {
                 .shown_rows()
                 .find(|row| row.id == ids[chunk].1)
                 .unwrap();
-            common::text_point(row, u32::try_from(byte).unwrap())
+            common::text_point(&row, u32::try_from(byte).unwrap())
         };
         let tail = point(0, prefix.len() + wrapped.len() - 3);
         assert!(tail.y > point(0, prefix.len()).y, "the code line wraps");
@@ -510,7 +510,7 @@ fn selecting_across_a_code_chunk_keeps_its_blank_lines() {
                 .shown_rows()
                 .find(|row| row.id == ids[index].1)
                 .unwrap();
-            common::text_point(row, byte)
+            common::text_point(&row, byte)
         };
         (point(0, u32::try_from(prefix.len()).unwrap()), point(1, 4))
     };

@@ -926,50 +926,15 @@ impl Composer {
         }
         let (provider, model, effort) = self.picked();
         let lists = self.models.as_deref();
-        let none: &[String] = &[];
-        let qualified: Vec<_> = lists
-            .into_iter()
-            .flat_map(|lists| &lists.providers)
-            .flat_map(|p| {
-                let provider = if p.name.is_empty() {
-                    "codex"
-                } else {
-                    p.name.as_str()
-                };
-                p.models
-                    .iter()
-                    .map(move |model| slash::ModelChoice { provider, model })
-            })
-            .collect();
-        self.slash.items = if let Some(typed) = self
-            .field
-            .text()
-            .strip_prefix("/model ")
-            .filter(|_| !qualified.is_empty() && !self.field.text().contains('\n'))
-        {
-            Some(slash::suggest_models(
-                &qualified,
-                typed,
-                (&provider, &model),
-            ))
-        } else {
-            let labels: Vec<_> = qualified
-                .iter()
-                .map(|m| format!("{} / {}", m.provider, m.model))
-                .collect();
-            let choices = Choices {
-                models: if labels.is_empty() {
-                    lists.map_or(none, |m| m.of(&provider))
-                } else {
-                    &labels
-                },
-                efforts: lists.map_or(none, |m| m.efforts_for(&provider, &model)),
-                model: &model,
-                effort: &effort,
-                goal: stand,
-            };
-            slash::suggest(self.field.text(), &choices)
+        let choices = Choices {
+            catalog: lists,
+            provider: &provider,
+            efforts: lists.map_or(&[][..], |m| m.efforts_for(&provider, &model)),
+            model: &model,
+            effort: &effort,
+            goal: stand,
         };
+        self.slash.items = slash::suggest(self.field.text(), &choices);
         if typed {
             self.slash.at = 0;
         }
@@ -1268,6 +1233,8 @@ impl Composer {
     /// the draft and shows its error, an acceptance clears the field. Only
     /// the outcome of the composer's own request counts, and it is
     /// acknowledged once acted on.
+    // reconcile request outcomes against the same draft in one pass
+    #[allow(clippy::too_many_lines)]
     pub fn observe(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         self.loose.retain(|id| match requests.fate(session, *id) {
             Fate::Accepted | Fate::Failed(_) => {
@@ -1773,7 +1740,7 @@ pub fn show(
                     out.plan = crate::chrome::plan::show(ui, plan, marks);
                 }
                 if let Some((text, slot)) = mode.look() {
-                    ui.container(Id::new("mode-box"), &line.clone().gap(space::S8), |ui| {
+                    ui.container(Id::new("mode-box"), &line.gap(space::S8), |ui| {
                         ui.label(
                             Id::new("mode"),
                             text,
@@ -2276,6 +2243,40 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_model_choices_build_the_qualified_list() {
+        let mut c = Composer {
+            models: Some(Arc::new(Models {
+                providers: vec![ev_client::Provider {
+                    name: "codex".into(),
+                    models: (0..1000).map(|n| format!("model-{n}")).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Composer::default()
+        };
+        for text in ["/goal s", "/goal ship", "/effort l", "/effort low"] {
+            c.set_box(text);
+            c.refresh_slash(None);
+        }
+        assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 0);
+
+        c.set_box("/model");
+        c.refresh_slash(None);
+        assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 0);
+        assert!(
+            c.slash_items().unwrap()[0]
+                .detail
+                .ends_with("1000 models, type to filter")
+        );
+
+        c.set_box("/model model-999");
+        c.refresh_slash(None);
+        assert_eq!(slash::MODEL_CHOICE_BUILDS.with(|n| n.replace(0)), 1);
+        assert_eq!(c.slash_items().unwrap()[0].label, "codex / model-999");
+    }
 
     #[test]
     fn errors_are_told_apart_in_one_place() {

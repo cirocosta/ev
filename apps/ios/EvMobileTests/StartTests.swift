@@ -90,3 +90,147 @@ func anAnswerIsSpokenAsProse() {
     let answer = "## Done\n\nI fixed **two** tests in `store`.\n\n- one\n- two\n\n\(fence)sh\ncargo test\n\(fence)\n"
     #expect(LiveVoice.spoken(answer) == "Done\nI fixed two tests in store.\none\ntwo\nThere is code on screen.")
 }
+
+/// A plain start, into its own folder or a directory, keeps one identity
+/// across a lost reply, as a repository start does: the retry goes to the
+/// same machine under the same id, though another machine now ranks
+/// first. Another place or project is another start (#1499).
+@Test
+func aPlainStartKeepsOneIdentityAcrossALostReply() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    #expect(first.confirms(router) && first.settings == router)
+    let retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: b)
+    #expect(retry == first && retry.machine == a)
+    #expect(Attempt.next(after: first, place: .directory("/w"), project: nil, chosen: nil, target: a).id != first.id)
+    #expect(Attempt.next(after: first, place: .ownFolder, project: "p", chosen: nil, target: a).id != first.id)
+    // picking another machine by hand is a new start, not a failover.
+    #expect(Attempt.next(after: first, place: .ownFolder, project: nil, chosen: b, target: b).id != first.id)
+    #expect(Attempt.next(after: first, place: .repositories([ev]), project: nil, chosen: nil, target: a).id != first.id)
+}
+
+/// A started session takes only the revision of the draft it sent,
+/// recorded at the edit: typing since, even back to the same words, keeps
+/// the field, and a voice start takes nothing (#1499).
+@Test
+func aStartTakesOnlyTheDraftItSent() {
+    var field = DraftField()
+    field.edit("A")
+    let sent = field.draft
+    let taken = field.consume(sent)
+    #expect(taken && field.text.isEmpty, "unedited: taken")
+
+    field.edit("A")
+    let held = field.draft
+    field.edit("A and B")
+    let edited = field.consume(held)
+    #expect(!edited && field.text == "A and B", "edited since: kept")
+    // A, then B, then A again while the start was held: newer typing.
+    field.edit("A")
+    let again = field.draft
+    field.edit("B")
+    field.edit("A")
+    let aba = field.consume(again)
+    #expect(!aba && field.text == "A", "A to B to A: kept")
+    let voice = field.consume(nil)
+    #expect(!voice && field.text == "A", "a voice start takes none")
+}
+
+/// The project is the person's intent, by name; the request pins the id
+/// the first machine gave it. A retry while another machine ranks first,
+/// whose project of that name has another id, resumes the same attempt
+/// with the first request, permissions and words included (#1499).
+@Test
+func aRetryResumesTheRequestItFirstSent() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
+    let words = Draft(text: "A", revision: 1)
+    let sentFirst = first.confirms(router, projectID: "pA", permissions: "ask", prompt: words)
+    #expect(sentFirst)
+    var retry = Attempt.next(after: first, place: .ownFolder, project: "App", chosen: nil, target: b)
+    // the page now shows other words and project id: the retry sends its own.
+    let sentRetry = retry.confirms(
+        router,
+        projectID: "pB",
+        permissions: "ask",
+        prompt: Draft(text: "B", revision: 2)
+    )
+    #expect(sentRetry)
+    #expect(retry.id == first.id && retry.machine == a)
+    #expect(retry.projectID == "pA" && retry.permissions == "ask" && retry.prompt == words)
+    // a voice start is another intent, not this one again.
+    #expect(Attempt.next(after: first, place: .ownFolder, project: "App", live: true, chosen: nil, target: a)
+        .id != first.id)
+}
+
+/// A refusal ends an attempt only when no try of it had an unknown
+/// outcome: once a reply was lost, the server may hold the session, and a
+/// later refusal does not prove otherwise, so the same id is kept (#1499).
+@Test
+func aRefusalAfterALostReplyKeepsTheAttempt() {
+    let refused = EvError(status: 403, code: "forbidden", message: "no")
+    var fresh = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let freshOver = fresh.settle(after: refused)
+    #expect(freshOver, "refused at once: nothing was made")
+
+    var lost = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let lostOver = lost.settle(after: URLError(.networkConnectionLost))
+    #expect(!lostOver && lost.uncertain)
+    let refusedOver = lost.settle(after: refused)
+    #expect(!refusedOver, "refused after a lost reply: kept")
+    let unavailableOver = lost.settle(after: EvError(status: 502, code: "unavailable", message: ""))
+    #expect(!unavailableOver)
+}
+
+/// Resume is offered only while the page asks for the kept attempt: the
+/// same place, project and kind. With another place or project picked,
+/// the field's own words start a new attempt, and an empty field starts
+/// nothing (#1499).
+@Test
+func resumeIsOnlyForTheIntentKept() {
+    var kept = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
+    _ = kept.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "A", revision: 1))
+    #expect(kept.matches(place: .ownFolder, project: "App", live: false, chosen: nil), "same intent: Resume")
+    #expect(!kept.matches(place: .ownFolder, project: "Other", live: false, chosen: nil), "another project")
+    #expect(!kept.matches(place: .directory("/w"), project: "App", live: false, chosen: nil), "another place")
+    #expect(!kept.matches(place: .ownFolder, project: "App", live: true, chosen: nil), "a voice start")
+    // changed intent with new words: a new attempt, which sends those words.
+    var fresh = Attempt.next(after: kept, place: .directory("/w"), project: "App", chosen: nil, target: a)
+    _ = fresh.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "B", revision: 4))
+    #expect(fresh.id != kept.id && fresh.prompt?.text == "B")
+}
+
+/// A full-access start loses its reply, then the person lowers the
+/// permissions and leaves model and effort as they were: the resume is not
+/// sent at once with the broader access. It is said once, naming what it
+/// was sent with, and only a second Start resumes it as it was (#1499).
+@Test
+func lowerPermissionsAreConfirmedBeforeAResume() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    _ = first.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
+    var retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let atOnce = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(!atOnce, "sent with broader permissions than the page asks, unsaid")
+    #expect(retry.sentAs.contains("full-access"))
+    let again = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(again && retry.permissions == "full-access", "the second Start resumes it as it was")
+}
+
+/// A warning answers only for what the page showed when it appeared: a
+/// permission change after it is warned of again, and once a warned
+/// resume was sent, a later change after another lost reply is too (#1499).
+@Test
+func aWarningCoversOnlyWhatItWasShownOver() {
+    var attempt = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    _ = attempt.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
+    // the model changed: warned.
+    let first = attempt.confirms(claude, projectID: nil, permissions: "full-access", prompt: nil)
+    #expect(!first)
+    // permissions lowered after the warning: warned again, not sent.
+    let afterEdit = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(!afterEdit, "a change after the warning")
+    // the same page again: sent, as first sent.
+    let sent = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(sent && attempt.permissions == "full-access" && attempt.settings == router)
+    // that try's reply is lost too; a later edit is warned of afresh.
+    let later = attempt.confirms(claude, projectID: nil, permissions: "ask", prompt: nil)
+    #expect(!later, "a warning is spent once its resume was sent")
+}

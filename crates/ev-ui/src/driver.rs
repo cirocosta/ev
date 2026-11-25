@@ -830,6 +830,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         true
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep routing and frame requests together for each input kind"
+    )]
     fn input(
         &mut self,
         host: &mut dyn Host,
@@ -1525,6 +1529,10 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         self.ensure_started(host);
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep window event ordering and asynchronous routing in one place"
+    )]
     fn event(&mut self, host: &mut dyn Host, window: WindowId, event: Event) {
         if self.window != Some(window) {
             return;

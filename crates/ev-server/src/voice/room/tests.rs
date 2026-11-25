@@ -542,6 +542,37 @@ async fn media_fault_sends_close_and_keeps_the_reason_in_status() {
     assert_eq!(frame.reason.as_str(), "invalid voice capture packet");
     let status = endpoint.until(&room, |s| s["state"] == "error").await;
     assert_eq!(status["error"], frame.reason.as_str());
+    assert!(
+        status["cause"].is_null(),
+        "a protocol error is no media loss"
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
+/// A route that goes dark without EOF: the socket stays open but answers
+/// no ping. The heartbeat ends the room, and its snapshot names the cause
+/// a client can rejoin from, as for an EOF.
+#[tokio::test]
+async fn media_heartbeat_loss_is_named_media_lost() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, socket) = joined(&provider).await;
+    // held, never read: no pong goes back. the heartbeat allows six
+    // seconds, past the five `until` waits.
+    let status = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (_, state) = call(&endpoint.app, "GET", &room, Value::Null).await;
+            if state["state"] == "error" {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the heartbeat did not end the room");
+    assert_eq!(status["error"], "voice media heartbeat timed out");
+    assert_eq!(status["cause"], "media_lost");
+    drop(socket);
     endpoint.close().await;
     provider.close().await;
 }
@@ -553,6 +584,8 @@ async fn media_eof_without_close_is_an_error() {
     drop(socket);
     let status = endpoint.until(&room, |s| s["state"] == "error").await;
     assert_eq!(status["error"], "voice media disconnected without Close");
+    // a dropped media socket is named as such, for a client to rejoin.
+    assert_eq!(status["cause"], "media_lost");
     endpoint.close().await;
     provider.close().await;
 }

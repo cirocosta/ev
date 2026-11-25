@@ -297,6 +297,23 @@ impl FileState {
         self.notice = "Control claimed. Your draft is kept; save when ready.".into();
     }
 
+    /// A verified file route changed, not the loaded document or its version.
+    pub fn route_changed(&mut self) {
+        if matches!(self.operation, Operation::Load | Operation::Claim)
+            || self.recovery == Recovery::Control
+        {
+            self.operation = Operation::Idle;
+            self.recovery = Recovery::None;
+            self.notice = "File session changed. Your draft is kept; save when ready.".into();
+        }
+        if let Some((notice, recovery)) = &mut self.asked_over
+            && *recovery == Recovery::Control
+        {
+            notice.clear();
+            *recovery = Recovery::None;
+        }
+    }
+
     /// The connection changed: what was in flight has an unknown outcome.
     pub fn connection_changed(&mut self) {
         self.generation += 1;

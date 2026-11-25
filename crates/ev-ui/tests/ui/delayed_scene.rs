@@ -14,6 +14,10 @@ const A: Id = Id::new("a");
 const B: Id = Id::new("b");
 
 #[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches vary the test scene and event handling"
+)]
 struct View {
     show_b: bool,
     background_height: f32,
@@ -184,6 +188,10 @@ impl Rig {
             .push((Time::from_nanos(at), presenter.submitted));
     }
 
+    #[allow(
+        clippy::float_cmp,
+        reason = "the fixture toggles between two exact heights"
+    )]
     fn rebuild(&mut self, show_b: bool) {
         let app = self.script.handler_mut().app_mut();
         app.show_b = show_b;
@@ -256,7 +264,7 @@ fn release_cannot_retarget_a_pressed_control_after_b_becomes_visible() {
             rig.finish(),
             (if intercept { &[A][..] } else { &[][..] }, &[][..])
         );
-        assert!(rig.script.handler().app().early_releases.is_empty());
+        assert_eq!(rig.script.handler().app().early_releases, [] as [Id; 0]);
     }
 }
 
@@ -540,7 +548,7 @@ mod selectable {
                         self.early_held += 1;
                         self.awaiting_release = false;
                     }
-                    _ => {}
+                    PointerKind::Left => {}
                 }
             }
         }

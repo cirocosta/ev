@@ -126,7 +126,8 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         status: "ready",
         muted: false,
         epoch: UInt64(1),
-        capture: UInt64(0)
+        capture: UInt64(0),
+        cause: String?.none
     ))
     let reply = AsyncStream<Bool>.makeStream()
     var heldAction: String?
@@ -153,6 +154,23 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         controls.withLock { $0 }
     }
 
+    /// While set, a status is not answered: the network is gone.
+    var failsStatus = false
+
+    /// The server ends the room: a status says so from now on.
+    func endsRoom() {
+        state.withLock { $0.status = "ended" }
+    }
+
+    /// The room's media socket dropped, and the server says so.
+    func dropsMedia() {
+        state.withLock { ($0.status, $0.cause) = ("error", "media_lost") }
+    }
+
+    /// While set, a status waits for the test's word.
+    let heldStatus = AsyncStream<Void>.makeStream()
+    var holdsStatus = false
+
     /// What the server will answer to a status from now on.
     func answers(muted: Bool, epoch: UInt64 = 1, capture: UInt64 = 0) {
         state.withLock { ($0.muted, $0.epoch, $0.capture) = (muted, epoch, capture) }
@@ -161,7 +179,8 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     private func snapshot() throws -> LiveRoom.Snapshot {
         let now = state.withLock { $0 }
         let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
-            + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture)}"#
+            + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture),"#
+            + (now.cause.map { #""cause":"\#($0)","# } ?? "") + #""transcripts":[]}"#
         return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
     }
 
@@ -175,7 +194,14 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     }
 
     func status(_: RoomKey) async throws -> LiveRoom.Snapshot {
-        try snapshot()
+        if failsStatus {
+            throw URLError(.notConnectedToInternet)
+        }
+        if holdsStatus {
+            var go = heldStatus.stream.makeAsyncIterator()
+            _ = await go.next()
+        }
+        return try snapshot()
     }
 
     func control(_: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {

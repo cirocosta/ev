@@ -1517,6 +1517,109 @@ async fn claim(app: &App, id: &str) -> Response {
 }
 
 #[tokio::test]
+async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK, "{}", value(created).await);
+    let path = format!("/v1/sessions/{id}/commands");
+    let router = crate::router(app.clone());
+    let command = |client: &'static str, body: Value| {
+        router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("X-Ev-Client", client)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let session = app.sessions.get(&id).unwrap();
+    let start = |id: &str| {
+        command(
+            "desk",
+            json!({"type":"shell.run","id":id,"command":"sleep 30"}),
+        )
+    };
+    let stop = |client, turn: &Value, take_control| {
+        let mut body = json!({"type":"turn.interrupt","expect":{"turn":turn}});
+        if take_control {
+            body["take_control"] = json!(true);
+        }
+        command(client, body)
+    };
+    let claim_desk = || command("desk", json!({"type":"control.claim"}));
+    let settled = || async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while session.info()["turn"] != "" {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn did not end after Stop");
+    };
+
+    assert_eq!(claim_desk().await.unwrap().status(), StatusCode::OK);
+    let started = start(&"b".repeat(32)).await.unwrap();
+    assert_eq!(started.status(), StatusCode::OK);
+    let a = session.info()["turn"].clone();
+    assert_ne!(a, "");
+    let refused = stop("phone", &a, false).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["code"], "not_controller");
+    let stopped = stop("desk", &a, false).await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    settled().await;
+    // The shell worker may still be clearing its cancel handle after turn.end.
+    let input_b = "c".repeat(32);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let response = start(&input_b).await.unwrap();
+            if response.status() == StatusCode::OK {
+                break;
+            }
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                value(response).await["error"],
+                "wait for the session to be idle before running a shell command"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("desk could not start the replacement turn");
+    let b = session.info()["turn"].clone();
+    assert_ne!(b, "");
+    assert_ne!(a, b);
+    let subscription = session.subscribe(0).unwrap();
+
+    let stale = stop("phone", &a, true).await.unwrap();
+    let status = stale.status();
+    let body = value(stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"],
+        "the turn changed; reload before interrupting"
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], b);
+    let mut frames = subscription.receiver.try_iter();
+    assert!(frames.all(|frame| frame["type"] != "control"));
+
+    let stopped = stop("phone", &b, true).await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    settled().await;
+    assert_eq!(session.info()["controller"], "phone");
+
+    assert_eq!(claim_desk().await.unwrap().status(), StatusCode::OK);
+    let retry = stop("phone", &b, true).await.unwrap();
+    assert_eq!(retry.status(), StatusCode::CONFLICT);
+    assert_eq!(session.info()["controller"], "desk");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn commands_check_their_preconditions_after_the_session() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
@@ -1531,6 +1634,15 @@ async fn commands_check_their_preconditions_after_the_session() {
     let empty = json!({"type":"turn.interrupt","expect":{"turn":""}}).to_string();
     let response = request(app.clone(), "POST", &commands, &empty).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for invalid in [
+        json!({"type":"turn.interrupt","take_control":true}),
+        json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":""}}),
+        json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":"A"},
+            "stop_children":{"incarnation":"parent","children":[]}}),
+    ] {
+        let response = request(app.clone(), "POST", &commands, &invalid.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
     let any = r#"{"type":"turn.interrupt"}"#;
     let response = request(app.clone(), "POST", &commands, any).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -2046,6 +2158,12 @@ async fn info_advertises_route_capabilities() {
         "{info}"
     );
     assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "interrupt-take-control-v1"),
+        "{info}"
+    );
+    assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
             Some(
@@ -2056,6 +2174,7 @@ async fn info_advertises_route_capabilities() {
                     | "voice-room-journal-identity-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
+                    | "interrupt-take-control-v1"
             )
         )),
         "{info}"
@@ -2206,6 +2325,323 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
     }
     app.sessions.shutdown().unwrap();
 }
+#[tokio::test]
+async fn settings_change_ignores_a_broken_machine_work_default() {
+    let (root, mut app, _) = info_fixture(&[]);
+    let id = "a".repeat(32);
+    app.sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "codex".into(),
+                model: "gpt-6.2-sol".into(),
+                effort: "medium".into(),
+                permissions: "read-only".into(),
+            },
+            None,
+        )
+        .unwrap();
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        [("EV_EFFORT".into(), "auto".into())].into(),
+    ));
+    assert!(app.providers.defaults().is_err());
+    assert!(app.providers.connection("codex").is_ok());
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let path = format!("/v1/sessions/{id}/commands");
+    let response = request(
+        app.clone(),
+        "POST",
+        &path,
+        r#"{"type":"settings.change","effort":"high"}"#,
+    )
+    .await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", value(response).await);
+    let after = journal_events(&app, &id);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[before.len()]["settings"], json!({"effort":"high"}));
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table runs every command shape through one HTTP fixture"
+)]
+async fn settings_change_checks_the_target_models_effort_before_appending() {
+    use ev_provider::config::Connection;
+
+    // an offline catalog with provider fallback choices and a model override.
+    let (root, app, revision) = info_fixture(&[]);
+    let (mut config, _) = app.providers.config().unwrap();
+    config.connections.push(Connection {
+        id: "claude".into(),
+        name: "claude".into(),
+        adapter: "claude".into(),
+        models: vec!["claude-sonnet-5-5".into()],
+        ..Connection::default()
+    });
+    app.providers.save(&revision, config).unwrap();
+
+    let cases = [
+        // a single switch can repair either legacy effort.
+        (
+            "codex",
+            "custom",
+            "",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"medium"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"medium"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"model":"gpt-6.2-sol"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "unsupported",
+            json!({"model":"gpt-6.2-sol"}),
+            Some(("gpt-6.2-sol", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "gpt-6.2-sol",
+            "medium",
+            json!({"effort":"max"}),
+            None,
+        ),
+        (
+            "codex",
+            "gpt-6.2-sol",
+            "medium",
+            json!({"effort":"unsupported"}),
+            Some(("gpt-6.2-sol", "low, medium, high, xhigh, max")),
+        ),
+        // provider-only uses the resolved default model, not the source model.
+        (
+            "codex",
+            "custom",
+            "",
+            json!({"provider":"claude"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"provider":"claude"}),
+            None,
+        ),
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"provider":"claude"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "medium",
+            json!({"provider":"claude", "model":"claude-sonnet-5-5", "effort":"minimal"}),
+            Some(("claude-sonnet-5-5", "low, medium, high, xhigh, max")),
+        ),
+        (
+            "codex",
+            "custom",
+            "minimal",
+            json!({"model":"gpt-6.2-sol"}),
+            None,
+        ),
+        (
+            "claude",
+            "claude-sonnet-5-5",
+            "medium",
+            json!({"effort":"max"}),
+            None,
+        ),
+    ];
+    // collect mismatches so the regression run exercises all command shapes.
+    let mut mismatches = Vec::new();
+    for (index, (provider, model, effort, mut change, refusal)) in cases.into_iter().enumerate() {
+        let id = format!("{index:032x}");
+        app.sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: provider.into(),
+                    model: model.into(),
+                    effort: effort.into(),
+                    permissions: "read-only".into(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+        let before = journal_events(&app, &id);
+        change["type"] = json!("settings.change");
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/commands"),
+            &change.to_string(),
+        )
+        .await;
+        let status = response.status();
+        let after = journal_events(&app, &id);
+        if let Some((target, allowed)) = refusal {
+            if status != StatusCode::BAD_REQUEST || before != after {
+                mismatches.push(format!(
+                    "{change}: expected 400 and no append, got {status} and {} new events",
+                    after.len() - before.len()
+                ));
+            } else {
+                let body = value(response).await;
+                assert_eq!(body["code"], "invalid");
+                let error = body["error"].as_str().unwrap();
+                assert!(error.contains(target) && error.contains(allowed), "{error}");
+            }
+        } else {
+            assert_eq!(status, StatusCode::OK, "{change}");
+            assert_eq!(after.len(), before.len() + 1, "{change}");
+            assert_eq!(after[before.len()]["type"], "settings");
+            let mut change = change.as_object().unwrap().clone();
+            change.remove("type");
+            if change.contains_key("provider") && !change.contains_key("model") {
+                change.insert("model".into(), json!("claude-sonnet-5-5"));
+            }
+            assert_eq!(after[before.len()]["settings"], Value::Object(change));
+        }
+    }
+    app.sessions.shutdown().unwrap();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+#[tokio::test]
+async fn provider_only_change_rejects_an_invalid_claude_default_model() {
+    check_invalid_default_model("claude", "sonnet", "claude-sonnet-5-5").await;
+}
+
+#[tokio::test]
+async fn provider_only_change_rejects_a_blank_chat_default_model() {
+    check_invalid_default_model("chat", " ", "custom").await;
+}
+
+async fn check_invalid_default_model(adapter: &str, invalid_model: &str, valid_model: &str) {
+    let (root, mut app, revision) = info_fixture(&[]);
+    let (mut config, _) = app.providers.config().unwrap();
+    config.connections.push(ev_provider::config::Connection {
+        id: adapter.into(),
+        name: adapter.into(),
+        adapter: adapter.into(),
+        models: vec![valid_model.into()],
+        base_url: if adapter == "chat" {
+            "https://example.com/v1".into()
+        } else {
+            String::new()
+        },
+    });
+    app.providers.save(&revision, config).unwrap();
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"model":"gpt-6.2-sol","effort":"medium"});
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        [
+            ("EV_PROVIDER".into(), adapter.into()),
+            ("EV_MODEL".into(), invalid_model.into()),
+        ]
+        .into(),
+    ));
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let path = format!("/v1/sessions/{id}/commands");
+    let implicit = json!({"type":"settings.change","provider":adapter});
+    let response = request(app.clone(), "POST", &path, &implicit.to_string()).await;
+    let after = journal_events(&app, &id);
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "implicit switch appended {} events",
+        after.len() - before.len()
+    );
+    assert_eq!(value(response).await["code"], "invalid");
+    assert_eq!(after, before);
+
+    let explicit = json!({"type":"settings.change","provider":adapter,"model":valid_model});
+    let response = request(app.clone(), "POST", &path, &explicit.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after = journal_events(&app, &id);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(
+        after[before.len()]["settings"],
+        json!({"provider":adapter,"model":valid_model})
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn delayed_effort_change_checks_the_committed_model() {
+    let (_root, app, _) = info_fixture(&[]);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"model":"custom","effort":"medium"});
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let path = format!("/v1/sessions/{id}/commands");
+    let send = |client, body| {
+        crate::router(app.clone()).oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("X-Ev-Client", client)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let claim = r#"{"type":"control.claim"}"#;
+    assert_eq!(send("phone", claim).await.unwrap().status(), StatusCode::OK);
+    // the phone prepares its edit while the custom model is still selected.
+    let delayed = r#"{"type":"settings.change","effort":"unsupported"}"#;
+    assert_eq!(send("desk", claim).await.unwrap().status(), StatusCode::OK);
+    let switch = r#"{"type":"settings.change","model":"gpt-6.2-sol"}"#;
+    assert_eq!(send("desk", switch).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send("phone", claim).await.unwrap().status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let response = send("phone", delayed).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = value(response).await;
+    assert_eq!(body["code"], "invalid");
+    assert!(body["error"].as_str().unwrap().contains("gpt-6.2-sol"));
+    assert_eq!(journal_events(&app, &id), before);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
     use std::io::Write as _;
@@ -3152,7 +3588,8 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -3207,7 +3644,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -3235,7 +3673,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -3255,7 +3694,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -3274,7 +3714,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -3296,7 +3737,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

@@ -349,6 +349,10 @@ impl Journal {
     ///
     /// # Errors
     /// Why the journal cannot take the command.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep command handling in one dispatch match"
+    )]
     pub(crate) fn handle(
         &mut self,
         command: Command,

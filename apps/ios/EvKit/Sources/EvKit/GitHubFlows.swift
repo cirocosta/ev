@@ -128,14 +128,6 @@ public extension GitHub {
         public var wantsMore: Bool {
             rows.isEmpty && next != nil && inFlight == nil && pageError == nil && phase == .ready
         }
-
-        /// A row as a detail read showed it, merged state included.
-        public mutating func observe(_ item: Item) {
-            merges.observe(item)
-            if let i = rows.firstIndex(where: { $0.id == item.id }) {
-                rows[i] = merges.shown(item)
-            }
-        }
     }
 
     /// Once a pull request is seen merged, it stays merged: a less
@@ -398,6 +390,9 @@ public extension GitHub {
         /// The job as its log's answer described it: conclusion and steps
         /// stay visible whatever the log's state.
         public private(set) var job: Job?
+        /// Counts the answers taken: one more for each, none for a request.
+        /// What the page made of an answer is good while this is unchanged.
+        public private(set) var accepted = 0
 
         public init() {}
 
@@ -422,6 +417,7 @@ public extension GitHub {
         @discardableResult
         public mutating func apply(_ ticket: LogTicket, _ result: Result<Log, Error>) -> Bool {
             guard ticket.key == selected, ticket.generation == generation else { return false }
+            accepted += 1
             switch result {
             case let .success(log):
                 guard log.job.id == ticket.key.jobId, ticket.key.attempt == 0 || log.job.attempt == ticket.key.attempt

@@ -213,7 +213,24 @@ impl Store {
         })
     }
     pub fn catalog(&self) -> Result<Value, Error> {
-        let config = self.effective()?;
+        self.build_catalog(false)
+    }
+    /// Like the picker catalog, but with runtime effort constraints instead
+    /// of suggested choices. The server uses this before accepting a switch.
+    pub fn settings_catalog(&self) -> Result<Value, Error> {
+        self.build_catalog(true)
+    }
+    fn build_catalog(&self, for_validation: bool) -> Result<Value, Error> {
+        let config = if for_validation {
+            // existing sessions use saved connections, not machine assignments.
+            // retain picker model ordering for provider-only commands, but do
+            // not require the unrelated default assignments to be runnable.
+            let (mut config, _) = self.config()?;
+            self.overrides(&mut config);
+            config
+        } else {
+            self.effective()?
+        };
         let providers: Vec<_> = config
             .connections
             .iter()
@@ -233,17 +250,30 @@ impl Store {
                         models.push(id);
                     }
                 }
-                let efforts: &[&str] = if c.adapter == "claude" {
-                    &["low", "medium", "high"]
-                } else {
-                    &["minimal", "low", "medium", "high"]
+                let efforts: &[&str] = match (c.adapter.as_str(), for_validation) {
+                    ("claude", true) => crate::claude::EFFORTS,
+                    ("claude", false) => &["low", "medium", "high"],
+                    (_, true) => &[],
+                    (_, false) => &["minimal", "low", "medium", "high"],
                 };
                 let mut entry = json!({
                     "name": c.id, "models": models, "efforts": efforts,
                     "model_efforts": crate::catalog::model_efforts(&c.adapter)
                 });
+                if for_validation
+                    && let Some(model) = models.first()
+                    && (model.trim().is_empty()
+                        || model.len() > 512
+                        || model.chars().any(char::is_control)
+                        || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
+                {
+                    entry["invalid_default_model"] = json!(true);
+                }
                 if c.adapter == "codex" {
                     entry["default_model"] = json!(codex_model(c, ""));
+                    if for_validation {
+                        entry["legacy_efforts"] = json!(crate::codex::LEGACY_EFFORTS);
+                    }
                 }
                 entry
             })

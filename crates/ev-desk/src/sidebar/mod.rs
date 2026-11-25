@@ -123,72 +123,6 @@ impl CursorLabel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CursorLabel, HeldKey, HeldRefresh};
-    use ev_gauge::alloc::{installed, thread_counts};
-    use std::hint::black_box;
-    use std::sync::mpsc;
-
-    #[test]
-    fn a_late_held_answer_cannot_overwrite_the_current_request() {
-        let wanted = HeldKey {
-            epoch: 2,
-            generation: 5,
-            range: 100..120,
-        };
-        let mut held = HeldRefresh::default();
-        for stale in [
-            HeldKey {
-                epoch: 1,
-                ..wanted.clone()
-            },
-            HeldKey {
-                generation: 4,
-                ..wanted.clone()
-            },
-            HeldKey {
-                range: 0..20,
-                ..wanted.clone()
-            },
-            wanted.clone(),
-        ] {
-            let (send, receive) = mpsc::sync_channel(1);
-            held.pending = Some((stale, receive));
-            assert!(held.take(Some(&wanted)).is_none());
-            assert!(
-                held.pending.is_some(),
-                "keep the slot while work is in flight"
-            );
-            send.send(Vec::new()).unwrap();
-            let current = held.pending.as_ref().unwrap().0 == wanted;
-            assert_eq!(held.take(Some(&wanted)).is_some(), current);
-            assert!(
-                held.pending.is_none(),
-                "release the slot even for stale work"
-            );
-            assert_eq!(held.done.as_ref(), current.then_some(&wanted));
-        }
-    }
-
-    #[test]
-    fn a_warm_plural_cursor_label_does_not_allocate() {
-        assert!(installed());
-        let mut label = CursorLabel::default();
-        let title = "".into();
-        assert_eq!(label.get(&title, 2), "No input yet: 2 children failed");
-        let before = thread_counts().0;
-        for _ in 0..64 {
-            black_box(label.get(black_box(&title), black_box(2)));
-        }
-        assert_eq!(thread_counts().0 - before, 0);
-        let title = "New title".into();
-        assert_eq!(label.get(&title, 2), "New title: 2 children failed");
-        assert_eq!(label.get(&title, 1), "New title: 1 child failed");
-        assert_eq!(label.get(&title, 0), "");
-    }
-}
-
 /// What the sidebar says when no row shows: `Looking for ev servers`
 /// while no machine has answered, `No sessions yet` when the machines
 /// list none, `No matching sessions` when the filters keep none.
@@ -620,5 +554,71 @@ fn describe(row: &SidebarRow) -> String {
     match &row.more {
         Some(_) => format!("view-more {}", row.summary.title),
         None => format!("session {}", row.summary.title),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CursorLabel, HeldKey, HeldRefresh};
+    use ev_gauge::alloc::{installed, thread_counts};
+    use std::hint::black_box;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_late_held_answer_cannot_overwrite_the_current_request() {
+        let wanted = HeldKey {
+            epoch: 2,
+            generation: 5,
+            range: 100..120,
+        };
+        let mut held = HeldRefresh::default();
+        for stale in [
+            HeldKey {
+                epoch: 1,
+                ..wanted.clone()
+            },
+            HeldKey {
+                generation: 4,
+                ..wanted.clone()
+            },
+            HeldKey {
+                range: 0..20,
+                ..wanted.clone()
+            },
+            wanted.clone(),
+        ] {
+            let (send, receive) = mpsc::sync_channel(1);
+            held.pending = Some((stale, receive));
+            assert!(held.take(Some(&wanted)).is_none());
+            assert!(
+                held.pending.is_some(),
+                "keep the slot while work is in flight"
+            );
+            send.send(Vec::new()).unwrap();
+            let current = held.pending.as_ref().unwrap().0 == wanted;
+            assert_eq!(held.take(Some(&wanted)).is_some(), current);
+            assert!(
+                held.pending.is_none(),
+                "release the slot even for stale work"
+            );
+            assert_eq!(held.done.as_ref(), current.then_some(&wanted));
+        }
+    }
+
+    #[test]
+    fn a_warm_plural_cursor_label_does_not_allocate() {
+        assert!(installed());
+        let mut label = CursorLabel::default();
+        let title = "".into();
+        assert_eq!(label.get(&title, 2), "No input yet: 2 children failed");
+        let before = thread_counts().0;
+        for _ in 0..64 {
+            black_box(label.get(black_box(&title), black_box(2)));
+        }
+        assert_eq!(thread_counts().0 - before, 0);
+        let title = "New title".into();
+        assert_eq!(label.get(&title, 2), "New title: 2 children failed");
+        assert_eq!(label.get(&title, 1), "New title: 1 child failed");
+        assert_eq!(label.get(&title, 0), "");
     }
 }

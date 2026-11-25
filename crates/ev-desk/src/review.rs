@@ -36,24 +36,13 @@ enum Mode {
     Walk,
 }
 
+#[derive(Default)]
 struct History {
     commits: Vec<body::PreparedCommit>,
     next: Option<usize>,
     total: Option<usize>,
     loaded: bool,
     selected: usize,
-}
-
-impl Default for History {
-    fn default() -> Self {
-        Self {
-            commits: Vec::new(),
-            next: None,
-            total: None,
-            loaded: false,
-            selected: 0,
-        }
-    }
 }
 
 impl History {
@@ -71,6 +60,8 @@ impl History {
 }
 
 #[derive(Default)]
+// view mode, focus and picker visibility are independent
+#[allow(clippy::struct_excessive_bools)]
 struct Patch {
     trees: Option<Trees>,
     files: Option<Vec<File>>,

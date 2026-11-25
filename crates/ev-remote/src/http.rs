@@ -7,6 +7,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+// tailscaled's LocalAPI expects this host; ev peers get the same one.
+pub(crate) const HOST: &str = "local-tailscaled.sock";
+
 #[derive(Debug, Clone)]
 pub(crate) enum Endpoint {
     Unix(PathBuf),
@@ -50,9 +53,7 @@ pub(crate) fn get(
 ) -> Result<(u16, Vec<u8>), Error> {
     let until = Instant::now() + timeout;
     let connection = endpoint.connect(timeout)?;
-    // tailscaled's LocalAPI expects this host; ev peers get the same one.
-    let host = "local-tailscaled.sock";
-    Ok(get_on(connection, path, host, authorization, limit, until)?)
+    Ok(get_on(connection, path, HOST, authorization, limit, until)?)
 }
 
 #[cfg(test)]

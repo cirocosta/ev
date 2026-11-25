@@ -5,6 +5,8 @@ use ev_host::{Event, ScrollPhase as Phase, ScrollUnit};
 use ev_ui::{EventCx, Id};
 
 #[derive(Default)]
+// scroll phase, axis and pinch are tracked separately
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Input {
     owner: Option<(u64, Option<PanScene>)>,
     decided: bool,
@@ -16,7 +18,10 @@ pub(crate) struct Input {
 }
 
 impl Desk {
-    #[allow(clippy::float_cmp)] // exact zero separates phase markers from motion
+    #[allow(clippy::float_cmp)]
+    // exact zero separates phase markers from motion
+    // keep phase ownership and cancellation ordered per input packet
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn feed_pan_input(
         &mut self,
         cx: &mut EventCx,

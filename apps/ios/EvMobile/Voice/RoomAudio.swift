@@ -74,10 +74,6 @@ final class RoomAudio: @unchecked Sendable {
         CACurrentMediaTime() - voiced.withLock { $0 } < 0.4
     }
 
-    /// The rooms whose sound is up: the audio session is given back only
-    /// when the last one is down, so an old room's teardown never takes
-    /// the session from the room that followed it.
-    private static let live = OSAllocatedUnfairLock(initialState: 0)
     /// Set at the moment of End, on any thread: nothing is started or
     /// started again after it, whatever was already under way.
     private let ended = OSAllocatedUnfairLock(initialState: false)
@@ -108,8 +104,7 @@ final class RoomAudio: @unchecked Sendable {
         // the microphone's sound in small pieces: the room takes it 20 ms
         // at a time, and what arrives in one large piece arrives late.
         try? session.setPreferredIOBufferDuration(0.01)
-        try session.setActive(true)
-        Self.live.withLock { $0 += 1 }
+        try AudioHolds.shared.acquire()
         up = true
         loss = AudioLoss { [weak self] in self?.lose() }
         do {
@@ -179,10 +174,14 @@ final class RoomAudio: @unchecked Sendable {
             $0.format = "in \(Int(format.sampleRate))Hz x\(format.channelCount) "
                 + "out \(Int(speakerFormat.sampleRate))Hz x\(speakerFormat.channelCount)"
         }
-        // the tap owns its converter: a restart makes another of each.
+        // the tap owns its converter and its output buffer: a restart makes
+        // another of each.
         nonisolated(unsafe) let mine = converter
+        // made at the size of the tap's nominal callback, so even the first
+        // callback converts into a buffer that already exists.
+        let scratch = Scratch(format: wire, frames: Scratch.frames(for: 1024, from: format, to: wire))
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.heard(buffer, with: mine, as: wire)
+            self?.heard(buffer, with: mine, into: scratch)
         }
         engine.prepare()
         try engine.start()
@@ -218,10 +217,7 @@ final class RoomAudio: @unchecked Sendable {
         engine.stop()
         guard up else { return }
         up = false
-        // the session goes back only when no other room holds it.
-        if Self.live.withLock({ $0 -= 1; return $0 }) == 0 {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        AudioHolds.shared.release()
     }
 
     /// Queues one packet's sound for the speaker.
@@ -236,7 +232,8 @@ final class RoomAudio: @unchecked Sendable {
         playout.flush()
     }
 
-    private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, as wire: AVAudioFormat) {
+    private func heard(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, into scratch: Scratch) {
+        let wire = scratch.format
         tally.withLock { $0.taps += 1 }
         let epoch = captureEpoch
         if pendingEpoch != epoch {
@@ -246,9 +243,8 @@ final class RoomAudio: @unchecked Sendable {
         }
         guard let epoch, !ended.withLock({ $0 }), isAvailable, let captured else { return }
         Loudness.shared.hear(buffer)
-        let ratio = wire.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
+        let capacity = Scratch.frames(for: buffer.frameLength, from: buffer.format, to: wire)
+        guard let out = scratch.buffer(holding: capacity) else { return }
         var given = false
         var failure: NSError?
         converter.convert(to: out, error: &failure) { _, status in
@@ -278,6 +274,40 @@ final class RoomAudio: @unchecked Sendable {
         tally.withLock {
             $0.packets += count
             $0.loudest = max($0.loudest, peak)
+        }
+    }
+
+    /// The converted sound of one tap callback: one buffer, made with the
+    /// tap and used again by every callback after, so steady-state capture
+    /// does not allocate a PCM buffer per callback (each packet's Data still
+    /// does). It grows only if a callback is larger than any before. Only the
+    /// tap's thread touches it.
+    final class Scratch: @unchecked Sendable {
+        let format: AVAudioFormat
+        private var reused: AVAudioPCMBuffer?
+
+        init(format: AVAudioFormat, frames: AVAudioFrameCount = 0) {
+            self.format = format
+            if frames > 0 {
+                reused = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+            }
+        }
+
+        /// The output frames a callback of `frames` input frames can need,
+        /// with headroom for the converter's resampling state.
+        static func frames(
+            for frames: AVAudioFrameCount, from input: AVAudioFormat, to wire: AVAudioFormat
+        ) -> AVAudioFrameCount {
+            AVAudioFrameCount(Double(frames) * wire.sampleRate / input.sampleRate) + 32
+        }
+
+        func buffer(holding frames: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+            if let reused, reused.frameCapacity >= frames {
+                reused.frameLength = 0
+                return reused
+            }
+            reused = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+            return reused
         }
     }
 

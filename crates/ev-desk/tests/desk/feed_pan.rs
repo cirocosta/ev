@@ -23,7 +23,7 @@ fn canvas(rig: &mut Rig) -> (u64, Rect, usize, u32) {
     let (id, rect, pointer, index) = (
         row.id,
         Rect::new(row.rect.x + area.x, row.rect.y + area.y, area.w, area.h),
-        chunk as *const _ as usize,
+        std::ptr::from_ref(chunk) as usize,
         row.index,
     );
     (id, rect, pointer, feed.row_rev(index).unwrap())
@@ -109,7 +109,10 @@ fn busy_layout_cache_preserves_transformed_inline_overview() {
     rig.nudge();
     let row = canvas(&mut rig);
     let overview = images(&rig, row.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     let gate = rig.desk().refinement_gate();
     gate.hold(true);
     pinch(
@@ -150,7 +153,10 @@ fn busy_layout_cache_preserves_ready_inline_detail() {
     rig.nudge();
     let row = canvas(&mut rig);
     let overview = images(&rig, row.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     pinch(
         &mut rig,
         (row.1.x + 100.0, row.1.y + 30.0),
@@ -195,7 +201,10 @@ fn inline_pinch_keeps_pointer_clip_chunk_and_reading_anchor_then_fit_restores_ov
     let before = canvas(&mut rig);
     let anchor = rig.desk().feed().unwrap().view().surface().anchor();
     let overview = images(&rig, before.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     let (old, old_slot) = overview[0];
     let point = (before.1.x + before.1.w * 0.3, before.1.y + before.1.h * 0.4);
     pinch(&mut rig, point, 1.0, Phase::Began);
@@ -281,7 +290,10 @@ fn inline_overflow_buttons_are_keyboard_accessible_without_hover() {
     let before = canvas(&mut rig);
     let anchor = rig.desk().feed().unwrap().view().surface().anchor();
     let overview = images(&rig, before.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (0.0, 0.0))));
     rig.pump();
     let right = rig
@@ -402,7 +414,10 @@ fn fitted_inline_diagram_pinches_without_overflow_and_unowned_tail_cannot_acquir
     rig.pump();
     let before = canvas(&mut rig);
     let overview = images(&rig, before.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     let point = (before.1.x + 40.0, before.1.y + before.1.h / 2.0);
     pinch(&mut rig, (point.0, before.1.y - 20.0), 1.0, Phase::Began);
     pinch(&mut rig, point, 1.0, Phase::Changed);
@@ -444,7 +459,10 @@ fn pinch_created_overflow_exposes_keyboard_pan_without_relayout() {
     rig.nudge();
     let before = canvas(&mut rig);
     let original = images(&rig, before.1);
-    assert!(!original.is_empty());
+    assert_ne!(
+        original,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     let anchor = rig.desk().feed().unwrap().view().surface().anchor();
     assert!(rig.rect_of("Scroll diagram right").is_none());
     let gate = rig.desk().refinement_gate();
@@ -515,7 +533,10 @@ fn denied_inline_refinement_retries_on_a_permit_only_wake() {
     pinch(&mut rig, point, 0.0, Phase::Ended);
     assert_rests(&mut rig, "denied detail with no owned tiles");
     let overview = images(&rig, before.1);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     let frames = rig.script.handler().stats().frames;
     release();
@@ -537,6 +558,7 @@ fn denied_inline_refinement_retries_on_a_permit_only_wake() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // fit and source changes share the same held refinement
 fn held_inline_refinement_keeps_overview_and_late_tiles_cannot_undo_fit_or_source() {
     let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", WIDE)]));
     rig.resize(700.0, 700.0);
@@ -580,11 +602,11 @@ fn held_inline_refinement_keeps_overview_and_late_tiles_cannot_undo_fit_or_sourc
     assert_eq!(canvas(&mut rig), before);
     let feed = rig.desk().feed().unwrap();
     let index = feed.index_of(before.0).unwrap();
-    feed.pan(index, 100000.0);
+    feed.pan(index, 100_000.0);
     rig.send(Event::Visibility(true));
     rig.pump();
     let edge = images(&rig, before.1);
-    wheel(&mut rig, before.1, (-100000.0, 0.0), Phase::Began);
+    wheel(&mut rig, before.1, (-100_000.0, 0.0), Phase::Began);
     assert_eq!(
         images(&rig, before.1),
         edge,
@@ -822,6 +844,7 @@ fn ordinary_feed_retained_chunk_header_cost() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one gesture retains its owner through motion and momentum
 fn ordinary_feed_vertical_gesture_keeps_owner_and_axis_across_panes_and_momentum() {
     use ev_live::SessionKey;
     use ev_ui::Id;
@@ -1048,7 +1071,10 @@ fn horizontal_pan_precedes_workbench_and_keeps_momentum_outside_the_canvas() {
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.nudge();
     let overview = images(&rig, area);
-    assert!(!overview.is_empty());
+    assert_ne!(
+        overview,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     assert_eq!(rig.desk().feed().unwrap().diagram_pose_counts(), (0, 0));
     let hold = rig.desk().hold_diagram_layout_cache();
     hold(&mut || {

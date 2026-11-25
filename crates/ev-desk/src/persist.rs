@@ -409,7 +409,7 @@ impl Persist {
     /// A successfully registered reference stays claimed after it closes.
     pub(crate) fn claim(&self, tab: Tab) {
         let mut model = lock(&self.shared.model);
-        if !model.claimed.iter().any(|one| one.same_resource(&tab)) {
+        if !model.claimed.iter().any(|one| same_placement(one, &tab)) {
             model.claimed.push(tab);
         }
     }
@@ -843,22 +843,80 @@ fn file_identity(file: &OpenFile) -> Tab {
                 file.root.clone()
             },
             path: crate::file_tabs::normalized(&file.path),
+            session: Some(file.session.clone()),
             extra: std::collections::BTreeMap::default(),
         },
         extra: std::collections::BTreeMap::default(),
     }
 }
 
-fn view_identity(view: &OpenView) -> (&str, &str, &str) {
-    (
-        &view.kind,
-        &view.session.0,
-        if view.kind == "files" {
-            &view.root
-        } else {
-            &view.session.1
-        },
-    )
+fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
+    (&view.kind, &view.session.0, &view.session.1, &view.root)
+}
+
+// a sessionless reference can resolve to a route, but is not itself that route
+fn same_placement(a: &Tab, b: &Tab) -> bool {
+    a.route_session() == b.route_session() && a.same_resource(b)
+}
+
+fn legacy_placement<'a>(
+    tab: &Tab,
+    original: &'a workbench::Workbench,
+    live: &workbench::Workbench,
+    claimed: &[Tab],
+) -> Option<&'a Tab> {
+    tab.route_session()?;
+    let old = original
+        .columns
+        .iter()
+        .flat_map(|column| &column.tabs)
+        .find(|old| old.route_session().is_none() && old.same_resource(tab))?;
+    // a closed route still counts: the survivor must not inherit ambiguous metadata
+    let unique = live
+        .columns
+        .iter()
+        .flat_map(|column| &column.tabs)
+        .filter(|one| one.same_resource(old))
+        .take(2)
+        .count()
+        == 1
+        && !claimed.iter().any(|one| {
+            one.route_session().is_some() && one.same_resource(old) && !same_placement(one, tab)
+        });
+    unique.then_some(old)
+}
+
+fn copy_tab_extensions(tab: &mut Tab, old: &Tab) {
+    use workbench::ViewReference::{Details, Files, Review, Timeline};
+    match (tab, old) {
+        (
+            Tab::FileReference { file, extra },
+            Tab::FileReference {
+                file: old,
+                extra: outer,
+            },
+        ) => {
+            file.extra.clone_from(&old.extra);
+            extra.clone_from(outer);
+        }
+        (
+            Tab::ViewReference { view, extra },
+            Tab::ViewReference {
+                view: old,
+                extra: outer,
+            },
+        ) => {
+            extra.clone_from(outer);
+            match (view, old) {
+                (Details { extra, .. }, Details { extra: old, .. })
+                | (Timeline { extra, .. }, Timeline { extra: old, .. })
+                | (Files { extra, .. }, Files { extra: old, .. })
+                | (Review { extra, .. }, Review { extra: old, .. }) => extra.clone_from(old),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
 }
 
 fn merge_placement(
@@ -869,78 +927,52 @@ fn merge_placement(
     let mut bench = live.clone();
     bench.extra.clone_from(&original.extra);
     bench.groups.clone_from(&original.groups);
-    let emitted = |tab: &Tab| {
-        live.columns
-            .iter()
-            .any(|column| column.tabs.iter().any(|one| one.same_resource(tab)))
-    };
-    for column in &mut bench.columns {
+    let mut migrated = Vec::new();
+    for (column, live_column) in bench.columns.iter_mut().zip(&live.columns) {
         if let Some(old) = original.columns.iter().find(|old| old.id == column.id) {
             column.extra.clone_from(&old.extra);
         }
-        for tab in &mut column.tabs {
-            if let Some(old) = original
+        for (tab, live_tab) in column.tabs.iter_mut().zip(&live_column.tabs) {
+            let old = original
                 .columns
                 .iter()
                 .flat_map(|column| &column.tabs)
-                .find(|old| old.same_resource(tab))
-            {
-                match (tab, old) {
-                    (
-                        Tab::FileReference { file, extra },
-                        Tab::FileReference {
-                            file: old,
-                            extra: outer,
-                        },
-                    ) => {
-                        file.extra.clone_from(&old.extra);
-                        extra.clone_from(outer);
-                    }
-                    (
-                        Tab::ViewReference { view, extra },
-                        Tab::ViewReference {
-                            view: old,
-                            extra: outer,
-                        },
-                    ) => {
-                        extra.clone_from(outer);
-                        match (view, old) {
-                            (
-                                workbench::ViewReference::Details { extra, .. },
-                                workbench::ViewReference::Details { extra: old, .. },
-                            )
-                            | (
-                                workbench::ViewReference::Timeline { extra, .. },
-                                workbench::ViewReference::Timeline { extra: old, .. },
-                            )
-                            | (
-                                workbench::ViewReference::Files { extra, .. },
-                                workbench::ViewReference::Files { extra: old, .. },
-                            )
-                            | (
-                                workbench::ViewReference::Review { extra, .. },
-                                workbench::ViewReference::Review { extra: old, .. },
-                            ) => extra.clone_from(old),
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
+                .find(|old| same_placement(old, live_tab))
+                .or_else(|| {
+                    let old = legacy_placement(live_tab, original, live, claimed)?;
+                    migrated.push((old, live_tab));
+                    Some(old)
+                });
+            if let Some(old) = old {
+                copy_tab_extensions(tab, old);
             }
         }
         column.active = column
             .active
             .as_ref()
-            .and_then(|active| column.tabs.iter().find(|tab| tab.same_resource(active)))
+            .and_then(|active| column.tabs.iter().find(|tab| same_placement(tab, active)))
             .cloned();
     }
+    let destination = |tab: &Tab| {
+        migrated
+            .iter()
+            .find_map(|(old, live)| std::ptr::eq(*old, tab).then_some(*live))
+            .or_else(|| {
+                live.columns
+                    .iter()
+                    .flat_map(|column| &column.tabs)
+                    .find(|one| same_placement(one, tab))
+            })
+    };
     for (at, old) in original.columns.iter().enumerate() {
         let opaque: Vec<_> = old
             .tabs
             .iter()
             .enumerate()
             .filter(|(_, tab)| !matches!(tab, Tab::Changes { .. }))
-            .filter(|(_, tab)| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
+            .filter(|(_, tab)| {
+                destination(tab).is_none() && !claimed.iter().any(|one| same_placement(one, tab))
+            })
             .map(|(at, tab)| (at, tab.clone()))
             .collect();
         if opaque.is_empty() {
@@ -949,9 +981,8 @@ fn merge_placement(
         if let Some(column) = bench.columns.iter_mut().find(|column| column.id == old.id) {
             for (old_at, tab) in opaque {
                 let before = old.tabs[old_at + 1..].iter().find_map(|next| {
-                    emitted(next)
-                        .then(|| column.tabs.iter().position(|one| one.same_resource(next)))
-                        .flatten()
+                    let next = destination(next)?;
+                    column.tabs.iter().position(|one| same_placement(one, next))
                 });
                 column.tabs.insert(before.unwrap_or(column.tabs.len()), tab);
             }
@@ -960,7 +991,7 @@ fn merge_placement(
             column.tabs = opaque.into_iter().map(|(_, tab)| tab).collect();
             column.active = column
                 .active
-                .filter(|active| column.tabs.iter().any(|tab| tab.same_resource(active)));
+                .filter(|active| column.tabs.iter().any(|tab| same_placement(tab, active)));
             bench.columns.insert(at.min(bench.columns.len()), column);
         }
     }
@@ -1068,6 +1099,72 @@ mod tests {
         assert_eq!(
             merge_placement(&original, &live, &[]).columns[0].tabs,
             original.columns[0].tabs
+        );
+    }
+
+    #[test]
+    fn rewriting_keeps_ambiguous_legacy_file_metadata_separate() {
+        assert_legacy_metadata(
+            "file",
+            serde_json::json!({
+                "file": {"machine":"alpha", "root":"/work", "path":"notes.txt"}
+            }),
+        );
+    }
+
+    #[test]
+    fn rewriting_keeps_ambiguous_legacy_files_view_metadata_separate() {
+        assert_legacy_metadata(
+            "view",
+            serde_json::json!({
+                "view": {"kind":"files", "machine":"alpha", "root":"/work"}
+            }),
+        );
+    }
+
+    fn assert_legacy_metadata(kind: &str, base: serde_json::Value) {
+        let mut legacy = base.clone();
+        legacy[kind]["future"] = serde_json::json!(7);
+        legacy["tab_color"] = serde_json::json!("blue");
+        let mut a = base.clone();
+        a[kind]["session"] = serde_json::json!(["alpha", "a"]);
+        let mut b = base;
+        b[kind]["session"] = serde_json::json!(["alpha", "b"]);
+        let mut saved_a = a.clone();
+        saved_a["tab_color"] = serde_json::json!("green");
+        let bench = |tabs: Vec<serde_json::Value>| -> workbench::Workbench {
+            serde_json::from_value(serde_json::json!({
+                "columns": [{"id": 1, "tabs": tabs, "width": 560}], "next_id": 2
+            }))
+            .unwrap()
+        };
+        let rewritten = |original, live, claimed| {
+            let live = bench(live);
+            let claimed = bench(claimed);
+            let merged = merge_placement(&bench(original), &live, &claimed.columns[0].tabs);
+            serde_json::to_value(&merged.columns[0].tabs).unwrap()
+        };
+
+        // the exact match wins, and the ambiguous record keeps its position
+        // and both extension fields even when both live tabs were claimed.
+        assert_eq!(
+            rewritten(
+                vec![legacy.clone(), saved_a.clone()],
+                vec![a.clone(), b.clone()],
+                vec![a.clone(), b.clone()],
+            ),
+            serde_json::json!([legacy, saved_a, b])
+        );
+        assert_eq!(
+            rewritten(vec![legacy.clone()], vec![a.clone()], vec![a.clone(), b]),
+            serde_json::json!([a, legacy])
+        );
+        let mut migrated = a.clone();
+        migrated[kind]["future"] = serde_json::json!(7);
+        migrated["tab_color"] = serde_json::json!("blue");
+        assert_eq!(
+            rewritten(vec![legacy], vec![a.clone()], vec![a]),
+            serde_json::json!([migrated])
         );
     }
 

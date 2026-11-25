@@ -45,7 +45,17 @@ public enum LiveRoom {
         public var epoch: UInt64
         public var captureEpoch: UInt64?
         public var error: String?
+        /// Why the room stopped, when the server names it: `media_lost`
+        /// for a media socket that dropped, as a network change does.
+        public var cause: String?
         public var transcripts: [Line]
+
+        /// Over because its sound was cut off, not ended: a room to offer
+        /// to join again.
+        public var lostMedia: Bool {
+            state.isOver && cause == "media_lost"
+        }
+
         /// The size of the answer this was read from, for the record of
         /// what polling costs; 0 when nobody measured.
         public internal(set) var bytes = 0
@@ -63,11 +73,12 @@ public enum LiveRoom {
             epoch = c.lenient(.epoch, 0)
             captureEpoch = c.lenient(.captureEpoch, nil)
             error = c.lenient(.error, nil)
+            cause = c.lenient(.cause, nil)
             transcripts = c.lenient(.transcripts, [])
         }
 
         enum CodingKeys: String, CodingKey {
-            case room, generation, state, muted, epoch, error, transcripts
+            case room, generation, state, muted, epoch, error, cause, transcripts
             case captureEpoch = "capture_epoch"
         }
     }

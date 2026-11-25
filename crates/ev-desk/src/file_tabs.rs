@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_edit::editor::EditEnv;
-use ev_live::{Fate, SessionKey};
+use ev_live::SessionKey;
 use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
 
 use crate::app::Desk;
@@ -38,9 +38,6 @@ use crate::record::workbench::{FileReference, OpenFile};
 use crate::theme::role;
 use crate::views::{Body, View, Views};
 use crate::wiring::Mail;
-
-/// What a claim says when the hub dropped its outcome unread.
-const UNKNOWN_CLAIM: &str = "Could not tell whether control was taken: the server's answer was lost. Your draft is kept; check the session's control and try again.";
 
 /// Which file a tab shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,12 +61,14 @@ impl Identity {
     }
 }
 
-impl From<&Identity> for FileReference {
-    fn from(identity: &Identity) -> Self {
+impl From<&FileTab> for FileReference {
+    fn from(tab: &FileTab) -> Self {
+        let identity = &tab.identity;
         Self {
             machine: identity.machine.to_string(),
             root: identity.root.to_string(),
             path: identity.path.clone(),
+            session: Some(crate::persist::record_key(tab.session())),
             extra: std::collections::BTreeMap::new(),
         }
     }
@@ -101,9 +100,8 @@ pub struct FileTab {
     /// Names the tab for good, as a session tab's serial does.
     pub serial: u64,
     pub identity: Identity,
-    /// The session the file was opened from: its server answers.
-    pub session: SessionKey,
     pub host: Host<FileAdapter>,
+    pending_route: Option<SessionKey>,
     /// The file's name, for the strip.
     pub label: String,
     /// What the page says while the editor is not on screen.
@@ -129,6 +127,11 @@ pub struct FileTab {
 }
 
 impl FileTab {
+    /// The admitted route, independent of the view's visual owner.
+    pub fn session(&self) -> &SessionKey {
+        self.host.adapter().session()
+    }
+
     /// Whether unsaved edits are in the editor.
     pub fn dirty(&self) -> bool {
         self.host.dirty()
@@ -251,10 +254,24 @@ impl Desk {
             return;
         }
         let identity = identity_of(&session.machine, cwd, path);
+        // With identical native cwd and path inputs the same server resolves
+        // the same target. Do not infer equivalence from display roots,
+        // aliases, or managed and pod workspaces.
+        let shared_root = self
+            .tabs
+            .find(session)
+            .and_then(|at| self.tabs.get(at))
+            .map(|tab| &tab.data.facts().facts)
+            .filter(|facts| facts.native_file_root && facts.cwd == *cwd)
+            .map(|facts| Arc::clone(&facts.cwd));
         let found = self
             .views
             .file_iter()
-            .find(|t| t.identity == identity)
+            .find(|t| {
+                t.identity == identity
+                    && (t.session() == session
+                        || (shared_root.is_some() && t.host.adapter().shared_root == shared_root))
+            })
             .map(|tab| tab.serial);
         let serial = match found {
             // opened again from here: the tab is placed after this
@@ -262,9 +279,17 @@ impl Desk {
             // opened it, which may close
             Some(serial) => {
                 self.views.reparent(serial, session);
+                let tab = self.views.file_mut(serial).expect("found file");
+                tab.pending_route = if tab.session() == session {
+                    tab.host.adapter_mut().shared_root = shared_root;
+                    None
+                } else {
+                    Some(session.clone())
+                };
+                self.admit_file_route(serial);
                 serial
             }
-            None => self.make_file_tab(origin, session, identity, line, true),
+            None => self.make_file_tab(origin, session, identity, line, (true, shared_root)),
         };
         if self
             .views
@@ -303,6 +328,27 @@ impl Desk {
         self.show_file(serial);
     }
 
+    fn admit_file_route(&mut self, serial: u64) {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        if tab.pending_route.is_none() || !tab.host.change_route() {
+            return;
+        }
+        self.claim_resource(Resource::View(serial));
+        let tab = self.views.file_mut(serial).expect("admitted file");
+        let session = tab.pending_route.take().expect("pending route");
+        tab.host.adapter_mut().rebind(&session);
+        if let Some(preview) = tab.preview.take() {
+            self.md_retirement.retire(self.wiring.hub(), preview);
+        }
+        if !tab.unstarted && *tab.host.phase() != Phase::Ready {
+            tab.host.start();
+            tab.describe();
+        }
+        self.tabs_dirty = true;
+    }
+
     /// A tab for `identity`. With `start` it reads the file now; without
     /// (a tab restored from the records) it waits until it is shown, so a
     /// window that opens with many remembered files asks for none.
@@ -312,7 +358,7 @@ impl Desk {
         session: &SessionKey,
         identity: Identity,
         line: u32,
-        start: bool,
+        (start, shared_root): (bool, Option<Arc<str>>),
     ) -> u64 {
         let serial = self.views.next_serial();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -323,6 +369,7 @@ impl Desk {
             self.wiring.hub().file_requests(),
             session.clone(),
             &identity.path,
+            shared_root,
         );
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
         host.set_line((line as usize).max(1));
@@ -338,8 +385,8 @@ impl Desk {
         let mut tab = FileTab {
             serial,
             identity,
-            session: session.clone(),
             host,
+            pending_route: None,
             label,
             page: String::new(),
             focus: true,
@@ -376,12 +423,22 @@ impl Desk {
                 }),
                 path: normalized(&record.path),
             };
-            if identity.path.is_empty() || self.views.file_iter().any(|t| t.identity == identity) {
+            let session = SessionKey::new(&record.session.0, &record.session.1);
+            if identity.path.is_empty()
+                || self
+                    .views
+                    .file_iter()
+                    .any(|t| t.session() == &session && t.identity == identity)
+            {
                 continue;
             }
-            let session = SessionKey::new(&record.session.0, &record.session.1);
-            let serial =
-                self.make_file_tab(self.panes.command(), &session, identity, record.line, false);
+            let serial = self.make_file_tab(
+                self.panes.command(),
+                &session,
+                identity,
+                record.line,
+                (false, None),
+            );
             if record.shown {
                 shown = Some(serial);
             }
@@ -397,7 +454,7 @@ impl Desk {
         self.views
             .file_iter()
             .map(|tab| OpenFile {
-                session: crate::persist::record_key(&tab.session),
+                session: crate::persist::record_key(tab.session()),
                 root: tab.identity.root.to_string(),
                 path: tab.identity.path.clone(),
                 line: match tab.host.phase() {
@@ -444,6 +501,10 @@ impl Desk {
             return;
         };
         let answered = tab.host.answer(ticket, answer);
+        self.documents_consumed += 1;
+        if answered == Answered::Stale {
+            return;
+        }
         // what the answer queued (the save a claim retries, a reload) goes
         // out now: a hidden tab is not shown, so nothing else would send it
         let queued = tab.host.pump();
@@ -452,8 +513,9 @@ impl Desk {
             self.views.file_closing.push((serial, true));
         } else if queued == Step::Close {
             self.views.file_closing.push((serial, false));
+        } else {
+            self.admit_file_route(serial);
         }
-        self.documents_consumed += 1;
         self.again = true;
     }
 
@@ -488,17 +550,7 @@ impl Desk {
         let hub = self.wiring.hub();
         let requests = Arc::clone(&self.requests);
         for tab in self.views.file_iter_mut() {
-            let Some(id) = tab.host.adapter().claim_request() else {
-                continue;
-            };
-            let outcome = match requests.fate(&tab.session, id) {
-                Fate::Waiting => continue,
-                Fate::Accepted => Ok(()),
-                Fate::Failed(error) => Err(error.to_string()),
-                Fate::Unknown => Err(UNKNOWN_CLAIM.to_owned()),
-            };
-            hub.acknowledge(&tab.session, id);
-            tab.host.adapter_mut().end_claim(outcome);
+            tab.host.adapter_mut().settle_claims(hub, &requests);
         }
     }
 

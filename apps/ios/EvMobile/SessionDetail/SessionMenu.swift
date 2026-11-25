@@ -104,12 +104,19 @@ struct SessionMenu: View {
     private func archive(stoppingTurn: Bool, turn: String?, children: StopChildren? = nil) {
         guard !archiving else { return }
         archiving = true
+        let (client, id, guards) = (model.client, model.id, guards)
+        let ref = SessionRef(server: client.endpoint.baseURL, id: id)
+        // the session meant now: by the answer, the page may show a
+        // replacement made under the same id (#1565).
+        let meant = Self.meant(model.info, stopping: children)
         Task {
             defer { archiving = false }
             do {
-                let outcome = try await model.client.archive(
-                    model.id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children
-                )
+                let outcome = try await Self.archive(meaning: meant, at: ref, in: sessions) {
+                    try await client.archive(
+                        id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children
+                    )
+                }
                 switch outcome {
                 case let .wouldStopTurn(turn):
                     // a turn is under way, running or waiting on a person: ask.
@@ -137,10 +144,8 @@ struct SessionMenu: View {
                             stop: StopChildren(incarnation: incarnation, children: running.map(\.id)), turn: turn
                         )
                     }
-                case .done:
-                    leave(problem: nil)
-                case let .doneWith(problem):
-                    leave(problem: problem)
+                case .done, .doneWith:
+                    dismiss() // the lists heard of it in `archive`.
                 }
             } catch {
                 model.error = "Could not archive the session: \(error.localizedDescription)"
@@ -156,9 +161,25 @@ struct SessionMenu: View {
         sessions?.guards(for: model.client.endpoint.baseURL)
     }
 
-    private func leave(problem: String?) {
-        sessions?.archived(SessionRef(server: model.client.endpoint.baseURL, id: model.id), problem: problem)
-        dismiss()
+    /// The incarnation an archive is meant for: the one whose subagents
+    /// the person agreed to stop, or else the one on the page.
+    nonisolated static func meant(_ info: SessionInfo?, stopping: StopChildren?) -> String? {
+        stopping?.incarnation ?? info?.incarnation
+    }
+
+    /// Sends an archive and, once done, takes the incarnation `meant` out
+    /// of the lists, with any problem the server reported after closing it.
+    static func archive(
+        meaning meant: String?, at ref: SessionRef, in sessions: SessionsModel?,
+        _ send: () async throws -> Archived
+    ) async throws -> Archived {
+        let outcome = try await send()
+        switch outcome {
+        case .done: sessions?.archived(ref, incarnation: meant)
+        case let .doneWith(problem): sessions?.archived(ref, incarnation: meant, problem: problem)
+        case .wouldStopTurn, .turnMoved, .childrenRunning: break
+        }
+        return outcome
     }
 }
 

@@ -200,7 +200,10 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
     assert!(same_selection(&filters[0], &filters[1]));
 
     let hub = Hub::new(
-        Arc::new(Staged::new(Vec::new(), Default::default())),
+        Arc::new(Staged::new(
+            Vec::new(),
+            std::collections::HashMap::default(),
+        )),
         Wakes::new(|| {}),
         Config::default(),
     );

@@ -202,7 +202,7 @@ impl Desk {
     /// folders found in them that nobody listed (the data plane has no
     /// recursive listing), up to a bound.
     pub(crate) fn palette_sync_files(&mut self) {
-        let Some(palette) = &self.palette else {
+        let Some(palette) = &mut self.palette else {
             return;
         };
         if palette.scope() != Scope::Files || palette.files == Files::Unavailable {
@@ -214,13 +214,19 @@ impl Desk {
         let Some(tree) = self.files.get(&key) else {
             return;
         };
-        let (root, files, more) = (tree.root(), tree.known_files(), tree.unasked_folders());
-        if let Some(palette) = &mut self.palette {
-            match root {
-                Some(Ok(())) => palette.set_file_paths(Ok(files)),
-                Some(Err(why)) => palette.set_file_paths(Err(why.to_owned())),
-                None => {}
-            }
+        if palette.names_ticket == tree.names_ticket {
+            return;
+        }
+        palette.names_ticket = tree.names_ticket;
+        match tree.root() {
+            Some(Ok(())) => {}
+            Some(Err(why)) => return palette.set_file_paths(Err(why.to_owned())),
+            None => return,
+        }
+        let (files, more, partial) = tree.picker_paths();
+        palette.set_file_paths(Ok(files));
+        if partial {
+            palette.files = Files::Partial;
         }
         let left = FOLDERS.saturating_sub(self.palette_folders);
         for folder in more.into_iter().take(left) {
@@ -268,12 +274,23 @@ impl Desk {
         palette.sync_sessions(&snap);
         palette.poll();
         let out = palette::declare(ui, &self.styles, palette);
+        // A scope change and Enter can share a frame. Check the file target
+        // against the listing generation before syncing the palette below.
+        let run = out.run.filter(|target| {
+            !matches!(target, Target::File(_))
+                || palette.names_ticket
+                    == palette
+                        .context
+                        .as_ref()
+                        .and_then(|key| self.files.get(key))
+                        .and_then(|tree| tree.names_ticket)
+        });
         if out.changed {
             self.palette_files();
         }
         if out.close {
             self.close_palette();
-        } else if let Some(target) = out.run {
+        } else if let Some(target) = run {
             self.run_target(target);
         }
     }

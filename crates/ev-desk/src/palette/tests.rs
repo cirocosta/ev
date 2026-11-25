@@ -191,6 +191,45 @@ fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target() {
 }
 
 #[test]
+fn a_same_count_file_update_replaces_the_candidate() {
+    let mut palette = Palette::new(Vec::new(), Scope::Files);
+    palette.set_file_paths(Ok(vec!["old.rs".into()]));
+    assert_eq!(labels(&palette), ["old.rs"]);
+    palette.set_file_paths(Ok(vec!["new.rs".into()]));
+    assert_eq!(labels(&palette), ["new.rs"]);
+    assert!(palette.disarmed());
+}
+
+#[test]
+fn old_file_rows_cannot_open_while_the_replacement_builds() {
+    let mut palette = Palette::new(Vec::new(), Scope::Files);
+    palette.set_file_paths(Ok(vec!["old.rs".into()]));
+    let old = Target::File("old.rs".into());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    palette.hook(Arc::new(move |kind, _| {
+        if kind == "files" {
+            started_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }
+    }));
+    palette.set_file_paths(Ok((0..600).map(|i| format!("new-{i}.rs")).collect()));
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let (shown, enter, pick) = (
+        labels(&palette) == ["old.rs"],
+        palette.enter(),
+        palette.pick(&old),
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!((shown, enter, pick), (true, None, None));
+    palette.settle();
+    assert!(!labels(&palette).contains(&"old.rs"));
+}
+
+#[test]
 fn files_request_is_lazy_once_per_palette_and_unavailable_without_session() {
     let mut palette = Palette::new(Vec::new(), Scope::All);
     assert!(!palette.wants_files());

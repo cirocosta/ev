@@ -427,7 +427,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Paints the full-width layout through an additional window-space clip.
     pub fn paint_clipped(&self, frame: &mut Frame, clip: Rect) {
         self.paint_clipped_with(frame, clip, |_, _, chunk, frame, slot| {
-            frame.draw(chunk, slot)
+            frame.draw(chunk, slot);
         });
     }
 

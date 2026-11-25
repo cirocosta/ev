@@ -8,7 +8,8 @@
 //! The commands share three rules. One that creates something carries the
 //! `id` the client chose for it, which makes a repeat safe. One that must
 //! not overwrite a newer change carries `expect`, what the client last saw.
-//! All but `control.claim` and `voice.record` check session control.
+//! Commands check session control except `control.claim`, `voice.record`,
+//! and a guarded interrupt with `take_control`.
 use serde::{Deserialize, Serialize};
 
 use crate::event::is_zero;
@@ -152,6 +153,9 @@ pub struct Discard {
 pub struct Interrupt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<ExpectTurn>,
+    /// Take control only when interrupting the named turn, without `stop_children`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_children: Option<crate::StopChildren>,
 }

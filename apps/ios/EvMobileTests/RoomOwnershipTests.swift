@@ -179,15 +179,10 @@ import Testing
     return (left, ends)
 }
 
-@MainActor @Test func aRoomThatWasEndedIsLetGo() async {
-    let after = await roomLeftBehind(allowed: true)
-    #expect(after.room == nil)
-    #expect(after.ends == 1)
-}
-
-@MainActor @Test func aRoomThatWasNotAdmittedIsLetGo() async {
-    // the microphone is refused: the room ends itself, with a reason.
-    let after = await roomLeftBehind(allowed: false)
+/// Ended by the person, or ending itself when the microphone is refused:
+/// either way the room is let go, and says it ended once.
+@MainActor @Test(arguments: [true, false]) func aRoomIsLetGo(allowed: Bool) async {
+    let after = await roomLeftBehind(allowed: allowed)
     #expect(after.room == nil)
     #expect(after.ends == 1)
 }

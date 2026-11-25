@@ -465,8 +465,8 @@ fn skill_route(session: &str, route: &str, skill: &str, path: &str) -> String {
 mod async_tests {
     //! The async file calls against a scripted server: the same routes,
     //! bodies and refusals as the blocking ones.
+    use crate::Error;
     use crate::scripted::{ok, refused, serve};
-    use crate::{Client, Endpoint, Error};
     use ev_protocol::FileContent;
 
     fn file(version: &str, content: &str) -> FileContent {
@@ -503,20 +503,24 @@ mod async_tests {
     #[tokio::test]
     async fn a_save_puts_path_content_and_version_only_and_answers_the_new_version() {
         let reply = r#"{"path":"src/a b.rs","content":"new\n","version":"v2"}"#;
-        let (transport, mut seen, task) = serve(vec![ok(reply)]).await;
+        let (transport, mut seen, task) = serve(vec![ok(reply), ok("not JSON")]).await;
         let saved = transport
             .save_file("s", &file("v1", "new\n"))
             .await
             .unwrap();
         let request = seen.recv().await.unwrap();
         assert!(request.head.starts_with("PUT /v1/sessions/s/file HTTP/1.1"));
-        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
         assert_eq!(
-            body,
-            serde_json::json!({"path":"src/a b.rs","content":"new\n","version":"v1"}),
-            "read-only metadata never reaches the save route"
+            request.body,
+            r#"{"path":"src/a b.rs","content":"new\n","version":"v1"}"#
         );
         assert_eq!(saved.version, "v2");
+        let error = transport
+            .save_file("s", &file("v1", "new\n"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Decode(text) if text.starts_with("/v1/sessions/s/file:")));
+        assert_eq!(seen.recv().await.unwrap().body, request.body);
         task.await.unwrap();
     }
 
@@ -568,32 +572,21 @@ mod async_tests {
 
     #[tokio::test]
     async fn a_lost_connection_is_an_io_error_and_a_save_is_not_sent_again() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = Client::new(
-            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "test",
-        );
-        let transport = client.transport().unwrap();
-        let accepted = tokio::spawn(async move {
-            let mut count = 0;
-            // drop each connection after it is made, without an answer.
-            while let Ok(Ok((stream, _))) =
-                tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
-            {
-                count += 1;
-                drop(stream);
-            }
-            count
-        });
+        let reply = r#"{"path":"src/a b.rs","content":"y","version":"v2"}"#;
+        let (transport, mut seen, server) = serve(vec![String::new(), ok(reply)]).await;
         let error = transport
             .save_file("s", &file("v1", "x"))
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Io(_)), "{error:?}");
-        assert_eq!(
-            accepted.await.unwrap(),
-            1,
-            "one attempt: saves are never retried"
-        );
+        // the success must still be waiting for the next explicit save.
+        transport.save_file("s", &file("v1", "y")).await.unwrap();
+        server.await.unwrap();
+        for body in [
+            r#"{"path":"src/a b.rs","content":"x","version":"v1"}"#,
+            r#"{"path":"src/a b.rs","content":"y","version":"v1"}"#,
+        ] {
+            assert_eq!(seen.recv().await.unwrap().body, body);
+        }
     }
 }

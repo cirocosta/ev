@@ -621,11 +621,10 @@ fn a_deep_fold_keeps_both_title_and_plural_failure_cue_at_minimum_width() {
                 (word, t.origin, t.shaped.width())
             })
             .collect::<Vec<_>>();
-        let (title_at, title_w) = texts
-            .iter()
-            .find(|(s, _, _)| s == "Fix")
-            .map(|(_, at, w)| (*at, *w))
-            .unwrap_or_else(|| panic!("owning title missing: {texts:?}"));
+        let (title_at, title_w) = texts.iter().find(|(s, _, _)| s == "Fix").map_or_else(
+            || panic!("owning title missing: {texts:?}"),
+            |(_, at, w)| (*at, *w),
+        );
         assert!(
             title_at.x >= ev_desk::sidebar::card_left(6, row.rect.w)
                 && title_at.x + title_w <= fold.x
@@ -633,8 +632,10 @@ fn a_deep_fold_keeps_both_title_and_plural_failure_cue_at_minimum_width() {
         let (cue_at, cue_w) = texts
             .iter()
             .find(|(s, _, _)| s.starts_with(&count.to_string()) && s.ends_with("failed"))
-            .map(|(_, at, w)| (*at, *w))
-            .unwrap_or_else(|| panic!("failure cue missing: {texts:?}"));
+            .map_or_else(
+                || panic!("failure cue missing: {texts:?}"),
+                |(_, at, w)| (*at, *w),
+            );
         assert!(cue_at.x >= 0.0 && cue_at.x + cue_w <= row.rect.w);
         assert!(cue_at.y > title_at.y + 10.0 || cue_at.x >= title_at.x + title_w);
     }

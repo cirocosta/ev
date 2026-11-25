@@ -381,6 +381,8 @@ impl FeedTab {
         }
     }
 
+    // preserve layer order within one visible row traversal
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn paint_panned(&mut self, cx: &mut PaintCx) {
         let start = cx.frame().image_draws().len();
         let factor = cx.scale().0;
@@ -412,7 +414,9 @@ impl FeedTab {
                 let window = clip.intersect(Rect::new(origin.x, origin.y, area.w, area.h));
                 frame.draw_spans(chunk, row_slot);
                 frame.images(before, row_slot);
-                if !window.is_empty() {
+                if window.is_empty() {
+                    frame.images(after, row_slot);
+                } else {
                     let pose = pans.get_mut(&id).filter(|pose| {
                         let scene = pose.scene;
                         let Some(index) = surface.row_index(id) else {
@@ -467,8 +471,6 @@ impl FeedTab {
                                 .draw_ready(pictures, &pose.viewport, local, paint);
                         }
                     }
-                } else {
-                    frame.images(after, row_slot);
                 }
             });
         self.update_active_pans();
@@ -537,6 +539,8 @@ mod tests {
     use ev_raster::diagram::{Grid, TILE};
 
     #[test]
+    // test grid coordinates and dimensions are small integers
+    #[allow(clippy::cast_precision_loss)]
     fn overview_append_matches_full_run_and_visits_only_visible_range() {
         for factor in [1.0, 1.25, 1.5, 2.0] {
             for cols in [12, 120] {
@@ -592,7 +596,10 @@ mod tests {
                             (!draw.rect.intersect(clip).is_empty()).then_some((draw, slot))
                         })
                         .collect::<Vec<_>>();
-                    assert!(!expected.is_empty());
+                    assert_ne!(
+                        expected,
+                        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::SlotId); 0]
+                    );
                     assert_eq!(frame.image_draws(), expected);
                     assert_eq!(frame.slots().len(), 1);
                     eprintln!(
