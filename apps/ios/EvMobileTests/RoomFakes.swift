@@ -2,6 +2,7 @@
 import EvKit
 import Foundation
 import os
+import Testing
 
 /// A room's server, microphone and speaker as stand-ins: they answer when
 /// the test says, so an answer can arrive after what should have
@@ -101,7 +102,16 @@ final class FakeSocket: RoomSocket, @unchecked Sendable {
         done(false)
     }
 
+    /// How often the room asked for the next packet: it asks again only
+    /// once it has handled the one before, so `entered == n + 1` says the
+    /// n-th packet was played or dropped.
+    private let asked = OSAllocatedUnfairLock(initialState: 0)
+    var entered: Int {
+        asked.withLock { $0 }
+    }
+
     func receive() async throws -> Data? {
+        asked.withLock { $0 += 1 }
         for await data in stream {
             return data
         }
@@ -205,7 +215,15 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         return try (RoomKey(session: session, room: "r", generation: 1, attempt: attempt), snapshot())
     }
 
+    /// How many status requests the room began: it begins the next only
+    /// after it adopted the answer before.
+    private let polls = OSAllocatedUnfairLock(initialState: 0)
+    var polled: Int {
+        polls.withLock { $0 }
+    }
+
     func status(_: RoomKey) async throws -> LiveRoom.Snapshot {
+        polls.withLock { $0 += 1 }
         if failsStatus {
             throw URLError(.notConnectedToInternet)
         }
@@ -261,6 +279,17 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     func socket(_: RoomKey) -> any RoomSocket {
         socket
     }
+}
+
+/// Waits until `done` holds, checking every millisecond for at most two
+/// seconds: a transition the test can see, not a guess at how long one
+/// takes. Fails the test when it never holds.
+@MainActor
+func until(_ what: String, _ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+    for _ in 0 ..< 2000 where !done() {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(done(), "never: \(what)", sourceLocation: sourceLocation)
 }
 
 /// Lets what was scheduled happen: the pacer's 20 ms, a poll, a hop.

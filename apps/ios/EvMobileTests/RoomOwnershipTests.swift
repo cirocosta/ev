@@ -9,36 +9,37 @@ import Testing
     link.heldAction = "unmute"
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
     await room.start()
-    await settle()
+    await until("the microphone opens") { sound.captureEpoch != nil }
     // joined and open: what the microphone hears goes out.
     sound.hear()
-    await settle()
-    #expect(link.socket.sends == 1)
+    await until("the first packet is sent") { link.socket.sends == 1 }
 
     // the person mutes. the server, which has not heard yet, keeps
     // answering that the room is open, poll after poll.
     room.mute(true)
     link.answers(muted: false)
-    await settle()
-    // nothing is captured at the tap, and nothing forced past it is sent.
+    var polled = link.polled
+    await until("a poll after the mute has been adopted") { link.polled >= polled + 2 }
+    // nothing is captured at the tap, and nothing forced past it is sent:
+    // both are refused at once, at the shut gate.
     sound.hear()
     sound.captured?(0, Data(count: 960))
-    await settle()
     #expect(link.socket.sends == 1)
     #expect(sound.captureEpoch == nil)
     #expect(link.asked == ["mute"])
 
-    // only the person's own unmute opens it again.
+    // only the person's own unmute opens it again, once it is answered.
     room.mute(false)
     link.answers(muted: false, capture: 2)
-    await settle()
+    polled = link.polled
+    await until("a poll after the unmute has been adopted") { link.polled >= polled + 2 }
     sound.hear()
-    #expect(sound.captureEpoch == nil)
+    #expect(sound.captureEpoch == nil, "held until the unmute is answered")
     link.reply.continuation.yield(true)
-    await settle()
+    await until("the unmute's answer opens capture") { sound.captureEpoch == 2 }
     sound.captured?(0, Data(count: 960))
     sound.hear()
-    await settle()
+    await until("the next packet is sent") { link.socket.sends == 2 }
     #expect(link.socket.epochs == [0, 2])
     room.end()
 }
@@ -65,31 +66,34 @@ import Testing
     link.heldAction = "interrupt"
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
     await room.start()
-    await settle()
+    await until("the socket is read") { link.socket.entered == 1 }
     link.socket.deliver(sequence: 1, epoch: 1)
-    await settle()
-    #expect(sound.played == 1)
+    await until("the first packet is played") { sound.played == 1 }
 
     // the person cuts in; the server still sends what it had of the old
     // stretch, and still reports the old epoch.
     room.interrupt()
     link.socket.deliver(sequence: 2, epoch: 1)
     link.socket.deliver(sequence: 3, epoch: 1)
-    await settle()
+    // the room asked for a fourth packet: the second and third were handled.
+    await until("the old stretch is handled") { link.socket.entered == 4 }
     #expect(sound.played == 1)
     #expect(link.asked == ["interrupt"])
 
-    // what it says next, under a newer epoch, is played.
+    // what it says next, under a newer epoch, is played only once the cut
+    // is answered.
     link.answers(muted: false, epoch: 2)
     link.socket.deliver(sequence: 4, epoch: 2)
-    await settle()
+    await until("the packet during the cut is handled") { link.socket.entered == 5 }
     #expect(sound.played == 1)
     link.answers(muted: false, epoch: 3)
+    let polled = link.polled
     link.reply.continuation.yield(true)
-    await settle()
+    // a poll after the answer has run: the epoch it reports is adopted.
+    await until("a poll after the cut's answer") { link.polled >= polled + 2 }
     link.socket.deliver(sequence: 5, epoch: 2)
     link.socket.deliver(sequence: 6, epoch: 3)
-    await settle()
+    await until("the last two packets are handled") { link.socket.entered == 7 }
     #expect(sound.played == 2)
     room.end()
 }
@@ -101,15 +105,14 @@ import Testing
     var reason: String?
     room.ended = { reason = $0 }
     await room.start()
-    await settle()
+    await until("the socket is read") { link.socket.entered == 1 }
     room.interrupt()
     link.answers(muted: false, epoch: 2)
     link.socket.deliver(sequence: 1, epoch: 2)
-    await settle()
+    await until("the packet during the cut is handled") { link.socket.entered == 2 }
     link.reply.continuation.yield(false)
-    await settle()
+    await until("the lost reply ends the room") { reason != nil }
     #expect(sound.played == 0)
-    #expect(reason != nil)
 }
 
 @MainActor @Test func aRoomThatWasLeftBeforeItWasAdmittedNeverStartsItsSound() async {
