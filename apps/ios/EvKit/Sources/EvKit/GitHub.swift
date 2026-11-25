@@ -241,12 +241,6 @@ public enum GitHub {
         public var annotations: [Annotation]
     }
 
-    public struct AttemptJobs: Decodable, Sendable {
-        public var runId: Int
-        public var attempt: Int
-        public var jobs: [Job]
-    }
-
     /// A segment of a job's log, or why there is none: `readable`,
     /// `not_yet`, `inaccessible`, `unavailable`, `too_large` or `error`.
     public struct Log: Decodable, Sendable {
@@ -369,10 +363,9 @@ public extension EvClient {
     private func github<T: Decodable>(
         _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, as _: T.Type
     ) async throws -> T {
-        let r = request("/v1/github" + path, method: method, query: query, body: body)
-        let (data, response) = try await session.data(for: r)
-        try Self.check(response, data)
-        return try GitHub.decoder.decode(T.self, from: data)
+        try await send(
+            request("/v1/github" + path, method: method, query: query, body: body), as: T.self, decoder: GitHub.decoder
+        )
     }
 
     private static func repo(_ repository: GitHub.Repository) -> String {
@@ -416,14 +409,6 @@ public extension EvClient {
 
     func githubJob(_ repository: GitHub.Repository, job: Int) async throws -> GitHub.JobDetail {
         try await github(Self.repo(repository) + "/jobs/\(job)", as: GitHub.JobDetail.self)
-    }
-
-    func githubAttemptJobs(_ repository: GitHub.Repository, run: Int, attempt: Int) async throws -> GitHub.AttemptJobs {
-        try await github(
-            Self.repo(repository) + "/runs/\(run)/jobs",
-            query: [URLQueryItem(name: "attempt", value: String(attempt))],
-            as: GitHub.AttemptJobs.self
-        )
     }
 
     /// A segment of a job's log; without `offset`, the one above its

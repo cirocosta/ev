@@ -134,10 +134,13 @@ public final class EvClient: Sendable {
         return r
     }
 
-    private func send<T: Decodable>(_ r: URLRequest, as _: T.Type) async throws -> T {
+    /// One request, its status checked, its body decoded with `decoder`.
+    func send<T: Decodable>(
+        _ r: URLRequest, as _: T.Type, decoder: JSONDecoder = JSONDecoder()
+    ) async throws -> T {
         let (data, response) = try await session.data(for: r)
         try Self.check(response, data)
-        return try JSONDecoder().decode(T.self, from: data)
+        return try decoder.decode(T.self, from: data)
     }
 
     static func check(_ response: URLResponse, _ data: Data) throws {
