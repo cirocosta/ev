@@ -1,66 +1,87 @@
 import EvKit
 import SwiftUI
 
-/// Pages of issues or pull requests, a page at a time.
+/// Pages of issues or pull requests, a page at a time. A warm list of
+/// open pull requests shows the server's saved first page at once and
+/// says when it was last checked.
 struct ItemListPage: View {
     let client: EvClient
     let server: URL
     let repository: GitHub.Repository
     let kind: GitHub.Kind
+    /// Whether the server serves open pull requests warm.
+    var warm = false
     @State private var list = GitHub.ListModel()
     @State private var state = "open"
+    @State private var visible = VisibleRows()
 
     var body: some View {
-        List {
-            ForEach(list.rows) { item in
-                NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
-                    ItemRow(item: item)
+        ScrollViewReader { proxy in
+            List {
+                if let freshness = list.freshness {
+                    WarmFreshness(freshness: freshness, checking: list.revalidating)
+                        .listRowBackground(Color.clear)
                 }
-                .accessibilityIdentifier("item-\(item.number)")
-                .listRowBackground(Theme.raised)
-                .onAppear {
-                    if item.id == list.rows.last?.id {
-                        load(list.more())
+                ForEach(list.rows) { item in
+                    NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
+                        ItemRow(item: item)
                     }
+                    .accessibilityIdentifier("item-\(item.number)")
+                    .listRowBackground(Theme.raised)
+                    .onAppear {
+                        visible.ids.insert(item.id)
+                        if item.id == list.rows.last?.id {
+                            load(list.more())
+                        }
+                    }
+                    .onDisappear { visible.ids.remove(item.id) }
+                }
+                if let error = list.pageError {
+                    Button {
+                        load(list.more())
+                    } label: {
+                        Label("\(error). Tap to try again.", systemImage: "arrow.clockwise")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.failed)
+                    }
+                    .listRowBackground(Color.clear)
+                } else if list.inFlight != nil, !list.rows.isEmpty, !list.revalidating {
+                    ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
                 }
             }
-            if let error = list.pageError {
-                Button {
+            .scrollContentBackground(.hidden)
+            .background { Theme.background.ignoresSafeArea() }
+            .overlay { placeholder }
+            .navigationTitle(kind == .issue ? "Issues" : "Pull Requests")
+            .navigationSubtitle(repository.fullName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Picker("State", selection: $state) {
+                        Text("Open").tag("open")
+                        Text("Closed").tag("closed")
+                        Text("All").tag("all")
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("state-filter")
+                }
+            }
+            .refreshable { load(list.refresh()) }
+            .task(id: state) {
+                load(list.open(GitHub.ListQuery(
+                    server: server, repository: repository, kind: kind, state: state, warm: warm
+                )))
+            }
+            .onChange(of: list.wantsMore) { _, wants in
+                if wants {
                     load(list.more())
-                } label: {
-                    Label("\(error). Tap to try again.", systemImage: "arrow.clockwise")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.failed)
                 }
-                .listRowBackground(Color.clear)
-            } else if list.inFlight != nil, !list.rows.isEmpty {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
-        }
-        .scrollContentBackground(.hidden)
-        .background { Theme.background.ignoresSafeArea() }
-        .overlay { placeholder }
-        .navigationTitle(kind == .issue ? "Issues" : "Pull Requests")
-        .navigationSubtitle(repository.fullName)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Picker("State", selection: $state) {
-                    Text("Open").tag("open")
-                    Text("Closed").tag("closed")
-                    Text("All").tag("all")
+            .onChange(of: list.anchor) { _, anchor in
+                // a changed first page: keep the row read in place.
+                if let anchor {
+                    proxy.scrollTo(anchor.id, anchor: .top)
                 }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("state-filter")
-            }
-        }
-        .refreshable { load(list.refresh()) }
-        .task(id: state) {
-            load(list.open(GitHub.ListQuery(server: server, repository: repository, kind: kind, state: state)))
-        }
-        .onChange(of: list.wantsMore) { _, wants in
-            if wants {
-                load(list.more())
             }
         }
     }
@@ -96,12 +117,55 @@ struct ItemListPage: View {
             let result: Result<GitHub.Page, Error>
             do {
                 result = try await .success(client.githubList(
-                    ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor
+                    ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor,
+                    warm: ticket.query.warm, refresh: ticket.refresh, paging: ticket.paging
                 ))
             } catch {
                 result = .failure(error)
             }
-            list.apply(ticket, result)
+            list.apply(ticket, result, visible: visible.ids)
+        }
+    }
+}
+
+/// The rows on screen, out of observation: scrolling redraws nothing.
+@MainActor
+private final class VisibleRows {
+    var ids: Set<Int> = []
+}
+
+/// When a warm list's first page was last checked with GitHub.
+struct WarmFreshness: View {
+    let freshness: GitHub.Freshness
+    /// This list's own check of the first page is in flight.
+    var checking = false
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            Label(Self.caption(freshness, checking: checking, now: context.date), systemImage: symbol)
+                .font(.footnote)
+                .foregroundStyle(freshness.stale && !checking ? Theme.waiting : Theme.inkDim)
+        }
+        .accessibilityIdentifier("warm-freshness")
+    }
+
+    private var symbol: String {
+        if freshness.checking || checking {
+            return "arrow.triangle.2.circlepath"
+        }
+        return freshness.stale ? "exclamationmark.triangle" : "checkmark.circle"
+    }
+
+    nonisolated static func caption(_ freshness: GitHub.Freshness, checking: Bool, now: Date) -> String {
+        // a server clock ahead of this one is not news from the future.
+        let words = RelativeDateTimeFormatter()
+        words.dateTimeStyle = .named
+        let ago = freshness.fetchedAt.map { words.localizedString(for: min($0, now), relativeTo: now) }
+        switch (freshness.checking || checking, ago) {
+        case (true, nil): return "Loading from GitHub"
+        case let (true, ago?): return "Checking GitHub, last checked \(ago)"
+        case (false, nil): return "Not checked with GitHub yet"
+        case let (false, ago?): return freshness.stale ? "May be out of date, checked \(ago)" : "Checked \(ago)"
         }
     }
 }
