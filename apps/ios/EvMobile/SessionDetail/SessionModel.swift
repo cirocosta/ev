@@ -123,22 +123,33 @@ final class SessionModel {
     @ObservationIgnored private var firstSent = false
     /// Made a moment ago with no first message, as one begun by voice is.
     @ObservationIgnored private let fresh: Bool
+    /// Where the first message waits on the phone until the server has it.
+    @ObservationIgnored let firsts: FirstInputs
+    /// The first message `firsts` keeps, whether to look for one an earlier
+    /// launch kept, and one found unsent, for the person (SessionModel+First).
+    @ObservationIgnored var tracked: String?
+    @ObservationIgnored let recovers: Bool
+    var recovered: FirstInput?
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
     /// `fresh` says the session was only now made, when it has no first
-    /// message to say so.
+    /// message to say so. `firstID`, when given, is the id the start kept
+    /// the message under in `firsts`, settled there once the server has it.
     init(
-        client: EvClient, id: String, info: SessionInfo?, first: String? = nil, fresh: Bool = false,
-        submit: Submit? = nil
+        client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
+        fresh: Bool = false, recovers: Bool = false, firsts: FirstInputs = .shared, submit: Submit? = nil
     ) {
         self.client = client
         self.id = id
         self.info = info
         self.fresh = fresh
+        self.recovers = recovers
+        self.firsts = firsts
+        tracked = firstID
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
+            let item = Outgoing(id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
             self.first = item
             outgoing = [item]
             sent = Sent(id: item.id)
@@ -196,6 +207,9 @@ final class SessionModel {
         case .live:
             if !replayed {
                 prepareMessages()
+                if recovers { // the journal is in: see SessionModel+First.
+                    Task { await recoverFirst() }
+                }
             }
             replayed = true
             caughtUp = true
@@ -210,6 +224,9 @@ final class SessionModel {
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
             handoff?.recorded(input.id)
+            if input.id == tracked || input.id == recovered?.id {
+                Task { await settleFirst(input.id) }
+            }
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id }
             } else if outgoing.contains(where: { $0.id == input.id }) {
@@ -347,7 +364,16 @@ final class SessionModel {
         }
     }
 
+    /// Sends the first message an earlier launch kept, as it was kept.
+    func adopt(_ input: FirstInput) {
+        let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: [], turn: nil)
+        (first, tracked) = (item, input.id)
+        outgoing.append(item)
+        Task { await deliver(item) }
+    }
+
     private func deliver(_ item: Outgoing) async {
+        await holdFirst(item.id, at: "send")
         do {
             try await submit(.submit(
                 id: item.id,
@@ -356,6 +382,8 @@ final class SessionModel {
                 attachments: item.attachments,
                 turn: item.turn
             ))
+            await holdFirst(item.id, at: "receipt")
+            await settleFirst(item.id)
             // still here only if its record has not shown yet.
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].acknowledged = true
@@ -375,6 +403,9 @@ final class SessionModel {
                 let refused = (error as? EvError)?.isRefusal == true
                 outgoing[i].uncertain = outgoing[i].uncertain || !refused
                 outgoing[i].rejected = refused && !outgoing[i].uncertain
+                if outgoing[i].rejected {
+                    await settleFirst(item.id)
+                }
             }
         }
     }
@@ -493,18 +524,6 @@ extension SessionModel {
     func takeBack(_ item: Outgoing) -> Outgoing? {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
         return outgoing.remove(at: i)
-    }
-
-    /// Starts a new session from this one's conversation through the
-    /// message recorded at `seq`, as session `id`, and returns it. Asking
-    /// again with the same id after a lost answer finds the same fork.
-    func fork(at seq: UInt64, as id: String) async -> SessionInfo? {
-        do {
-            return try await client.fork(self.id, id: id, at: seq)
-        } catch {
-            self.error = "Could not fork: \(error.localizedDescription)"
-            return nil
-        }
     }
 
     /// A room's voice finished `lines`: see `spoken`.

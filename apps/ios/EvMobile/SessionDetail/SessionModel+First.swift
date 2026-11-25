@@ -1,0 +1,65 @@
+import Foundation
+
+/// The first message of a session started here, kept on disk by
+/// `FirstInputs` until the server has it (#1566). Only that message
+/// touches the store: its receipt, a refusal, or its journal record
+/// settles it, and no other send does any storage work.
+extension SessionModel {
+    /// A session opened from the list, whose start the app may have ended
+    /// before it sent its message, once its replay is in. A journal that
+    /// holds the kept input settles it. Otherwise the message is offered,
+    /// never sent on its own: the session may be a new one under the same
+    /// id by now, and only the server could tell for certain.
+    func recoverFirst() async {
+        guard tracked == nil, recovered == nil, let kept = await firsts.pending(ref) else { return }
+        let id = kept.input.id
+        let recorded = transcript.items.contains {
+            if case let .user(user) = $0.kind { user.input.id == id } else { false }
+        }
+        if recorded {
+            await firsts.settle(id, at: ref)
+        } else {
+            recovered = kept.input
+        }
+    }
+
+    /// The person sends the offered message: under its kept id, kept on
+    /// disk until the server has it.
+    func sendRecovered() {
+        guard let input = recovered else { return }
+        recovered = nil
+        adopt(input)
+    }
+
+    /// The person does not want the offered message: it is forgotten.
+    func discardRecovered() async {
+        guard let input = recovered else { return }
+        recovered = nil
+        await firsts.settle(input.id, at: ref)
+    }
+
+    private var ref: SessionRef {
+        SessionRef(server: client.endpoint.baseURL, id: id)
+    }
+
+    /// The server has the kept message, by its receipt, a refusal or its
+    /// journal record: an offer of it goes too.
+    func settleFirst(_ id: String) async {
+        guard id == tracked || id == recovered?.id else { return }
+        tracked = nil
+        if recovered?.id == id {
+            recovered = nil
+        }
+        await firsts.settle(id, at: ref)
+    }
+
+    /// A test's stop for the first message, `send` before it goes or
+    /// `receipt` after the server took it, so it can end the app there.
+    func holdFirst(_ id: String, at point: String) async {
+        #if DEBUG
+            if id == tracked, FirstInputs.hold == point {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        #endif
+    }
+}

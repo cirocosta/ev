@@ -40,8 +40,13 @@ struct SessionView: View {
 
     /// `live` is a session made a moment ago by asking for live voice: it
     /// has no first message, and its room starts with the page.
-    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, live: Bool = false) {
-        let model = SessionModel(client: client, id: id, info: initial, first: first, fresh: live)
+    init(
+        client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
+        live: Bool = false, recovers: Bool = false
+    ) {
+        let model = SessionModel(
+            client: client, id: id, info: initial, first: first, firstID: firstID, fresh: live, recovers: recovers
+        )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
@@ -72,10 +77,17 @@ struct SessionView: View {
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SessionBar(
-                model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                startLive: startLive
-            )
+            VStack(spacing: Space.tight) {
+                if let input = model.recovered {
+                    RecoveredFirst(input: input) { model.sendRecovered() } discard: {
+                        Task { await model.discardRecovered() }
+                    }
+                }
+                SessionBar(
+                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                    startLive: startLive
+                )
+            }
             // the composer under the column it writes into.
             .readingWidth()
         }
