@@ -38,7 +38,11 @@ struct GitHubDestination: View {
             }
         case let .list(server, repository, kind):
             if let client = model.client(for: server) {
-                ItemListPage(client: client, server: server, repository: repository, kind: kind)
+                ItemListPage(
+                    client: client, server: server, repository: repository, kind: kind,
+                    warm: model.machines.first { $0.id == server }?.info?.capabilities
+                        .contains(GitHub.warmPullsCapability) == true
+                )
             }
         case let .item(server, repository, kind, number):
             if let client = model.client(for: server) {

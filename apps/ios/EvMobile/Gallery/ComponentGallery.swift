@@ -30,6 +30,7 @@
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
             case sessionsStale = "sessions-stale"
             case newSession = "new-session", composer, composerArriving = "composer-arriving"
+            case githubWarm = "github-warm"
             var id: String {
                 rawValue
             }
@@ -59,6 +60,7 @@
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
                 case .missedSteer: "Steer, Turn Ended"
+                case .githubWarm: "Pull Requests, Warm"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 case .sessions: "Sessions"
@@ -161,6 +163,7 @@
             case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale, .newSession, .composer,
                  .composerArriving:
                 page(section).map { $0.frame(height: 480) }
+            case .githubWarm: warmStates
             case .thinking: thinkingStates
             case .diff: diffStates
             case .changes: PullChangesGallery()
@@ -196,6 +199,32 @@
                     ToolLine(tool: Fixture.wait(done: true))
                 }
                 .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
+            }
+        }
+
+        /// A warm open pull request list (#1514): its rows stay while the
+        /// first page is checked, and its age shows when the check failed.
+        @ViewBuilder private var warmStates: some View {
+            state("Last check failed") {
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    WarmFreshness(freshness: GitHub.Freshness(
+                        fetchedAt: Date(timeIntervalSinceNow: -720), stale: true, checking: false
+                    ))
+                    ForEach(Fixture.pulls) { ItemRow(item: $0) }
+                }
+            }
+            state("Checking, rows kept") {
+                WarmFreshness(
+                    freshness: GitHub.Freshness(
+                        fetchedAt: Date(timeIntervalSinceNow: -90),
+                        stale: false,
+                        checking: false
+                    ),
+                    checking: true
+                )
+            }
+            state("No rows yet: loading, not empty") {
+                WarmFreshness(freshness: GitHub.Freshness(fetchedAt: nil, stale: false, checking: true))
             }
         }
 
@@ -299,6 +328,8 @@
 
     /// Tool calls as a session's events give them.
     private enum Fixture {
+        static let pulls = [(1622, "server: keep a warm GitHub pull request list"), (1601, "ios: queue a missed steer")]
+            .map { GitHub.Item(id: $0.0, number: $0.0, kind: .pull, title: $0.1, state: "open") }
         /// A prompt whose last line matters, past what the card shows.
         static let recovered = """
         Fix the flaky archive test in SessionsModel.

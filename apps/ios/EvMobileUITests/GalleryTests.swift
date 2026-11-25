@@ -13,7 +13,7 @@ final class GalleryTests: XCTestCase {
         "jira-retry", "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item",
         "github-gone", "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved",
         "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
-        "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving",
+        "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
