@@ -27,6 +27,9 @@ public extension EvClient {
     /// The capability of a server that checks an archive's turn under its
     /// closing lock (`expected_turn`).
     static let archiveTurnGuard = "archive-turn-precondition-v1"
+    /// The capability of a server that archives only the life of the
+    /// session named (`expected_incarnation`).
+    static let archiveIncarnationGuard = "archive-incarnation-precondition-v1"
 
     /// Archives a session without stopping a turn behind the person's
     /// back. The session is read first: when it has a turn and
@@ -43,9 +46,15 @@ public extension EvClient {
     ///
     /// Throws when the server refused for another reason and the session
     /// is still open.
+    ///
+    /// `incarnation` is the life of the session the person selected. On a
+    /// server that checks it (`guardsIncarnation`; nil: asked first), it
+    /// goes with the archive, so a session made since under the same id is
+    /// not closed in its place: that refusal is `turnMoved` too.
     func archive(
         _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false,
-        stopping children: StopChildren? = nil
+        stopping children: StopChildren? = nil, incarnation selected: String? = nil,
+        guardsIncarnation knownLife: Bool? = false
     ) async throws -> Archived {
         // not known whether the server checks the turn: it is asked, so a
         // missing answer never turns the check off unseen.
@@ -54,12 +63,13 @@ public extension EvClient {
         } else {
             try await info().capabilities.contains(Self.archiveTurnGuard)
         }
+        let life = try await expectedLife(selected, known: knownLife)
         var expected = agreed
         // the life of the session this attempt is about, read before the
         // archive is asked for: a refusal names the children of the life
         // that refused, which is this one only if it is still the same
         // after. a confirmation already names its life.
-        var pinned = children?.incarnation
+        var pinned = children?.incarnation ?? life
         if !stoppingTurn {
             let now = try await self.session(session)
             if now.hasActiveTurn {
@@ -73,9 +83,10 @@ public extension EvClient {
         do {
             // stopping children needs the turn named, whatever the guard.
             let turn = guards || children != nil ? expected ?? "" : nil
-            try await archive(session, expectedTurn: turn, stopChildren: children)
+            try await archive(session, expectedTurn: turn, expectedIncarnation: life, stopChildren: children)
             return .done
-        } catch let error as EvError where error.code == "archive_turn_mismatch" {
+        } catch let error as EvError
+            where error.code == "archive_turn_mismatch" || error.code == "archive_incarnation_mismatch" {
             return .turnMoved
         } catch let error as EvError where error.code == "child_blockers" {
             let running = ArchiveChild.list(in: error.body)
@@ -90,11 +101,28 @@ public extension EvClient {
         } catch {
             // an archive can close the session and then fail to clean up:
             // how the session stands now says which it was.
-            guard let now = try? await self.session(session), now.archived || now.status == "closed" else {
+            // a closed session of another life is not this archive's doing.
+            guard let now = try? await self.session(session), now.archived || now.status == "closed",
+                  (pinned ?? "").isEmpty || now.incarnation == pinned
+            else {
                 throw error
             }
             return .doneWith(problem: error.localizedDescription)
         }
+    }
+}
+
+extension EvClient {
+    /// The life to name in an archive: the one selected, on a server that
+    /// checks it; nil elsewhere, or when none was selected.
+    func expectedLife(_ selected: String?, known: Bool?) async throws -> String? {
+        guard let selected, !selected.isEmpty else { return nil }
+        let guards = if let known {
+            known
+        } else {
+            try await info().capabilities.contains(Self.archiveIncarnationGuard)
+        }
+        return guards ? selected : nil
     }
 }
 

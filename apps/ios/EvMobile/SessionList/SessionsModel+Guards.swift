@@ -8,6 +8,13 @@ extension SessionsModel {
         guard let info = machines.first(where: { $0.id == server })?.info else { return nil }
         return info.capabilities.contains(EvClient.archiveTurnGuard)
     }
+
+    /// Whether the machine at `server` archives only the life of a session
+    /// named (#1564): nil while its info is not known, so it is asked.
+    func guardsLife(for server: URL) -> Bool? {
+        guard let info = machines.first(where: { $0.id == server })?.info else { return nil }
+        return info.capabilities.contains(EvClient.archiveIncarnationGuard)
+    }
 }
 
 extension SessionInfo {

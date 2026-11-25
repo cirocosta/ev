@@ -105,6 +105,7 @@ struct SessionMenu: View {
         guard !archiving else { return }
         archiving = true
         let (client, id, guards) = (model.client, model.id, guards)
+        let life = sessions?.guardsLife(for: client.endpoint.baseURL)
         let ref = SessionRef(server: client.endpoint.baseURL, id: id)
         // the session meant now: by the answer, the page may show a
         // replacement made under the same id (#1565).
@@ -114,7 +115,8 @@ struct SessionMenu: View {
             do {
                 let outcome = try await Self.archive(meaning: meant, at: ref, in: sessions) {
                     try await client.archive(
-                        id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children
+                        id, stoppingTurn: stoppingTurn, turn: turn, guards: guards, stopping: children,
+                        incarnation: meant, guardsIncarnation: life
                     )
                 }
                 switch outcome {

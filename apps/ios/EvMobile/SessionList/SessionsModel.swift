@@ -362,15 +362,14 @@ final class SessionsModel {
     /// checks it only the turn agreed to is stopped. The row goes once the
     /// session is archived; nil when it was not, with `failure` saying why.
     func archive(
-        _ s: SessionInfo,
-        stoppingTurn: Bool,
-        turn: String?,
-        stopping children: StopChildren? = nil
+        _ s: SessionInfo, stoppingTurn: Bool, turn: String?, stopping children: StopChildren? = nil
     ) async -> Archived? {
         guard let client = client(for: s.server), let ref = s.ref else { return nil }
+        let (turnGuard, lifeGuard) = (s.server.flatMap(guards(for:)), s.server.flatMap(guardsLife(for:)))
         do {
             let outcome = try await client.archive(
-                s.id, stoppingTurn: stoppingTurn, turn: turn, guards: s.server.flatMap(guards(for:)), stopping: children
+                s.id, stoppingTurn: stoppingTurn, turn: turn, guards: turnGuard, stopping: children,
+                incarnation: children?.incarnation ?? s.incarnation, guardsIncarnation: lifeGuard
             )
             switch outcome {
             case .done:
