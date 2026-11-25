@@ -49,8 +49,10 @@ struct Kept {
 /// A session's encoded entry and what it was decorated from. It holds
 /// the summary, so an unchanged one keeps its address.
 struct Entry {
+    #[expect(dead_code, reason = "held for its address, which keys the entry")]
     summary: Arc<Value>,
-    ordinal: usize,
+    status: u8,
+    top_level: bool,
     /// The directory whose origin it shows, and that origin.
     cwd: Option<String>,
     repo: Option<String>,
@@ -66,7 +68,7 @@ struct Listed {
     body: Bytes,
     tag: String,
     gzip: crate::gzip::Memo,
-    rows: Option<Arc<Vec<Row>>>,
+    rows: Arc<Vec<Row>>,
 }
 /// What a listing shows besides the time: changes move one of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,10 +127,10 @@ fn status_bit(status: &str) -> u8 {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy)]
 struct Row {
-    start: usize,
-    len: usize,
+    // zero means this row cannot be represented in the compact index.
+    len: u32,
     status: u8,
     top_level: bool,
 }
@@ -143,32 +145,9 @@ pub(crate) fn filtered(
         let (body, tag, memo) = listing(app)?;
         return Ok((body, tag, Some(memo)));
     };
-    let mut kept = current(app)?;
-    let Kept {
-        listed, entries, ..
-    } = &mut *kept;
-    let listed = listed.as_mut().expect("a current listing");
-    // only hinted callers pay to look up summary fields and build an index.
-    let rows = listed
-        .rows
-        .get_or_insert_with(|| {
-            let mut rows = vec![Row::default(); entries.len()];
-            for entry in entries.values() {
-                rows[entry.ordinal] = Row {
-                    len: entry.bytes.len(),
-                    status: status_bit(entry.summary["status"].as_str().unwrap_or_default()),
-                    top_level: entry.summary["parent"].is_null(),
-                    ..Row::default()
-                };
-            }
-            let mut start = 1;
-            for row in &mut rows {
-                row.start = start;
-                start += row.len + 1;
-            }
-            Arc::new(rows)
-        })
-        .clone();
+    let kept = current(app)?;
+    let listed = kept.listed.as_ref().expect("a current listing");
+    let rows = listed.rows.clone();
     let (body, tag, gzip) = (listed.body.clone(), listed.tag.clone(), listed.gzip.clone());
     // the scan needs only this generation, not admission to the catalogue.
     drop(kept);
@@ -176,9 +155,9 @@ pub(crate) fn filtered(
 
     #[cfg(test)]
     {
-        let before_scan = app.listing.before_scan.lock().unwrap().take();
-        if let Some(before_scan) = before_scan {
-            before_scan();
+        let hook = app.listing.before_scan.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
         }
     }
 
@@ -187,18 +166,26 @@ pub(crate) fn filtered(
         return Ok((body, tag, Some(gzip)));
     }
     let mut projected = vec![b'['];
-    for row in rows.iter().filter(|row| {
-        (!hint.top_level || row.top_level)
-            && (hint.statuses == 0 || hint.statuses & row.status != 0)
-    }) {
+    let mut end = 0;
+    for row in rows.iter() {
+        let len = row.len as usize;
+        if len == 0 {
+            return Ok((body, tag, Some(gzip)));
+        }
+        let start = end + 1;
+        end = start + len;
+        if hint.top_level && !row.top_level || hint.statuses != 0 && hint.statuses & row.status == 0
+        {
+            continue;
+        }
         let comma = projected.len() > 1;
-        if projected.len() + row.len + usize::from(comma) + 2 > limit {
+        if projected.len() + len + usize::from(comma) + 2 > limit {
             return Ok((body, tag, Some(gzip)));
         }
         if comma {
             projected.push(b',');
         }
-        projected.extend_from_slice(&body[row.start..row.start + row.len]);
+        projected.extend_from_slice(&body[start..end]);
     }
     projected.extend_from_slice(b"]\n");
     let mut hash = std::hash::DefaultHasher::new();
@@ -256,11 +243,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     {
         return Ok(kept);
     }
-    if let Err(error) = rebuild(app, &mut kept, key, changed.as_ref()) {
-        // a failed rebuild may have drained entries from the old generation.
-        kept.listed = None;
-        return Err(error);
-    }
+    rebuild(app, &mut kept, key, changed.as_ref())?;
     Ok(kept)
 }
 /// List afresh as of `key`, reusing the entries of sessions whose jev
@@ -287,6 +270,7 @@ fn rebuild(
     }
     let mut until = started + MAX_AGE;
     let mut entries = HashMap::with_capacity(infos.len());
+    let mut rows = Vec::with_capacity(infos.len());
     let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
     body.push(b'[');
     // the tag sums the entries' hashes: kept up per entry, with no pass
@@ -321,7 +305,7 @@ fn rebuild(
                 && entry.decisions == decisions
                 && entry.lapses.is_none_or(|at| started < at)
         });
-        let mut entry = match reused {
+        let entry = match reused {
             Some(reused) => reused,
             None => decorate(app, info, repo.map(str::to_owned), decisions, now, started)?,
         };
@@ -333,7 +317,11 @@ fn rebuild(
         }
         body.extend_from_slice(&entry.bytes);
         tag = tag.wrapping_add(entry.hash);
-        entry.ordinal = entries.len();
+        rows.push(Row {
+            len: u32::try_from(entry.bytes.len()).unwrap_or(0),
+            status: entry.status,
+            top_level: entry.top_level,
+        });
         entries.insert(address, entry);
     }
     drop(origins);
@@ -348,7 +336,7 @@ fn rebuild(
         body,
         tag,
         gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
-        rows: None,
+        rows: Arc::new(rows),
     });
     Ok(())
 }
@@ -383,7 +371,8 @@ fn decorate(
     hash.write(&bytes);
     Ok(Entry {
         summary: info.clone(),
-        ordinal: 0,
+        status: status_bit(info["status"].as_str().unwrap_or_default()),
+        top_level: info["parent"].is_null(),
         cwd: crate::repositories::directory(info).map(str::to_owned),
         repo,
         decisions,
@@ -871,21 +860,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_zero_match_scan_leaves_the_listing_available() {
+    async fn first_zero_match_scan_leaves_the_listing_available() {
         use axum::http::{StatusCode, header::ETAG};
         let (_root, app) = finished(16);
         let path = "/v1/sessions?status=closed";
         let full = get(&app, "/v1/sessions").await.unwrap();
         let tag = full.headers()[ETAG].to_str().unwrap();
-        let empty = get(&app, path).await.unwrap();
-        let empty_tag = empty.headers()[ETAG].clone();
-        assert_eq!(
-            axum::body::to_bytes(empty.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-            "[]\n"
-        );
-
         let (entered, paused) = tokio::sync::oneshot::channel();
         let (release, resume) = std::sync::mpsc::channel::<()>();
         *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
@@ -914,7 +894,8 @@ mod tests {
         drop(release);
         let held = held.await.unwrap().unwrap();
         next.expect("the full poll and next generation finish before the scan resumes");
-        assert_eq!(held.headers()[ETAG], empty_tag);
+        assert_ne!(held.headers()[ETAG], tag);
+        let empty_tag = held.headers()[ETAG].clone();
         assert_eq!(
             axum::body::to_bytes(held.into_body(), usize::MAX)
                 .await
