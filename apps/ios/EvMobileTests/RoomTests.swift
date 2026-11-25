@@ -172,6 +172,33 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(rows() == 1 && model.spoken.held.isEmpty && copies() == 1)
 }
 
+/// A room's final is held, its room ends, and the feed starts over on
+/// another life of the journal, whose replay does not record the line.
+/// The caption of the old life does not stay at the new feed's end
+/// (#1562).
+@MainActor
+@Test func aStartOverDropsTheOldLifesCaptions() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil)
+    func voice(_ seq: Int, _ body: String) throws -> EvClient.StreamElement {
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(body)}}"#
+        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    }
+    model.receive(.connected)
+    try model.receive(voice(1, #""action":"start""#))
+    model.receive(liveFrame())
+    var finals = LiveRoom.Finals()
+    try model.hold(finals.note(window(["t2 assistant final:All green."]), room: 1))
+    #expect(model.spoken.held.count == 1)
+    // the room ends; the journal was replaced by another life.
+    model.receive(.reset)
+    model.receive(.connected)
+    try model.receive(voice(1, #""action":"start""#))
+    model.receive(liveFrame())
+    #expect(model.spoken.held.isEmpty, "no caption of the old life")
+    #expect(!model.lines.contains { $0.id == "voice-2" }, "and no row of it")
+}
+
 @MainActor
 @Test func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine() throws {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))

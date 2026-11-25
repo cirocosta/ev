@@ -457,7 +457,7 @@ extension SessionModel {
             caughtUp = false
         case let .named(named): lineage = named
         case .reset:
-            (transcript, lineage) = (Transcript(), nil)
+            (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
             preparation?.cancel()
