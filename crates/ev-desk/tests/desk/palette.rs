@@ -358,7 +358,7 @@ fn cmd_p_replaces_a_file_renamed_during_refresh() {
     bus.answer_dir(1, Ok(&["new.rs"]));
     rig.settle("rename accepted", |desk| desk.listings_consumed() == 2);
     rig.type_text("old.rs");
-    assert!(labels(&mut rig).is_empty());
+    assert_eq!(labels(&mut rig), Vec::<String>::new());
     rig.cmd('a', code::A);
     rig.type_text("new.rs");
     assert_eq!(labels(&mut rig), ["new.rs"]);
@@ -453,7 +453,7 @@ fn cmd_p_shows_partial_results_for_a_truncated_child_listing() {
     });
     assert_eq!(labels(&mut rig), ["main.rs"]);
     rig.type_text("missing");
-    assert!(labels(&mut rig).is_empty());
+    assert_eq!(labels(&mut rig), Vec::<String>::new());
     assert!(
         palette(&mut rig).note().contains("partial"),
         "{}",
