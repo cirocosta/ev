@@ -81,16 +81,21 @@ public extension EvClient {
             kept = log.kept(key)
             position.held = 0
         }
-        // one element, not batches queued for a busy reader: the reader
-        // folds it in slices, its actor free between.
-        if !kept.events.isEmpty {
-            yield(.events(kept.events))
-        }
         position.cursor = kept.cursor
         position.held = max(position.held, kept.cursor)
         position.generation = kept.generation
         if kept.cursor > 0 {
             position.lineage = kept.lineage
+        }
+        if let lineage = position.lineage, kept.cursor > 0 {
+            // named before its records, so a caller that folds them and goes
+            // away before the server answers comes back as of their life.
+            yield(.named(lineage))
+        }
+        // one element, not batches queued for a busy reader: the reader
+        // folds it in slices, its actor free between.
+        if !kept.events.isEmpty {
+            yield(.events(kept.events))
         }
         return position
     }

@@ -439,3 +439,33 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     #expect(back.seen == ["kept:t3", "t4", "live"])
     #expect(back.asked == ["3"])
 }
+
+/// A view folds the kept rows of life A while the server does not answer,
+/// and goes away. The kept log's life is named before its rows, so the
+/// view comes back as of A: over the same log it goes on with no start
+/// over, and with the log pruned, an answer that names no life is not
+/// taken over A's rows.
+@Test func keptRowsAreNamedBeforeTheServerAnswers() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    try keptLog(in: dir, "A", [record(1), record(2)])
+    let silent = ServerStub.client(log: EventLog(directory: dir)) { _, _ in ServerStub.Answer(status: 503) }
+    var (seen, named): ([String], String?) = ([], nil)
+    for await element in silent.follow("s") {
+        if case let .named(lineage) = element {
+            (seen, named) = (seen + ["named"], lineage)
+        }
+        if case .events = element {
+            seen.append("kept")
+            break
+        }
+    }
+    #expect(seen == ["named", "kept"] && named == "A")
+    let back = await follow(in: dir, after: 2, lineage: named, [answer("A", [record(3)])])
+    #expect(back.seen == ["t3", "live"])
+    try FileManager.default.removeItem(at: dir)
+    let pruned = await follow(in: dir, after: 3, lineage: named, [
+        answer(nil, [other(1), other(2)]),
+        answer(nil, [other(1), other(2)]),
+    ])
+    #expect(pruned.seen == ["reset", "new1", "new2", "live"])
+}
