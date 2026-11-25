@@ -341,34 +341,37 @@ private extension EventLog {
     /// before: its first `after` lines are then those records, as the
     /// journal numbers them from 1 with none left out.
     static func read(_ data: Data, after: UInt64, verified: Bool) -> Read {
-        var read = Read()
-        var start = data.startIndex
-        if verified {
-            let passed = data.withUnsafeBytes { bytes -> Int? in
-                guard let base = bytes.baseAddress else { return nil }
-                var at = 0
+        data.withUnsafeBytes { bytes in
+            var read = Read()
+            guard let base = bytes.baseAddress else { return read }
+            func newline(from offset: Int) -> Int? {
+                guard offset < bytes.count,
+                      let end = memchr(base + offset, 0x0A, bytes.count - offset) else { return nil }
+                return base.distance(to: end)
+            }
+
+            if verified {
                 for _ in 0 ..< after {
-                    guard at < bytes.count, let end = memchr(base + at, 0x0A, bytes.count - at) else { return nil }
-                    at = base.distance(to: end) + 1
+                    guard let end = newline(from: read.good) else { return Read() }
+                    read.good = end + 1
                 }
-                return at
+                read.cursor = after
+                read.passed = read.good
             }
-            guard let passed else { return read }
-            (read.cursor, read.good, read.passed, start) = (after, passed, passed, data.startIndex + passed)
-        }
-        let decoder = JSONDecoder()
-        while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
-            read.decoded += 1
-            guard let event = try? decoder.decode(Event.self, from: data[start ..< end]),
-                  event.seq == read.cursor + 1 else { break }
-            if event.seq > after {
-                read.events.append(event)
+            let decoder = JSONDecoder()
+            while let end = newline(from: read.good) {
+                read.decoded += 1
+                let line = data[(data.startIndex + read.good) ..< (data.startIndex + end)]
+                guard let event = try? decoder.decode(Event.self, from: line),
+                      event.seq == read.cursor + 1 else { break }
+                if event.seq > after {
+                    read.events.append(event)
+                }
+                read.cursor = event.seq
+                read.good = end + 1
             }
-            read.cursor = event.seq
-            start = end + 1
-            read.good = start - data.startIndex
+            return read
         }
-        return read
     }
 
     final class Entry: Sendable {
