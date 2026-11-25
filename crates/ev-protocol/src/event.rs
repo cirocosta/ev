@@ -904,6 +904,13 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mail: String,
     pub role: String,
+    /// The provider's assistant message phase, when available.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub phase: String,
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -2649,6 +2656,22 @@ mod tests {
         let text = serde_json::to_string(&chosen).unwrap();
         assert_eq!(text, r#"{"context":"","on":{"arch":"arm64","gpu":"l4"}}"#);
         assert_eq!(serde_json::from_str::<PodRequest>(&text).unwrap(), chosen);
+    }
+
+    #[test]
+    fn commentary_before_tool_calls_is_available_to_label_the_run() {
+        let preamble: Event = serde_json::from_str(
+            r#"{"seq":5,"time":"2026-06-01T12:00:00Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"Run the pairing tests on the new branch."}}"#,
+        )
+        .unwrap();
+        let calls: Event = serde_json::from_str(
+            r#"{"seq":6,"time":"2026-06-01T12:00:01Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"shell","arguments":{"command":"cargo test"}}]}}"#,
+        )
+        .unwrap();
+        let preamble = serde_json::to_value(preamble.message.unwrap()).unwrap();
+        assert_eq!(calls.message.unwrap().tool_calls.len(), 1);
+        assert_eq!(preamble["phase"], "commentary");
+        assert_eq!(preamble["text"], "Run the pairing tests on the new branch.");
     }
 
     #[test]
