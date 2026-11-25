@@ -57,6 +57,8 @@
                                     .foregroundStyle(Theme.ink)
                                 content(section)
                             }
+                            // one element, so a test finds the section shown.
+                            .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("gallery-\(section.rawValue)")
                         }
                     }
