@@ -52,6 +52,9 @@ public enum LiveRoom {
         /// for a media socket that dropped, as a network change does.
         public var cause: String?
         public var transcripts: [Line]
+        /// The server's name for all of the above, on one that can answer
+        /// a status asked with it briefly (`voice-room-revision-v1`).
+        public var revision: UInt64?
 
         /// Over because its sound was cut off, not ended: a room to offer
         /// to join again.
@@ -78,10 +81,11 @@ public enum LiveRoom {
             error = c.lenient(.error, nil)
             cause = c.lenient(.cause, nil)
             transcripts = c.lenient(.transcripts, [])
+            revision = c.lenient(.revision, nil)
         }
 
         enum CodingKeys: String, CodingKey {
-            case room, generation, state, muted, epoch, error, cause, transcripts
+            case room, generation, state, muted, epoch, error, cause, transcripts, revision
             case captureEpoch = "capture_epoch"
         }
     }
@@ -208,6 +212,16 @@ public extension LiveRoom {
     /// answer was the one before it: the measure of what a quiet room
     /// spends to learn nothing. Kept only while diagnostics are on: it
     /// holds and compares a whole snapshot each poll.
+    /// A status answered `{"unchanged":true}`: read only when it is that
+    /// short, so a full snapshot is decoded once.
+    static func isUnchanged(_ data: Data) -> Bool {
+        struct Brief: Decodable {
+            var unchanged: Bool
+        }
+        guard data.count < 64 else { return false }
+        return (try? JSONDecoder().decode(Brief.self, from: data))?.unchanged == true
+    }
+
     struct Traffic: Sendable {
         public private(set) var polls = 0
         /// Answers equal to the one before in everything they say.
@@ -433,8 +447,16 @@ public extension EvClient {
         return (key, snapshot)
     }
 
-    func room(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
-        let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt))
+    /// The room's status. Given the snapshot last read, a server that
+    /// names its revision answers briefly when nothing changed, and that
+    /// snapshot is kept.
+    func room(_ key: RoomKey, kept: LiveRoom.Snapshot? = nil) async throws -> LiveRoom.Snapshot {
+        let since = kept?.revision.map { [URLQueryItem(name: "since", value: String($0))] } ?? []
+        let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt, query: since))
+        if var kept, kept.revision != nil, LiveRoom.isUnchanged(data) {
+            kept.bytes = data.count
+            return kept
+        }
         var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
         snapshot.bytes = data.count
         return snapshot

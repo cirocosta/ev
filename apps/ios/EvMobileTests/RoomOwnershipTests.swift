@@ -253,3 +253,31 @@ import Testing
     #expect(await old.release())
     #expect(legacy.opened == 1)
 }
+
+@MainActor
+private final class LastState {
+    var state: LiveRoom.State?
+}
+
+/// A server that names its snapshot's revision is asked with the one last
+/// read, answers a quiet room briefly, and the room stays as it was; a
+/// change, such as its end, is still read in full. A server that does not
+/// is asked as before (#1417).
+@MainActor @Test(arguments: [false, true]) func aQuietRoomIsAskedWithItsRevision(revises: Bool) async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.revises = revises
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    let seen = LastState()
+    room.changed = { snapshot, _ in seen.state = snapshot.state }
+    await room.start()
+    await until("the microphone opens") { sound.captureEpoch != nil }
+    let polled = link.polled
+    await until("a few quiet polls") { link.polled >= polled + 3 }
+    #expect(link.askedSince.first == .some(nil), "the first status is read in full")
+    #expect(link.askedSince.dropFirst().allSatisfy { $0 == (revises ? 1 : nil) })
+    #expect(revises ? link.briefs >= 3 : link.briefs == 0)
+    #expect(sound.captureEpoch != nil && seen.state == .ready, "a brief answer keeps the room as it was")
+    link.endsRoom()
+    await until("the end is read") { seen.state == .ended }
+    room.end()
+}
