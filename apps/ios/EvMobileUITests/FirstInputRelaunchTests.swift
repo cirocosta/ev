@@ -6,10 +6,10 @@ import XCTest
 /// server must end up with exactly one input of that text.
 ///
 /// Runs against a throwaway server, never one holding real sessions:
-/// TEST_RUNNER_EV_FIRST_INPUT=url,token. The fixture server in the README
-/// (`scripts/github-fixture.py` behind an ev server with its own
-/// EV_STATE) does; the turn the input starts may fail without a model
-/// login, which this test does not need.
+/// TEST_RUNNER_EV_FIRST_INPUT=url,token, such as an ev server started
+/// with its own EV_STATE and EV_HOME on a loopback port. The input
+/// starts a turn: with a model login there, it runs, in that server's
+/// own sessions directory.
 @MainActor
 final class FirstInputRelaunchTests: XCTestCase {
     func testAStartEndedBeforeItsSendSendsItOnce() async throws {
