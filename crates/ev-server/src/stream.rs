@@ -1,5 +1,6 @@
 use crate::{App, error::ServerError};
 use axum::body::{Body, Bytes};
+use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use ev_protocol::Jitter;
 use serde_json::{Value, json};
@@ -305,11 +306,16 @@ pub(crate) fn values(app: &App, source: Source) -> Response {
 /// and attach again from the cursor after the records sent each time.
 fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
+    // the first attachment's lineage, sent as a header before any replay so
+    // a client can tell before it reads a record whether they continue the
+    // history it holds. later attachments must keep it, as below.
+    let header = lineage_of(&attached);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = heartbeat(&mut Jitter::new());
         let mut attached = attached;
-        let mut lineage: Option<String> = None;
+        let mut lineage = lineage_of(&attached);
+        let mut first = true;
         let mut reattaches = 0;
         loop {
             let (replay, live, next) = match &mut attached {
@@ -327,7 +333,6 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
             let Some(current) = live["live"]["lineage"].as_str() else {
                 return;
             };
-            let first = lineage.is_none();
             if lineage.get_or_insert_with(|| current.to_owned()) != current {
                 // the cursor belongs to another history. Let the client reconnect.
                 return;
@@ -336,7 +341,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
                 return;
             }
             // the first replay's end flushes a compressed stream.
-            if first && !send(&sender, Vec::new()).await {
+            if std::mem::replace(&mut first, false) && !send(&sender, Vec::new()).await {
                 return;
             }
             // a shutdown before this task subscribed changes nothing later.
@@ -411,8 +416,25 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
     });
     let mut response = ndjson(receiver);
     response.extensions_mut().insert(crate::gzip::ReplayStream);
+    named(response, header)
+}
+/// `response` with `lineage` in its header, when there is one.
+fn named(mut response: Response, lineage: Option<String>) -> Response {
+    if let Some(value) = lineage.and_then(|lineage| HeaderValue::from_str(&lineage).ok()) {
+        response.headers_mut().insert(LINEAGE_HEADER, value);
+    }
     response
 }
+/// The lineage `attached`'s `live` frame names.
+fn lineage_of(attached: &ev_session::Attached) -> Option<String> {
+    let live = match attached {
+        ev_session::Attached::Live(subscription) => &subscription.live,
+        ev_session::Attached::Dormant(dormant) => &dormant.live,
+    };
+    live["live"]["lineage"].as_str().map(str::to_owned)
+}
+/// The journal lineage of an events response's first replay (#1562).
+pub(crate) const LINEAGE_HEADER: &str = "x-ev-lineage";
 /// The `ping` that tells a stream's client the session removed its
 /// subscriber for a full queue, after `missed` transient frames. Clients
 /// that know no reason in a ping take it as a keep-alive.
