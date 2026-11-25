@@ -12,6 +12,10 @@ protocol RoomLink: Sendable {
     func control(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot
     /// Ends the room; true once the server confirms it let the room go.
     func end(_ key: RoomKey) async -> Bool
+    /// Releases the room admitted under `attempt`, if any, for a room whose
+    /// admission answer was lost: true once the server confirms none is
+    /// held for it. Nil when the server cannot (`releaseByAttempt`).
+    func release(session: String, attempt: String) async -> Bool?
     func socket(_ key: RoomKey) -> any RoomSocket
 }
 
@@ -77,6 +81,20 @@ struct ServerLink: RoomLink {
             return true
         } catch let e as EvError where e.status == 404 {
             // already gone.
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func release(session: String, attempt: String) async -> Bool? {
+        guard let info = try? await client.info() else { return false }
+        guard info.capabilities.contains(LiveRoom.releaseByAttempt) else { return nil }
+        do {
+            try await client.releaseRoom(session: session, attempt: attempt)
+            return true
+        } catch let e as EvError where e.status == 404 {
+            // no such session here: no room of it is held.
             return true
         } catch {
             return false

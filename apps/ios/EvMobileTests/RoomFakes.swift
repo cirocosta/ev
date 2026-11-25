@@ -232,6 +232,23 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         return await answers.next() ?? false
     }
 
+    /// What a release by attempt answers: true, released; false, not
+    /// confirmed; nil, a server that cannot.
+    let releaseAnswer = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    private let releases = OSAllocatedUnfairLock(initialState: [String]())
+
+    var releasedAttempts: [String] {
+        releases.withLock { $0 }
+    }
+
+    func release(session _: String, attempt: String) async -> Bool? {
+        let answer = releaseAnswer.withLock { $0 }
+        if answer != nil {
+            releases.withLock { $0.append(attempt) }
+        }
+        return answer
+    }
+
     func socket(_: RoomKey) -> any RoomSocket {
         socket
     }

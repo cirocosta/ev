@@ -25,8 +25,9 @@ final class CodexRoom {
     /// This room's admission request, under one id for each explicit
     /// Start, and when it went out if its answer was lost (#1495).
     private let attempt = UUID().uuidString.lowercased()
-    private var uncertainSince: ContinuousClock.Instant?
-    private let admission: Duration
+    private var uncertain = false
+    /// Never started: ended before it asked, holding nothing to let go.
+    private(set) var refused = false
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
@@ -54,10 +55,8 @@ final class CodexRoom {
         link: any RoomLink, session: String, sound: any RoomSound = RoomAudio(),
         every: Duration = .milliseconds(150), diagnosing: Bool = HangWatch.enabled, muted: Bool = false,
         pacing: DispatchQueue = DispatchQueue(label: "ev.room.pace", qos: .userInteractive),
-        admission: Duration = LiveRoom.admissionWindow,
         allowed: @escaping @Sendable () async -> Bool = { await AVAudioApplication.requestRecordPermission() }
     ) {
-        self.admission = admission
         self.link = link
         self.session = session
         audio = sound
@@ -192,7 +191,6 @@ final class CodexRoom {
         // ended while the person was asked: the server never hears of it.
         guard !over else { return }
         asking()
-        let sent = ContinuousClock.now
         do {
             let (key, first) = try await link.open(session: session, attempt: attempt)
             self.key = key
@@ -228,7 +226,7 @@ final class CodexRoom {
         } catch {
             // only the server's own refusal says nothing was admitted.
             if key == nil, (error as? EvError)?.isRefusal != true {
-                uncertainSince = sent
+                uncertain = true
             }
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
@@ -450,20 +448,25 @@ extension CodexRoom {
     }
 
     /// A room whose admission answer was lost may still hold the
-    /// session's room on the server, unattached, until its admission window
-    /// passes. Well within it, the same attempt asked again finds that
-    /// admission (or makes one, if the first never arrived), and it is ended
-    /// at once: no socket and no microphone for it. Near its end nothing is
-    /// asked, and it is held until the window has surely passed.
+    /// session's room on the server, unattached. It is released by its
+    /// attempt, which the server never admits after, and counts as let go
+    /// only once the server says no room is held for it: no clock on the
+    /// phone can say so. A server that cannot release by attempt lets an
+    /// unattached room go by itself, as before (#1495).
     private func reconcile() async -> Bool {
-        guard let sent = uncertainSince else { return true }
-        let margin = Duration.seconds(2)
-        let elapsed = ContinuousClock.now - sent
-        guard elapsed < admission - margin else { return elapsed > admission + margin }
-        guard let (key, _) = try? await link.open(session: session, attempt: attempt) else { return false }
-        self.key = key
-        uncertainSince = nil
-        return await link.end(key)
+        guard uncertain else { return true }
+        guard let released = await link.release(session: session, attempt: attempt) else { return true }
+        if released {
+            uncertain = false
+        }
+        return released
+    }
+
+    /// Ends a room that was never started, saying why: the room before it
+    /// may still hold the session's place on the server.
+    func refuse(_ reason: String) {
+        refused = true
+        finish(reason)
     }
 
     private static func reason(_ error: Error) -> String {

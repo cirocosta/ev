@@ -188,46 +188,39 @@ import Testing
 }
 
 /// The server admitted room A and its answer was lost (#1495): A is let go
-/// before the next room, by asking again under A's own attempt and ending
-/// what that finds, with no socket and no microphone for A.
-@MainActor @Test func aRoomWhoseAdmissionAnswerWasLostIsLetGo() async {
+/// by its attempt, which the server never admits after, and only once the
+/// server confirms none is held; the creating request is never sent again,
+/// and A gets no socket and no microphone.
+@MainActor @Test func aRoomWhoseAdmissionAnswerWasLostIsReleasedByItsAttempt() async {
     let (link, sound) = (FakeLink(), FakeSound())
     link.openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    link.releaseAnswer.withLock { $0 = false }
     let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
     await room.start()
-    #expect(link.opened == 1 && link.ended == 0)
-    #expect(await room.release(), "let go once its admission is found and ended")
-    #expect(link.opened == 2 && link.ended == 1)
-    #expect(Set(link.openedAttempts).count == 1, "asked again as itself, not as a new room")
+    #expect(await !room.release(), "not confirmed: not let go")
+    link.releaseAnswer.withLock { $0 = true }
+    #expect(await room.release())
+    #expect(link.opened == 1, "no second creating request")
+    #expect(link.releasedAttempts.count == 2 && Set(link.releasedAttempts) == Set(link.openedAttempts))
     sound.hear()
     #expect(link.socket.sends == 0 && sound.captureEpoch == nil, "no socket or capture for A")
 }
 
-/// A refused admission held nothing; one whose window has passed holds
-/// nothing any more; one near the end of its window is waited for.
-@MainActor @Test func aRefusedOrExpiredAdmissionIsNotAskedAgain() async {
+/// A refused admission held nothing, and a server that cannot release by
+/// attempt lets an unattached room go by itself: neither is asked.
+@MainActor @Test func aRefusedOrLegacyAdmissionIsNotReleasedByAttempt() async {
     let refused = FakeLink()
     refused.openFailure.withLock { $0 = EvError(status: 409, code: "busy", message: "already on") }
+    refused.releaseAnswer.withLock { $0 = false }
     let first = CodexRoom(link: refused, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
     await first.start()
     #expect(await first.release())
-    #expect(refused.opened == 1)
+    #expect(refused.releasedAttempts.isEmpty)
 
-    let expired = FakeLink()
-    expired.openFailure.withLock { $0 = URLError(.timedOut) }
-    let late = CodexRoom(
-        link: expired, session: "s", sound: FakeSound(), every: .milliseconds(20), admission: .seconds(-3)
-    ) { true }
-    await late.start()
-    #expect(await late.release())
-    #expect(expired.opened == 1, "past its window: nothing to find")
-
-    let nearly = FakeLink()
-    nearly.openFailure.withLock { $0 = URLError(.timedOut) }
-    let edge = CodexRoom(
-        link: nearly, session: "s", sound: FakeSound(), every: .milliseconds(20), admission: .seconds(1)
-    ) { true }
-    await edge.start()
-    #expect(await !edge.release(), "near the window's end: held, not asked again")
-    #expect(nearly.opened == 1)
+    let legacy = FakeLink()
+    legacy.openFailure.withLock { $0 = URLError(.timedOut) }
+    let old = CodexRoom(link: legacy, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
+    await old.start()
+    #expect(await old.release())
+    #expect(legacy.opened == 1)
 }

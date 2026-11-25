@@ -110,7 +110,9 @@ final class LiveVoice {
     /// Each ended room adds its own release to the chain, and a room that
     /// ends while it waits keeps the wait it owed, so the order holds
     /// across starts that never reached the server.
-    @ObservationIgnored private var released: Task<Void, Never>?
+    @ObservationIgnored private var released: Task<Bool, Never>?
+    /// The room that last ended, until the server confirms it let it go.
+    @ObservationIgnored private var owed: CodexRoom?
     /// The current room's start, which owes the server a release once it
     /// opened, even if its answer came after the room ended.
     @ObservationIgnored private var starting: Task<Void, Never>?
@@ -210,11 +212,7 @@ final class LiveVoice {
                 return replay()
             }
         #endif
-        let before = released
-        starting = Task {
-            await before?.value
-            await room.start()
-        }
+        starting = open(room)
     }
 
     #if DEBUG
@@ -513,15 +511,16 @@ extension LiveVoice {
 
     /// Adds `room`'s release to the chain the next start waits for: after
     /// every earlier release and after its own start, which ends a room the
-    /// server opened late. Asked again once if its first answer was lost;
-    /// past that, the server says whether the session's room is taken.
+    /// server opened late. Its answer is kept: a start after a release not
+    /// confirmed asks once more, and does not open a room until it is.
     private func owe(_ room: CodexRoom) {
         let (before, started) = (released, starting)
         starting = nil
+        owed = room
         released = Task {
-            await before?.value
+            _ = await before?.value
             await started?.value
-            _ = await room.release()
+            return await room.release()
         }
     }
 
@@ -540,7 +539,11 @@ extension LiveVoice {
         isRoom = false
         phase = .off
         again = nil
-        owe(room)
+        // a room refused before it asked holds nothing: the release still
+        // owed is the room before it.
+        if !room.refused {
+            owe(room)
+        }
         if let reason {
             report(reason)
         }
@@ -566,30 +569,26 @@ extension LiveVoice {
             again(muted)
         }
     }
+}
 
-    /// An answer as it is said: its prose, without the marks of Markdown,
-    /// and without code, which is for reading.
-    nonisolated static func spoken(_ answer: String) -> String {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let plain = { (text: String) in
-            (try? AttributedString(markdown: text, options: options)).map { String($0.characters) } ?? text
-        }
-        var parts: [String] = []
-        for block in MarkdownBlock.parse(answer) {
-            switch block {
-            case let .heading(_, text), let .paragraph(text), let .quote(text): parts.append(plain(text))
-            case let .list(items): parts.append(contentsOf: items.map { plain($0.text) })
-            case .code: parts.append("There is code on screen.")
-            case .visual: parts.append("There is a diagram on screen.")
-            case .rule: break
-            // a table read aloud is its rows, each cell after its column.
-            case let .table(header, rows, _, _):
-                for row in rows {
-                    parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
-                        .joined(separator: ". "))
-                }
+extension LiveVoice {
+    /// Starts `room` once the room before it is let go: asked again now if
+    /// its answer was not yes, as this Start is the person's to retry. Not
+    /// let go, `room` is not asked for, and says why.
+    private func open(_ room: CodexRoom) -> Task<Void, Never> {
+        let (before, owed) = (released, owed)
+        return Task { [weak self] in
+            var freed = await before?.value ?? true
+            if !freed, let owed {
+                freed = await owed.release()
             }
+            guard freed else {
+                return room.refuse("The last room may still be open on this machine. Try again in a moment.")
+            }
+            if self?.owed === owed {
+                self?.owed = nil
+            }
+            await room.start()
         }
-        return parts.joined(separator: "\n")
     }
 }
