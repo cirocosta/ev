@@ -2,10 +2,10 @@ import XCTest
 
 /// The component gallery, from fixtures; no server. By default each
 /// section opens once and must show itself, not another section or any
-/// screen at all. The visual matrix, every section in light, dark and
-/// large type with screenshots kept, runs on demand (#1503):
-/// TEST_RUNNER_EV_GALLERY_VISUAL=1, and TEST_RUNNER_EV_GALLERY_ONLY=a,b
-/// to capture only those sections.
+/// screen at all, and the list here must be the gallery's own. The visual
+/// matrix, every section in light, dark and large type with screenshots
+/// kept, runs on demand (#1503): TEST_RUNNER_EV_GALLERY_VISUAL=1, and
+/// TEST_RUNNER_EV_GALLERY_ONLY=a,b to capture only those sections.
 @MainActor
 final class GalleryTests: XCTestCase {
     static let all = [
@@ -13,11 +13,6 @@ final class GalleryTests: XCTestCase {
         "jira-stale", "jira-denied", "jira-tree", "archive-blocked", "archive-moved", "archive-legacy",
         "question", "question-short",
     ]
-
-    private var sections: [String] {
-        ProcessInfo.processInfo.environment["EV_GALLERY_ONLY"]
-            .map { $0.split(separator: ",").map(String.init) } ?? Self.all
-    }
 
     /// Opens `section` and fails unless that section, and only it, shows.
     private func open(_ section: String, size: String? = nil) -> XCUIApplication {
@@ -37,16 +32,40 @@ final class GalleryTests: XCTestCase {
         return app
     }
 
+    /// The whole gallery, opened once, has exactly the sections listed
+    /// here: a section added there and not here fails, rather than going
+    /// untested.
+    func testTheListIsTheGallerysOwn() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_GALLERY": "all"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["gallery-tokens"].waitForExistence(timeout: 10))
+        let shown = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'gallery-'"))
+            .allElementsBoundByIndex.map { String($0.identifier.dropFirst("gallery-".count)) }
+        XCTAssertEqual(Set(shown), Set(Self.all))
+        app.terminate()
+    }
+
     func testEachSectionShowsItself() {
         XCUIDevice.shared.appearance = .light
-        for section in sections {
+        for section in Self.all {
             open(section).terminate()
         }
     }
 
     func testEverySectionInEveryAppearance() throws {
-        guard ProcessInfo.processInfo.environment["EV_GALLERY_VISUAL"] != nil else {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["EV_GALLERY_VISUAL"] == "1" else {
             throw XCTSkip("set TEST_RUNNER_EV_GALLERY_VISUAL=1 for the visual matrix")
+        }
+        var sections = Self.all
+        if let only = environment["EV_GALLERY_ONLY"] {
+            sections = only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let unknown = sections.filter { !Self.all.contains($0) }
+            guard !sections.isEmpty, unknown.isEmpty else {
+                return XCTFail("EV_GALLERY_ONLY must name known sections, not \"\(only)\"")
+            }
         }
         struct Look {
             var name: String
