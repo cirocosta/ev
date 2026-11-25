@@ -274,12 +274,23 @@ impl Desk {
         palette.sync_sessions(&snap);
         palette.poll();
         let out = palette::declare(ui, &self.styles, palette);
+        // A scope change and Enter can share a frame. Check the file target
+        // against the listing generation before syncing the palette below.
+        let run = out.run.filter(|target| {
+            !matches!(target, Target::File(_))
+                || palette.names_ticket
+                    == palette
+                        .context
+                        .as_ref()
+                        .and_then(|key| self.files.get(key))
+                        .and_then(|tree| tree.names_ticket)
+        });
         if out.changed {
             self.palette_files();
         }
         if out.close {
             self.close_palette();
-        } else if let Some(target) = out.run {
+        } else if let Some(target) = run {
             self.run_target(target);
         }
     }
