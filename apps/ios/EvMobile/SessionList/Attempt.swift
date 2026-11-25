@@ -51,9 +51,15 @@ struct Attempt: Equatable {
     var projectID: String?
     var permissions: String?
     var prompt: Draft?
-    /// The person was told once that it resumes with other settings than
-    /// the menu's.
-    var announced = false
+    /// What the page showed when the person was told that the resume goes
+    /// as first sent; a second Start with exactly that still showing goes.
+    var warnedAt: Shown?
+
+    struct Shown: Equatable {
+        var settings: StartSettings
+        var permissions: String?
+    }
+
     /// A try's outcome was not known: the server may hold the session.
     var uncertain = false
 
@@ -96,11 +102,19 @@ struct Attempt: Equatable {
             return true
         }
         // other permissions are a change like another model: a retry never
-        // runs with broader access than the page now asks without saying so.
-        if settings == now && self.permissions == permissions || announced {
+        // runs with other access than the page now asks without saying so.
+        if settings == now, self.permissions == permissions {
+            warnedAt = nil
             return true
         }
-        announced = true
+        // a warning answers for what it was shown over, once: a change
+        // since, or another try after this one, is warned of again.
+        let shown = Shown(settings: now, permissions: permissions)
+        if warnedAt == shown {
+            warnedAt = nil
+            return true
+        }
+        warnedAt = shown
         return false
     }
 
