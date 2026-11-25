@@ -212,6 +212,29 @@ import Testing
     #expect(link.socket.sends == 0 && sound.captureEpoch == nil, "no socket or capture for A")
 }
 
+/// Two starts that find the same room owed while its release is out ask
+/// the server once and share its answer: a second request could time out
+/// after the first was confirmed, and refuse a start for nothing (#1612).
+@MainActor @Test func overlappingReleasesOfOneRoomShareOneRequest() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    link.holdsReleases = true
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    await room.start()
+    let first = Task { await room.release() }
+    await until("the first release is out") { link.releasedAttempts.count == 1 }
+    let second = Task { await room.release() }
+    await settle()
+    #expect(link.releasedAttempts.count == 1, "the second joins the first")
+    // two answers, so a second request, if one was sent, cannot hang.
+    link.heldRelease.continuation.yield(true)
+    link.heldRelease.continuation.yield(true)
+    let (a, b) = await (first.value, second.value)
+    #expect(a && b)
+    #expect(await room.release(), "confirmed: not asked again")
+    #expect(link.releasedAttempts.count == 1)
+}
+
 /// A refused admission held nothing, and a server that cannot release by
 /// attempt lets an unattached room go by itself: neither is asked.
 @MainActor @Test func aRefusedOrLegacyAdmissionIsNotReleasedByAttempt() async {
