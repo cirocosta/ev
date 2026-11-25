@@ -315,20 +315,26 @@ public final class EvClient: Sendable {
 
     /// `PUT /v1/sessions/{id}/archive`; with `expectedTurn`, only if that
     /// is still the session's turn (`""`: none), on a server that checks it.
+    /// With `expectedIncarnation`, only that life of the session.
     public func archive(
         _ session: String,
         expectedTurn: String? = nil,
+        expectedIncarnation: String? = nil,
         stopChildren: StopChildren? = nil
     ) async throws {
         struct Body: Encodable {
             var expectedTurn: String?
+            var expectedIncarnation: String?
             var stopChildren: StopChildren?
             enum CodingKeys: String, CodingKey {
                 case expectedTurn = "expected_turn"
+                case expectedIncarnation = "expected_incarnation"
                 case stopChildren = "stop_children"
             }
         }
-        let body = try JSONEncoder().encode(Body(expectedTurn: expectedTurn, stopChildren: stopChildren))
+        let body = try JSONEncoder().encode(
+            Body(expectedTurn: expectedTurn, expectedIncarnation: expectedIncarnation, stopChildren: stopChildren)
+        )
         let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: body)
         let (data, response) = try await self.session.data(for: r)
         try Self.check(response, data)

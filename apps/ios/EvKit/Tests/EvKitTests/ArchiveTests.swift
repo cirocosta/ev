@@ -264,3 +264,38 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
     ))
     #expect(ArchiveStub.archives(blocked) == [#"{"expected_turn":""}"#])
 }
+
+/// On a server that checks it, an archive names the life of the session
+/// the person selected, so a session made since under the same id is not
+/// closed in its place (#1564); a mismatch archives nothing.
+@Test func aGuardedArchiveNamesTheSelectedLife() async throws {
+    let caps = [EvClient.archiveIncarnationGuard]
+    let same = ArchiveStub.client(.init(statuses: ["idle"], capabilities: caps))
+    #expect(try await same.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: true) == .done)
+    #expect(ArchiveStub.archives(same) == [#"{"expected_incarnation":"inc1"}"#])
+
+    let replaced = ArchiveStub.client(.init(
+        statuses: ["idle"],
+        archive: (409, #"{"error":"another session","code":"archive_incarnation_mismatch"}"#),
+        capabilities: caps
+    ))
+    #expect(try await replaced.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: true)
+        == .turnMoved)
+
+    // not known: the server is asked; an older one gets no field.
+    let asked = ArchiveStub.client(.init(statuses: ["idle"], capabilities: caps))
+    #expect(try await asked.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: nil) == .done)
+    #expect(ArchiveStub.archives(asked) == [#"{"expected_incarnation":"inc1"}"#])
+    let legacy = ArchiveStub.client(.init(statuses: ["idle"]))
+    #expect(try await legacy.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: nil) == .done)
+    #expect(ArchiveStub.archives(legacy) == ["{}"])
+}
+
+/// A failed archive is read back to see whether it closed the session: a
+/// closed session of another life is not that evidence (#1564).
+@Test func aClosedReplacementIsNotThisArchive() async throws {
+    let replaced = ArchiveStub.client(.init(
+        statuses: ["idle", "closed"], archive: (500, #"{"error":"gateway"}"#), incarnations: ["inc1", "inc2"]
+    ))
+    await #expect(throws: EvError.self) { try await replaced.archive("s1", stoppingTurn: false) }
+}
