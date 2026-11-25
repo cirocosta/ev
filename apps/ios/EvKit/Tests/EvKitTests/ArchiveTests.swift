@@ -14,6 +14,8 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var capabilities: [String] = []
         /// The session's life at each read, the last one repeating.
         var incarnations: [String] = ["inc1"]
+        /// Reads of the session fail: the network is gone.
+        var readsFail = false
     }
 
     private static let lock = NSLock()
@@ -62,6 +64,9 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
             if method == "PUT" {
                 Self.bodies[host, default: []].append(Self.body(of: request))
                 return script.archive
+            }
+            if script.readsFail {
+                return (503, #"{"error":"unavailable"}"#)
             }
             let now = script.statuses.count > 1 ? script.statuses.removeFirst() : script.statuses[0]
             let life = script.incarnations.count > 1 ? script.incarnations.removeFirst() : script.incarnations[0]
@@ -333,4 +338,23 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         statuses: ["idle", "closed"], archive: (500, #"{"error":"gateway"}"#), incarnations: [""]
     ))
     await #expect(throws: EvError.self) { try await unnamed.archive("s1", stoppingTurn: false) }
+}
+
+/// A confirmed archive on a server that checks the life sends the life
+/// with the archive and reads nothing first: the server refuses a
+/// replacement under its closing lock. Elsewhere the read decides, and a
+/// read that fails sends no archive the server could not check.
+@Test func aConfirmedArchiveReadsOnlyWhereTheServerCannotCheck() async throws {
+    let caps = [EvClient.archiveIncarnationGuard]
+    let guarded = ArchiveStub.client(.init(statuses: ["running"], capabilities: caps))
+    #expect(try await guarded.archive(
+        "s1", stoppingTurn: true, turn: "t7", incarnation: "inc1", guardsIncarnation: true
+    ) == .done)
+    #expect(ArchiveStub.requests(guarded) == [archive], "no read before a guarded confirmation")
+
+    let offline = ArchiveStub.client(.init(statuses: ["running"], readsFail: true))
+    await #expect(throws: EvError.self) {
+        try await offline.archive("s1", stoppingTurn: true, turn: "t7", incarnation: "inc1", guardsIncarnation: false)
+    }
+    #expect(ArchiveStub.requests(offline) == [read], "no unguarded archive after a failed read")
 }
