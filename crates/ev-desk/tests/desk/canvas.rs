@@ -153,6 +153,86 @@ fn staged_image_previews_and_zooms_without_editing_the_draft() {
 }
 
 #[test]
+fn cancel_stays_put_when_a_portrait_decodes() {
+    cancel_during_decode((800, 1200), true);
+}
+
+#[test]
+fn cancel_stays_put_when_a_wide_image_decodes() {
+    cancel_during_decode((1200, 320), true);
+}
+
+#[test]
+fn cancel_stays_put_when_decode_fails() {
+    cancel_during_decode((1200, 320), false);
+}
+
+fn cancel_during_decode(size: (u32, u32), valid: bool) {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    let composer_focus = rig.script.handler().focused_node_id().unwrap();
+    let owner = rig.desk().active_key().unwrap().clone();
+    let bytes = if valid {
+        png(size.0, size.1)
+    } else {
+        b"not a PNG".to_vec()
+    };
+    let chip = stage_chip(&mut rig, &bus, bytes.clone(), size);
+    // withhold the canvas worker's source bytes until the pointer is down
+    assert!(bus.blobs.lock().unwrap().remove(ORIGINAL).is_some());
+    let revision = rig.desk().feed().unwrap().composer.attach.saved_revision();
+    rig.click_label("Edit image Screenshot 1");
+    assert!(rig.rect_of("Loading image…").is_some());
+    assert!(rig.rect_of("Apply").is_some());
+    assert_ne!(rig.script.handler().focused_node_id(), Some(composer_focus));
+
+    let geometry = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        let cancel = (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|node| node.in_float() && node.label() == "Cancel")
+            .unwrap();
+        (
+            geometry.node(cancel.parent().unwrap()).unwrap().rect(),
+            cancel.rect(),
+        )
+    };
+    let (footer, cancel) = geometry(&rig);
+    let point = (cancel.x + cancel.w - 1.0, cancel.y + cancel.h / 2.0);
+    let pointer = |kind| Event::Pointer(Pointer::new(kind, point).with_button(Button::Left));
+    rig.send(pointer(PointerKind::Down));
+    rig.pump();
+    bus.set_blob_for(owner, ORIGINAL, bytes);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.script.wake_pending();
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.rect_of("Loading image…").is_none());
+    assert!(
+        rig.rect_of(if valid { "Apply" } else { "Retry image" })
+            .is_some()
+    );
+    let (after_footer, after_cancel) = geometry(&rig);
+    let marks = segments(&rig);
+
+    rig.send(pointer(PointerKind::Up));
+    rig.pump();
+    assert_eq!(after_footer, footer, "footer moved during decode");
+    assert_eq!(after_cancel, cancel, "Cancel moved during decode");
+    assert!(rig.rect_of("Drawing surface").is_none());
+    assert_eq!(marks, 0);
+    assert_eq!(segments(&rig), 0);
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer_focus));
+    let attach = &rig.desk().feed().unwrap().composer.attach;
+    assert_eq!(attach.saved_revision(), revision);
+    let [staged] = attach.chips() else {
+        panic!("the original chip remains")
+    };
+    assert_eq!(staged.id, chip);
+    assert!(matches!(&staged.state, State::Ready(attachment) if attachment.reference == ORIGINAL));
+    assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
 fn portrait_uses_the_room_left_by_the_compact_controls() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.resize(640.0, 420.0);
@@ -173,7 +253,7 @@ fn portrait_uses_the_room_left_by_the_compact_controls() {
         rig.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    assert!((width - 184.0).abs() <= 1.0 && (height - 276.0).abs() <= 1.0);
+    assert!((width - 155.0).abs() <= 1.0 && (height - 232.0).abs() <= 1.0);
     for label in [
         "Annotate",
         "Select",
@@ -261,7 +341,7 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     let id = stage_ready_chip(&mut rig, &bus, png(320, 160));
 
-    // loading the photo can move Cancel between pointer down and up
+    // exercise Escape separately from the pointer dismissal
     let dismiss = |rig: &mut Rig| {
         rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
         assert!(rig.center_of("Drawing surface").is_none());
