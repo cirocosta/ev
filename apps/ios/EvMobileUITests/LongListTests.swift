@@ -48,11 +48,16 @@ final class LongListTests: XCTestCase {
     /// Select All, until the count says every row of the fixture.
     private func selectAll(_ app: XCUIApplication) {
         app.buttons["Select All"].firstMatch.tap()
-        // as the phone's locale writes the number: "1,000" or "1.000".
-        let label = "\(count.formatted()) Selected"
-        let shown = app.staticTexts["bulk-count"].firstMatch
         XCTAssertTrue(app.buttons["Deselect All"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(shown.label, label)
+        assertCount(app)
+    }
+
+    /// The count shown is exactly the fixture's, however the locale groups
+    /// its digits: "1,000", "1.000" or "1000 Selected".
+    private func assertCount(_ app: XCUIApplication) {
+        let label = app.staticTexts["bulk-count"].firstMatch.label
+        XCTAssertTrue(label.hasSuffix(" Selected"), label)
+        XCTAssertEqual(Int(label.filter(\.isNumber)), count, label)
     }
 
     func testScrollingWhileBrowsing() throws {
@@ -80,7 +85,7 @@ final class LongListTests: XCTestCase {
             measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
                 scroll(list(app))
             }
-            XCTAssertEqual(app.staticTexts["bulk-count"].firstMatch.label, "\(count.formatted()) Selected")
+            assertCount(app)
         #endif
     }
 
