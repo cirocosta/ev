@@ -203,6 +203,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
         ev_protocol::INTERRUPT_TAKE_CONTROL,
         "file-head-defer-v1",
+        "journal-lineage-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
     ]);
     if app.jira.configured() {

@@ -613,7 +613,7 @@ impl Manager {
             return Err(SessionError::closed());
         }
         let path = self.path(id);
-        let (journal, state) = match open_journal(&path) {
+        let (journal, state) = match self.open_managed_journal(id) {
             Ok(opened) => opened,
             Err(_) if matches!(path.try_exists(), Ok(false)) => {
                 return Err(SessionError::not_found());
@@ -627,7 +627,7 @@ impl Manager {
             change.note(id, false);
             return Err(SessionError::not_found());
         }
-        // a session unloaded while idle keeps the environment it had.
+        // a session unloaded while idle keeps its environment.
         let kept = lock(&self.environments).get(id).cloned();
         let environment =
             kept.unwrap_or_else(|| self.share_environment(std::env::vars().collect()));
@@ -1932,7 +1932,7 @@ impl Session {
         let live = frame(
             "live",
             "live",
-            json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
+            json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
         );
         let next = owner.journal.len() as u64;
         drop(owner);
@@ -2763,6 +2763,13 @@ impl Session {
         let interrupted_turn = owner.state.turn.is_some();
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
+        if owner.journal.pending() {
+            // HTTP followers must reconnect before receiving the repaired suffix.
+            lock(&self.subscribers)
+                .senders
+                .retain(|_, subscriber| !subscriber.lag.passive);
+            self.listing_changed();
+        }
         let retried = owner.journal.retry()?;
         // a shell receipt is not model work, even when it is the only
         // admitted record of a refused opening.
@@ -3128,11 +3135,13 @@ fn claimable(owner: &Inner) -> bool {
 /// Open the journal at `path` and fold its records into a new authority,
 /// which keeps message records as the journal's lines. Each record folds
 /// from its line's text, which most records need not decode as a value.
-fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
+fn open_journal(path: &Path, on_trim: impl FnOnce()) -> Result<(Journal, AuthoritativeState)> {
     let mut state = AuthoritativeState::default();
-    let journal = Journal::open_with_lines(path, |text, line| {
-        state.apply_text(text, line).map_err(SessionError::from)
-    })?;
+    let journal = Journal::open_with_lines(
+        path,
+        |text, line| state.apply_text(text, line).map_err(SessionError::from),
+        on_trim,
+    )?;
     Ok((journal, state))
 }
 

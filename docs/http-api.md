@@ -322,32 +322,29 @@ Each line has a `type` and a `time`. Two kinds of line arrive:
 | Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `reasoning`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
 | Frame | No | `live`, `text`, `status`, `control`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
 
-After the replay, the server sends one `live` frame with the current
-`controller`, `status.activity`, and `text` (the model output streamed so
-far in the running turn). `text` frames then carry `turn`, `offset`, and
-`delta` as the model writes; the finished text arrives as a `message`
-record. A `control` frame names the new controller in `client`. The
-server sends a `ping` frame every 15 seconds; the official client treats
-45 seconds of silence as a lost connection. The first `ping` comes 7.5 to
-15 seconds after the stream opens, at a moment the server draws for each
-stream, so streams that open together do not ping together.
+After replay, the `live` object gives `lineage`, `controller`,
+`status.activity`, and `text` (partial model output). Later `text` frames
+carry `turn`, `offset`, and `delta`; the finished text is a `message`
+record. A `control` frame names the new controller in `client`. The first
+`ping` comes after a random 7.5 to 15 seconds, then every 15 seconds.
+The official client treats 45 seconds of silence as a lost connection.
 
-Each stream has a queue of 1024 frames on the server. If the queue
-cannot take a record, a `live` frame, or a text delta, the server removes
-the subscriber. The stream attaches again within the same response from
-the last record it sent. The replay includes each missed record once.
-The new `live` frame contains the current partial text, even when the
-model has stopped sending deltas. Before the replay the stream sends a
-`ping` with a `ping` object. Its `reason` is `slow`, and `missed` counts
-the transient frames that the full queue rejected. Clients can treat
-this and any unknown reason as keep-alives. Clients that display
-`slow` can distinguish falling behind from a lost connection.
+If a stream's 1024-frame queue fills, the server removes the subscriber.
+It sends a `ping` with `reason: "slow"` and `missed` (the number of rejected
+transient frames). Clients may treat this and unknown reasons as keep-alives.
+If lineage matches, the server reattaches in the same response, replays
+from the last record it sent, and sends a fresh `live` with the current
+partial text. If it differs, the stream closes before sending new replay.
 
-To resume, keep the highest `seq` you have processed and reconnect with
-`after` set to it. The stream ends without an error line when the server
-shuts down or the connection drops, so reconnect whenever it ends. If
-`after` is greater than the log's length the server answers `409` with
-code `cursor`; discard what you hold and start again from `after=0`.
+`journal-lineage-v1` in `/v1/info` advertises `live.lineage`, an opaque
+string. Appends and unload/reload keep it; repair, replacement, and
+server restart change it. Do not edit journals while the server is running.
+
+On disconnect, reconnect with `after` set to the last retained `seq`.
+Stage the replay until `live` arrives; apply it only if `live.lineage`
+matches the retained lineage. On mismatch, missing lineage, or `409`
+with code `cursor` (the log is shorter), discard both the retained history
+and staged replay and reconnect with `after=0`.
 
 Wait before you reconnect, and do not wait a fixed time: when a server
 restarts, every follower loses its stream in the same instant, and

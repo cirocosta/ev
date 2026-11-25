@@ -157,6 +157,7 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
     let path = manager.path(&id);
     let before = lock(&session.inner).state.last_seq;
     let subscription = session.subscribe(before).unwrap();
+    let follower = session.subscribe_passive(before).unwrap();
     let durable = fs::read(&path).unwrap();
     {
         let mut owner = lock(&session.inner);
@@ -195,6 +196,11 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
         session.repair_storage(&mut owner).unwrap();
         assert!(owner.broken.is_none() && !owner.journal.pending());
     }
+    assert!(follower.receiver.is_disconnected());
+    assert_ne!(
+        follower.live["live"]["lineage"],
+        session.subscribe_passive(before).unwrap().live["live"]["lineage"]
+    );
     // the repair publishes the group, then the turn it opened runs.
     let mut repaired = received(&subscription);
     assert_eq!(seqs(&repaired), [before + 1, before + 2]);
@@ -523,7 +529,7 @@ fn after_a_failed_group_the_state_is_what_a_load_of_the_journal_builds() {
     // state the session holds.
     let copy = root.join("durable.jsonl");
     fs::write(&copy, &durable).unwrap();
-    let (_, loaded) = open_journal(&copy).unwrap();
+    let (_, loaded) = open_journal(&copy, || {}).unwrap();
     assert!(owner.state == loaded, "the state differs from a load");
     assert_eq!(owner.state.last_seq, loaded.last_seq);
     assert_eq!(

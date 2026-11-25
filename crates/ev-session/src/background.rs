@@ -705,7 +705,7 @@ impl Background {
         let id = ev_protocol::companion_id(root);
         let path = directory.join(format!("{id}.jsonl"));
         let (journal, state) = if path.exists() {
-            crate::open_journal(&path)?
+            crate::open_journal(&path, || {})?
         } else {
             (Journal::create(&path)?, AuthoritativeState::default())
         };

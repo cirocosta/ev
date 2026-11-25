@@ -103,7 +103,7 @@ impl Manager {
             drop(sessions);
             owner.unloaded = true;
             owner.stopping = true;
-            let metadata = std::fs::symlink_metadata(self.path(id)).ok();
+            let metadata = owner.journal.metadata();
             // listings and returning viewers describe it without folding
             // the journal again; a poisoned lock may hold a half-applied
             // change, so a listing folds the journal instead.
@@ -116,13 +116,8 @@ impl Manager {
                 summaries.changed = true;
             }
             if let Some(metadata) = &metadata {
-                use std::os::unix::fs::MetadataExt as _;
-                self.dormancy.park(
-                    id,
-                    &owner.controller,
-                    &owner.journal,
-                    (metadata.dev(), metadata.ino()),
-                );
+                self.dormancy
+                    .park(id, &owner.controller, &owner.journal, metadata);
             }
             self.mark(id);
             // once the listing can describe the session unloaded. moved
