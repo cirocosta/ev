@@ -2197,6 +2197,12 @@ impl Session {
         if take_control {
             check_loaded(&owner)?;
             Self::admit_action(&owner, client)?;
+            let cancel = owner.cancel.as_ref().ok_or_else(|| {
+                SessionError::conflict("the named turn can no longer be interrupted")
+            })?;
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
             if owner.controller != client {
                 self.claim_locked(&mut owner, client);
             }

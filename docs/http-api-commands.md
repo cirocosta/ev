@@ -170,8 +170,12 @@ Send `take_control: true` only when `GET /v1/info` advertises
 cannot be combined with `stop_children`; either violation answers `400`.
 If the named turn has ended or been replaced, the server answers `409`
 without changing the controller, publishing a `control` frame, or
-cancelling the replacement turn. On acceptance, it takes control and
-requests cancellation under the same session lock.
+cancelling the replacement turn. A fresh request takes control and requests
+cancellation under the same session lock. If cancellation has already been
+requested and the named turn is still settling, the server answers `200`
+without changing the controller or publishing a `control` frame. If the
+named turn is still recorded but can no longer be interrupted, the server
+answers `409`, also without a control transfer.
 
 With `stop_children`, the server also interrupts the confirmed delegated
 tasks and waits for their terminal outcomes. It fences new parent turns
