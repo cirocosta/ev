@@ -311,6 +311,30 @@ async fn journal_lineage_changes_after_a_same_length_offline_restore() {
     app.sessions.shutdown().unwrap();
 }
 
+/// The response names its replay's lineage before any record, the same as
+/// its `live` frame, so a client can tell whether the replay continues the
+/// history it holds before it reads one (#1562).
+#[tokio::test]
+async fn an_events_response_names_its_lineage_before_the_replay() {
+    let (root, app, session) = fixture();
+    title(&session, "first");
+    let cursor = records(&journal(&root)).len() as u64;
+    for after in [0, cursor] {
+        let response = events(app.clone(), session_id(), after, EventView::Full)
+            .await
+            .unwrap();
+        let header = response.headers()["x-ev-lineage"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut body = response.into_body();
+        let live = read_live(&mut body).await.1;
+        assert_eq!(live["live"]["lineage"], json!(header));
+    }
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn journal_lineage_survives_appends_and_unload_reload() {
     let (root, app, session) = fixture();
