@@ -99,7 +99,13 @@ pub enum Resolution {
 const SCOPED_ROUTES: usize = 2;
 const SCOPED_WAITERS: usize = 8;
 type ScopedResult = Result<Resolution, Error>;
-type ScopedRoutes = Mutex<HashMap<String, Vec<mpsc::Sender<ScopedResult>>>>;
+type ScopedRoutes = Mutex<HashMap<String, ScopedRoute>>;
+
+#[derive(Default)]
+struct ScopedRoute {
+    waiters: Vec<mpsc::Sender<ScopedResult>>,
+    fallback: bool,
+}
 
 enum ScopedAdmission<'a> {
     Lead(ScopedLookup<'a>),
@@ -112,17 +118,18 @@ struct ScopedLookup<'a> {
 }
 
 impl ScopedLookup<'_> {
-    fn take_waiters(&mut self) -> Vec<mpsc::Sender<ScopedResult>> {
+    fn take_route(&mut self) -> Option<ScopedRoute> {
         self.name
             .take()
             .and_then(|name| self.routes.lock().ok()?.remove(name))
-            .unwrap_or_default()
     }
 
     fn complete(mut self, result: &ScopedResult) {
         // Unregister before notifying: later cold calls must ask status again.
-        for waiter in self.take_waiters() {
-            let _ = waiter.send(result.clone());
+        if let Some(route) = self.take_route() {
+            for waiter in route.waiters {
+                let _ = waiter.send(result.clone());
+            }
         }
     }
 }
@@ -130,7 +137,7 @@ impl ScopedLookup<'_> {
 impl Drop for ScopedLookup<'_> {
     fn drop(&mut self) {
         // On unwind, release the slot and disconnect all waiters.
-        self.take_waiters();
+        self.take_route();
     }
 }
 
@@ -202,34 +209,46 @@ impl Discovery {
         // The daemon and probe ports are fixed per Discovery. The calling
         // identity and saved profiles belong to the caller, not this lookup.
         let name = name.to_ascii_lowercase();
-        match self.admit_scoped(&name)? {
-            ScopedAdmission::Join(waiter) => waiter
-                .recv()
-                .map_err(|_| Error("scoped discovery worker stopped".into()))?,
-            ScopedAdmission::Lead(lookup) => {
+        match self.admit_scoped(&name) {
+            Ok(ScopedAdmission::Join(waiter)) => {
+                if let Some(snapshot) = self.cached_resolution(asked)? {
+                    return Ok(snapshot);
+                }
+                let result = waiter
+                    .recv()
+                    .map_err(|_| Error("scoped discovery worker stopped".into()))?;
+                if !matches!(result, Ok(Resolution::Snapshot(..)))
+                    && let Some(snapshot) = self.cached_resolution(asked)?
+                {
+                    return Ok(snapshot);
+                }
+                result
+            }
+            Ok(ScopedAdmission::Lead(lookup)) => {
                 let result = self.resolve_cold_dns(&name, asked);
                 lookup.complete(&result);
                 result
             }
+            Err(error) => self.cached_resolution(asked)?.ok_or(error),
         }
     }
 
     fn admit_scoped<'a>(&'a self, name: &'a str) -> Result<ScopedAdmission<'a>, Error> {
         let mut routes = self.scoped.lock().map_err(|_| lock_error())?;
-        if let Some(waiters) = routes.get_mut(name) {
-            if waiters.len() >= SCOPED_WAITERS {
+        if let Some(route) = routes.get_mut(name) {
+            if route.waiters.len() >= SCOPED_WAITERS {
                 return Err(Error(
                     "too many callers waiting for scoped discovery".into(),
                 ));
             }
             let (send, recv) = mpsc::channel();
-            waiters.push(send);
+            route.waiters.push(send);
             return Ok(ScopedAdmission::Join(recv));
         }
-        if routes.len() >= SCOPED_ROUTES {
+        if routes.values().filter(|route| !route.fallback).count() >= SCOPED_ROUTES {
             return Err(Error("scoped discovery is busy".into()));
         }
-        routes.insert(name.into(), Vec::new());
+        routes.insert(name.into(), ScopedRoute::default());
         Ok(ScopedAdmission::Lead(ScopedLookup {
             routes: &self.scoped,
             name: Some(name),
@@ -268,6 +287,22 @@ impl Discovery {
                     self.ports(),
                 )));
             }
+        }
+        // Waiting on the full owner must not occupy a probe slot. Bound
+        // these flights separately so a stalled refresh cannot accumulate
+        // blocking workers and waiters for arbitrary DNS names.
+        {
+            let mut routes = self.scoped.lock().map_err(|_| lock_error())?;
+            if routes.values().filter(|route| route.fallback).count() >= SCOPED_ROUTES {
+                drop(routes);
+                return self
+                    .cached_resolution(asked)?
+                    .ok_or_else(|| Error("scoped discovery fallback is busy".into()));
+            }
+            routes
+                .get_mut(name)
+                .expect("lookup owns its route")
+                .fallback = true;
         }
         // let an in-flight full refresh satisfy this lookup even if status failed.
         let (generation, servers) =
@@ -907,6 +942,45 @@ mod tests {
     }
 
     #[test]
+    fn scoped_fallbacks_do_not_hold_probe_slots() {
+        let (a, _b, port) = scoped_peers();
+        let (_temporary, daemon, status) = fixture(vec![
+            (503, Value::Null),
+            (503, Value::Null),
+            (200, scoped_status(&[("a.example", "127.0.0.1")])),
+        ]);
+        let discovery = Discovery::fixture(daemon, port);
+        std::thread::scope(|scope| {
+            let full = discovery.full.lock().unwrap();
+            let first = scope.spawn(|| discovery.resolve_dns("missing.example"));
+            let second = scope.spawn(|| discovery.resolve_dns("ambiguous.example"));
+            let until = Instant::now() + Duration::from_millis(500);
+            while discovery
+                .scoped
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|route| route.fallback)
+                .count()
+                != 2
+            {
+                assert!(Instant::now() < until, "fallback calls not admitted");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let healthy = scope.spawn(|| discovery.resolve_dns("a.example"));
+            reply(&info_request(&a), 200, ev_protocol::API.into());
+            assert_eq!(
+                scoped_url(healthy.join().unwrap()),
+                format!("http://127.0.0.1:{port}")
+            );
+            drop(full);
+            assert!(first.join().unwrap().is_err());
+            assert!(second.join().unwrap().is_err());
+        });
+        status.join().unwrap();
+    }
+
+    #[test]
     fn scoped_same_route_shares_only_in_flight_work() {
         let (a, b, port) = scoped_peers();
         // If the second caller asks for status independently it gets B instead
@@ -926,12 +1000,12 @@ mod tests {
             let held = info_request(&a);
             let waiter = scope.spawn(|| discovery.resolve_dns("A.EXAMPLE."));
             let until = Instant::now() + Duration::from_millis(500);
-            while !discovery
+            while discovery
                 .scoped
                 .lock()
                 .unwrap()
                 .get("a.example")
-                .is_some_and(|waiters| !waiters.is_empty())
+                .is_none_or(|route| route.waiters.is_empty())
             {
                 assert!(Instant::now() < until, "waiter did not join the held route");
                 std::thread::sleep(Duration::from_millis(1));
