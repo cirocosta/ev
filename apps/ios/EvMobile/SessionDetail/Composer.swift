@@ -78,7 +78,7 @@ struct Composer: View {
                 purpose
                     .transition(.rise(reduced: reduceMotion))
             }
-            card(running: running)
+            card(state: model.state)
         }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
@@ -182,8 +182,10 @@ struct Composer: View {
         live.isOn
     }
 
-    private func card(running: Bool) -> some View {
-        ComposerCard(
+    private func card(state: SessionModel.State) -> some View {
+        let running = state.isRunning
+        let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
+        return ComposerCard(
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
             compact: compact
         ) {
@@ -198,10 +200,10 @@ struct Composer: View {
                 DictationButton(text: $draft) { model.error = $0 }
             }
         } action: {
-            if running, draft.isEmpty, attachments.isEmpty {
+            if let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
                     stops += 1
-                    Task { await model.interrupt() }
+                    Task { await model.run(stop) }
                 }
             } else if !compact {
                 // at rest there is nothing to send: no button says so.
@@ -214,7 +216,7 @@ struct Composer: View {
                     if aim == .goal {
                         setGoal()
                     } else {
-                        submit(running ? mode : .queue)
+                        submit(target)
                     }
                 }
             }
@@ -262,7 +264,7 @@ struct Composer: View {
         }
     }
 
-    private func submit(_ mode: Command.InputMode) {
+    private func submit(_ mode: SessionModel.InputTarget) {
         let text = draft
         let images = attachments
         draft = ""

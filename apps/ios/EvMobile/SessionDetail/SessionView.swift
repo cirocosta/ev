@@ -181,7 +181,7 @@ struct SessionView: View {
     private func startLocalVoice() {
         live.start(with: VoiceSession(
             // while a turn runs, what is said steers it.
-            send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
+            send: { model.send($0, mode: .init(.steer, runningTurn: model.state.runningTurn)) },
             reply: { model.reply(to: $0) },
             failed: { model.failed($0) },
             // after what is typed, never in its place.

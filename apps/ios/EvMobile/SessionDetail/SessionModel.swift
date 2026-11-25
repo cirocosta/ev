@@ -270,7 +270,7 @@ final class SessionModel {
             streamRevision += 1
         }
         var next = State(
-            runningTurn: transcript.runningTurn,
+            runningTurn: transcript.runningTurn.flatMap { $0.isEmpty ? nil : $0 },
             startedAt: transcript.turnStartedAt,
             pendingApproval: transcript.pendingApproval,
             pendingQuestion: transcript.pendingQuestion,
@@ -329,16 +329,16 @@ final class SessionModel {
     /// same id, so a lost receipt can never run it twice.
     @discardableResult
     func send(
-        _ text: String, mode: Command.InputMode, attachments: [Attachment] = [], again: Bool = false
+        _ text: String, mode: InputTarget, attachments: [Attachment] = [], again: Bool = false
     ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty, mode.turn != "" else { return nil }
         let item = Outgoing(
             id: EvID.make(),
             text: trimmed,
-            mode: mode,
+            mode: mode.wire,
             attachments: attachments,
-            turn: mode == .steer ? transcript.runningTurn : nil
+            turn: mode.turn
         )
         outgoing.append(item)
         // a message the model sends again under a new id is the same
@@ -351,7 +351,7 @@ final class SessionModel {
     }
 
     func retry(_ item: Outgoing) {
-        guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].failure != nil else { return }
         outgoing[i].failure = nil
         outgoing[i].rejected = false
         // sent again: it is the message to hold in view once more.
@@ -389,7 +389,7 @@ final class SessionModel {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].acknowledged = true
             }
-        } catch let e as EvError where e.code == "conflict" && item.turn != nil {
+        } catch let e as EvError where e.missedSteerTurn && item.turn != nil {
             // the turn it steered ended first, so the server recorded
             // nothing; queue it for the next turn under a new id.
             outgoing.removeAll { $0.id == item.id }
