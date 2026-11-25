@@ -321,3 +321,46 @@ import Testing
     #expect(links[1].opened == 1)
     live.end()
 }
+
+/// The network goes: the sound socket closes and the server cannot be
+/// asked. The room is interrupted, and can be joined again, as after a
+/// call (#1405).
+@MainActor @Test func aLostNetworkInterruptsTheRoom() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    var reasons: [String?] = []
+    room.ended = { reasons.append($0) }
+    await room.start()
+    await settle()
+    link.failsStatus = true
+    link.socket.close()
+    await settle()
+    #expect(room.interrupted && reasons.count == 1)
+}
+
+/// The server ends the room and closes its socket: the room's end, not
+/// an interruption to rejoin.
+@MainActor @Test func aRoomTheServerEndedIsNotInterrupted() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(200)) { true }
+    var ends = 0
+    room.ended = { _ in ends += 1 }
+    await room.start()
+    await settle(40)
+    link.endsRoom()
+    link.socket.close()
+    await settle()
+    #expect(!room.interrupted && ends == 1)
+}
+
+/// The server stops answering while the socket stays: after ten polls in
+/// a row the room is interrupted, with the way back in.
+@MainActor @Test func aServerThatStopsAnsweringInterruptsTheRoom() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(10)) { true }
+    await room.start()
+    await settle(40)
+    link.failsStatus = true
+    await settle(400)
+    #expect(room.interrupted)
+}

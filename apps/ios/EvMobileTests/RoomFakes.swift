@@ -153,6 +153,14 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         controls.withLock { $0 }
     }
 
+    /// While set, a status is not answered: the network is gone.
+    var failsStatus = false
+
+    /// The server ends the room: a status says so from now on.
+    func endsRoom() {
+        state.withLock { $0.status = "ended" }
+    }
+
     /// What the server will answer to a status from now on.
     func answers(muted: Bool, epoch: UInt64 = 1, capture: UInt64 = 0) {
         state.withLock { ($0.muted, $0.epoch, $0.capture) = (muted, epoch, capture) }
@@ -175,7 +183,10 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     }
 
     func status(_: RoomKey) async throws -> LiveRoom.Snapshot {
-        try snapshot()
+        if failsStatus {
+            throw URLError(.notConnectedToInternet)
+        }
+        return try snapshot()
     }
 
     func control(_: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {

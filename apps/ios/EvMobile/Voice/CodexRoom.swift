@@ -211,7 +211,7 @@ final class CodexRoom {
             // better part of a second, which the page must not spend still.
             tasks = [Task.detached { [weak self, audio, media] in
                 await Self.receive(from: out, into: audio, through: media)
-                await self?.finish("The room's connection was lost.")
+                await self?.connectionLost(key)
             }, Task { [weak self] in await self?.watch(key) }]
             if ProcessInfo.processInfo.environment["EV_ROOM_NOAUDIO"] == nil {
                 try await Task.detached { [audio] in try audio.start() }.value
@@ -296,7 +296,8 @@ final class CodexRoom {
                 HangWatch.note("room status failed: \(error.localizedDescription)")
                 misses += 1
                 if misses >= 10 {
-                    return finish("The room's server stopped answering.")
+                    // the network, most likely: the room can be joined again.
+                    return finish("The room's server stopped answering.", interrupted: true)
                 }
             }
             // often: what is being said arrives a word at a time.
@@ -402,6 +403,18 @@ final class CodexRoom {
 }
 
 extension CodexRoom {
+    /// The room's sound socket closed. The server closes it too when it
+    /// ends the room, so it is asked once: an end it reports is the room's
+    /// end; no answer is the network's doing, and the room can be joined
+    /// again, as after a call (#1405).
+    private func connectionLost(_ key: RoomKey) async {
+        guard !over else { return }
+        if let snapshot = try? await link.status(key), snapshot.state.isOver {
+            return finish(snapshot.error)
+        }
+        finish("The room's connection was lost.", interrupted: true)
+    }
+
     /// Whether the server let this room go, once it is over: asked again,
     /// once, when its first answer was lost. Another room of the session
     /// waits for this: the server holds one room per session at a time.
