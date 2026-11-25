@@ -374,10 +374,10 @@ final class SessionsModel {
             )
             switch outcome {
             case .done:
-                archivedOnServer(ref, incarnation: s.incarnation)
+                archivedOnServer(ref, incarnation: children?.incarnation ?? s.incarnation)
                 failure = nil
             case let .doneWith(problem):
-                archived(ref, incarnation: s.incarnation, problem: problem)
+                archived(ref, incarnation: children?.incarnation ?? s.incarnation, problem: problem)
             case .wouldStopTurn, .turnMoved, .childrenRunning:
                 break
             }
