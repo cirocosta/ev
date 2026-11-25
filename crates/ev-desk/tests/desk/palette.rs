@@ -393,7 +393,7 @@ fn cmd_p_does_not_open_a_stale_file_when_switching_back_to_files() {
         ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
     ));
     assert!(rig.script.frame(rig.window));
-    assert!(rig.desk().file_tabs().is_empty(), "opened a stale file");
+    assert_eq!(rig.desk().file_tabs().len(), 0, "opened a stale file");
     rig.settle("fresh catalogue", |desk| {
         desk.palette()
             .and_then(|p| p.row(0))
