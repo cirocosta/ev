@@ -136,35 +136,58 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
 ## Walk through a session
 
 `DriverTests` lets a person or an agent operate the app one step at a time,
-which replaces a scripted walkthrough. Start it against a server, then write
-each command to `in/<n>.cmd` in the drive directory and read the result from
-`out/<n>.txt`. `DriverTests.swift` lists every operation.
+which replaces a scripted walkthrough. It reads commands from
+`in/<n>.cmd` in a drive directory, in order from 1, and writes each result
+to `out/<n>.txt`. `DriverTests.swift` lists every operation.
+
+Use a new, empty drive directory for every walkthrough. The driver starts
+reading command 1 at once and never deletes a command, so an old
+directory replays the last run's commands, its prompt included.
 
 ```sh
+drive=$(mktemp -d)
+mkdir "$drive/in"
 TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
-TEST_RUNNER_EV_DRIVE=/tmp/drive \
+TEST_RUNNER_EV_DRIVE="$drive" \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
-  -only-testing:EvMobileUITests/DriverTests
+  -only-testing:EvMobileUITests/DriverTests &
 ```
 
-To start a session with a model and follow it, send these commands in
-order:
+Wait for `out/0.txt` (it says `ready`). Then send each command and wait for
+its result before the next. Write each command to a temporary name and
+rename it, so the driver never reads half a command:
 
-```text
-shot home
-at 0.5 0.09
-tap gpt-6.2-sol
-type Reply with the single word ok.
-button Start
-wait idle
-shot end
+```sh
+send() {
+  # the next number, from the commands already written.
+  n=$(( $(ls "$drive/in" | grep -c '\.cmd$') + 1 ))
+  printf '%s\n' "$1" > "$drive/in/$n.tmp" && mv "$drive/in/$n.tmp" "$drive/in/$n.cmd"
+  until [ -f "$drive/out/$n.txt" ]; do sleep 0.25; done
+  cat "$drive/out/$n.txt"
+}
+until [ -f "$drive/out/0.txt" ]; do sleep 0.25; done
+```
+
+To start a session with a model and follow it:
+
+```sh
+send "shot home"
+send "at 0.5 0.09"
+send "tap gpt-6.2-sol"
+send "type Reply with the single word ok."
+send "button Start"
+send "wait idle"
+send "shot end"
+send "quit"
 ```
 
 `at 0.5 0.09` opens the model menu under the title. To start in a
 repository, add `tap Repository`, then `tap` with the repository's label
 as the menu shows it, then `at 0.5 0.3` to close the menu, which stays
-open for more choices. This sends a real prompt and spends model tokens.
+open for more choices. `quit` ends the test; without it the driver waits
+for commands for hours. The walkthrough sends a real prompt and spends
+model tokens.
 
 ## When the app stops responding
 
