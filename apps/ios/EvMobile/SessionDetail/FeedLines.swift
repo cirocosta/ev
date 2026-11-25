@@ -481,11 +481,18 @@ struct FeedProjection {
     /// otherwise, until a sent message that moved once is explained.
     static let isUsed = ProcessInfo.processInfo.environment["EV_KEPT_LINES"] != nil
 
+    /// Whether this projection keeps lines across records; off, it makes
+    /// them all anew each time and keeps no bookkeeping for a remake.
+    let keeps: Bool
     private(set) var lines: [FeedLine] = []
-    /// Where a message follows output.
-    private var bounds: [Bound] = []
+    /// Where a message follows output; only kept when `keeps`.
+    private(set) var bounds: [Bound] = []
 
-    private struct Bound {
+    init(keeps: Bool = FeedProjection.isUsed) {
+        self.keeps = keeps
+    }
+
+    struct Bound {
         /// The message's block, and its place among the items.
         var block: Int
         var item: Int
@@ -504,6 +511,12 @@ struct FeedProjection {
     /// the lines were last made (`Transcript.touched`); nil makes them all
     /// anew, as after a reset or a replay.
     mutating func update(_ blocks: [FeedBlock], touched: Int?) {
+        // not kept: the rows as the session has always made them, with none
+        // of the boundaries only a kept remake reads (#1294).
+        guard keeps else {
+            lines = FeedLine.lines(of: blocks)
+            return
+        }
         var start = 0
         var item = 0
         if let touched {
