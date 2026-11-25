@@ -17,6 +17,10 @@ public enum Archived: Equatable, Sendable {
     /// for that. `turn` is the turn this attempt agreed to stop, empty for
     /// a session it found idle: confirming sends the same precondition.
     case childrenRunning([ArchiveChild], incarnation: String, turn: String)
+    /// The session under this id is another life than the one selected,
+    /// made since under the same id: nothing was archived, and nothing is
+    /// asked about it, as no stop of its turn was ever the person's to give.
+    case replaced
     /// The session is archived, but the server reported a problem after
     /// closing it, such as a workspace it could not remove. Not a refusal:
     /// asking again would not archive it any more than it is.
@@ -50,7 +54,10 @@ public extension EvClient {
     /// `incarnation` is the life of the session the person selected. On a
     /// server that checks it (`guardsIncarnation`; nil: asked first), it
     /// goes with the archive, so a session made since under the same id is
-    /// not closed in its place: that refusal is `turnMoved` too.
+    /// not closed in its place. Whatever the server checks, the selected
+    /// life is the one this archive is about: a read that finds another is
+    /// `replaced`, before any question about its turn, and only a closed
+    /// session of the selected life is read back as this archive's doing.
     func archive(
         _ session: String, stoppingTurn: Bool, turn agreed: String? = nil, guards known: Bool? = false,
         stopping children: StopChildren? = nil, incarnation selected: String? = nil,
@@ -64,29 +71,24 @@ public extension EvClient {
             try await info().capabilities.contains(Self.archiveTurnGuard)
         }
         let life = try await expectedLife(selected, known: knownLife)
-        var expected = agreed
         // the life of the session this attempt is about, read before the
         // archive is asked for: a refusal names the children of the life
         // that refused, which is this one only if it is still the same
         // after. a confirmation already names its life.
-        var pinned = children?.incarnation ?? life
-        if !stoppingTurn {
-            let now = try await self.session(session)
-            if now.hasActiveTurn {
-                return .wouldStopTurn(turn: now.turn)
-            }
-            expected = ""
-            pinned = pinned ?? now.incarnation
-        } else if pinned == nil {
-            pinned = try? await self.session(session).incarnation
+        let chosen = selected.flatMap { $0.isEmpty ? nil : $0 }
+        let read = try await preflight(session, stoppingTurn: stoppingTurn, pinned: children?.incarnation ?? chosen)
+        if let early = read.outcome {
+            return early
         }
+        let (pinned, expected) = (read.pinned, read.idle ? "" : agreed)
         do {
             // stopping children needs the turn named, whatever the guard.
             let turn = guards || children != nil ? expected ?? "" : nil
             try await archive(session, expectedTurn: turn, expectedIncarnation: life, stopChildren: children)
             return .done
-        } catch let error as EvError
-            where error.code == "archive_turn_mismatch" || error.code == "archive_incarnation_mismatch" {
+        } catch let error as EvError where error.code == "archive_incarnation_mismatch" {
+            return .replaced
+        } catch let error as EvError where error.code == "archive_turn_mismatch" {
             return .turnMoved
         } catch let error as EvError where error.code == "child_blockers" {
             let running = ArchiveChild.list(in: error.body)
@@ -96,14 +98,16 @@ public extension EvClient {
             guard let pinned, !pinned.isEmpty else { return .childrenRunning(running, incarnation: "", turn: turn) }
             // replaced, or not read back: the refusal may be another life's,
             // and no pin is made up for this one.
-            guard let now = try? await self.session(session), now.incarnation == pinned else { return .turnMoved }
+            guard let now = try? await self.session(session) else { return .turnMoved }
+            guard now.incarnation == pinned else { return .replaced }
             return .childrenRunning(running, incarnation: pinned, turn: turn)
         } catch {
             // an archive can close the session and then fail to clean up:
             // how the session stands now says which it was.
-            // a closed session of another life is not this archive's doing.
-            guard let now = try? await self.session(session), now.archived || now.status == "closed",
-                  (pinned ?? "").isEmpty || now.incarnation == pinned
+            // only a closed session of the life this archive is about is its
+            // doing: not another life's, and not one no life was pinned for.
+            guard let pinned, !pinned.isEmpty, let now = try? await self.session(session),
+                  now.archived || now.status == "closed", now.incarnation == pinned
             else {
                 throw error
             }
@@ -113,6 +117,38 @@ public extension EvClient {
 }
 
 extension EvClient {
+    /// What the read before an archive found: an answer to give at once,
+    /// the life this archive is about, and whether the session was idle.
+    struct Preflight {
+        var outcome: Archived?
+        var pinned: String?
+        var idle = false
+    }
+
+    /// Reads the session before it is archived. Asked unprompted, a turn
+    /// under way is named for the person; a session of another life than
+    /// the pinned one is `replaced`, before any question about its turn.
+    func preflight(_ session: String, stoppingTurn: Bool, pinned: String?) async throws -> Preflight {
+        if !stoppingTurn {
+            let now = try await self.session(session)
+            if let pinned, now.incarnation != pinned {
+                return Preflight(outcome: .replaced)
+            }
+            if now.hasActiveTurn {
+                return Preflight(outcome: .wouldStopTurn(turn: now.turn))
+            }
+            return Preflight(pinned: pinned ?? now.incarnation, idle: true)
+        }
+        guard let pinned else {
+            return Preflight(pinned: try? await self.session(session).incarnation)
+        }
+        // a confirmation: the session agreed about may be gone since.
+        if let now = try? await self.session(session), now.incarnation != pinned {
+            return Preflight(outcome: .replaced)
+        }
+        return Preflight(pinned: pinned)
+    }
+
     /// The life to name in an archive: the one selected, on a server that
     /// checks it; nil elsewhere, or when none was selected.
     func expectedLife(_ selected: String?, known: Bool?) async throws -> String? {

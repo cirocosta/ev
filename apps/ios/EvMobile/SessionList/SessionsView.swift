@@ -171,11 +171,16 @@ struct SessionsView: View {
             asking = Asking(session: s, turn: now)
         case .turnMoved?:
             await model.refresh()
-            if let now = model.sessions.first(where: { $0.ref == s.ref }), now.hasActiveTurn {
+            // asked again only about the same life of the session.
+            if let now = model.sessions.first(where: { $0.ref == s.ref }), now.incarnation == s.incarnation,
+               now.hasActiveTurn {
                 asking = Asking(session: now, turn: now.turn, movedOn: true)
             } else {
                 model.failure = "Not archived: the session changed. Try again."
             }
+        case .replaced?:
+            model.failure = SessionMenu.replacedMessage
+            await model.refresh()
         case let .childrenRunning(running, incarnation, agreed)?:
             if incarnation.isEmpty || running.isEmpty {
                 model.failure = SessionMenu.legacyMessage(running.count)

@@ -243,7 +243,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         archive: (409, #"{"error":"subagents run","code":"child_blockers","children":\#(children)}"#),
         incarnations: ["inc1", "inc2"]
     ))
-    #expect(try await replaced.archive("s1", stoppingTurn: false, guards: true) == .turnMoved)
+    #expect(try await replaced.archive("s1", stoppingTurn: false, guards: true) == .replaced)
     #expect(ArchiveStub.archives(replaced).count == 1, "only the first archive, without stop_children")
 }
 
@@ -280,7 +280,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         capabilities: caps
     ))
     #expect(try await replaced.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: true)
-        == .turnMoved)
+        == .replaced)
 
     // not known: the server is asked; an older one gets no field.
     let asked = ArchiveStub.client(.init(statuses: ["idle"], capabilities: caps))
@@ -298,4 +298,39 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         statuses: ["idle", "closed"], archive: (500, #"{"error":"gateway"}"#), incarnations: ["inc1", "inc2"]
     ))
     await #expect(throws: EvError.self) { try await replaced.archive("s1", stoppingTurn: false) }
+}
+
+/// The person chose A; the read before the archive finds B under the same
+/// id, with a turn under way. That is a replacement, not a question about
+/// B's turn, and nothing is sent; a confirmation finds it the same way.
+@Test func aReplacementIsNeverAskedAboutOrArchived() async throws {
+    let unprompted = ArchiveStub.client(.init(statuses: ["running"], incarnations: ["inc2"]))
+    #expect(try await unprompted.archive("s1", stoppingTurn: false, incarnation: "inc1") == .replaced)
+    #expect(ArchiveStub.requests(unprompted) == [read], "no PUT")
+
+    let confirmed = ArchiveStub.client(.init(statuses: ["running"], incarnations: ["inc2"]))
+    #expect(try await confirmed.archive("s1", stoppingTurn: true, turn: "t7", incarnation: "inc1") == .replaced)
+    #expect(ArchiveStub.requests(confirmed) == [read], "no PUT")
+}
+
+/// On a server that cannot check the life, the life chosen still decides
+/// what a failed archive's read-back counts: its own closed session, not a
+/// replacement's; a session with no life pinned counts as neither.
+@Test func theChosenLifeJudgesTheReadBackOnAnyServer() async throws {
+    let mine = ArchiveStub.client(.init(
+        statuses: ["idle", "closed"], archive: (500, #"{"error":"cleanup failed"}"#), incarnations: ["inc1"]
+    ))
+    let outcome = try await mine.archive("s1", stoppingTurn: false, incarnation: "inc1")
+    #expect(outcome == .doneWith(problem: "cleanup failed"))
+    #expect(ArchiveStub.archives(mine) == ["{}"], "nothing the server cannot check is sent")
+
+    let other = ArchiveStub.client(.init(
+        statuses: ["idle", "closed"], archive: (500, #"{"error":"gateway"}"#), incarnations: ["inc1", "inc2"]
+    ))
+    await #expect(throws: EvError.self) { try await other.archive("s1", stoppingTurn: false, incarnation: "inc1") }
+
+    let unnamed = ArchiveStub.client(.init(
+        statuses: ["idle", "closed"], archive: (500, #"{"error":"gateway"}"#), incarnations: [""]
+    ))
+    await #expect(throws: EvError.self) { try await unnamed.archive("s1", stoppingTurn: false) }
 }
