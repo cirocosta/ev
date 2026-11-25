@@ -1,8 +1,8 @@
-# Jira ticket browsing
+# Jira tickets
 
 The ev server can list your assigned Jira Cloud tickets and walk their parent
-and child relationships. No checkout or session is needed. This API is
-read-only; it does not capture tickets into session volumes.
+and child relationships without a checkout or session. A new session can
+also copy an individual ticket into its workspace without writing to Jira.
 
 ## Configure the server
 
@@ -30,9 +30,33 @@ open. Jira's issue visibility and project permissions are the limit. Configure
 this only on a server whose admitted clients you trust with that access.
 
 The server reads `jira.json` on the next request after a replacement or
-removal. It does not cache or journal Jira reads, and does not return the
-credential. `GET /v1/info` advertises `jira-browse-v1` when the local settings
-are valid; this does not mean Jira has accepted the credential.
+removal. Browsing does not cache or journal Jira reads, and neither browsing
+nor capturing returns the credential. `GET /v1/info` advertises `jira-browse-v1`
+when the local settings are valid; this does not mean Jira has accepted the
+credential.
+
+## Capture a ticket in a session
+
+On a server configured for Jira, give the ticket a name and use its browse URL:
+
+```sh
+ev --input ticket=jira:https://acme.atlassian.net/browse/PAY-123 "summarize ticket/issue.json"
+```
+
+Use the configured origin, without credentials, a query, or a fragment. The
+server makes one issue request (15-second timeout, 2 MiB response limit).
+`ticket/issue.json` contains the ticket's browse URL, key, summary, description
+(rendered as Markdown or `null`), sorted labels, status name, and issue type
+name. It does not include comments, parent or epic fields, subtasks, related
+tickets, or attachments. Select another ticket as a separate input to capture
+its fields. Jira inputs can be combined with other [session inputs](sessions.md#inputs).
+
+The server records the capture's SHA-256 handle as its revision. An unchanged
+retry of a recorded session reads that capture, not Jira. The capture and the
+session's copy persist independently of Jira permissions, settings, or ticket
+deletion. The server refuses to remove a capture while any session journal
+records it. After deleting those sessions, use `ev volumes remove HANDLE` to
+remove the capture itself if it is no longer needed.
 
 ## Browse
 

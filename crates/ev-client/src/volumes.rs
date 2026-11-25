@@ -191,7 +191,15 @@ impl Client {
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
-        let info = read_stream(body, &request.id, &mut progress, ready)?;
+        let info = read_stream(body, &request.id, &mut progress, ready).map_err(|mut error| {
+            if let Error::Refused { text, .. } = &mut error
+                && text.contains("unknown field `jira`")
+                && request.inputs.iter().any(|input| !input.jira.is_empty())
+            {
+                *text = "this ev server does not support Jira session inputs; upgrade the server or remove the Jira input".into();
+            }
+            error
+        })?;
         // the server validates immutable creation intent; the summary may report
         // a later organizational move when retrying that exact creation request.
         Ok(info)
@@ -304,6 +312,26 @@ mod tests {
         let requests = task.join().unwrap();
         assert_eq!(requests[0].1, requests[2].1);
         assert_eq!(retried.unwrap().project_id, Some(change.project_id));
+    }
+
+    #[test]
+    fn older_servers_give_an_actionable_jira_input_refusal() {
+        let mut request = chosen_by_labels();
+        request.inputs.push(
+            VolumeInput::parse("ticket=jira:https://acme.atlassian.net/browse/PAY-1").unwrap(),
+        );
+        let frame = serde_json::json!({"type":"error","message":"unknown field `jira`, expected `name`","code":"invalid","status":400});
+        let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
+        let error = client
+            .create_volume_session(&request, |_| ControlFlow::Continue(()))
+            .unwrap_err();
+        assert!(error.to_string().contains("upgrade the server"), "{error}");
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].1["inputs"][0],
+            serde_json::json!({"name":"ticket","jira":"https://acme.atlassian.net/browse/PAY-1"})
+        );
     }
 
     fn chosen_by_labels() -> VolumeSessionCreate {

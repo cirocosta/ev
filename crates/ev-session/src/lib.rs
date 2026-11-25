@@ -180,6 +180,7 @@ mod manager_state {
     /// What every clone of a [`Manager`](super::Manager) shares.
     pub struct ManagerState {
         pub(crate) config: Arc<Config>,
+        pub(super) jira: super::jira::Service,
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
         pub(crate) stopped: AtomicBool,
@@ -230,6 +231,10 @@ mod manager_state {
     }
 }
 impl Manager {
+    pub fn jira(&self) -> &jira::Service {
+        &self.0.jira
+    }
+
     pub fn open(mut config: Config) -> Result<Self> {
         if config.bugs.is_none() {
             config.bugs = Some(bugs::default_service(&config));
@@ -241,6 +246,7 @@ impl Manager {
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
         let manager = Self(Arc::new(ManagerState {
+            jira: jira::Service::new(&config.config_directory),
             config: Arc::new(config),
             sessions: Mutex::default(),
             operations: operations::Operations::default(),

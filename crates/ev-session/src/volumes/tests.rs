@@ -1,6 +1,8 @@
 use super::*;
 use crate::{Config, fs, new_id};
 
+mod jira;
+
 struct Fixture {
     root: PathBuf,
     manager: Manager,

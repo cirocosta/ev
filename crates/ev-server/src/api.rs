@@ -206,7 +206,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         "journal-lineage-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
     ]);
-    if app.jira.configured() {
+    if app.sessions.jira().configured() {
         capabilities.push(ev_session::jira::CAPABILITY);
     }
     Ok(json_response(Info {

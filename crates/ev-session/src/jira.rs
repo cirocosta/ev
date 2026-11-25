@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use ev_protocol::{jira_issue_url, valid_jira_issue_key as valid_key};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ pub enum Error {
     Inaccessible,
     NotFound,
     InvalidKey,
+    InvalidUrl,
+    WrongOrigin,
     InvalidCursor,
     Busy,
     RateLimited,
@@ -220,6 +223,63 @@ impl Service {
         .await
     }
 
+    /// Capture only the selected issue's own fields, without browsing its children.
+    pub(crate) async fn capture(&self, raw: &str) -> Result<(String, Vec<u8>)> {
+        let (url, key) = jira_issue_url(raw).ok_or(Error::InvalidUrl)?;
+        let permit = self.admit()?;
+        let settings = self.settings(&permit).await?;
+        if url.origin() != settings.site.origin() {
+            return Err(Error::WrongOrigin);
+        }
+        if raw.contains(&settings.token) || url.as_str().contains(&settings.token) {
+            return Err(Error::InvalidUrl);
+        }
+        let issue: Issue<CaptureFields> = self
+            .get(
+                &permit,
+                &settings,
+                &format!("/rest/api/3/issue/{key}"),
+                &[
+                    ("fields", "summary,description,labels,status,issuetype"),
+                    ("updateHistory", "false"),
+                ],
+            )
+            .await?;
+        let key = key.to_owned();
+        let url = url.to_string();
+        blocking(&permit, move || {
+            if !valid_key(&issue.key) || !issue.key.eq_ignore_ascii_case(&key) {
+                return Err(Error::Upstream);
+            }
+            let mut fields = issue.fields;
+            fields.labels.sort_unstable();
+            let description = fields
+                .description
+                .map(|description| {
+                    reject_secret(&description, &settings)?;
+                    adf::markdown(&description)
+                })
+                .transpose()?;
+            let body = Capture {
+                url: &url,
+                key: issue.key,
+                summary: fields.summary,
+                description,
+                labels: fields.labels,
+                status: fields.status.name,
+                issue_type: fields.issuetype.name,
+            };
+            reject_secret(
+                &serde_json::to_value(&body).map_err(|_| Error::Upstream)?,
+                &settings,
+            )?;
+            let mut bytes = serde_json::to_vec_pretty(&body).map_err(|_| Error::Upstream)?;
+            bytes.push(b'\n');
+            Ok((url, bytes))
+        })
+        .await
+    }
+
     async fn search(
         &self,
         permit: &ReadPermit,
@@ -314,18 +374,6 @@ impl Service {
     }
 }
 
-fn valid_key(key: &str) -> bool {
-    key.len() <= 64
-        && key.split_once('-').is_some_and(|(project, issue)| {
-            project.starts_with(|c: char| c.is_ascii_alphabetic())
-                && project
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && !issue.is_empty()
-                && issue.bytes().all(|b| b.is_ascii_digit())
-        })
-}
-
 fn valid_cursor(cursor: &str) -> bool {
     !cursor.is_empty() && cursor.len() <= MAX_CURSOR && !cursor.chars().any(char::is_control)
 }
@@ -381,6 +429,27 @@ struct ItemFields {
 struct ParentFields {
     summary: String,
     issuetype: IssueType,
+}
+
+#[derive(Serialize)]
+struct Capture<'a> {
+    url: &'a str,
+    key: String,
+    summary: String,
+    description: Option<String>,
+    labels: Vec<String>,
+    status: String,
+    #[serde(rename = "type")]
+    issue_type: String,
+}
+
+#[derive(Deserialize)]
+struct CaptureFields {
+    summary: String,
+    description: Option<Value>,
+    labels: Vec<String>,
+    status: Name,
+    issuetype: Name,
 }
 
 #[derive(Deserialize)]

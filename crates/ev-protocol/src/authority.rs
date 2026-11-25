@@ -2105,6 +2105,11 @@ fn check_volume(s: &Value) -> Result<()> {
         }
         let path = text(input, "path");
         let directory = text(input, "directory");
+        let jira = text(input, "jira");
+        if !jira.is_empty() {
+            check_jira_capture(input, name, jira)?;
+            continue;
+        }
         if !directory.is_empty() {
             if [
                 "repository",
@@ -2163,6 +2168,28 @@ fn check_volume(s: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn check_jira_capture(input: &Value, name: &str, jira: &str) -> Result<()> {
+    if !crate::valid_input_name(name, false)
+        || crate::jira_issue_url(jira).is_none()
+        || !hex(text(input, "volume"), 64)
+        || [
+            "directory",
+            "repository",
+            "resource",
+            "endpoint",
+            "pull_request",
+            "commit",
+            "branch",
+            "path",
+        ]
+        .iter()
+        .any(|key| !text(input, key).is_empty())
+    {
+        return Err("a Jira input names one issue URL and its capture".into());
+    }
+    Ok(())
+}
+
 fn check_voice(v: &Value) -> Result<()> {
     crate::Voice::deserialize(v).map_err(|e| format!("invalid voice: {e}"))?;
     match text(v, "action") {

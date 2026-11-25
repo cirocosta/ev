@@ -1076,7 +1076,9 @@ impl Transcript {
         if let Some(volume) = &session.volume {
             // a volume session's inputs, resolved before it was recorded.
             let describe = |input: &crate::VolumeInput| {
-                if !input.directory.is_empty() {
+                if !input.jira.is_empty() {
+                    format!("{}=jira:{}", input.name, input.jira)
+                } else if !input.directory.is_empty() {
                     format!("{}=dir:{}", input.name, input.directory)
                 } else if input.repository.is_empty() {
                     format!("{}=volume:{}/{}", input.name, input.volume, input.path)
@@ -1089,8 +1091,14 @@ impl Transcript {
             let commits = volume
                 .inputs
                 .iter()
-                .filter(|input| !input.commit.is_empty())
-                .map(|input| format!("{}@{}", input.name, input.commit))
+                .filter_map(|input| {
+                    let revision = if input.jira.is_empty() {
+                        &input.commit
+                    } else {
+                        &input.volume
+                    };
+                    (!revision.is_empty()).then(|| format!("{}@{revision}", input.name))
+                })
                 .collect::<Vec<_>>();
             let mut inputs = volume
                 .inputs
