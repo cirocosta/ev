@@ -2,6 +2,35 @@ import EvKit
 import Foundation
 
 extension SessionModel {
+    /// Where the person asked this message to go. A steer always
+    /// carries the ID presented when its action was offered.
+    enum InputTarget {
+        case queue
+        case steer(String)
+
+        init(_ selected: Command.InputMode, runningTurn: String?) {
+            if selected == .steer, let runningTurn {
+                self = .steer(runningTurn)
+            } else {
+                self = .queue
+            }
+        }
+
+        /// The turn a steer is bound to; nil for a queued message. An
+        /// empty one is not sendable: the wire would drop it.
+        var turn: String? {
+            if case let .steer(id) = self {
+                id
+            } else {
+                nil
+            }
+        }
+
+        var wire: Command.InputMode {
+            turn == nil ? .queue : .steer
+        }
+    }
+
     /// What the session is doing now, published only when it changes.
     struct State: Equatable {
         var runningTurn: String?
@@ -29,6 +58,13 @@ extension SessionModel {
         var checklist: Checklist?
         /// What the goal has achieved so far.
         var milestones: [Milestone] = []
+
+        /// Capture this command when rendering Stop. A later stream update
+        /// must not retarget the action, even when no turn is then running.
+        var stopCommand: Command? {
+            guard let runningTurn, !runningTurn.isEmpty else { return nil }
+            return .interrupt(turn: runningTurn)
+        }
 
         var isRunning: Bool {
             runningTurn != nil

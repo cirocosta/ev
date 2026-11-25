@@ -3,10 +3,6 @@ import Foundation
 
 /// What is asked of the session beyond a message.
 extension SessionModel {
-    func interrupt() async {
-        await run(.interrupt(turn: transcript.runningTurn))
-    }
-
     func decide(_ approval: Approval, approved: Bool) async {
         do {
             try await submit(.decide(approval: approval.id, approved: approved))

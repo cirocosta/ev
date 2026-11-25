@@ -67,9 +67,11 @@ struct SessionMenu: View {
                 }
             }
             .disabled(archiving)
-            if model.state.isRunning {
+            // the turn shown when the menu was drawn: a later stream update
+            // must not retarget the stop.
+            if let stop = model.state.stopCommand {
                 Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                    Task { await model.interrupt() }
+                    Task { await model.run(stop) }
                 }
             }
             // one menu for the session: a second one beside it, under the

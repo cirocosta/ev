@@ -8,11 +8,13 @@ import Testing
 @MainActor
 final class Receipts {
     private(set) var posted: [String] = []
+    private(set) var turns: [String?] = []
     private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
 
     func submit(_ command: Command) async throws {
-        guard case let .submit(id, _, _, _, _) = command else { return }
+        guard case let .submit(id, _, _, _, turn) = command else { return }
         posted.append(id)
+        turns.append(turn)
         try await withCheckedThrowingContinuation { waiting[id] = $0 }
     }
 
@@ -360,20 +362,24 @@ func anUnconfirmedSendIsRetriedAsItselfOrSettledByTheRecord() async throws {
 /// A gateway's error is not the server's word: the input may be recorded,
 /// so it is never offered for edit, also not when a retry is refused.
 @MainActor
-@Test
-func aGatewayErrorLeavesDeliveryUnknown() async {
+@Test(arguments: [
+    EvError(status: 504, code: "", message: "Gateway Timeout"),
+    EvError(status: 408, code: "upstream_timeout", message: "read timed out"),
+    EvError(status: 409, code: "upstream_error", message: "response lost"),
+])
+func aGatewayErrorLeavesDeliveryUnknown(gateway: EvError) async throws {
     let receipts = Receipts()
     let model = session(receipts)
     let id = model.send("run it", mode: .queue) ?? ""
     await receipts.settle(posts: 1)
-    receipts.fail(id, with: EvError(status: 504, code: "", message: "Gateway Timeout"))
+    receipts.fail(id, with: gateway)
     while model.outgoing.first?.failure == nil {
         await Task.yield()
     }
     #expect(model.outgoing[0].rejected == false)
     #expect(model.takeBack(model.outgoing[0]) == nil)
 
-    model.retry(model.outgoing[0])
+    try model.retry(#require(model.outgoing.first))
     await receipts.settle(posts: 2)
     receipts.reject(id)
     while model.outgoing.first?.failure == nil {
@@ -381,6 +387,79 @@ func aGatewayErrorLeavesDeliveryUnknown() async {
     }
     #expect(receipts.posted == [id, id])
     #expect(model.outgoing[0].rejected == false, "the first attempt may be the one recorded")
+}
+
+/// A composer rendered for A can be tapped after replay has moved to B
+/// (or to idle). The outgoing request carries the original bound turn.
+@MainActor
+@Test(arguments: [false, true])
+func aRenderedSteerKeepsItsTurn(afterSuccessor: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    func receive(_ line: String) throws {
+        try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(line.utf8))))
+    }
+    try receive(#"{"seq":1,"type":"turn.start","turn_start":{"id":"t1"}}"#)
+    let target = SessionModel.InputTarget(.steer, runningTurn: model.state.runningTurn)
+    try receive(#"{"seq":2,"type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)
+    if afterSuccessor {
+        try receive(#"{"seq":3,"type":"turn.start","turn_start":{"id":"t2"}}"#)
+    }
+    let id = try #require(model.send("this turn only", mode: target))
+    await receipts.settle(posts: 1)
+    #expect(receipts.turns == ["t1"])
+    #expect(model.outgoing.first?.mode == .steer)
+    receipts.deliver(id)
+}
+
+/// The event reader tolerates old or malformed payloads. An empty turn ID
+/// cannot back a Steer Now control because the wire encoder omits it.
+@MainActor
+@Test
+func aTurnWithoutAnIDOffersOnlyQueue() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let line = #"{"seq":1,"type":"turn.start","turn_start":{}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(line.utf8))))
+    #expect(!model.state.isRunning)
+    #expect(model.send("this turn only", mode: .steer("")) == nil)
+    let offered = SessionModel.InputTarget(.steer, runningTurn: model.state.runningTurn)
+    let id = try #require(model.send("next turn", mode: offered))
+    await receipts.settle(posts: 1)
+    #expect(model.outgoing.first?.mode == .queue)
+    #expect(receipts.turns == [nil])
+    receipts.deliver(id)
+}
+
+/// A shell turn refuses steering while it is still running. The same
+/// untyped conflict is all older servers send when the target did end.
+@MainActor
+@Test(arguments: [false, true])
+func aGenericSteerConflictDoesNotQueueAnotherInput(afterTimeout: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let original = try #require(model.send("explain the output", mode: .steer("t1")))
+    await receipts.settle(posts: 1)
+    if afterTimeout {
+        receipts.lose(original)
+        while !model.failed(original) {
+            await Task.yield()
+        }
+        model.retry(model.outgoing[0])
+        await receipts.settle(posts: 2)
+    }
+    let attempts = receipts.posted.count
+    receipts.fail(original, with: EvError(status: 409, code: "conflict", message: "a shell command cannot be steered"))
+    while !model.failed(original), receipts.posted.count == attempts {
+        await Task.yield()
+    }
+    #expect(receipts.posted == Array(repeating: original, count: attempts))
+    #expect(model.outgoing.first?.rejected == !afterTimeout)
+    if receipts.posted.count > attempts, let replacement = receipts.posted.last {
+        receipts.deliver(replacement)
+    }
 }
 
 /// A steer whose turn ended first is sent again under a new id; whoever
@@ -392,9 +471,12 @@ func aSteerSentAgainIsFoundByItsFirstId() async throws {
     let model = session(receipts)
     let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
-    let first = try #require(model.send("to the left", mode: .steer))
+    let first = try #require(model.send("to the left", mode: .steer("t1")))
     await receipts.settle(posts: 1)
-    receipts.fail(first, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    receipts.fail(
+        first,
+        with: EvError(status: 409, code: "conflict", message: "the turn ended", reason: "steer_turn_mismatch")
+    )
     await receipts.settle(posts: 2)
     let second = receipts.posted[1]
     #expect(second != first)
@@ -429,10 +511,13 @@ func theHeldMessageFollowsTheSend() async throws {
 
     let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
-    let steer = try #require(model.send("to the left", mode: .steer))
+    let steer = try #require(model.send("to the left", mode: .steer("t1")))
     let before = model.sent
     await receipts.settle(posts: 3)
-    receipts.fail(steer, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    receipts.fail(
+        steer,
+        with: EvError(status: 409, code: "conflict", message: "the turn ended", reason: "steer_turn_mismatch")
+    )
     await receipts.settle(posts: 4)
     #expect(model.sent == before, "sent again by the model, not by the person")
     #expect(model.latest(steer) == receipts.posted[3])
