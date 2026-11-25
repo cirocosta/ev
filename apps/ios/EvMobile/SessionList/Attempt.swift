@@ -22,11 +22,12 @@ struct StartSettings: Equatable {
     }
 }
 
-/// A start from a repository that may or may not have reached the server.
+/// A start that may or may not have reached the server: from a
+/// repository, or into a folder or directory (#1499).
 struct Attempt: Equatable {
     var machine: URL
     var id: String
-    var repositories: [EvClient.Repository]
+    var place: Workplace
     var project: String?
     /// What it was first sent with; nil until then. The server's retry of
     /// an id ignores the settings and resumes the session it made, so
@@ -43,14 +44,20 @@ struct Attempt: Equatable {
     /// `target` is the machine a new attempt would go to, which for "any
     /// machine" changes as machines get busy.
     static func next(
-        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
+        after last: Attempt?, place: Workplace, project: String?, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.repositories == repositories, last.project == project,
+        if let last, last.place == place, last.project == project,
            chosen == nil || chosen == last.machine
         {
             return last
         }
-        return Attempt(machine: target, id: EvID.make(), repositories: repositories, project: project)
+        return Attempt(machine: target, id: EvID.make(), place: place, project: project)
+    }
+
+    static func next(
+        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
+    ) -> Attempt {
+        next(after: last, place: .repositories(repositories), project: project, chosen: chosen, target: target)
     }
 
     /// Whether the attempt may go now, when the menu says `now`. A new
@@ -103,5 +110,14 @@ enum Workplace: Hashable {
     var repositoryTitle: String {
         guard let first = chosen.first else { return "Repository" }
         return chosen.count == 1 ? first.label : "\(first.name) + \(chosen.count - 1)"
+    }
+}
+
+extension NewSessionView {
+    /// Whether a started session takes the field's text with it: only the
+    /// draft it was started with, unchanged; never for a voice start,
+    /// which took none (`submitted` nil), and never newer typing (#1499).
+    nonisolated static func consumes(submitted: String?, now: String) -> Bool {
+        submitted != nil && submitted == now
     }
 }
