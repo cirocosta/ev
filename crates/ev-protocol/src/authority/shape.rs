@@ -54,6 +54,8 @@ pub(super) struct ReplayShape {
     model: Str,
     #[serde(default, deserialize_with = "deserialize_default")]
     items: Each<Any>,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    argument_overrides: Each<(Str, Str)>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename = "Attachment", expecting = "struct Attachment")]
@@ -101,6 +103,7 @@ fn shapes_cover_every_field(
         provider: _,
         model: _,
         items: _,
+        argument_overrides: _,
     } = replay;
     let model::Attachment {
         r#ref: _,
