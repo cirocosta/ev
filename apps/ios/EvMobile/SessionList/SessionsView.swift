@@ -14,6 +14,9 @@ struct SessionsView: View {
     /// A row's archive that subagents block: the person is asked to let it
     /// stop them, for that session.
     @State private var blocked: Blocked?
+    /// Rows picked to archive together, while selecting (see `BulkSelect`).
+    @State private var selecting = false
+    @State private var picked: Set<Picked> = []
 
     /// A session whose archive running subagents block, the subagents to
     /// stop with it, and the turn the person agreed to stop, if any.
@@ -35,7 +38,11 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        List {
+        List(selection: $picked) {
+            if selecting {
+                Text("Only idle sessions can be archived together. Open one that is working to archive it.")
+                    .font(.footnote).foregroundStyle(Theme.inkDim).listRowBackground(Color.clear)
+            }
             // above sessions that did load; with none, the page itself
             // says what is wrong (see `emptyState`).
             if let error = model.error, !model.sessions.isEmpty {
@@ -133,6 +140,10 @@ struct SessionsView: View {
                 Text(SessionMenu.blockedMessage(blocked.stop.children.count))
             }
         }
+        .modifier(BulkSelect(
+            model: model, shown: filtered(model.attention + model.running + model.rest),
+            selecting: $selecting, picked: $picked
+        ))
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
@@ -142,7 +153,7 @@ struct SessionsView: View {
             // in Mail; the top bar is left to back and the title. with no
             // session there is nothing to search, and the page's own
             // button starts one.
-            if model.loaded, !model.sessions.isEmpty {
+            if model.loaded, !model.sessions.isEmpty, !selecting {
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {
@@ -251,6 +262,8 @@ struct SessionsView: View {
                         .accessibilityIdentifier("session-\(s.id)")
                     }
                     .listRowBackground(Theme.raised)
+                    .tag(s.pickTag)
+                    .selectionDisabled(!s.pickable)
                     .contextMenu {
                         decisions(for: s)
                         if s.status == "running", !s.turn.isEmpty {
