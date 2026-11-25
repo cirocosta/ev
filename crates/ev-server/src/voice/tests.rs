@@ -186,12 +186,16 @@ async fn internal_relay_resynchronizes_after_lag_and_keeps_forwarding() {
     }
     let (output, mut frames) = broadcast::channel(16);
     let state = Arc::new(Mutex::new(VoiceState::default()));
-    let relay = tokio::spawn(relay_frames(receiver, output, state.clone(), || {
-        VoiceState {
+    let relay = tokio::spawn(relay_frames(
+        receiver,
+        output,
+        state.clone(),
+        CancellationToken::new(),
+        || VoiceState {
             status: "live".into(),
             ..VoiceState::default()
-        }
-    }));
+        },
+    ));
     let recovered = frames.recv().await.unwrap();
     assert_eq!(recovered["state"]["status"], "live");
     assert_eq!(state.lock().unwrap().status, "live");
@@ -209,6 +213,204 @@ async fn internal_relay_resynchronizes_after_lag_and_keeps_forwarding() {
     .unwrap();
     drop(input);
     relay.await.unwrap();
+}
+
+fn legacy_start(session: &str) -> Control {
+    Control {
+        action: "start".into(),
+        machine: String::new(),
+        session: session.into(),
+    }
+}
+
+struct HeldDevice {
+    closing: Option<tokio::sync::oneshot::Sender<()>>,
+    release: mpsc::Receiver<()>,
+    closed: Arc<AtomicBool>,
+}
+
+impl ev_voice::media::Port for HeldDevice {
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn play(&self, _: Vec<u8>, _: u64) -> Result<(), Error> {
+        Ok(())
+    }
+    fn interrupt(&self, _: u64) {}
+    fn set_muted(&self, _: bool) {}
+    fn error(&self) -> Option<String> {
+        None
+    }
+    fn close(&mut self) -> Result<(), Error> {
+        self.closing.take().unwrap().send(()).unwrap();
+        self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+        self.closed.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_shutdown_joins_after_dropped_replacement() {
+    let (root, app) = crate::api::tests::fixture(false);
+    let provider = ev_voice::test_support::Transport::with_final_events(vec![json!({
+        "type":"response.output_text.done", "item_id":"late", "text":"final during close"
+    })])
+    .await;
+    let service = Service::new(&app);
+    service
+        .fixture
+        .set((provider.auth.clone(), provider.config.clone()))
+        .ok()
+        .unwrap();
+    let session = ev_session::new_id();
+    app.sessions
+        .create(
+            &session,
+            root.path().to_str().unwrap(),
+            Vec::new(),
+            ev_protocol::Settings {
+                provider: "codex".into(),
+                permissions: "read-only".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let (closing, entered) = tokio::sync::oneshot::channel();
+    let (resume, release) = mpsc::channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let device = Mutex::new(Some(HeldDevice {
+        closing: Some(closing),
+        release,
+        closed: closed.clone(),
+    }));
+    let owner = Arc::new(
+        VoiceOwner::new(service.remote_config().await.unwrap()).with_media(
+            ("fixture".into(), 0),
+            Arc::new(move |_| {
+                Ok(ev_voice::media::Opened {
+                    capture: Box::pin(futures_util::stream::pending()),
+                    port: Box::new(device.lock().unwrap().take().unwrap()),
+                })
+            }),
+            Arc::new(|_| {}),
+            CancellationToken::new(),
+        ),
+    );
+    let mut frames = owner.subscribe();
+    owner
+        .control("client", legacy_start(&session))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while frames.recv().await.unwrap()["state"]["status"] != "live" {}
+    })
+    .await
+    .unwrap();
+    let seal = CancellationToken::new();
+    let relay = tokio::spawn(relay_frames(
+        frames,
+        service.frames.clone(),
+        service.state.clone(),
+        seal.clone(),
+        VoiceState::default,
+    ));
+    *service.current.lock().await = Some(Running {
+        owner,
+        relay,
+        seal,
+        closing: false,
+    });
+    let (_, mut frames) = service.subscribe();
+
+    {
+        let mut replacement = std::pin::pin!(service.control("client", legacy_start("B")));
+        assert!(futures_util::poll!(&mut replacement).is_pending());
+        tokio::time::timeout(Duration::from_secs(5), entered)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(!closed.load(Ordering::Acquire));
+    let mut shutdown = std::pin::pin!(service.close());
+    let waited = futures_util::poll!(&mut shutdown).is_pending();
+    resume.send(()).unwrap();
+    assert!(waited, "shutdown did not wait for A to release the device");
+    tokio::time::timeout(Duration::from_secs(5), shutdown)
+        .await
+        .unwrap();
+    assert!(closed.load(Ordering::Acquire));
+    assert!(
+        std::iter::from_fn(|| frames.try_recv().ok())
+            .any(|frame| frame["text"] == "final during close" && frame["final"] == true),
+        "shutdown did not relay A's close-time final"
+    );
+    provider.close().await;
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn legacy_replacement_drains_final_frame_before_connecting() {
+    let (_root, app) = crate::api::tests::fixture(false);
+    let service = Service::new(&app);
+    service
+        .fixture
+        .set((
+            Arc::new(Credentials {
+                token: String::new(),
+                account_id: String::new(),
+            }),
+            RealtimeConfig::default(),
+        ))
+        .ok()
+        .unwrap();
+    let owner = Arc::new(VoiceOwner::new(service.remote_config().await.unwrap()));
+    let (input, receiver) = broadcast::channel(8);
+    let final_frame = json!({"type":"transcript", "text":"final from A", "final":true});
+    let off = json!({"type":"state", "state":VoiceState::default()});
+    input.send(final_frame.clone()).unwrap();
+    input.send(off.clone()).unwrap();
+    let (resume, release) = tokio::sync::oneshot::channel();
+    let (drained, mut finished) = tokio::sync::oneshot::channel();
+    let sender = service.frames.clone();
+    let state = service.state.clone();
+    let seal = CancellationToken::new();
+    let relay_seal = seal.clone();
+    let relay = tokio::spawn(async move {
+        release.await.unwrap();
+        relay_frames(receiver, sender, state, relay_seal, VoiceState::default).await;
+        drained.send(()).unwrap();
+    });
+    *service.current.lock().await = Some(Running {
+        owner,
+        relay,
+        seal,
+        closing: false,
+    });
+    let (_, mut frames) = service.subscribe();
+    let mut replacement = std::pin::pin!(service.control("client", legacy_start("B")));
+    assert!(futures_util::poll!(&mut replacement).is_pending());
+    resume.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        replacement.await.unwrap();
+        assert_eq!(
+            frames.recv().await.unwrap(),
+            final_frame,
+            "A's final must precede B's connecting frame"
+        );
+        assert_eq!(frames.recv().await.unwrap(), off);
+        let connecting = frames.recv().await.unwrap();
+        assert_eq!(connecting["state"]["status"], "connecting");
+        assert_eq!(connecting["state"]["session"], "B");
+        assert_eq!(service.state().session, "B");
+        // the seal must finish the relay even while the source exists.
+        finished.try_recv().unwrap();
+        drop(input);
+        service.close().await;
+    })
+    .await
+    .unwrap();
+    app.sessions.shutdown().unwrap();
 }
 
 #[test]
