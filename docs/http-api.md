@@ -345,8 +345,9 @@ the replay continues what it holds before reading it.
 
 A lineage-aware client can resume across responses on a capable server:
 reconnect with the last retained `seq` as `after`, and apply the replay
-only if the lineage matches: from the header when present, otherwise by
-staging the replay until `live`. On a mismatch, missing
+only if the header's lineage matches. Without the header, as from a
+server that only names `live.lineage`, replay from zero, or stage the
+replay until `live` only within a fixed byte and event budget. On a mismatch, missing
 lineage, or `409` with code `cursor`, discard both histories and replay
 from `after=0`. On a server without the capability, a client that needs
 this guarantee must always replay from zero after disconnect. Existing
