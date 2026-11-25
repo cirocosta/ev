@@ -1,7 +1,6 @@
 import EvKit
 import ImageIO
 import UIKit
-import UniformTypeIdentifiers
 
 /// A picked or pasted photo, made ready to upload.
 extension Composer {
@@ -24,17 +23,6 @@ extension Composer {
     @concurrent nonisolated static func prepare(_ data: Data) async throws -> Photo {
         let (bytes, mime) = try normalize(data)
         return Photo(bytes: bytes, mime: mime, preview: thumbnail(bytes))
-    }
-
-    /// A pasted image's bytes, in the first image type it offers; nil
-    /// when it offers none or cannot be read.
-    static func load(_ provider: NSItemProvider) async -> Data? {
-        guard let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else {
-            return nil
-        }
-        return await withCheckedContinuation { done in
-            _ = provider.loadDataRepresentation(for: type) { data, _ in done.resume(returning: data) }
-        }
     }
 
     /// A preview at most 156 pixels a side, decoded at that size rather
