@@ -3934,8 +3934,8 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
@@ -3992,8 +3992,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
@@ -4023,8 +4023,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
@@ -4046,8 +4046,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
@@ -4068,8 +4068,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
@@ -4093,8 +4093,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "interrupt-take-control-v1",
             "file-head-defer-v1",
-            "interrupt-take-control-v1"
             "decision-take-control-v1"
         ])
     );
