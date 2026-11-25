@@ -123,8 +123,15 @@ Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
 
-An input with `turn` never starts a turn. If that turn ends before it
-reads the input, the server records a `discard` of it with the reason
+An input with `turn` never starts a turn. An exact retry of an admitted
+input still answers `200` after that turn ends. For a new input whose
+named turn is no longer running, the server can return
+`409 conflict` with `"reason": "steer_turn_mismatch"`. A client may then
+queue a replacement with a fresh id. A generic `409 conflict`, including
+one from an older server, does not establish that the target turn ended.
+
+If the server admits the input and the turn ends before it reads it,
+the server records a `discard` with the reason
 `the turn this input steered ended before reading it`, before the turn's
 `turn.end`. A parent session uses it to ask a child to stop; see [Stop a
 child](subagents.md#stop-a-child). A server older than the field answers
@@ -294,7 +301,7 @@ one.
 
 An absent field keeps its value. An `expect` needs at least one member;
 an empty one answers `400`. With `expect.title`, the server answers `409`
-with `session title changed; reload before saving` when the current
+with code `conflict` and reason `title_revision_mismatch` when the current
 custom title differs, so one editor does not overwrite another. Text
 over a limit answers `400` with `session metadata is too long`.
 

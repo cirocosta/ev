@@ -648,6 +648,11 @@ async fn journal_editor_save_preserves_later_durable_events() {
 async fn session_errors_preserve_http_status_and_wire_body() {
     use ev_session::{ErrorCode, SessionError};
     for (code, wire, status) in [
+        (
+            ErrorCode::ArchiveIncarnationMismatch,
+            "archive_incarnation_mismatch",
+            409,
+        ),
         (ErrorCode::ArchiveTurnMismatch, "archive_turn_mismatch", 409),
         (ErrorCode::Cancelled, "cancelled", 400),
         (ErrorCode::Closed, "closed", 410),
@@ -669,6 +674,30 @@ async fn session_errors_preserve_http_status_and_wire_body() {
             "{code:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn turn_bound_input_reports_why_it_missed_the_turn() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let made = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(made.status(), StatusCode::OK);
+    let input = json!({
+        "type":"input.submit","mode":"steer","text":"hello",
+        "id":"b".repeat(32),"turn":"c".repeat(32)
+    });
+    let response = request(
+        app,
+        "POST",
+        &format!("/v1/sessions/{id}/commands"),
+        &input.to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = value(response).await;
+    assert_eq!(body["code"], "conflict");
+    assert_eq!(body["reason"], "steer_turn_mismatch");
 }
 
 #[tokio::test]
@@ -959,8 +988,11 @@ async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     fs::write(&blocker, "unowned").unwrap();
     let refused = request(app.clone(), "PUT", &archive, &body).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let cleanup = value(refused).await;
+    assert_eq!(cleanup["code"], "invalid");
+    assert_eq!(cleanup["reason"], "archive_closed");
     assert_eq!(
-        value(refused).await["error"],
+        cleanup["error"],
         "unowned workspace removal path; inspect manually"
     );
     let closed = value(request(app.clone(), "GET", &path, "").await).await;
@@ -2014,7 +2046,11 @@ async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
         assert_eq!(other.status(), StatusCode::OK);
     }
     let stale = json!({"type":"meta.change","title":"C","expect":{"title_revision":seen}});
-    assert_eq!(save(stale).await.status(), StatusCode::CONFLICT);
+    let response = save(stale).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let stale_title = value(response).await;
+    assert_eq!(stale_title["code"], "conflict");
+    assert_eq!(stale_title["reason"], "title_revision_mismatch");
     assert_eq!(listed().await["meta"]["title"]["text"], "A");
 
     // a summary-only update ignores the title's revision.
@@ -2453,6 +2489,12 @@ async fn info_advertises_route_capabilities() {
         capabilities
             .iter()
             .any(|c| c == "archive-turn-precondition-v1"),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "archive-incarnation-precondition-v1"),
         "{info}"
     );
     assert!(

@@ -45,6 +45,8 @@ impl ErrorCode {
 pub struct SessionError {
     pub code: ErrorCode,
     pub message: String,
+    /// A machine-readable refinement of the stable error code, when known.
+    pub reason: Option<&'static str>,
     pub children: Option<Vec<ev_protocol::ChildBlocker>>,
 }
 
@@ -54,6 +56,7 @@ impl SessionError {
             code,
             message: message.into(),
             children: None,
+            reason: None,
         }
     }
     pub(crate) fn child_blockers(message: &str, children: Vec<ev_protocol::ChildBlocker>) -> Self {
@@ -70,6 +73,12 @@ impl SessionError {
     }
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Conflict, message)
+    }
+    pub(crate) fn steer_turn_mismatch() -> Self {
+        Self {
+            reason: Some("steer_turn_mismatch"),
+            ..Self::conflict("the turn this input steers is not running")
+        }
     }
     pub fn closed() -> Self {
         Self::new(ErrorCode::Closed, "the session is closed")

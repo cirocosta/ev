@@ -182,13 +182,13 @@ batch stop action. Stop each child through its immediate parent, then
 archive without `stop_children`. The server rejects empty incarnations;
 refreshing an older entry will not supply one.
 
-After an archive error, refresh the session before offering Retry. If it is
-open, check its current turn and get a new confirmation if needed; do not
-retry by dropping the precondition. Workspace cleanup can fail after the
-session has closed. When the conditional close committed, retry the same
-request to finish cleanup: the server checks the recorded `expected_turn`
-and workspace choice, even after a restart. A nonempty value cannot match
-an already closed session without that receipt.
+After an archive error, refresh the session: only a closed session of the
+selected incarnation confirms it. If it is open, check its turn and get a new
+confirmation if needed; do not retry by dropping the precondition. Cleanup
+errors after close add `reason: "archive_closed"`. When the conditional close
+committed, retry the same request to finish cleanup: the server checks the
+recorded `expected_turn` and workspace choice, even after a restart. A nonempty
+value cannot match an already closed session without that receipt.
 
 ### Creating a session
 
