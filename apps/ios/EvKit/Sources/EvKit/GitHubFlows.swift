@@ -221,6 +221,9 @@ public extension GitHub {
         public var operation: Operation
         public var revision: Int
         public var outcome: Outcome
+        /// A refusal of a repeated POST cannot settle the first POST.
+        /// Drafts saved by older clients have no flag until their first retry.
+        fileprivate var retried: Bool?
     }
 
     /// A draft that outlives the sheet, the connection and the app: its
@@ -257,6 +260,9 @@ public extension GitHub {
         /// observes it. Otherwise a new one, for this revision.
         public mutating func send(_ make: (String) -> Operation) -> Operation {
             if let submission, submission.outcome == .pending || isUnknown {
+                if submission.outcome == .pending {
+                    self.submission?.retried = true
+                }
                 return submission.operation
             }
             let operation = make(EvID.make())
@@ -307,12 +313,12 @@ public extension GitHub {
         /// the server refused when it was sent is rejected. A failure about
         /// an earlier write changes nothing.
         public mutating func failed(_ error: Error, operation id: String) {
-            guard submission?.operation.id == id else { return }
+            guard let submission, submission.operation.id == id else { return }
             // only the answer to the send itself can refuse it. Once the
             // outcome is unknown, a 403 or 404 is about the lookup, and the
             // write keeps its id and its warning.
-            if case .pending = submission?.outcome, let e = error as? EvError, e.isRefusal {
-                submission?.outcome = .rejected(e.message)
+            if case .pending = submission.outcome, let e = error as? EvError, e.isRefusal {
+                self.submission?.outcome = submission.retried == true ? .unknown(e.message) : .rejected(e.message)
             }
         }
     }

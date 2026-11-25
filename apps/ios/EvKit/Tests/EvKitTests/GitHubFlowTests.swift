@@ -105,6 +105,25 @@ struct DraftTests {
         #expect(draft.submission == nil)
     }
 
+    @Test func aRefusedRetryCannotRejectThePreviousPost() throws {
+        let shelf = GitHub.DraftShelf(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("drafts-\(UUID().uuidString).json"))
+        defer { try? FileManager.default.removeItem(at: shelf.url) }
+        var draft = GitHub.Draft(target: target, body: "once")
+        let first = draft.send { comment($0, "once") }
+        try shelf.save([draft]) // app stops after the POST is accepted, before the receipt
+        var resumed = try #require(shelf.load().first)
+        let retry = resumed.send { comment($0, "once") }
+        #expect(retry == first)
+        resumed.failed(EvError(status: 401, code: "unauthorized", message: "Pair again"), operation: retry.id)
+        #expect(resumed.isUnknown)
+        let stillFirst = resumed.send { comment($0, "twice") }
+        #expect(stillFirst == first)
+        resumed.abandon()
+        let replacement = resumed.send { comment($0, "twice") }
+        #expect(replacement.id != first.id)
+    }
+
     @Test func aSecondTapObservesTheFirstWrite() {
         var draft = GitHub.Draft(target: target)
         draft.edit(body: "once")

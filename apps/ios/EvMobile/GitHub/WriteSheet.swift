@@ -372,7 +372,8 @@ struct WriteSheet: View {
         busy = true
         defer { busy = false }
         if case .pending = submission.outcome {
-            await deliver(submission.operation)
+            // Persist the retry before its receipt (or a late first receipt) can arrive.
+            await send()
             return
         }
         do {

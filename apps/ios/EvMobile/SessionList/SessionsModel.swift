@@ -125,8 +125,7 @@ final class SessionsModel {
         }
         let made = Forwards { [unowned self] ref, command in
             guard let client = client(for: ref.server) else {
-                // nothing left this device.
-                throw EvError(status: 400, code: "no_machine", message: "its machine is not connected")
+                throw Forwards.Disconnected()
             }
             try await client.command(ref.id, command)
         }

@@ -60,6 +60,13 @@ extension EnvironmentValues {
 /// itself, the same words under the same id, to the same session.
 @MainActor @Observable
 final class Forwards {
+    /// The selected machine disappeared before the app could send a request.
+    struct Disconnected: LocalizedError {
+        var errorDescription: String? {
+            "its machine is not connected"
+        }
+    }
+
     struct Attempt: Identifiable, Equatable {
         /// The input id, made once.
         let id: String
@@ -149,7 +156,8 @@ final class Forwards {
             outcomes[attempt.answer] = .delivered
         } catch {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
-            let refused = (error as? EvError)?.isRefusal == true && !attempts[i].uncertain
+            let unsent = error is Disconnected || (error as? EvError)?.isRefusal == true
+            let refused = unsent && !attempts[i].uncertain
             if refused, (error as? EvError)?.code == "not_controller" {
                 attempts[i].state = .needsControl
             } else if refused {

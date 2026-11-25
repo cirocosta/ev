@@ -129,14 +129,22 @@ struct Attempt: Equatable {
         return permissions.map { "\(model), with \($0) permissions" } ?? model
     }
 
-    /// After a try failed with `error`: whether the attempt is over, so the
-    /// next start is a new one. Only a refusal of an attempt that never had
-    /// an unknown outcome proves nothing was made; once a try may have
-    /// reached the server, a later refusal does not prove the earlier try
-    /// made nothing, and the same id must be resumed.
-    mutating func settle(after error: any Error) -> Bool {
-        if let refusal = error as? EvError, (400 ..< 500).contains(refusal.status) {
-            return !uncertain
+    /// A refusal can release this ID only when no earlier send is in doubt.
+    /// Repository preparation can fail after the server recorded the session.
+    /// Check that ID on its machine before starting over.
+    @MainActor mutating func settle(
+        after error: any Error,
+        lookup: @MainActor (String) async throws -> Void
+    ) async -> Bool {
+        if !uncertain, let refusal = error as? EvError, refusal.isCreateRefusal {
+            guard case .repositories = place else { return true }
+            do {
+                try await lookup(id)
+            } catch let missing as EvError where missing.status == 404 && missing.code == "not_found" {
+                return true
+            } catch {
+                // A failed read cannot establish whether the session exists.
+            }
         }
         uncertain = true
         return false

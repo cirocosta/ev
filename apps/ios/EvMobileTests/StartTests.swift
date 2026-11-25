@@ -164,19 +164,25 @@ func aRetryResumesTheRequestItFirstSent() {
 /// A refusal ends an attempt only when no try of it had an unknown
 /// outcome: once a reply was lost, the server may hold the session, and a
 /// later refusal does not prove otherwise, so the same id is kept (#1499).
-@Test
-func aRefusalAfterALostReplyKeepsTheAttempt() {
+@MainActor @Test
+func aRefusalAfterALostReplyKeepsTheAttempt() async {
+    let unused: @MainActor (String) async throws -> Void = { _ in
+        Issue.record("a plain create should not require a lookup")
+    }
     let refused = EvError(status: 403, code: "forbidden", message: "no")
     var fresh = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
-    let freshOver = fresh.settle(after: refused)
+    let freshOver = await fresh.settle(after: refused, lookup: unused)
     #expect(freshOver, "refused at once: nothing was made")
 
     var lost = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
-    let lostOver = lost.settle(after: URLError(.networkConnectionLost))
+    let lostOver = await lost.settle(after: URLError(.networkConnectionLost), lookup: unused)
     #expect(!lostOver && lost.uncertain)
-    let refusedOver = lost.settle(after: refused)
+    let refusedOver = await lost.settle(after: refused, lookup: unused)
     #expect(!refusedOver, "refused after a lost reply: kept")
-    let unavailableOver = lost.settle(after: EvError(status: 502, code: "unavailable", message: ""))
+    let unavailableOver = await lost.settle(
+        after: EvError(status: 502, code: "unavailable", message: ""),
+        lookup: unused
+    )
     #expect(!unavailableOver)
 }
 

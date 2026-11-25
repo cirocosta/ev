@@ -65,10 +65,19 @@ public struct RenameForm: Equatable, Sendable {
         return Rename(id: id(), title: trimmed, revision: revision)
     }
 
-    /// `request` failed with `error`. Only the server's refusal says
-    /// nothing was saved; otherwise it is kept to go again as itself.
-    public mutating func failed(_ request: Rename, _ error: Error) {
-        unconfirmed = (error as? EvError)?.isRefusal == true ? nil : request
+    /// Returns true when the server checked the request id and found a
+    /// stale title. Other refusals of a retry cannot settle the earlier save.
+    @discardableResult
+    public mutating func failed(_ request: Rename, _ error: Error) -> Bool {
+        let refusal = error as? EvError
+        if refusal?.status == 409, refusal?.code == "conflict", refusal?.reason == "title_revision_mismatch" {
+            unconfirmed = nil
+            return true
+        }
+        if unconfirmed != request {
+            unconfirmed = refusal?.isRefusal == true ? nil : request
+        }
+        return false
     }
 
     /// The conflict was shown, with the title it found: the next save is

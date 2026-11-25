@@ -20,14 +20,17 @@ public struct EvError: Error, LocalizedError, Sendable {
     public var status: Int
     /// The stable code to branch on, such as `not_controller`.
     public var code: String
+    /// An optional machine-readable refinement of the wire code.
+    public var reason: String?
     public var message: String
     /// The refusal's body, for codes that carry more than a message.
     public var body: Data?
 
-    public init(status: Int, code: String, message: String, body: Data? = nil) {
+    public init(status: Int, code: String, message: String, reason: String? = nil, body: Data? = nil) {
         self.status = status
         self.code = code
         self.message = message
+        self.reason = reason
         self.body = body
     }
 
@@ -35,12 +38,34 @@ public struct EvError: Error, LocalizedError, Sendable {
         message.isEmpty ? "HTTP \(status)" : message
     }
 
-    /// The server itself refused the request, and so recorded nothing: a
-    /// client error that carries one of its codes. A gateway's 502 or 504,
-    /// a page of HTML, or a server error says nothing of the kind: the
-    /// request may have been recorded before the answer was lost.
+    /// A refusal defined by the create route or by HTTP request admission.
+    /// Unknown status/code pairs can come from an intermediary after it
+    /// forwarded the request. A timeout leaves the original ID in doubt.
+    public var isCreateRefusal: Bool {
+        switch (status, code) {
+        case (400, "invalid"), (400, "cancelled"), (401, "unauthorized"), (403, "forbidden"),
+             (404, "not_found"), (405, "invalid"), (409, "conflict"), (410, "closed"), (413, "invalid"):
+            true
+        default:
+            false
+        }
+    }
+
+    /// Session commands can also be refused because another client owns
+    /// control. A refusal settles only the request that received it.
     public var isRefusal: Bool {
-        (400 ..< 500).contains(status) && !code.isEmpty
+        isCreateRefusal || needsControl
+    }
+
+    fileprivate var needsControl: Bool {
+        status == 409 && code == "not_controller"
+    }
+
+    /// The server refused a turn-bound input because that turn is no
+    /// longer running: nothing was recorded, and a replacement may be
+    /// queued. A plain conflict, as from an older server, says less.
+    public var missedSteerTurn: Bool {
+        status == 409 && code == "conflict" && reason == "steer_turn_mismatch"
     }
 
     public static func incompatible(_ api: Int) -> EvError {
@@ -146,12 +171,13 @@ public final class EvClient: Sendable {
     static func check(_ response: URLResponse, _ data: Data) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200 ..< 300).contains(http.statusCode) else {
-            struct Body: Decodable { var error: String?; var code: String? }
+            struct Body: Decodable { var error: String?; var code: String?; var reason: String? }
             let body = try? JSONDecoder().decode(Body.self, from: data)
             throw EvError(
                 status: http.statusCode,
                 code: body?.code ?? "",
                 message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                reason: body?.reason,
                 body: data
             )
         }
@@ -223,7 +249,11 @@ public final class EvClient: Sendable {
         }
         // the server refuses unknown fields; nil fields stay off the wire.
         let data = try JSONEncoder().encode(body)
-        return try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
+        let session = try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
+        guard session.id == id else {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another session")
+        }
+        return session
     }
 
     /// `GET /v1/sessions/{id}/file`: a text file of the session, by its
@@ -270,7 +300,8 @@ public final class EvClient: Sendable {
                 throw e
             }
             if let (guarded, capability) = command.takingControl,
-               try await info().capabilities.contains(capability) {
+               try await info().capabilities.contains(capability)
+            {
                 return try await self.command(session, guarded)
             }
             if command.isDecision {
