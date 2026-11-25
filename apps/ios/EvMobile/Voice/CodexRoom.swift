@@ -290,7 +290,9 @@ final class CodexRoom {
                 }
                 adopt(snapshot)
                 if snapshot.state.isOver {
-                    return finish(snapshot.error)
+                    // a dropped media socket, as after a network change:
+                    // the same as the socket noticing it first.
+                    return finish(snapshot.error, interrupted: snapshot.lostMedia)
                 }
             } catch {
                 HangWatch.note("room status failed: \(error.localizedDescription)")
@@ -409,7 +411,11 @@ extension CodexRoom {
     /// again, as after a call (#1405).
     private func connectionLost(_ key: RoomKey) async {
         guard !over else { return }
-        if let snapshot = try? await link.status(key), snapshot.state.isOver {
+        // the microphone and its queued sends stop now, not after the server
+        // answers: no reply about the old socket may open them again.
+        media.lose()
+        audio.captureEpoch = nil
+        if let snapshot = try? await link.status(key), snapshot.state.isOver, !snapshot.lostMedia {
             return finish(snapshot.error)
         }
         finish("The room's connection was lost.", interrupted: true)
