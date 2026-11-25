@@ -340,11 +340,14 @@ partial text. If it differs, the stream closes before sending new replay.
 string. Appends and unload/reload keep it; repair, replacement, and
 server restart change it. Do not edit journals while the server is running.
 
-On disconnect, reconnect with `after` set to the last retained `seq`.
-Stage the replay until `live` arrives; apply it only if `live.lineage`
-matches the retained lineage. On mismatch, missing lineage, or `409`
-with code `cursor` (the log is shorter), discard both the retained history
-and staged replay and reconnect with `after=0`.
+A lineage-aware client can resume across responses on a capable server:
+reconnect with the last retained `seq` as `after`, stage the replay until
+`live`, and apply it only if the lineage matches. On a mismatch, missing
+lineage, or `409` with code `cursor`, discard both histories and replay
+from `after=0`. On a server without the capability, a client that needs
+this guarantee must always replay from zero after disconnect. Existing
+clients that ignore lineage can still mix histories across responses;
+closing an internal reattach only protects that one response.
 
 Wait before you reconnect, and do not wait a fixed time: when a server
 restarts, every follower loses its stream in the same instant, and
