@@ -164,7 +164,7 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
         assert_eq!(kinds(&session.events(), record), 2);
 
         pending("uncertain");
-        session.fail_next_journal_sync();
+        lock(&session.inner).journal.fail_next_sync();
         decide(&session, "phone", "uncertain".into(), true, true).unwrap_err();
         assert_eq!(session.info()["controller"], "desk");
         assert_eq!(control_frames(), 0);
@@ -216,7 +216,7 @@ fn stale_takeovers_do_not_repair_unrelated_writes() {
                 )
                 .unwrap();
         }
-        session.fail_next_journal_sync();
+        lock(&session.inner).journal.fail_next_sync();
         session
             .append(
                 &mut lock(&session.inner),
