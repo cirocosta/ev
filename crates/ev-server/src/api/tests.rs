@@ -2513,6 +2513,37 @@ async fn remote_auth_refuses_browser_and_wrong_token() {
     let response = crate::router(app).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+/// The lineage header survives the path the iOS client takes: the compact
+/// view, compressed (#1562).
+#[tokio::test]
+async fn a_compressed_compact_stream_names_its_lineage() {
+    let (root, app) = fixture(true);
+    let id = "0123456789abcdef0123456789abcdef";
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &body)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let mut serve = crate::Serve {
+        app: app.clone(),
+        compress: true,
+    };
+    let request = Request::builder()
+        .uri(format!("/v1/sessions/{id}/events?after=0&view=compact"))
+        .header("X-Ev-Client", "test")
+        .header("Accept-Encoding", "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let response = tower::Service::call(&mut serve, request).await.unwrap();
+    // through the compression wrapper, which compresses only a replay
+    // longer than its threshold and keeps the response's parts either way.
+    assert_eq!(response.headers()["Vary"], "Accept-Encoding");
+    let lineage = response.headers()["x-ev-lineage"].to_str().unwrap();
+    assert_ne!(lineage, "");
+    app.shutdown.send_replace(true);
+}
 #[tokio::test]
 async fn create_claim_and_replay_preserve_cursor_contract() {
     let (root, app) = fixture(true);
