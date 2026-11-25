@@ -41,13 +41,16 @@ and is refused before `gh` is asked. To use another credential, give it as
 | `repositories` | The `owner/name` repositories the server may act on. A request for any other repository answers `403` before GitHub is asked. |
 | `api_url` | Optional; `https://api.github.com` by default. For GitHub Enterprise, its `/api/v3` address. |
 | `web_url` | Optional; `https://github.com` by default. Pull request addresses must be on its host. |
+| `warm_pull_requests_per_hour` | Optional; default 900, maximum 1200. Rolling one-hour attempt ceiling for warm open PR reads, explicit refreshes and opt-in live tails, shared across the server's configured GitHub credential/origin. `0` disables warming and the opt-in path, not the original list. |
 
 Both addresses must be HTTPS, or HTTP on a loopback address for a test
 double. The server reads the file on every request, so a replaced token or
 a removed repository applies to the next request. It never returns the
-token, and nothing it reads from GitHub is cached. The server looks for
-`gh` on its own path, then in `/opt/homebrew/bin`, `/usr/local/bin` and
-`/usr/bin`.
+token. The opt-in open PR list can serve a server-local snapshot; see
+[the warm list contract](http-api.md#warm-github-pull-requests). The server
+reconciles it about every five minutes with jitter and backs off on GitHub
+rate limits. The server looks for `gh` on its own path, then in
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 
 **The token acts as you on GitHub.** Any client admitted by the server
 can comment and edit through it in the listed repositories.

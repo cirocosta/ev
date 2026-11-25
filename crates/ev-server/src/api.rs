@@ -205,6 +205,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         "file-head-defer-v1",
         "journal-lineage-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
+        ev_session::github::WARM_PULLS_CAPABILITY,
     ]);
     if app.sessions.jira().configured() {
         capabilities.push(ev_session::jira::CAPABILITY);

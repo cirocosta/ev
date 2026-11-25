@@ -191,6 +191,40 @@ The official client retries a request that is safe to repeat after a
 transport error or a `408`, `429`, `502`, `503`, or `504`, on the
 assumption that a proxy produced those during a cut.
 
+## Warm GitHub pull requests
+
+`github-warm-pulls-v1` in `/v1/info` advertises this wire contract, not local
+GitHub configuration or access. On the selected EV server, add `warm=1` to
+`GET /v1/github/repos/{owner}/{name}/pulls` with `state=open` (the default).
+Unflagged lists and other filters are unchanged. Opt-in list replies are
+`Cache-Control: no-store`.
+
+| Field | Meaning |
+| --- | --- |
+| `source` | `warm` is a saved first page; `live` is a revalidated first page or a live tail; `loading` means there are no servable rows yet and the initial check is still running. Do not treat loading as an empty repository. |
+| `fetched_at` | UTC timestamp of the first page's last successful check, including a GitHub `304`. Present when serving first-page rows. |
+| `revision` | Opaque version of the first page's ordered rows and continuation. Unchanged checks advance `fetched_at` without changing this version. Live tails echo it. |
+| `stale` | On page 1 with a snapshot: the last check failed or the last success is at least six minutes old. |
+| `checking` | On page 1: a check is in flight. If `source` is `loading`, retry the first page. A cold or explicit refresh wait is capped at five seconds. |
+| `next`, `paging` | A warm or loading first page has `next: null` and no `paging`. Only a successful live first page can start a paging run. Pass its `paging` unchanged with `warm=1&page=<next>` for each following page. |
+
+Before paging or on pull-to-refresh, request page 1 with `warm=1&refresh=1`.
+Keep rendering any warm rows while the check runs. Replace the prefix and
+continuation together if `revision` changes, and discard replies from the
+old run. A stale reply has no usable continuation; retry revalidation rather
+than attaching a live tail. A `409` on a superseded tail means restart at page 1.
+This fences changes to EV's first page; GitHub's live offset paging can still
+move underneath a run. Neither `revision` nor `paging` pins GitHub's ordering.
+
+The server keeps at most 30 projected rows (128 KiB serialized) per repository
+for the first 64 configured repositories. Snapshots are in memory only and
+scoped to the local GitHub config and resolved credential. The server checks
+the local allowlist before each serve. Upstream revocation is only discovered
+on revalidation; a known access denial evicts the snapshot and returns an error.
+On transient failures the server may serve last-good rows for at most 30 minutes
+from the last successful check. See [GitHub configuration](github.md) for the
+rate ceiling and opt-out.
+
 ## The session entry
 
 `POST /v1/sessions`, `GET /v1/sessions/{id}`, and each element of

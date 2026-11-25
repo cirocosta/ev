@@ -48,6 +48,36 @@ fn list(call: Call, kind: Kind) -> Pending {
                 .map_err(|_| ServerError::invalid("page is too large"))?,
         };
         let github = &call.app.github;
+        if kind == Kind::Pull && call.query.contains_key("warm") {
+            let refresh = call.query.get("refresh").map(String::as_str);
+            let paging = call.query.get("paging").map(String::as_str);
+            if call.query("warm") != "1"
+                || state != "open"
+                || !matches!(refresh, None | Some("1"))
+                || (page == 1 && paging.is_some())
+                || (page > 1 && (paging.is_none_or(str::is_empty) || refresh.is_some()))
+            {
+                return Err(ServerError::invalid(
+                    "use warm=1 for open pulls, refresh=1 on page 1, or paging on later pages",
+                ));
+            }
+            let mut response = json_response(
+                github
+                    .warm_pulls(
+                        call.param(0),
+                        call.param(1),
+                        page,
+                        refresh.is_some(),
+                        paging,
+                    )
+                    .await?,
+            );
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            return Ok(response);
+        }
         Ok(json_response(
             github
                 .list(call.param(0), call.param(1), kind, state, page)
