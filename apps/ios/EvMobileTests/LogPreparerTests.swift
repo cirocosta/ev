@@ -99,4 +99,45 @@ struct LogPreparerTests {
         #expect(preparer.lines(for: model).map { String($0.whole.characters) } == "new\n")
         #expect(formatter.made == ["old", "new"])
     }
+
+    /// A ready, B held while it is made ready, the page goes back to A:
+    /// when B is done it is not shown, and A keeps its text.
+    @Test func goingBackLeavesALateSegmentUnshown() async {
+        let formatter = Formatter()
+        let preparer = preparer(formatter)
+        var model = GitHub.LogModel()
+        model.apply(model.select(key), .success(log("page A")))
+        await preparer.prepare(model)
+        formatter.holds = true
+        if let toB = model.page(2048) {
+            model.apply(toB, .success(log("page B", offset: 2048)))
+        }
+        let slow = Task { [model] in await preparer.prepare(model) }
+        while !formatter.waiting {
+            await Task.yield()
+        }
+        if let backToA = model.page(0) {
+            model.apply(backToA, .success(log("page A")))
+        }
+        await preparer.prepare(model)
+        formatter.release()
+        await slow.value
+        #expect(preparer.lines(for: model).map { String($0.whole.characters) } == "page A\n")
+    }
+
+    /// Two answers with the same bounds and different text, as a log that
+    /// grew in place: the second is made ready and shown, not the first.
+    @Test func anAnswerAlikeInBoundsIsMadeReadyAgain() async {
+        let formatter = Formatter()
+        let preparer = preparer(formatter)
+        var model = GitHub.LogModel()
+        model.apply(model.select(key), .success(log("abc")))
+        await preparer.prepare(model)
+        if let again = model.page(0) {
+            model.apply(again, .success(log("xyz")))
+        }
+        await preparer.prepare(model)
+        #expect(formatter.made == ["abc", "xyz"])
+        #expect(preparer.lines(for: model).map { String($0.whole.characters) } == "xyz\n")
+    }
 }
