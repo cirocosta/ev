@@ -14,6 +14,11 @@ fn route(world: &mut World, request: &HttpRequest, _: &str) -> Reply {
     {
         return Reply::Text(400, TOKEN.into());
     }
+    match world.extra["response"].as_str() {
+        Some("rate limited") => return Reply::Text(429, TOKEN.into()),
+        Some("unusable") => return Reply::Text(200, TOKEN.into()),
+        _ => {}
+    }
     Reply::Json(
         200,
         json!({"key":"PAY-123","fields":{
@@ -66,6 +71,32 @@ fn missing_and_invalid_jira_settings_refuse_before_admission() {
 
     configure(&fixture, &http);
     fixture.create(&id, &inputs).unwrap();
+}
+
+#[test]
+fn transient_jira_responses_are_retryable_before_admission() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let inputs = inputs(&http);
+    let id = new_id();
+    for (response, message) in [
+        (
+            "rate limited",
+            "Jira is rate limiting reads; try again later",
+        ),
+        ("unusable", "Jira did not return a usable response"),
+    ] {
+        http.world.lock().unwrap().extra = json!({"response": response});
+        let error = fixture.create(&id, &inputs).err().unwrap();
+        assert_eq!(error.code.as_str(), "source_unavailable");
+        assert_eq!(error.message, message);
+        assert!(!fixture.manager.path(&id).exists());
+    }
+    http.world.lock().unwrap().extra = Value::Null;
+    fixture.create(&id, &inputs).unwrap();
+    assert!(fixture.manager.path(&id).exists());
+    assert_eq!(http.count("GET", "/rest/api/3/issue/PAY-123"), 3);
 }
 
 #[test]

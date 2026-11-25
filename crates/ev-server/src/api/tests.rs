@@ -658,6 +658,7 @@ async fn session_errors_preserve_http_status_and_wire_body() {
         (ErrorCode::NotController, "not_controller", 409),
         (ErrorCode::NotFound, "not_found", 404),
         (ErrorCode::SavedUncertain, "saved_uncertain", 500),
+        (ErrorCode::SourceUnavailable, "source_unavailable", 503),
         (ErrorCode::Unavailable, "unavailable", 503),
     ] {
         let response =

@@ -66,14 +66,23 @@ fn jira_error(error: jira::Error) -> SessionError {
             ErrorCode::NotFound,
             "the Jira issue was not found or is not visible to the server's Jira account",
         ),
-        Error::Busy => {
-            SessionError::unavailable("too many Jira reads are in progress; try again shortly")
-        }
-        Error::RateLimited => {
-            SessionError::unavailable("Jira is rate limiting reads; try again later")
-        }
-        Error::Upstream => SessionError::unavailable("Jira did not return a usable response"),
+        Error::Busy | Error::RateLimited | Error::Upstream => SessionError::new(
+            ErrorCode::SourceUnavailable,
+            match error {
+                Error::Busy => "too many Jira reads are in progress; try again shortly",
+                Error::RateLimited => "Jira is rate limiting reads; try again later",
+                _ => "Jira did not return a usable response",
+            },
+        ),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn jira_busy_is_a_retryable_source_error() {
+    let error = jira_error(jira::Error::Busy);
+    assert_eq!(error.code, ErrorCode::SourceUnavailable);
+    assert!(error.message.contains("try again"));
 }
 
 pub(super) fn run_source_read<T>(
