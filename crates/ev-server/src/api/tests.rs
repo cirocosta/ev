@@ -2516,7 +2516,7 @@ async fn remote_auth_refuses_browser_and_wrong_token() {
 /// The lineage header survives the path the iOS client takes: the compact
 /// view, compressed (#1562).
 #[tokio::test]
-async fn a_compressed_compact_stream_names_its_lineage() {
+async fn a_gzip_accepting_compact_stream_names_its_lineage() {
     let (root, app) = fixture(true);
     let id = "0123456789abcdef0123456789abcdef";
     let body = json!({"id":id,"cwd":root.path()}).to_string();
