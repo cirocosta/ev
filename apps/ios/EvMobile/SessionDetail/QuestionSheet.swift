@@ -14,7 +14,7 @@ struct QuestionSheet: View {
     init(question: Question, model: SessionModel) {
         self.question = question
         self.model = model
-        // tall: every option in view at once, at any text size; a person
+        // tall: more room for the options and less to scroll; a person
         // can pull it down to see the feed (#1551).
         _detent = State(initialValue: .large)
         _chosen = State(initialValue: Array(repeating: [], count: question.questions.count))
