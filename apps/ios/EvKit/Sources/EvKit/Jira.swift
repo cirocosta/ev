@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Jira tickets as the server reads them with its own credential: the
 /// person's assigned tickets, and one ticket with its parent and children.
@@ -173,23 +174,28 @@ public enum Jira {
 
     /// The two forms Jira's timestamps come in, with and without
     /// fractional seconds; made once, not for every date decoded (#1506).
-    /// ISO8601DateFormatter is safe to share across threads.
-    private nonisolated(unsafe) static let fractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+    /// A formatter is not documented as safe to share across threads, so
+    /// both are only used under one lock.
+    private static let formatters = OSAllocatedUnfairLock(uncheckedState: Formatters())
 
-    private nonisolated(unsafe) static let whole: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+    private struct Formatters {
+        let fractional: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+
+        let whole: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
+    }
 
     /// A Jira timestamp, with or without fractional seconds; nil when it
     /// is neither.
     static func date(_ text: String) -> Date? {
-        fractional.date(from: text) ?? whole.date(from: text)
+        formatters.withLockUnchecked { $0.fractional.date(from: text) ?? $0.whole.date(from: text) }
     }
 
     public static let decoder: JSONDecoder = {
