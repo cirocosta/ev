@@ -13,24 +13,19 @@ final class JiraTreeTests: XCTestCase {
         keep("1-story")
 
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "CHK-9")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Checkout reliability"].waitForExistence(timeout: 10), "not the epic")
+        XCTAssertTrue(app.staticTexts["Epic · CHK-9"].waitForExistence(timeout: 10), "the epic did not load")
+        XCTAssertTrue(app.staticTexts["Checkout reliability"].exists)
         XCTAssertTrue(app.staticTexts["Fall back to a second processor"].waitForExistence(timeout: 5), "no sibling row")
         keep("2-epic")
 
         app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "CHK-15")).firstMatch.tap()
-        XCTAssertTrue(
-            app.navigationBars.staticTexts["CHK-15"].waitForExistence(timeout: 10)
-                || app.staticTexts["CHK-15"].waitForExistence(timeout: 5),
-            "not the sibling"
-        )
-        XCTAssertFalse(app.staticTexts["Retry a payment when the card network times out"].isHittable)
+        // the header shows only once the ticket loaded; the title is set before.
+        XCTAssertTrue(app.staticTexts["Story · CHK-15"].waitForExistence(timeout: 10), "the sibling did not load")
+        XCTAssertTrue(app.staticTexts["Fall back to a second processor"].exists)
         keep("3-sibling")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(
-            app.staticTexts["Fall back to a second processor"].waitForExistence(timeout: 5),
-            "back to the epic"
-        )
+        XCTAssertTrue(app.staticTexts["Epic · CHK-9"].waitForExistence(timeout: 5), "back to the epic")
     }
 
     private func keep(_ name: String) {
