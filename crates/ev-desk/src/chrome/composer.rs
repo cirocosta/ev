@@ -2244,15 +2244,17 @@ mod tests {
 
     #[test]
     fn only_model_choices_build_the_qualified_list() {
-        let mut c = Composer::default();
-        c.models = Some(Arc::new(Models {
-            providers: vec![ev_client::Provider {
-                name: "codex".into(),
-                models: (0..1000).map(|n| format!("model-{n}")).collect(),
+        let mut c = Composer {
+            models: Some(Arc::new(Models {
+                providers: vec![ev_client::Provider {
+                    name: "codex".into(),
+                    models: (0..1000).map(|n| format!("model-{n}")).collect(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }));
+            })),
+            ..Composer::default()
+        };
         for text in ["/goal s", "/goal ship", "/effort l", "/effort low"] {
             c.set_box(text);
             c.refresh_slash(None);
