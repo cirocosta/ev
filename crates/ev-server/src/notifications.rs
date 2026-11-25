@@ -519,6 +519,11 @@ impl Presence {
             state: Mutex::new(PresenceState::default()),
         }
     }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn generation(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
     pub fn observe(
         &self,
         generation: u64,

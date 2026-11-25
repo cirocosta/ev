@@ -3,6 +3,8 @@ use crate::sessions::expand_home;
 
 mod github_discussion;
 mod github_files;
+#[cfg(target_os = "linux")]
+mod target_dns;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
