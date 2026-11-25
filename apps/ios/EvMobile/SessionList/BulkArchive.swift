@@ -57,6 +57,23 @@ struct BulkOutcome: Equatable {
             unsupported > 0 ? "\(unsupported) need archiving one at a time on an older ev" : nil,
         ].compactMap(\.self).joined(separator: " · ")
     }
+
+    /// What became of one row of a batch: its archive's answer, or not
+    /// sent, its machine no longer guarding both.
+    enum Sent: Sendable {
+        case answered(Archived?)
+        case unsupported
+    }
+
+    mutating func count(_ sent: Sent) {
+        switch sent {
+        case .answered(.done?), .answered(.doneWith?): archived += 1
+        case .answered(.wouldStopTurn?), .answered(.turnMoved?), .answered(.childrenRunning?): changed += 1
+        case .answered(.replaced?): replaced += 1
+        case .answered(nil): failed += 1
+        case .unsupported: unsupported += 1
+        }
+    }
 }
 
 extension SessionsModel {
@@ -73,13 +90,17 @@ extension SessionsModel {
     /// life: elsewhere nothing is sent, and the rows are said to need
     /// archiving one at a time. `failure` says how all of it went.
     ///
-    /// `one` archives a single row; the row's own archive unless a test
-    /// stands in for the server.
+    /// Both guards are checked again as each row is sent, as a poll may
+    /// learn meanwhile that its machine lost one: such a row is not sent,
+    /// and one sent carries both guards, never the single-row fallback.
+    ///
+    /// `one` archives a single row, both guards known; the row's own
+    /// archive unless a test stands in for the server.
     func archive(
         picked: Set<Picked>, together: Int = 4, one: (@MainActor @Sendable (SessionInfo) async -> Archived?)? = nil
     ) async -> BulkOutcome {
         let one: @MainActor @Sendable (SessionInfo) async -> Archived? = one ?? { [weak self] row in
-            await self?.archive(row, stoppingTurn: false, turn: nil)
+            await self?.archive(row, stoppingTurn: false, turn: nil, guarded: true)
         }
         var outcome = BulkOutcome()
         // one pass over the rows: each pick found by its key, not searched.
@@ -104,26 +125,23 @@ extension SessionsModel {
                 outcome.changed += 1
             }
         }
+        let send: @MainActor @Sendable (SessionInfo) async -> BulkOutcome.Sent = { [weak self] row in
+            guard let self, let server = row.server, guardsBoth(server) else { return .unsupported }
+            return await .answered(one(row))
+        }
         for start in stride(from: 0, to: rows.count, by: max(1, together)) {
             let batch = rows[start ..< min(start + together, rows.count)]
-            let answers = await withTaskGroup(of: Archived?.self) { group in
+            let answers = await withTaskGroup(of: BulkOutcome.Sent.self) { group in
                 for row in batch {
-                    group.addTask { await one(row) }
+                    group.addTask { await send(row) }
                 }
-                var all: [Archived?] = []
+                var all: [BulkOutcome.Sent] = []
                 for await answer in group {
                     all.append(answer)
                 }
                 return all
             }
-            for answer in answers {
-                switch answer {
-                case .done?, .doneWith?: outcome.archived += 1
-                case .wouldStopTurn?, .turnMoved?, .childrenRunning?: outcome.changed += 1
-                case .replaced?: outcome.replaced += 1
-                case nil: outcome.failed += 1
-                }
-            }
+            answers.forEach { outcome.count($0) }
         }
         failure = outcome.settled ? nil : outcome.summary
         return outcome

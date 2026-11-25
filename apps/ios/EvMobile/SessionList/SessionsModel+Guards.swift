@@ -15,6 +15,11 @@ extension SessionsModel {
         guard let info = machines.first(where: { $0.id == server })?.info else { return nil }
         return info.capabilities.contains(EvClient.archiveIncarnationGuard)
     }
+
+    /// Both guards of the machine at `server`, as an archive sends them.
+    func archiveGuards(_ server: URL?) -> (Bool?, Bool?) {
+        (server.flatMap(guards(for:)), server.flatMap(guardsLife(for:)))
+    }
 }
 
 extension SessionInfo {
