@@ -52,7 +52,7 @@ impl Desk {
             },
             NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
         );
-        canvas.load_local(name, Arc::clone(&prepared.bytes), &self.pictures);
+        canvas.load_local(name, &prepared, &self.pictures);
         self.canvas = Some(canvas);
         self.canvas_owned = true;
         self.again = true;
