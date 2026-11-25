@@ -42,14 +42,17 @@ struct SessionMenu: View {
             }
             // as in the list: archiving destroys nothing, so it is not red.
             Button("Archive", systemImage: "archivebox") {
-                // which session this is must be known before anything is
-                // asked or sent: not an archive of whatever has the id.
-                guard let info = model.info else {
-                    model.error = "This session is still loading. Try again in a moment."
+                // the session archived is the one the feed shows, not
+                // whatever the id names by the time metadata arrives.
+                let feed = model.transcript.incarnation
+                switch Self.archiveLife(feed: feed, replayed: model.replayed, info: model.info) {
+                case let .life(life):
+                    selectedLife = life
+                case let .refused(why):
+                    model.error = why
                     Task { await model.refreshInfo() }
                     return
                 }
-                selectedLife = info.incarnation
                 // a turn already seen running is asked about at once; the
                 // server is asked again either way before anything stops.
                 if model.state.isRunning {
@@ -95,8 +98,25 @@ struct SessionMenu: View {
         blocked.turn.isEmpty ? (false, nil) : (true, blocked.turn)
     }
 
+    /// What the page may archive: the life its feed shows, read from the
+    /// journal's first record (#1564). Not before the replay names it, and
+    /// not when the session's metadata names another life of the id. An
+    /// older session, with no life in either, archives as before (nil).
+    enum ArchiveLife: Equatable {
+        case life(String?)
+        case refused(String)
+    }
+
+    nonisolated static func archiveLife(feed: String, replayed: Bool, info: SessionInfo?) -> ArchiveLife {
+        guard replayed, let info else { return .refused("This session is still loading. Try again in a moment.") }
+        if feed.isEmpty {
+            return info.incarnation.isEmpty ? .life(nil) : .refused(replacedMessage)
+        }
+        return info.incarnation == feed ? .life(feed) : .refused(replacedMessage)
+    }
+
     /// Why nothing was archived: the id now names another session.
-    static let replacedMessage = "Not archived: this is a new session under the same name."
+    nonisolated static let replacedMessage = "Not archived: this is a new session under the same name."
 
     /// Why an older session's subagents cannot be stopped with its archive.
     nonisolated static func legacyMessage(_ n: Int) -> String {
