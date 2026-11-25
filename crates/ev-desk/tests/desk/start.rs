@@ -227,7 +227,7 @@ const PR: &str = "review=github-pr:https://github.com/acme/app/pull/42";
 const JIRA: &str = "ticket=jira:https://acme.atlassian.net/browse/APP-42";
 
 fn nothing_created(ledger: &Ledger) {
-    assert!(created(ledger).is_empty());
+    assert_eq!(created(ledger), [] as [(String, Create); 0]);
     assert!(ledger.volumes.lock().unwrap().is_empty());
 }
 
@@ -362,7 +362,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     rig.settle("the original session opens", |desk| {
         desk.active_key().is_some()
     });
-    assert!(created(&ledger).is_empty());
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
     let volumes = ledger.volumes.lock().unwrap();
     assert_eq!(volumes.len(), 2);
     assert_eq!(volumes[0], volumes[1]);
@@ -384,7 +384,7 @@ fn source_only_start_opens_without_sending_a_message() {
     rig.settle("the source-only session opens", |desk| {
         desk.active_key().is_some()
     });
-    assert!(created(&ledger).is_empty());
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
     let volumes = ledger.volumes.lock().unwrap();
     assert_eq!(volumes.len(), 1);
     assert_eq!(
@@ -447,7 +447,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.settle("first message after preparation", |_| {
         !ledger.sent.lock().unwrap().is_empty()
     });
-    assert!(created(&ledger).is_empty());
+    assert_eq!(created(&ledger), [] as [(String, Create); 0]);
     let volumes = ledger.volumes.lock().unwrap();
     assert_eq!(volumes.len(), 2);
     assert_eq!(
@@ -479,7 +479,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     );
     let sent = ledger.sent.lock().unwrap();
     assert!(matches!(&sent[..], [(key, Command::Submit { text, .. })]
-        if &*key.machine == "beta" && &*key.id == request.id && text == "first message"));
+        if &*key.machine == "beta" && *key.id == request.id && text == "first message"));
 }
 
 #[test]
