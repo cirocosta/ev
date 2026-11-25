@@ -26,6 +26,9 @@ final class CodexRoom {
     /// Start, and when it went out if its answer was lost (#1495).
     private let attempt = UUID().uuidString.lowercased()
     private var uncertain = false
+    /// The release by attempt that is out: a later caller joins it, as a
+    /// second request could fail after the first was confirmed (#1612).
+    private var releasing: Task<Bool?, Never>?
     /// Its admission was asked for: set before the request goes, so a room
     /// stopped before it asked is known to hold nothing (#1495).
     private(set) var asked = false
@@ -462,7 +465,15 @@ extension CodexRoom {
     /// unattached room go by itself, as before (#1495).
     private func reconcile() async -> Bool {
         guard uncertain else { return true }
-        guard let released = await link.release(session: session, attempt: attempt) else { return true }
+        let out = releasing ?? Task { [link, session, attempt] in
+            await link.release(session: session, attempt: attempt)
+        }
+        releasing = out
+        let answer = await out.value
+        if releasing == out {
+            releasing = nil
+        }
+        guard let released = answer else { return true }
         if released {
             uncertain = false
         }
