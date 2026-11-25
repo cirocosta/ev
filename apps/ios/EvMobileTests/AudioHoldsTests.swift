@@ -2,16 +2,15 @@
 import Foundation
 import Testing
 
-/// The audio session as the system holds it, with a pause that can be
-/// held at the moment a room deactivates it.
+/// Pause after physical activation or just before physical deactivation.
 private final class HeldSession: @unchecked Sendable {
     private let lock = NSLock()
     private var on = false
-    private var holding = true
-    let deactivating = DispatchSemaphore(value: 0)
+    private var holding: Bool?
+    let entered = DispatchSemaphore(value: 0)
     let proceed = DispatchSemaphore(value: 0)
 
-    var holdsDeactivation: Bool {
+    var pauseOn: Bool? {
         get { lock.withLock { holding } }
         set { lock.withLock { holding = newValue } }
     }
@@ -21,43 +20,61 @@ private final class HeldSession: @unchecked Sendable {
     }
 
     func set(_ active: Bool) {
-        if !active, holdsDeactivation {
-            deactivating.signal()
+        if active {
+            lock.withLock { on = true }
+        }
+        if pauseOn == active {
+            entered.signal()
             proceed.wait()
         }
-        lock.withLock { on = active }
+        if !active {
+            lock.withLock { on = false }
+        }
     }
 }
 
-/// Room A ends while room B starts, each on its own queue: A is held just
-/// as it deactivates the session, B asks for it, then A goes on. B ends
-/// up with the session active, not deactivated by A's late step (#1563).
-@Test func anOldRoomsTeardownLeavesTheReplacementItsSession() throws {
+/// Hold either room inside its OS call while the other tries to change ownership.
+@Test(arguments: [true, false])
+func anOldRoomsTeardownLeavesTheReplacementItsSession(startingFirst: Bool) throws {
     let fake = HeldSession()
     let holds = AudioHolds { fake.set($0) }
-    fake.holdsDeactivation = false
     try holds.acquire() // room A
-    fake.holdsDeactivation = true
+    fake.pauseOn = startingFirst
 
     let roomA = DispatchQueue(label: "room.a")
     let roomB = DispatchQueue(label: "room.b")
-    roomA.async { holds.release() }
-    #expect(fake.deactivating.wait(timeout: .now() + 5) == .success, "A reached deactivation")
-
-    let acquired = DispatchSemaphore(value: 0)
-    roomB.async {
-        try? holds.acquire()
-        acquired.signal()
-    }
-    // B waits for A's teardown to finish rather than slip in before it.
-    #expect(acquired.wait(timeout: .now() + 0.2) == .timedOut, "B did not take the session mid-teardown")
+    let end = DispatchWorkItem { holds.release() }
+    let start = DispatchWorkItem { try? holds.acquire() }
+    let (first, second) = startingFirst ? (start, end) : (end, start)
+    let (firstQueue, secondQueue) = startingFirst ? (roomB, roomA) : (roomA, roomB)
+    firstQueue.async(execute: first)
+    #expect(fake.entered.wait(timeout: .now() + 5) == .success)
+    secondQueue.async(execute: second)
+    #expect(second.wait(timeout: .now() + 0.2) == .timedOut)
     fake.proceed.signal()
-    #expect(acquired.wait(timeout: .now() + 5) == .success)
-    roomA.sync {}
+    #expect(first.wait(timeout: .now() + 5) == .success)
+    #expect(second.wait(timeout: .now() + 5) == .success)
     #expect(fake.active, "the replacement's session stays active")
 
     // and B's own end gives it back.
-    fake.holdsDeactivation = false
+    fake.pauseOn = nil
     roomB.sync { holds.release() }
     #expect(!fake.active)
+}
+
+@Test func aFailedAudioActivationLeavesNoOwner() throws {
+    enum Unavailable: Error { case interrupted }
+    var failActivation = true
+    var active = false
+    let holds = AudioHolds { on in
+        if on, failActivation {
+            throw Unavailable.interrupted
+        }
+        active = on
+    }
+    #expect(throws: Unavailable.self) { try holds.acquire() }
+    failActivation = false
+    try holds.acquire()
+    holds.release()
+    #expect(!active)
 }

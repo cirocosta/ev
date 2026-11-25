@@ -16,6 +16,9 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
         var incarnations: [String] = ["inc1"]
         /// Reads of the session fail: the network is gone.
         var readsFail = false
+        /// The turn an active status names. A parent holding a delegated
+        /// approval reports `approval` with none of its own.
+        var turn = "t7"
     }
 
     private static let lock = NSLock()
@@ -72,7 +75,7 @@ private final class ArchiveStub: URLProtocol, @unchecked Sendable {
             let life = script.incarnations.count > 1 ? script.incarnations.removeFirst() : script.incarnations[0]
             Self.scripts[host] = script
             let archive = now == "closed" ? #","archive":{}"# : ""
-            let turn = ["running", "approval", "question"].contains(now) ? #","turn":"t7""# : ""
+            let turn = ["running", "approval", "question"].contains(now) ? #","turn":"\#(script.turn)""# : ""
             let fields = #""id":"s1","cwd":"/tmp","title":"t","status":"\#(now)","updated":"2026-10-18T18:00:00Z""# +
                 #","incarnation":"\#(life)""#
             return (200, "{\(fields)\(archive)\(turn)}")
@@ -357,4 +360,70 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         try await offline.archive("s1", stoppingTurn: true, turn: "t7", incarnation: "inc1", guardsIncarnation: false)
     }
     #expect(ArchiveStub.requests(offline) == [read], "no unguarded archive after a failed read")
+}
+
+/// A parent with no turn of its own can hold a subagent's approval: it
+/// reports `approval` with an empty turn. The person is asked about that
+/// empty turn, and confirming it sends the idle precondition, which
+/// reaches the children's confirmation with the selected life.
+@Test func anIdleParentWithADelegatedApprovalReachesItsChildren() async throws {
+    let caps = [EvClient.archiveIncarnationGuard]
+    let client = ArchiveStub.client(.init(
+        statuses: ["approval"],
+        archive: (409, #"{"code":"child_blockers","children":[{"id":"child","status":"approval"}]}"#),
+        capabilities: caps, turn: ""
+    ))
+    let asked = try await client.archive("s1", stoppingTurn: false, incarnation: "inc1", guardsIncarnation: true)
+    #expect(asked == .wouldStopTurn(turn: ""))
+    let outcome = try await client.archive(
+        "s1", stoppingTurn: true, turn: "", guards: true, incarnation: "inc1", guardsIncarnation: true
+    )
+    guard case let .childrenRunning(children, incarnation, turn) = outcome else {
+        Issue.record("expected the child's confirmation, got \(outcome)")
+        return
+    }
+    #expect(children.map(\.id) == ["child"])
+    #expect(incarnation == "inc1" && turn.isEmpty)
+    let body = try #require(ArchiveStub.archives(client).first)
+    let sent = try JSONDecoder().decode([String: String].self, from: Data(body.utf8))
+    #expect(sent == ["expected_turn": "", "expected_incarnation": "inc1"])
+}
+
+/// Workspace cleanup can fail after the close committed. The server keeps
+/// the status and code and adds `reason: archive_closed`; only a read of
+/// the selected life, closed, makes that an archive with a problem.
+@Test(arguments: ["closed", "idle"], ["inc1", "inc2"])
+func aCleanupErrorAfterCloseChecksTheSelectedLife(status: String, life: String) async throws {
+    let client = ArchiveStub.client(.init(
+        statuses: [status],
+        archive: (400, #"{"error":"workspace cleanup blocked","code":"invalid","reason":"archive_closed"}"#),
+        capabilities: [EvClient.archiveIncarnationGuard],
+        incarnations: [life]
+    ))
+    let confirm = {
+        try await client.archive(
+            "s1", stoppingTurn: true, turn: "", guards: true, incarnation: "inc1", guardsIncarnation: true
+        )
+    }
+    if status == "closed", life == "inc1" {
+        #expect(try await confirm() == .doneWith(problem: "workspace cleanup blocked"))
+    } else {
+        let error = await #expect(throws: EvError.self) { try await confirm() }
+        #expect(error?.reason == "archive_closed")
+    }
+    #expect(ArchiveStub.requests(client) == [archive, read])
+}
+
+/// The server's own incarnation refusal is the answer: it is not read back
+/// as a closed session, whatever the session under the id says now.
+@Test func anIncarnationRefusalIsNotReadBack() async throws {
+    let client = ArchiveStub.client(.init(
+        statuses: ["closed"],
+        archive: (409, #"{"error":"changed","code":"archive_incarnation_mismatch"}"#),
+        capabilities: [EvClient.archiveIncarnationGuard]
+    ))
+    #expect(try await client.archive(
+        "s1", stoppingTurn: true, turn: "t7", guards: true, incarnation: "inc1", guardsIncarnation: true
+    ) == .replaced)
+    #expect(ArchiveStub.requests(client) == [archive])
 }
