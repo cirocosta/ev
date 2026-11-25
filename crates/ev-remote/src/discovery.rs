@@ -13,7 +13,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, mpsc};
 use std::time::{Duration, Instant};
 
 pub const PORTS: [u16; 10] = [7448, 7449, 7450, 7451, 7452, 7453, 7454, 7455, 7456, 7457];
@@ -88,25 +88,66 @@ impl Cache {
     }
 }
 
+#[derive(Clone)]
 pub enum Resolution {
     Scoped(Server),
     Snapshot(u64, Vec<Server>),
 }
 
+// Two independent cold routes can probe alongside the four full-refresh
+// slots. Bound joined callers too: they occupy their own blocking workers.
+const SCOPED_ROUTES: usize = 2;
+const SCOPED_WAITERS: usize = 8;
+type ScopedResult = Result<Resolution, Error>;
+type ScopedRoutes = Mutex<HashMap<String, Vec<mpsc::Sender<ScopedResult>>>>;
+
+enum ScopedAdmission<'a> {
+    Lead(ScopedLookup<'a>),
+    Join(mpsc::Receiver<ScopedResult>),
+}
+
+struct ScopedLookup<'a> {
+    routes: &'a ScopedRoutes,
+    name: Option<&'a str>,
+}
+
+impl ScopedLookup<'_> {
+    fn take_waiters(&mut self) -> Vec<mpsc::Sender<ScopedResult>> {
+        self.name
+            .take()
+            .and_then(|name| self.routes.lock().ok()?.remove(name))
+            .unwrap_or_default()
+    }
+
+    fn complete(mut self, result: &ScopedResult) {
+        // Unregister before notifying: later cold calls must ask status again.
+        for waiter in self.take_waiters() {
+            let _ = waiter.send(result.clone());
+        }
+    }
+}
+
+impl Drop for ScopedLookup<'_> {
+    fn drop(&mut self) {
+        // On unwind, release the slot and disconnect all waiters.
+        self.take_waiters();
+    }
+}
+
 pub struct Discovery {
     daemon: Arc<Daemon>,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fixture_port: Option<u16>,
     cache: RwLock<Cache>,
     full: Mutex<()>,
-    scoped: Mutex<()>,
+    scoped: ScopedRoutes,
 }
 
 impl Discovery {
     pub fn new(daemon: Arc<Daemon>) -> Self {
         Self {
             daemon,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             fixture_port: None,
             cache: RwLock::default(),
             full: Mutex::default(),
@@ -114,7 +155,7 @@ impl Discovery {
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fixture(daemon: Arc<Daemon>, port: u16) -> Self {
         Self {
             fixture_port: Some(port),
@@ -122,9 +163,9 @@ impl Discovery {
         }
     }
 
-    #[cfg_attr(not(feature = "test-support"), allow(clippy::unused_self))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
     fn ports(&self) -> &[u16] {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(port) = &self.fixture_port {
             return std::slice::from_ref(port);
         }
@@ -155,18 +196,55 @@ impl Discovery {
             let (generation, servers) = self.snapshot_from(false, asked, None, self.ports())?;
             return Ok(Resolution::Snapshot(generation, servers));
         }
-        let cached = || -> Result<Option<Resolution>, Error> {
-            let cache = self.read_cache()?;
-            Ok(cache
-                .fresh(asked, false)
-                .then(|| Resolution::Snapshot(cache.generation, cache.servers.clone())))
-        };
-        if let Some(snapshot) = cached()? {
+        if let Some(snapshot) = self.cached_resolution(asked)? {
             return Ok(snapshot);
         }
-        // bound cold scoped work separately so it can run during a full refresh.
-        let scoped = self.scoped.lock().map_err(|_| lock_error())?;
-        if let Some(snapshot) = cached()? {
+        // The daemon and probe ports are fixed per Discovery. The calling
+        // identity and saved profiles belong to the caller, not this lookup.
+        let name = name.to_ascii_lowercase();
+        match self.admit_scoped(&name)? {
+            ScopedAdmission::Join(waiter) => waiter
+                .recv()
+                .map_err(|_| Error("scoped discovery worker stopped".into()))?,
+            ScopedAdmission::Lead(lookup) => {
+                let result = self.resolve_cold_dns(&name, asked);
+                lookup.complete(&result);
+                result
+            }
+        }
+    }
+
+    fn admit_scoped<'a>(&'a self, name: &'a str) -> Result<ScopedAdmission<'a>, Error> {
+        let mut routes = self.scoped.lock().map_err(|_| lock_error())?;
+        if let Some(waiters) = routes.get_mut(name) {
+            if waiters.len() >= SCOPED_WAITERS {
+                return Err(Error(
+                    "too many callers waiting for scoped discovery".into(),
+                ));
+            }
+            let (send, recv) = mpsc::channel();
+            waiters.push(send);
+            return Ok(ScopedAdmission::Join(recv));
+        }
+        if routes.len() >= SCOPED_ROUTES {
+            return Err(Error("scoped discovery is busy".into()));
+        }
+        routes.insert(name.into(), Vec::new());
+        Ok(ScopedAdmission::Lead(ScopedLookup {
+            routes: &self.scoped,
+            name: Some(name),
+        }))
+    }
+
+    fn cached_resolution(&self, asked: Instant) -> Result<Option<Resolution>, Error> {
+        let cache = self.read_cache()?;
+        Ok(cache
+            .fresh(asked, false)
+            .then(|| Resolution::Snapshot(cache.generation, cache.servers.clone())))
+    }
+
+    fn resolve_cold_dns(&self, name: &str, asked: Instant) -> ScopedResult {
+        if let Some(snapshot) = self.cached_resolution(asked)? {
             return Ok(snapshot);
         }
         let machines = self.daemon.machines();
@@ -192,7 +270,6 @@ impl Discovery {
             }
         }
         // let an in-flight full refresh satisfy this lookup even if status failed.
-        drop(scoped);
         let (generation, servers) =
             self.snapshot_from(false, asked, Some(machines), self.ports())?;
         Ok(Resolution::Snapshot(generation, servers))
@@ -571,13 +648,14 @@ mod tests {
     fn fixture(
         responses: Vec<(u16, serde_json::Value)>,
     ) -> (tempfile::TempDir, Arc<Daemon>, std::thread::JoinHandle<()>) {
-        slow_fixture(responses, Duration::ZERO)
+        slow_fixture(responses, Duration::ZERO, None)
     }
 
     /// Serve each response once, in order, after `delay`.
     fn slow_fixture(
         responses: Vec<(u16, serde_json::Value)>,
         delay: Duration,
+        calls: Option<Arc<AtomicUsize>>,
     ) -> (tempfile::TempDir, Arc<Daemon>, std::thread::JoinHandle<()>) {
         use std::io::{BufRead as _, BufReader, Write as _};
         let temporary = tempfile::tempdir().unwrap();
@@ -596,6 +674,9 @@ mod tests {
                     if line == "\r\n" {
                         break;
                     }
+                }
+                if let Some(calls) = &calls {
+                    calls.fetch_add(1, Ordering::Relaxed);
                 }
                 std::thread::sleep(delay);
                 let body = serde_json::to_vec(&value).unwrap();
@@ -737,6 +818,188 @@ mod tests {
             body.len()
         )
         .unwrap();
+    }
+
+    fn scoped_peers() -> (TcpListener, TcpListener, u16) {
+        let a = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = a.local_addr().unwrap().port();
+        let b = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).unwrap();
+        a.set_nonblocking(true).unwrap();
+        b.set_nonblocking(true).unwrap();
+        (a, b, port)
+    }
+
+    fn scoped_status(peers: &[(&str, &str)]) -> Value {
+        let peers: serde_json::Map<_, _> = peers
+            .iter()
+            .map(|(name, ip)| {
+                (
+                    (*name).into(),
+                    serde_json::json!({
+                        "DNSName": name, "Online": true, "TailscaleIPs": [ip]
+                    }),
+                )
+            })
+            .collect();
+        serde_json::json!({"Self": {"DNSName": "self.example."}, "Peer": peers})
+    }
+
+    fn scoped_url(result: Result<Resolution, Error>) -> String {
+        match result.unwrap() {
+            Resolution::Scoped(peer) => peer.url,
+            Resolution::Snapshot(..) => panic!("expected a scoped result"),
+        }
+    }
+
+    #[test]
+    fn scoped_healthy_peer_finishes_while_another_peer_and_full_refresh_are_held() {
+        let (a, b, port) = scoped_peers();
+        let full = scoped_status(&[
+            ("a.example", "127.0.0.1"),
+            ("c.example", "127.0.0.1"),
+            ("d.example", "127.0.0.1"),
+            ("e.example", "127.0.0.1"),
+            ("f.example", "127.0.0.1"),
+        ]);
+        let scoped = scoped_status(&[("a.example", "127.0.0.1"), ("b.example", "::1")]);
+        let (_temporary, daemon, status) =
+            fixture(vec![(200, full), (200, scoped.clone()), (200, scoped)]);
+        let discovery = Discovery::fixture(daemon, port);
+        std::thread::scope(|scope| {
+            let full = scope.spawn(|| discovery.snapshot(true).unwrap());
+            let full_probes: Vec<_> = (0..4).map(|_| info_request(&a)).collect();
+            let slow = scope.spawn(|| discovery.resolve_dns("a.example"));
+            let held = info_request(&a);
+            let started = Instant::now();
+            let healthy = scope.spawn(|| discovery.resolve_dns("b.example"));
+            let fast = info_request(&b);
+            assert!(
+                matches!(discovery.resolve_dns("c.example"), Err(Error(message)) if message == "scoped discovery is busy")
+            );
+            let extra_probe = a.accept();
+            assert_eq!(b.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            reply(&fast, 200, ev_protocol::API.into());
+            assert_eq!(
+                scoped_url(healthy.join().unwrap()),
+                format!("http://[::1]:{port}")
+            );
+            let elapsed = started.elapsed();
+            eprintln!("held A, healthy B: {elapsed:?}");
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "B waited for A: {elapsed:?}"
+            );
+            assert_eq!(extra_probe.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(!slow.is_finished());
+            assert_eq!(discovery.read_cache().unwrap().generation, 0);
+            reply(&held, 200, ev_protocol::API.into());
+            assert_eq!(
+                scoped_url(slow.join().unwrap()),
+                format!("http://127.0.0.1:{port}")
+            );
+            for probe in &full_probes {
+                reply(probe, 200, ev_protocol::API.into());
+            }
+            reply(&info_request(&a), 200, ev_protocol::API.into());
+            assert_eq!(full.join().unwrap().0, 1);
+        });
+        status.join().unwrap();
+    }
+
+    #[test]
+    fn scoped_same_route_shares_only_in_flight_work() {
+        let (a, b, port) = scoped_peers();
+        // If the second caller asks for status independently it gets B instead
+        // of sharing A. After A completes, B is the new cold route.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (_temporary, daemon, status) = slow_fixture(
+            vec![
+                (200, scoped_status(&[("a.example", "127.0.0.1")])),
+                (200, scoped_status(&[("a.example", "::1")])),
+            ],
+            Duration::ZERO,
+            Some(calls.clone()),
+        );
+        let discovery = Discovery::fixture(daemon, port);
+        std::thread::scope(|scope| {
+            let leader = scope.spawn(|| discovery.resolve_dns("a.example"));
+            let held = info_request(&a);
+            let waiter = scope.spawn(|| discovery.resolve_dns("A.EXAMPLE."));
+            let until = Instant::now() + Duration::from_millis(500);
+            while !discovery
+                .scoped
+                .lock()
+                .unwrap()
+                .get("a.example")
+                .is_some_and(|waiters| !waiters.is_empty())
+            {
+                assert!(Instant::now() < until, "waiter did not join the held route");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // Fill the other waiter slots, then cancel those receivers. The
+            // remaining waiter must still get the result and the slot clear.
+            let cancelled: Vec<_> = (1..SCOPED_WAITERS)
+                .map(|_| match discovery.admit_scoped("a.example").unwrap() {
+                    ScopedAdmission::Join(waiter) => waiter,
+                    ScopedAdmission::Lead(_) => panic!("expected to join the held route"),
+                })
+                .collect();
+            assert!(
+                matches!(discovery.resolve_dns("a.example"), Err(Error(message)) if message == "too many callers waiting for scoped discovery")
+            );
+            drop(cancelled);
+            reply(&held, 200, ev_protocol::API.into());
+            let first = scoped_url(leader.join().unwrap());
+            assert_eq!(scoped_url(waiter.join().unwrap()), first);
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                1,
+                "same route repeated status"
+            );
+            assert_eq!(a.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(b.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            let next = scope.spawn(|| discovery.resolve_dns("a.example"));
+            reply(&info_request(&b), 200, ev_protocol::API.into());
+            assert_eq!(
+                scoped_url(next.join().unwrap()),
+                format!("http://[::1]:{port}")
+            );
+            assert_eq!(a.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(b.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        });
+        status.join().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    #[ignore = "loopback timing sample; run explicitly"]
+    fn scoped_uncontended_cold() {
+        const SAMPLES: usize = 51;
+        let (a, _b, port) = scoped_peers();
+        let status = scoped_status(&[("a.example", "127.0.0.1")]);
+        let (_temporary, daemon, status) = fixture(vec![(200, status); SAMPLES]);
+        let discovery = Discovery::fixture(daemon, port);
+        let peer = std::thread::spawn(move || {
+            for _ in 0..SAMPLES {
+                reply(&info_request(&a), 200, ev_protocol::API.into());
+            }
+        });
+        let expected = format!("http://127.0.0.1:{port}");
+        let mut timings = [Duration::ZERO; SAMPLES];
+        for timing in &mut timings {
+            let started = Instant::now();
+            let result = discovery.resolve_dns("a.example");
+            *timing = started.elapsed();
+            assert_eq!(scoped_url(result), expected);
+        }
+        timings.sort_unstable();
+        eprintln!(
+            "uncontended cold: p50 {:?}, p95 {:?}",
+            timings[SAMPLES / 2],
+            timings[48]
+        );
+        peer.join().unwrap();
+        status.join().unwrap();
     }
 
     #[test]
@@ -926,7 +1189,7 @@ mod tests {
         let status = serde_json::json!({"Self":{"DNSName":"self.example.","UserID":42},"Peer":{}});
         // one answer only: a second status request finds no server.
         let (_temporary, daemon, server) =
-            slow_fixture(vec![(200, status)], Duration::from_millis(300));
+            slow_fixture(vec![(200, status)], Duration::from_millis(300), None);
         let discovery = Arc::new(Discovery::new(daemon));
         let first = std::thread::spawn({
             let discovery = Arc::clone(&discovery);
