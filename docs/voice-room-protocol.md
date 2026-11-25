@@ -23,7 +23,8 @@ attachment, room ID and generation as one local media ownership key.
 
 `GET /v1/info` advertises `voice-room-v1` in `capabilities`. This means the server
 speaks the protocol, not that its realtime role or Codex login is configured.
-A working coding role does not imply a working realtime role.
+A working coding role does not imply a working realtime role. The additional
+`voice-room-release-by-attempt-v1` capability advertises release without a room ID.
 
 Paths below are relative to `/v1/sessions/{session}/voice/rooms`. The session
 must exist on this server. All responses other than the WebSocket and DELETE
@@ -34,6 +35,7 @@ are JSON snapshots (create/status/control), or EV JSON errors.
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
 | `GET /{room}` | Read the snapshot; does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
+| `DELETE /` (no trailing slash) | Release the room admitted under `X-Ev-Voice-Attempt` for this session and attachment, even if still connecting or unattached. No body, room ID, or generation. `204` means no room is held for the attempt, whether or not one existed. Never admits a room. |
 | `DELETE /{room}?generation=1` | End or cancel this generation only. `204` means cleanup released the session's room lease; a new attempt need not wait or retry because of this room. An evicted room returns `404`. |
 | `GET /{room}/media?generation=1` | Binary WebSocket upgrade. Exactly one attachment; never reconnect it. |
 
@@ -52,6 +54,14 @@ Use a fresh attempt ID for each explicit Start. Use the same ID after an
 uncertain create receipt to recover the existing admission, not to start a
 second room. The server retains a bounded recent attempt history; clients must
 not retry after the admission window (10 seconds), restart, or origin switch.
+If ending after an uncertain create, use DELETE by attempt instead of replaying
+POST. Wait for `204` before starting a replacement with a fresh attempt. DELETE
+and admission share a lock. If DELETE wins the race, the server rejects a
+creating POST for that attempt if its request arrived before or within 10
+seconds after the release decision. A POST that spends 10 seconds waiting for
+admission, including reading its body, cannot create a room. If the bounded
+cancellation history fills, DELETE waits for space before acknowledging release.
+Other attempts can still be admitted. Never reuse an ended attempt.
 A busy session, duplicate media attachment or stale generation returns `409`.
 Wrong session or attachment returns `404`. Unsupported version/format is a
 client error. Missing realtime configuration/login must surface explicitly,
