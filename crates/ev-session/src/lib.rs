@@ -2249,21 +2249,30 @@ impl Session {
     ) -> Result<()> {
         let mut owner = lock(&self.inner);
         let transfer = self.admit_decision(&owner, client, take_control)?;
-        if owner.broken.is_some() {
+        if !take_control && owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
+        let matches = |e: &Value| {
+            text(e, "type") == "decision"
+                && text(&e["decision"], "approval") == decision.approval
+                && e["decision"]["approved"].as_bool() == Some(decision.approved)
+        };
         if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
         {
-            if owner.journal.mentioning("\"decision\"").any(|e| {
-                text(&e, "type") == "decision"
-                    && text(&e["decision"], "approval") == decision.approval
-                    && e["decision"]["approved"].as_bool() == Some(decision.approved)
-            }) {
+            if owner
+                .journal
+                .mentioning("\"decision\"")
+                .any(|e| matches(&e))
+            {
                 return Ok(());
             }
             return Err(SessionError::conflict(
                 "decision for an approval that does not wait",
             ));
+        }
+        if take_control && owner.broken.is_some() {
+            let other_pending = owner.state.question.is_some();
+            return self.repair_decision(&mut owner, other_pending, matches);
         }
         let delegated = owner
             .state
@@ -2351,25 +2360,25 @@ impl Session {
     fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
         let mut owner = lock(&self.inner);
         let transfer = self.admit_decision(&owner, client, take_control)?;
-        if take_control && owner.broken.is_some() {
-            self.repair_storage(&mut owner)?;
-        }
         let question = text(&answer, "question");
+        let matches = |e: &Value| {
+            text(e, "type") == "answer"
+                && text(&e["answer"], "question") == question
+                && e["answer"]["answers"] == answer["answers"]
+        };
         if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
             // a retry of a recorded answer succeeds; question ids are random,
             // so few records mention one.
-            if !question.is_empty()
-                && owner.journal.mentioning(question).any(|e| {
-                    text(&e, "type") == "answer"
-                        && text(&e["answer"], "question") == question
-                        && e["answer"]["answers"] == answer["answers"]
-                })
-            {
+            if !question.is_empty() && owner.journal.mentioning(question).any(|e| matches(&e)) {
                 return Ok(());
             }
             return Err(SessionError::conflict(
                 "answer for a question that does not wait",
             ));
+        }
+        if take_control && owner.broken.is_some() {
+            let other_pending = owner.state.approval.is_some();
+            return self.repair_decision(&mut owner, other_pending, matches);
         }
         let queries: Vec<ev_protocol::Query> = serde_json::from_value(
             owner
@@ -2394,6 +2403,19 @@ impl Session {
         }
         self.changed.notify_all();
         Ok(())
+    }
+    // recovery can end the turn and discard pending work. only a retry of
+    // the uncertain decision may trigger it, and never for a takeover.
+    fn repair_decision(
+        &self,
+        owner: &mut Inner,
+        other_pending: bool,
+        matches: impl FnOnce(&Value) -> bool,
+    ) -> Result<()> {
+        if !other_pending && owner.journal.pending_first().as_ref().is_some_and(matches) {
+            return self.repair_storage(owner);
+        }
+        check_loaded(owner)
     }
     /// Authorize a decision without changing control. Only a fresh durable
     /// local decision may apply the returned transfer, under the same lock.

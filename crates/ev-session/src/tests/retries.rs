@@ -168,6 +168,10 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
         decide(&session, "phone", "uncertain".into(), true, true).unwrap_err();
         assert_eq!(session.info()["controller"], "desk");
         assert_eq!(control_frames(), 0);
+        decide(&session, "phone", "uncertain".into(), false, true).unwrap_err();
+        assert_eq!(session.info()[target]["id"], "uncertain");
+        assert!(lock(&session.inner).journal.pending());
+        assert_eq!(control_frames(), 0);
         decide(&session, "phone", "uncertain".into(), true, true).unwrap();
         assert_eq!(session.info()["controller"], "desk");
         assert_eq!(control_frames(), 0);
@@ -182,6 +186,71 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
         assert_eq!(session.info()["controller"], "");
         assert_eq!(kinds(&session.events(), record), 3);
         reopened.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn stale_takeovers_do_not_repair_unrelated_writes() {
+    for (target, record) in [("question", "answer"), ("approval", "decision")] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        session.claim("desk").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"turn"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .append(
+                    &mut owner,
+                    target,
+                    target,
+                    json!({"id":"replacement","call_id":"call","tool":"fixture","questions":[{"question":"Which scope?"}]}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        session.fail_next_journal_sync();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "planning",
+                "planning",
+                json!({"enabled":true,"client":"desk"}),
+                AppendClass::Normal,
+            )
+            .unwrap_err();
+        let sub = session.subscribe(0).unwrap();
+        let result = if target == "question" {
+            session.answer_raw(
+                "phone",
+                json!({"question":"stale","reason":"not now"}),
+                true,
+            )
+        } else {
+            session.decide_with_control(
+                "phone",
+                Decision {
+                    approval: "stale".into(),
+                    approved: false,
+                    reason: String::new(),
+                },
+                true,
+            )
+        };
+        assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(session.info()[target]["id"], "replacement");
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(kinds(&session.events(), record), 0);
+        assert!(lock(&session.inner).journal.pending());
+        assert!(sub.receiver.try_recv().is_err());
+        manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

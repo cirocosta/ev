@@ -232,10 +232,11 @@ server generates longer ids.
  "answers": [{"options": [0]}, {"options": [0, 2], "text": "keep it small"}]}
 ```
 
-To withdraw a question, send an empty or absent `answers` and a nonblank
-`reason`. The question must be the one that waits. Otherwise the server answers `409` with
-`answer for a question that does not wait`, unless the log already holds
-the same answers for that question.
+For a new withdrawal, send empty or absent `answers` and a nonblank
+`reason`. The question must be the one that waits. Otherwise the server
+answers `409` with `answer for a question that does not wait`, unless the
+log already holds the same answers for that question. That historical
+match acknowledges the recorded outcome; it does not validate a new withdrawal.
 
 ### Take control with a decision
 
