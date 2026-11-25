@@ -65,12 +65,16 @@ struct Attempt: Equatable {
     static func next(
         after last: Attempt?, place: Workplace, project: String?, live: Bool = false, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.place == place, last.project == project, last.live == live,
-           chosen == nil || chosen == last.machine
-        {
+        if let last, last.matches(place: place, project: project, live: live, chosen: chosen) {
             return last
         }
         return Attempt(machine: target, id: EvID.make(), place: place, project: project, live: live)
+    }
+
+    /// Whether a start asking for this is this attempt again: the same
+    /// place, project and kind, and no other machine picked by hand.
+    func matches(place: Workplace, project: String?, live: Bool, chosen: URL?) -> Bool {
+        self.place == place && self.project == project && self.live == live && (chosen == nil || chosen == machine)
     }
 
     static func next(
@@ -174,5 +178,14 @@ struct DraftField: Equatable {
         guard let sent, sent.revision == revision else { return false }
         edit("")
         return true
+    }
+}
+
+extension Directory {
+    /// A folder by its name; with the folder it is in when two of `all` share one.
+    func label(among all: [Directory]) -> String {
+        guard all.count(where: { $0.name == name }) > 1 else { return name }
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+        return parent.isEmpty ? name : "\(parent)/\(name)"
     }
 }

@@ -218,7 +218,7 @@ struct NewSessionView: View {
                     Picker("Folder", selection: $place) {
                         Text("Own folder").tag(Workplace.ownFolder)
                         ForEach(shortcuts, id: \.path) { d in
-                            Text(folderLabel(d)).tag(Workplace.directory(d.path))
+                            Text(d.label(among: shortcuts)).tag(Workplace.directory(d.path))
                         }
                     }
                 } label: {
@@ -266,8 +266,13 @@ struct NewSessionView: View {
     // MARK: composer
 
     private var canStart: Bool {
-        !starting && target != nil // a kept attempt resumes with its own words.
-            && (attempt?.prompt != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !starting && target != nil && (resumes || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// A kept text attempt the page still asks for: Start resumes it, with
+    /// its own words.
+    private var resumes: Bool {
+        attempt?.prompt != nil && attempt?.matches(place: place, project: project, live: false, chosen: machine) == true
     }
 
     // MARK: choices
@@ -313,7 +318,8 @@ struct NewSessionView: View {
     /// what is typed stays here. either way the session is made by
     /// `create`, with the choice checked where it goes.
     private func start(live: Bool = false) async {
-        guard let target, !starting else { return }
+        // a new start needs words, unless it speaks; a resume has its own.
+        guard let target, !starting, live || canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         let draft = live ? nil : field.draft
         let asked = showing.current
@@ -371,7 +377,7 @@ private extension NewSessionView {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
             ComposerAction(
-                title: attempt == nil ? "Start" : "Resume", symbol: "arrow.up",
+                title: resumes ? "Resume" : "Start", symbol: "arrow.up",
                 look: starting ? .busy : canStart ? .ready : .idle
             ) {
                 Task { await start() }
@@ -589,12 +595,5 @@ private extension NewSessionView {
             let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
             withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
         }
-    }
-
-    /// A folder by its name; with the folder it is in when two share one.
-    func folderLabel(_ directory: Directory) -> String {
-        guard shortcuts.count(where: { $0.name == directory.name }) > 1 else { return directory.name }
-        let parent = URL(fileURLWithPath: directory.path).deletingLastPathComponent().lastPathComponent
-        return parent.isEmpty ? directory.name : "\(parent)/\(directory.name)"
     }
 }

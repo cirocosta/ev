@@ -179,3 +179,21 @@ func aRefusalAfterALostReplyKeepsTheAttempt() {
     let unavailableOver = lost.settle(after: EvError(status: 502, code: "unavailable", message: ""))
     #expect(!unavailableOver)
 }
+
+/// Resume is offered only while the page asks for the kept attempt: the
+/// same place, project and kind. With another place or project picked,
+/// the field's own words start a new attempt, and an empty field starts
+/// nothing (#1499).
+@Test
+func resumeIsOnlyForTheIntentKept() {
+    var kept = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
+    _ = kept.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "A", revision: 1))
+    #expect(kept.matches(place: .ownFolder, project: "App", live: false, chosen: nil), "same intent: Resume")
+    #expect(!kept.matches(place: .ownFolder, project: "Other", live: false, chosen: nil), "another project")
+    #expect(!kept.matches(place: .directory("/w"), project: "App", live: false, chosen: nil), "another place")
+    #expect(!kept.matches(place: .ownFolder, project: "App", live: true, chosen: nil), "a voice start")
+    // changed intent with new words: a new attempt, which sends those words.
+    var fresh = Attempt.next(after: kept, place: .directory("/w"), project: "App", chosen: nil, target: a)
+    _ = fresh.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "B", revision: 4))
+    #expect(fresh.id != kept.id && fresh.prompt?.text == "B")
+}
