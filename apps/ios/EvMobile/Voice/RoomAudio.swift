@@ -74,10 +74,6 @@ final class RoomAudio: @unchecked Sendable {
         CACurrentMediaTime() - voiced.withLock { $0 } < 0.4
     }
 
-    /// The rooms whose sound is up: the audio session is given back only
-    /// when the last one is down, so an old room's teardown never takes
-    /// the session from the room that followed it.
-    private static let live = OSAllocatedUnfairLock(initialState: 0)
     /// Set at the moment of End, on any thread: nothing is started or
     /// started again after it, whatever was already under way.
     private let ended = OSAllocatedUnfairLock(initialState: false)
@@ -108,8 +104,7 @@ final class RoomAudio: @unchecked Sendable {
         // the microphone's sound in small pieces: the room takes it 20 ms
         // at a time, and what arrives in one large piece arrives late.
         try? session.setPreferredIOBufferDuration(0.01)
-        try session.setActive(true)
-        Self.live.withLock { $0 += 1 }
+        try AudioHolds.shared.acquire()
         up = true
         loss = AudioLoss { [weak self] in self?.lose() }
         do {
@@ -222,10 +217,7 @@ final class RoomAudio: @unchecked Sendable {
         engine.stop()
         guard up else { return }
         up = false
-        // the session goes back only when no other room holds it.
-        if Self.live.withLock({ $0 -= 1; return $0 }) == 0 {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        AudioHolds.shared.release()
     }
 
     /// Queues one packet's sound for the speaker.
