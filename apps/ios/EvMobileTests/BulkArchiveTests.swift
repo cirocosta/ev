@@ -49,21 +49,26 @@ struct BulkArchiveTests {
 
     /// A list with the rows of each server, as that server's machine
     /// tells its capabilities.
-    func model(_ servers: [Machine]) async throws -> SessionsModel {
-        let lists = Lists()
+    func model(_ servers: [Machine], lists: Lists = Lists()) async throws -> SessionsModel {
         let clients = servers.map { EvClient(endpoint: Endpoint(baseURL: $0.url, token: "")) }
         let model = SessionsModel(clients: clients, fetch: lists.fetch)
+        try await poll(model, lists, servers)
+        return model
+    }
+
+    /// One poll of `model`, each server answering as `servers` say.
+    func poll(_ model: SessionsModel, _ lists: Lists, _ servers: [Machine]) async throws {
+        let before = lists.requests.count
         let poll = Task { await model.refresh() }
-        await lists.settle(requests: servers.count)
+        await lists.settle(requests: before + servers.count)
         for machine in servers {
-            let n = try #require(lists.requests.firstIndex(of: machine.url))
+            let n = try #require(lists.requests.indices.last { lists.requests[$0] == machine.url })
             let fetched = try SessionsModel.Fetched(
                 sessions: machine.rows, info: info(machine.capabilities), projects: ["p": "App"], tag: "t"
             )
             lists.answer(n, with: fetched)
         }
         await poll.value
-        return model
     }
 
     func pick(_ id: String, _ life: String = "A", on server: URL? = nil) -> Picked {
@@ -98,8 +103,8 @@ struct BulkArchiveTests {
     /// in a selection that mixes them.
     @Test func onlyGuardedMachinesAreWrittenTo() async throws {
         let model = try await model([
-            Machine(guarded, [try row("1", "idle"), try row("2", "idle", life: "")], Self.both),
-            Machine(legacy, [try row("3", "idle"), try row("4", "idle")], [EvClient.archiveTurnGuard]),
+            Machine(guarded, [row("1", "idle"), row("2", "idle", life: "")], Self.both),
+            Machine(legacy, [row("3", "idle"), row("4", "idle")], [EvClient.archiveTurnGuard]),
         ])
         let sent = Sent()
         let outcome = await model.archive(
@@ -115,11 +120,42 @@ struct BulkArchiveTests {
     /// A turn that started between the read and the archive is refused by
     /// the guarded server, under its lock: counted as changed, not closed.
     @Test func aTurnStartedAfterTheReadIsNotClosed() async throws {
-        let model = try await model([Machine(guarded, [try row("1", "idle"), try row("2", "idle")], Self.both)])
+        let model = try await model([Machine(guarded, [row("1", "idle"), row("2", "idle")], Self.both)])
         let outcome = await model.archive(picked: [pick("1"), pick("2")]) { s in
             s.id == "1" ? .turnMoved : .done
         }
         #expect(outcome == BulkOutcome(archived: 1, changed: 1))
+    }
+
+    /// A poll during the batch learns that a machine lost a guard: its
+    /// rows not yet sent are not sent at all, rather than archived by the
+    /// single-row fallback that leaves the missing guard out.
+    @Test func aMachineThatLosesAGuardMidBatchGetsNoMoreWrites() async throws {
+        let rows = try [row("1", "idle"), row("2", "idle")]
+        let lists = Lists()
+        let model = try await model([Machine(guarded, rows, Self.both)], lists: lists)
+        let gate = AsyncStream<Void>.makeStream()
+        let sent = Sent()
+        let batch = Task {
+            await model.archive(picked: [pick("1"), pick("2")], together: 1) { s in
+                sent.ids.append(s.id)
+                var it = gate.stream.makeAsyncIterator()
+                _ = await it.next()
+                return .done
+            }
+        }
+        for _ in 0 ..< 1000 where sent.ids.isEmpty {
+            await Task.yield()
+        }
+        try #require(sent.ids.count == 1, "the first chunk is out")
+        try await poll(model, lists, [Machine(guarded, rows, [EvClient.archiveTurnGuard])])
+        #expect(!model.guardsBoth(guarded), "the machine now lacks the life guard")
+        // two, so a later row sent by mistake cannot hang the test.
+        gate.continuation.yield()
+        gate.continuation.yield()
+        let outcome = await batch.value
+        #expect(sent.ids.count == 1, "no write for the later row")
+        #expect(outcome.archived == 1 && outcome.unsupported == 1)
     }
 
     /// Every answer of the single-row archive is counted once.
@@ -160,7 +196,7 @@ struct BulkArchiveTests {
         let bulk = BulkSelection()
         bulk.begin()
         bulk.picked = [pick("1")]
-        bulk.confirm(try [listed("1")])
+        try bulk.confirm([listed("1")])
         #expect(bulk.pending == [pick("1")])
         let gate = AsyncStream<Void>.makeStream()
         let running = Task {
