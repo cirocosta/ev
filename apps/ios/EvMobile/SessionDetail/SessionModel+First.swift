@@ -6,29 +6,46 @@ import Foundation
 /// settles it, and no other send does any storage work.
 extension SessionModel {
     /// A session opened from the list, whose start the app may have ended
-    /// before it sent its message. The kept message goes out only to the
-    /// journal it was made for: once the replay names its incarnation and
-    /// it matches. A session made since under the same id gets nothing
-    /// sent; the message is handed to the composer for the person instead.
+    /// before it sent its message, once its replay is in. A journal that
+    /// holds the kept input settles it. Otherwise the message is offered,
+    /// never sent on its own: the session may be a new one under the same
+    /// id by now, and only the server could tell for certain.
     func recoverFirst() async {
-        let ref = SessionRef(server: client.endpoint.baseURL, id: id)
-        guard tracked == nil, let kept = await firsts.pending(ref) else { return }
-        for _ in 0 ..< 400 where !replayed {
-            try? await Task.sleep(for: .milliseconds(50))
+        guard tracked == nil, recovered == nil, let kept = await firsts.pending(ref) else { return }
+        let id = kept.input.id
+        let recorded = transcript.items.contains {
+            if case let .user(user) = $0.kind { user.input.id == id } else { false }
         }
-        guard replayed, tracked == nil else { return }
-        if kept.incarnation.isEmpty || kept.incarnation == transcript.incarnation {
-            adopt(kept.input)
+        if recorded {
+            await firsts.settle(id, at: ref)
         } else {
-            recovered = kept.input.text
-            await firsts.settle(kept.input.id, at: ref)
+            recovered = kept.input
         }
+    }
+
+    /// The person sends the offered message: under its kept id, kept on
+    /// disk until the server has it.
+    func sendRecovered() {
+        guard let input = recovered else { return }
+        recovered = nil
+        adopt(input)
+    }
+
+    /// The person does not want the offered message: it is forgotten.
+    func discardRecovered() async {
+        guard let input = recovered else { return }
+        recovered = nil
+        await firsts.settle(input.id, at: ref)
+    }
+
+    private var ref: SessionRef {
+        SessionRef(server: client.endpoint.baseURL, id: id)
     }
 
     func settleFirst(_ id: String) async {
         guard id == tracked else { return }
         tracked = nil
-        await firsts.settle(id, at: SessionRef(server: client.endpoint.baseURL, id: self.id))
+        await firsts.settle(id, at: ref)
     }
 
     /// A test's stop for the first message, `send` before it goes or

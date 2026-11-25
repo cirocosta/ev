@@ -4,9 +4,10 @@ import Foundation
 import Testing
 
 /// A start's first message outlives the app (#1566): on disk once the
-/// start returns, found after a relaunch, sent under its original id only
-/// to the journal it was made for, and forgotten once the server has it,
-/// by its receipt or its journal record. Other sends touch nothing.
+/// start returns, found after a relaunch, offered to the person rather
+/// than sent on its own, sent under its original id when they choose,
+/// and forgotten once the server has it, by its receipt or its journal
+/// record, or once they discard it. Other sends touch nothing.
 @MainActor
 @Suite struct FirstInputTests {
     let directory = FileManager.default.temporaryDirectory.appending(path: "first-inputs-\(UUID().uuidString)")
@@ -26,12 +27,12 @@ import Testing
         )
     }
 
-    /// The journal's first record, naming `incarnation`, then the frame
-    /// that says the replay is in.
-    func replay(_ model: SessionModel, incarnation: String) throws {
-        let line = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"session","#
-            + #""session":{"id":"s","cwd":"/tmp","incarnation":"\#(incarnation)"}}"#
-        model.receive(try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8))))
+    /// The replay of the journal: `recorded` inputs, then the frame that
+    /// says the replay is in.
+    func replay(_ model: SessionModel, recorded: [String] = []) throws {
+        for (n, id) in recorded.enumerated() {
+            try model.receive(recordedInput(id, seq: UInt64(n + 2)))
+        }
         model.receive(liveFrame())
     }
 
@@ -50,42 +51,61 @@ import Testing
         }
     }
 
-    @Test func theFirstMessageIsSentAgainAfterARelaunch() async throws {
-        let (id, kept) = await store().start("fix the flaky test", for: ref, incarnation: "A")
+    /// The app ended before the session page sent it. Opened from the
+    /// list, the session offers it, sends nothing on its own, offers it
+    /// again if left and opened anew, and sends it under its kept id once
+    /// the person says so.
+    @Test func anUnsentFirstMessageIsOfferedAfterARelaunch() async throws {
+        let (id, kept) = await store().start("fix the flaky test", for: ref)
         #expect(kept)
-        // the app ended before the session page sent it; opened from the
-        // list, the session looks for it and its journal is the same.
-        let relaunched = store()
         let receipts = Receipts()
-        let opened = model(nil, receipts, relaunched, recovers: true)
-        try replay(opened, incarnation: "A")
-        await post(opened, receipts)
+        let opened = model(nil, receipts, store(), recovers: true)
+        try replay(opened)
+        await until { opened.recovered != nil }
+        #expect(opened.recovered == FirstInput(id: id, text: "fix the flaky test"))
+        #expect(receipts.posted.isEmpty, "nothing sent on its own")
+
+        // left without a choice, and opened again: still offered.
+        let again = model(nil, receipts, store(), recovers: true)
+        try replay(again)
+        await until { again.recovered != nil }
+        #expect(again.recovered?.id == id)
+
+        again.sendRecovered()
+        await until { !receipts.posted.isEmpty }
         #expect(receipts.posted == [id], "the original id, which the server knows if it has it")
-        #expect(await relaunched.pending(ref) != nil, "kept while the receipt is out")
+        #expect(await store().pending(ref) != nil, "kept while the receipt is out")
         receipts.deliver(id)
-        await until { await relaunched.pending(ref) == nil }
+        await until { await store().pending(ref) == nil }
         #expect(await store().pending(ref) == nil)
     }
 
-    /// Another client archived the session and made a new one under the
-    /// same id: the kept message is not sent there, but handed back.
-    @Test func aReplacementJournalGetsNothingSent() async throws {
-        _ = await store().start("only for A", for: ref, incarnation: "A")
+    /// The server took it before the app ended: the journal shows it, so
+    /// nothing is offered, and the kept copy goes.
+    @Test func aFirstMessageTheJournalHoldsIsNotOffered() async throws {
+        let (id, _) = await store().start("already there", for: ref)
         let receipts = Receipts()
         let opened = model(nil, receipts, store(), recovers: true)
-        try replay(opened, incarnation: "B")
-        let following = Task { await opened.follow() }
+        try replay(opened, recorded: [id])
+        await until { await store().pending(ref) == nil }
+        #expect(opened.recovered == nil)
+        #expect(receipts.posted.isEmpty)
+    }
+
+    @Test func aDiscardedFirstMessageIsForgotten() async throws {
+        _ = await store().start("never mind", for: ref)
+        let opened = model(nil, Receipts(), store(), recovers: true)
+        try replay(opened)
         await until { opened.recovered != nil }
-        following.cancel()
-        #expect(receipts.posted.isEmpty, "nothing sent to B")
-        #expect(opened.recovered == "only for A", "the person has it back")
+        await opened.discardRecovered()
+        #expect(opened.recovered == nil)
         #expect(await store().pending(ref) == nil)
     }
 
     @Test func aLostReceiptKeepsItAndARefusalForgetsIt() async throws {
         let firsts = store()
         let lost = FirstInput(id: "i1", text: "one")
-        try await firsts.keep(lost, for: ref, incarnation: "A")
+        try await firsts.keep(lost, for: ref)
         let receipts = Receipts()
         await post(model(lost, receipts, firsts), receipts)
         receipts.lose("i1")
@@ -106,7 +126,7 @@ import Testing
     @Test func itsJournalRecordSettlesIt() async throws {
         let firsts = store()
         let input = FirstInput(id: String(format: "%032x", 7), text: "same text")
-        try await firsts.keep(input, for: ref, incarnation: "A")
+        try await firsts.keep(input, for: ref)
         let receipts = Receipts()
         let opened = model(input, receipts, firsts)
         opened.receive(liveFrame())
@@ -120,14 +140,14 @@ import Testing
     /// A late settlement of an older start leaves a newer one's record.
     @Test func settlingAnOlderStartKeepsANewerOne() async throws {
         let firsts = store()
-        try await firsts.keep(FirstInput(id: "old", text: "a"), for: ref, incarnation: "A")
-        try await firsts.keep(FirstInput(id: "new", text: "b"), for: ref, incarnation: "A")
+        try await firsts.keep(FirstInput(id: "old", text: "a"), for: ref)
+        try await firsts.keep(FirstInput(id: "new", text: "b"), for: ref)
         await firsts.settle("old", at: ref)
         #expect(await firsts.pending(ref)?.input.id == "new")
     }
 
     @Test func aStartWithNoMessageKeepsNothing() async {
-        let (_, kept) = await store().start("", for: ref, incarnation: "A")
+        let (_, kept) = await store().start("", for: ref)
         #expect(kept)
         #expect(await store().pending(ref) == nil)
         #expect(!FileManager.default.fileExists(atPath: directory.path()))
@@ -136,7 +156,7 @@ import Testing
     @Test func aDayOldStartIsNotSent() async throws {
         let firsts = store()
         let then = Date(timeIntervalSince1970: 1_000_000)
-        try await firsts.keep(FirstInput(id: "i1", text: "late"), for: ref, incarnation: "A", now: then)
+        try await firsts.keep(FirstInput(id: "i1", text: "late"), for: ref, now: then)
         #expect(await firsts.pending(ref, now: then.addingTimeInterval(60)) != nil)
         #expect(await firsts.pending(SessionRef(server: ref.server, id: "other"), now: then) == nil)
         #expect(await firsts.pending(ref, now: then.addingTimeInterval(FirstInputs.lifetime)) == nil)

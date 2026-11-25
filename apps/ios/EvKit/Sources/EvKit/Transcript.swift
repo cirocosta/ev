@@ -124,9 +124,6 @@ public struct Transcript: Sendable {
 
     /// The session's id, from its first record.
     public private(set) var session = ""
-    /// Which life of that id the journal is, from its first record; empty
-    /// for an older session.
-    public private(set) var incarnation = ""
     /// When the running turn started, for a live elapsed time.
     public private(set) var turnStartedAt: Date?
     private var editedPaths: Set<String> = []
@@ -221,7 +218,7 @@ public struct Transcript: Sendable {
 
     private mutating func fold(_ e: Event) {
         switch e.payload {
-        case let .session(s): (cwd, session, incarnation) = (s.cwd, s.id, s.incarnation)
+        case let .session(s): (cwd, session) = (s.cwd, s.id)
         case let .input(input): queue(e, input)
         case let .discard(d): discard(d)
         case let .turnStart(t):

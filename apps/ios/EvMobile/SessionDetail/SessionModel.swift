@@ -125,11 +125,11 @@ final class SessionModel {
     @ObservationIgnored private let fresh: Bool
     /// Where the first message waits on the phone until the server has it.
     @ObservationIgnored let firsts: FirstInputs
-    /// The first message `firsts` keeps, whether to look for one kept by an
-    /// earlier launch, and one not sent, for the composer (SessionModel+First).
+    /// The first message `firsts` keeps, whether to look for one an earlier
+    /// launch kept, and one found unsent, for the person (SessionModel+First).
     @ObservationIgnored var tracked: String?
     @ObservationIgnored let recovers: Bool
-    var recovered: String?
+    var recovered: FirstInput?
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
@@ -162,9 +162,6 @@ final class SessionModel {
         if let first, !firstSent {
             firstSent = true
             Task { await deliver(first) }
-        } else if recovers, !firstSent {
-            firstSent = true
-            Task { await recoverFirst() }
         }
         scheduleInfoRefresh(delay: .zero)
         let mine = beginFollowing()
@@ -210,6 +207,9 @@ final class SessionModel {
         case .live:
             if !replayed {
                 prepareMessages()
+                if recovers { // the journal is in: see SessionModel+First.
+                    Task { await recoverFirst() }
+                }
             }
             replayed = true
             caughtUp = true

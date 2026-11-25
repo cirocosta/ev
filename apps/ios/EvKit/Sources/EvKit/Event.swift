@@ -107,16 +107,13 @@ public struct Event: Decodable, Sendable {
 public struct SessionStart: Decodable, Sendable {
     public var id: String
     public var cwd: String
-    /// Which life of the id this journal is: empty for an older session.
-    public var incarnation: String
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient(.id, "")
         cwd = c.lenient(.cwd, "")
-        incarnation = c.lenient(.incarnation, "")
     }
 
-    enum CodingKeys: String, CodingKey { case id, cwd, incarnation }
+    enum CodingKeys: String, CodingKey { case id, cwd }
 }
 
 public struct Attachment: Codable, Hashable, Sendable {

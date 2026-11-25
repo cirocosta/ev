@@ -2,8 +2,10 @@ import XCTest
 
 /// A start's first message across a real end of the app (#1566). The app
 /// is held at the first send, or after the server took it but before the
-/// receipt, then terminated and launched again on the session. The
-/// server must end up with exactly one input of that text.
+/// receipt, then terminated and launched again on the session. Unsent,
+/// the message is offered and goes only when the person sends it; taken,
+/// nothing is offered. Either way the server ends up with exactly one
+/// input of that text.
 ///
 /// Runs against a throwaway server, never one holding real sessions:
 /// TEST_RUNNER_EV_FIRST_INPUT=url,token, such as an ev server started
@@ -76,10 +78,44 @@ final class FirstInputRelaunchTests: XCTestCase {
         let parts = spec.split(separator: ",", maxSplits: 1).map(String.init)
         let server = try Server(url: XCTUnwrap(URL(string: parts[0])), token: parts.count > 1 ? parts[1] : "")
         let prompt = "relaunch check \(point) \(UUID().uuidString.prefix(8))"
-        let before = try await server.sessions()
-
         let app = XCUIApplication()
         let base = ["EV_URL": "\(parts[0])#throwaway", "EV_TOKEN": server.token]
+        let session = try await startHeld(app, base: base, server: server, prompt: prompt, at: point)
+        keep("1-held-\(point)", of: app)
+        app.terminate()
+
+        app.launchEnvironment = base.merging(["EV_OPEN": session]) { $1 }
+        app.launch()
+        let offer = app.otherElements["recovered-first"].firstMatch
+        if point == "send" {
+            XCTAssertTrue(offer.waitForExistence(timeout: 20), "the unsent message is offered")
+            keep("2-offered-\(point)", of: app)
+            try await Task.sleep(for: .seconds(2))
+            let sentAlone = try await server.inputs(session)
+            XCTAssertEqual(sentAlone, [], "nothing sent on its own")
+            app.buttons["recovered-send"].firstMatch.tap()
+        } else {
+            XCTAssertTrue(app.staticTexts[prompt].firstMatch.waitForExistence(timeout: 20), "the reopened session")
+            XCTAssertFalse(offer.exists, "a message the server took is not offered")
+        }
+        var recorded: [String] = []
+        for _ in 0 ..< 10 where recorded.isEmpty {
+            recorded = try await server.inputs(session)
+        }
+        // a moment more: a second send, if one were made, lands too.
+        try await Task.sleep(for: .seconds(2))
+        recorded = try await server.inputs(session)
+        XCTAssertEqual(recorded, [prompt], "exactly one input, of that text")
+        keep("2-relaunched-\(point)", of: app)
+        app.terminate()
+    }
+
+    /// Starts a session with `prompt`, held at `point`; its id, once the
+    /// server shows it and what it took so far is checked.
+    private func startHeld(
+        _ app: XCUIApplication, base: [String: String], server: Server, prompt: String, at point: String
+    ) async throws -> String {
+        let before = try await server.sessions()
         app.launchEnvironment = base.merging(["EV_FIRST_INPUT_HOLD": point]) { $1 }
         app.launch()
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
@@ -105,21 +141,6 @@ final class FirstInputRelaunchTests: XCTestCase {
             let recorded = try await server.inputs(session)
             XCTAssertEqual(recorded, [], "held before it went")
         }
-        keep("1-held-\(point)", of: app)
-        app.terminate()
-
-        app.launchEnvironment = base.merging(["EV_OPEN": session]) { $1 }
-        app.launch()
-        XCTAssertTrue(app.staticTexts[prompt].firstMatch.waitForExistence(timeout: 20), "the reopened session")
-        var recorded: [String] = []
-        for _ in 0 ..< 10 where recorded.isEmpty {
-            recorded = try await server.inputs(session)
-        }
-        // a moment more: a second send, if one were made, lands too.
-        try await Task.sleep(for: .seconds(2))
-        recorded = try await server.inputs(session)
-        XCTAssertEqual(recorded, [prompt], "exactly one input, of that text")
-        keep("2-relaunched-\(point)", of: app)
-        app.terminate()
+        return session
     }
 }

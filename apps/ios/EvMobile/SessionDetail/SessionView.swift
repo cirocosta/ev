@@ -77,10 +77,13 @@ struct SessionView: View {
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SessionBar(
-                model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                startLive: startLive
-            )
+            VStack(spacing: Space.tight) {
+                RecoveredFirst(model: model)
+                SessionBar(
+                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                    startLive: startLive
+                )
+            }
             // the composer under the column it writes into.
             .readingWidth()
         }
@@ -113,13 +116,6 @@ struct SessionView: View {
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
-        // a kept first message this journal was not made for: the
-        // person's to send, not the app's (#1566).
-        .onChange(of: model.recovered) { _, text in
-            if let text, draft.isEmpty {
-                draft = text
-            }
-        }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
         .onAppear {

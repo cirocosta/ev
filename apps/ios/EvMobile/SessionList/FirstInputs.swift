@@ -7,6 +7,9 @@ import Foundation
 /// that sends it may never get to: the system can end the app between
 /// the start and the send. Opening the session again sends it once more
 /// under the same id, which the server knows if it already has it.
+/// After a relaunch it is never sent on its own: the person sends it or
+/// discards it, since by then the session may be another one under the
+/// same id.
 struct FirstInput: Codable, Hashable {
     let id: String
     let text: String
@@ -21,13 +24,10 @@ struct FirstInput: Codable, Hashable {
 actor FirstInputs {
     static let shared = FirstInputs(directory: URL.applicationSupportDirectory.appending(path: "first-inputs"))
 
-    /// What a start kept: the message, and the incarnation of the session
-    /// it was made for, so it is never sent to a session made since under
-    /// the same id.
+    /// What a start kept, for which session, and when.
     struct Kept: Codable, Equatable {
         let server: URL
         let session: String
-        let incarnation: String
         let input: FirstInput
         let at: Date
     }
@@ -50,11 +50,11 @@ actor FirstInputs {
     /// The id a start's first message goes under, and whether it is kept
     /// on disk: only then may the start let go of its draft. A start with
     /// no message, as one by voice, keeps nothing.
-    func start(_ text: String, for ref: SessionRef, incarnation: String) -> (id: String, kept: Bool) {
+    func start(_ text: String, for ref: SessionRef) -> (id: String, kept: Bool) {
         let id = EvID.make()
         guard !text.isEmpty else { return (id, true) }
         do {
-            try keep(FirstInput(id: id, text: text), for: ref, incarnation: incarnation)
+            try keep(FirstInput(id: id, text: text), for: ref)
             return (id, true)
         } catch {
             return (id, false)
@@ -62,8 +62,8 @@ actor FirstInputs {
     }
 
     /// Writes `input` for the session at `ref`; on disk when it returns.
-    func keep(_ input: FirstInput, for ref: SessionRef, incarnation: String, now: Date = .now) throws {
-        let kept = Kept(server: ref.server, session: ref.id, incarnation: incarnation, input: input, at: now)
+    func keep(_ input: FirstInput, for ref: SessionRef, now: Date = .now) throws {
+        let kept = Kept(server: ref.server, session: ref.id, input: input, at: now)
         let data = try JSONEncoder().encode(kept)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file(for: ref), options: .atomic)
