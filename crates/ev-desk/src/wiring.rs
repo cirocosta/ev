@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ev_host::Waker;
-use ev_live::{Config, DirectorySnap, Hub, Requests, SessionKey, Slot, Source, Wakes};
+use ev_live::{
+    Config, DirectorySnap, Hub, RequestError, Requests, SessionKey, Slot, Source, Wakes,
+};
 
 use crate::app::NoticeHost;
 use crate::instance::Request;
@@ -134,7 +136,7 @@ pub enum Mail {
     Listing(Asked, String, ev_live::FolderRead),
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
-    Created(String, Result<SessionKey, String>),
+    Created(String, Result<SessionKey, RequestError>),
     HomeDirectories(u64, crate::directory_picker::Reply),
     /// The endpoint of a cached Home listing moved.
     HomeRouteMoved,

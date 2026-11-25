@@ -46,6 +46,29 @@ fn inputs(http: &Http) -> Value {
 }
 
 #[test]
+fn missing_and_invalid_jira_settings_refuse_before_admission() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    let id = new_id();
+    let inputs = inputs(&http);
+    let error = fixture.create(&id, &inputs).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert!(error.message.contains("Jira is not configured"));
+    assert!(!fixture.manager.path(&id).exists());
+
+    let settings = configure(&fixture, &http);
+    ev_store::fs::replace(&settings, b"not JSON").unwrap();
+    let error = fixture.create(&id, &inputs).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert!(error.message.contains("check the server's jira.json"));
+    assert!(!fixture.manager.path(&id).exists());
+    assert_eq!(http.world.lock().unwrap().seen.as_slice(), &[]);
+
+    configure(&fixture, &http);
+    fixture.create(&id, &inputs).unwrap();
+}
+
+#[test]
 fn captures_only_owned_fields_and_hashes_content_not_label_order() {
     let fixture = Fixture::new();
     let http = Http::start(route);

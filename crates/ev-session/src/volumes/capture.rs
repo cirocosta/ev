@@ -51,11 +51,12 @@ fn jira_error(error: jira::Error) -> SessionError {
         Error::WrongOrigin => {
             SessionError::invalid("the Jira input must use the server's configured Jira origin")
         }
-        Error::Unconfigured => SessionError::unavailable(
+        // settings are checked before the session is admitted
+        Error::Unconfigured => SessionError::invalid(
             "Jira is not configured; add jira.json to the server's configuration directory",
         ),
         Error::Configuration => {
-            SessionError::unavailable("check the server's jira.json settings and file permissions")
+            SessionError::invalid("check the server's jira.json settings and file permissions")
         }
         Error::Inaccessible => SessionError::new(
             ErrorCode::Forbidden,

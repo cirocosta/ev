@@ -2404,7 +2404,7 @@ impl VolumeInput {
             return Ok(input);
         }
         if let Some(url) = source.strip_prefix("github-pr:") {
-            if input.name.is_empty() || !url.starts_with("https://") {
+            if input.name.is_empty() || github_pull_url(url).is_none() {
                 return Err(format!(
                     "input {spec:?} needs github-pr:https://HOST/OWNER/NAME/pull/NUMBER"
                 ));
@@ -2448,6 +2448,37 @@ impl VolumeInput {
         }
         Ok(input)
     }
+}
+
+/// Parses a GitHub pull request address into its URL, owner, repository, and number.
+/// Tabs such as `/files`, queries, and fragments are allowed. Only the server
+/// can decide whether the host and repository are authorized.
+#[must_use]
+pub fn github_pull_url(raw: &str) -> Option<(url::Url, &str, &str, u64)> {
+    let raw = raw.trim();
+    let rest = raw.strip_prefix("https://")?;
+    let mut parts = rest.split(['/', '?', '#']);
+    parts.next()?; // authority
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    if parts.next()? != "pull" || !valid_github_segment(owner) || !valid_github_segment(name) {
+        return None;
+    }
+    let number = parts.next()?.parse().ok().filter(|n| *n > 0)?;
+    let url = url::Url::parse(raw).ok()?;
+    Some((url, owner, name, number))
+}
+
+/// A GitHub owner or repository name.
+#[must_use]
+pub fn valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 100
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 /// Parses an exact browse path and returns the URL and its validated issue key.
@@ -3213,7 +3244,27 @@ mod input_tests {
             "https://github.com/cirocosta/ev/pull/123"
         );
         assert!(input.repository.is_empty() && input.branch.is_empty());
-        assert!(super::VolumeInput::parse("pr=github-pr:cirocosta/ev#123").is_err());
+        let tab = "https://github.example:8443/o/a.b-c_d/pull/123/files?diff=split#top";
+        let input = super::VolumeInput::parse(&format!("pr=github-pr:{tab}")).unwrap();
+        assert_eq!(input.pull_request, tab);
+        let (url, owner, repo, number) = super::github_pull_url(tab).unwrap();
+        assert_eq!(url.host_str(), Some("github.example"));
+        assert_eq!((owner, repo, number), ("o", "a.b-c_d", 123));
+        for bad in [
+            "cirocosta/ev#123",
+            "http://github.com/o/r/pull/1",
+            "https://github.com/o/r",
+            "https://github.com/o/r/issues/1",
+            "https://github.com/o/r/pull/0",
+            "https://github.com/o/r/pull/18446744073709551616",
+            "https://github.com/o/../pull/1",
+            "https://[bad]/o/r/pull/1",
+        ] {
+            assert!(
+                super::VolumeInput::parse(&format!("pr=github-pr:{bad}")).is_err(),
+                "{bad}"
+            );
+        }
         assert!(super::VolumeInput::parse("=github-pr:https://github.com/o/r/pull/1").is_err());
     }
 }
