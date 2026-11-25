@@ -2036,9 +2036,7 @@ impl Session {
         // is either queued before it ends, and withdrawn by its end, or
         // refused here: it never waits to start a turn of its own.
         if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
-            return Err(SessionError::conflict(
-                "the turn this input steers is not running",
-            ));
+            return Err(SessionError::steer_turn_mismatch());
         }
         self.append(
             &mut owner,
@@ -2119,9 +2117,10 @@ impl Session {
                     change.title.is_some(),
                 )
             {
-                return Err(SessionError::conflict(
-                    "session title changed; reload before saving",
-                ));
+                return Err(SessionError {
+                    reason: Some("title_revision_mismatch"),
+                    ..SessionError::conflict("session title changed; reload before saving")
+                });
             }
             if stale(
                 expected.description_revision,

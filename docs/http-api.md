@@ -108,7 +108,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"archive-turn-precondition-v1"` for [conditional archive](#conditional-archive) and `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. `"interrupt-take-control-v1"` supports [taking control with a guarded interrupt](http-api-commands.md#turninterrupt). `"decision-take-control-v1"` supports [taking control with a decision](http-api-commands.md#take-control-with-a-decision). It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
+| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured, `"archive-turn-precondition-v1"` and `"archive-incarnation-precondition-v1"` for [conditional archive](#conditional-archive) and `"pod-image-hint-v1"`, which accepts a separate `pod.image_hint` on volume-session creation. `"interrupt-take-control-v1"` supports [taking control with a guarded interrupt](http-api-commands.md#turninterrupt). `"decision-take-control-v1"` supports [taking control with a decision](http-api-commands.md#take-control-with-a-decision). It contains `"goals"` and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools), and `"goal-milestones-v1"` if goals record [milestones](goals.md#milestones). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -179,6 +179,7 @@ Every error has the same body, and the HTTP status carries the class:
 | 409 | `conflict` | The request lost a race or contradicts recorded state, such as an id reused with other content. |
 | 409 | `not_controller` | Another client controls the session. |
 | 409 | `cursor` | An event stream cursor is past the end of the log. |
+| 409 | `archive_incarnation_mismatch` | The request names another incarnation of this session ID, or the journal has no incarnation. |
 | 409 | `archive_turn_mismatch` | The active turn does not match the archive request's `expected_turn`. |
 | 410 | `closed` | The session is closed. |
 | 413 | `invalid` | The body exceeds the route's limit. |
@@ -253,11 +254,10 @@ stream, needs no control.
 
 ## Conditional archive
 
-`PUT /v1/sessions/{id}/archive` accepts `expected_turn` on servers with
-`"archive-turn-precondition-v1"`: `""` means no active turn; otherwise send
-the confirmed turn id. The server checks it under the closing lock and returns
-`409 archive_turn_mismatch` if it differs, even with `force`. Omit it for legacy
-behavior; `null` is invalid. See [retry and cascade rules](http-api-routes.md#archiving-a-session).
+- With `archive-turn-precondition-v1`, send the confirmed turn ID in `expected_turn`, or `""` for idle. The server checks it under the closing lock even with `force`.
+- With `archive-incarnation-precondition-v1`, send the selected entry's nonempty `incarnation` as `expected_incarnation`, on each archive PUT, including a retry after a cleanup error. The server checks it before stopping children, canceling work or draining a closed session.
+
+Both fields reject `null`. Omit a field for legacy behavior. See [archive refusals and retry rules](http-api-routes.md#archiving-a-session).
 
 ## Accepted is not completed
 

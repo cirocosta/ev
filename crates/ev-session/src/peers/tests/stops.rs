@@ -209,6 +209,12 @@ fn a_request_left_unread_by_a_turn_that_failed_starts_no_turn() {
     assert!(withdrawn.is_some_and(|at| Some(at) < ended), "{types:?}");
     idle_after_turns(&parent, 2);
     wait(|| text(&child.info(), "status") == "idle");
+    // A lost response can be retried after the turn ends. Its input record
+    // still wins over the turn precondition, even after it was discarded.
+    let retried = serde_json::from_value(request(&child).unwrap()).unwrap();
+    let inputs = kinds(&child, "input").len();
+    child.submit("parent", retried).unwrap();
+    assert_eq!(kinds(&child, "input").len(), inputs);
     assert_eq!(turn_ends(&child), ["error"]);
     assert_eq!(kinds(&child, "turn.start").len(), 1);
     assert_eq!(worker.requests().len(), 1);
@@ -226,6 +232,7 @@ fn a_request_for_a_turn_that_ended_is_refused_and_starts_no_turn() {
     let late = crate::delegation::stop_request(&id, &task);
     let refused = child.submit("parent", late.clone()).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict, "{refused}");
+    assert_eq!(refused.reason, Some("steer_turn_mismatch"));
     assert!(!lock(&child.inner).state.seen(&late.id));
     // nor does a request bound to a turn steer another one, or wait queued.
     let queued = Input {

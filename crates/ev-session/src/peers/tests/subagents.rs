@@ -207,16 +207,29 @@ fn parent_cascade_archive_stops_owned_children() {
     let (parent, fast, slow) = waiting_parent(&fixture, |_, _| json!({}));
     let id = id_of(&parent);
     let observed = parent.info();
-    let request = serde_json::from_value(json!({
+    let mut body = json!({
         "keep_workspace": true,
         "expected_turn": observed["turn"],
+        "expected_incarnation": "previous-life",
         "stop_children": {"incarnation": observed["incarnation"], "children": [fast, slow]},
-    }))
-    .unwrap();
-    fixture
-        .manager
-        .archive_with(&id, "client", request)
-        .unwrap();
+    });
+    let archive = |body| {
+        fixture
+            .manager
+            .archive_with(&id, "client", serde_json::from_value(body).unwrap())
+    };
+    assert_eq!(
+        archive(body.clone()).unwrap_err().code,
+        ErrorCode::ArchiveIncarnationMismatch
+    );
+    for child in [&fast, &slow] {
+        assert_eq!(
+            fixture.manager.get(child).unwrap().info()["status"],
+            "running"
+        );
+    }
+    body["expected_incarnation"] = observed["incarnation"].clone();
+    archive(body).unwrap();
     assert_eq!(parent.info()["status"], "closed");
     for child in [fast, slow] {
         assert_eq!(
@@ -351,6 +364,18 @@ fn parent_cascade_explains_manual_stop_for_a_legacy_journal() {
         .unwrap_err();
     assert_eq!(error.children.unwrap()[0].id, child);
     assert!(parent.info().get("incarnation").is_none());
+    let pinned = ev_protocol::ArchiveRequest {
+        expected_incarnation: Some("selected-life".into()),
+        ..ev_protocol::ArchiveRequest::default()
+    };
+    assert_eq!(
+        fixture
+            .manager
+            .archive_with(&id, "client", pinned)
+            .unwrap_err()
+            .code,
+        ErrorCode::ArchiveIncarnationMismatch
+    );
     let confirmation = ev_protocol::StopChildren {
         incarnation: String::new(),
         children: vec![child.clone()],

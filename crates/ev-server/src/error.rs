@@ -10,6 +10,7 @@ pub struct ServerError {
     pub(crate) status: StatusCode,
     pub(crate) code: String,
     pub(crate) message: String,
+    reason: Option<&'static str>,
     children: Option<Vec<ev_protocol::ChildBlocker>>,
     /// The `Allow` header of a 405.
     pub(crate) allow: Option<String>,
@@ -22,6 +23,7 @@ impl ServerError {
             message: message.into(),
             allow: None,
             children: None,
+            reason: None,
         }
     }
     pub(crate) fn method_not_allowed(allowed: &[&str]) -> Self {
@@ -107,6 +109,7 @@ impl From<ev_session::SessionError> for ServerError {
         };
         Self {
             children: e.children,
+            reason: e.reason,
             ..Self::new(status, e.code.as_str(), e.message)
         }
     }
@@ -169,6 +172,9 @@ impl From<ev_mcp::Error> for ServerError {
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
         let mut body = json!({"error":self.message,"code":self.code});
+        if let Some(reason) = self.reason {
+            body["reason"] = json!(reason);
+        }
         if let Some(children) = self.children {
             body["children"] = json!(children);
         }

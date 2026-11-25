@@ -614,6 +614,11 @@ impl Manager {
             }
             result
         };
+        // cleanup can return the same status and code as an admission refusal.
+        let after_close = |error: SessionError| SessionError {
+            reason: Some("archive_closed"),
+            ..error
+        };
         if let Some(review) = archive.review.take() {
             // a reviewed archive always removes the owned workspace.
             archive.keep_workspace = false;
@@ -667,9 +672,9 @@ impl Manager {
             }
             let force = archive.force;
             finish_close(session.close_preflighted(client, Some(archive)))?;
-            self.finish_pod(session, force)?;
+            self.finish_pod(session, force).map_err(after_close)?;
             // cleanup completes an already committed close; do not recheck the turn.
-            return session.close_archived(client, None);
+            return session.close_archived(client, None).map_err(after_close);
         }
         if !owns_workspace {
             drop(operation);
@@ -687,6 +692,7 @@ impl Manager {
         finish_close(closed)?;
         let _operation = self.operation();
         self.archive_removing(session, &id, force)
+            .map_err(after_close)
     }
 
     /// Archive a session and keep the workspace it owns.
@@ -3258,17 +3264,30 @@ mod tests {
                 assert!(Arc::ptr_eq(closed, &session));
             })
             .unwrap();
-        let stale = ArchiveRequest {
-            expected_turn: Some("different-turn".into()),
-            ..ArchiveRequest::default()
-        };
-        let error = fixture
-            .manager
-            .archive_loaded(&session, "owner", stale, |_| {
-                panic!("a stale archive must not drain terminals");
-            })
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::ArchiveTurnMismatch);
+        for (request, expected_error) in [
+            (
+                ArchiveRequest {
+                    expected_turn: Some("different-turn".into()),
+                    ..ArchiveRequest::default()
+                },
+                ErrorCode::ArchiveTurnMismatch,
+            ),
+            (
+                ArchiveRequest {
+                    expected_incarnation: Some("previous-life".into()),
+                    ..ArchiveRequest::default()
+                },
+                ErrorCode::ArchiveIncarnationMismatch,
+            ),
+        ] {
+            let error = fixture
+                .manager
+                .archive_loaded(&session, "owner", request, |_| {
+                    panic!("a stale archive must not drain terminals");
+                })
+                .unwrap_err();
+            assert_eq!(error.code, expected_error);
+        }
     }
 
     #[test]
