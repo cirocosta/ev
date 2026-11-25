@@ -146,11 +146,11 @@ func aRetryResumesTheRequestItFirstSent() {
     let sentFirst = first.confirms(router, projectID: "pA", permissions: "ask", prompt: words)
     #expect(sentFirst)
     var retry = Attempt.next(after: first, place: .ownFolder, project: "App", chosen: nil, target: b)
-    // the page now shows other words and permissions: the retry sends its own.
+    // the page now shows other words and project id: the retry sends its own.
     let sentRetry = retry.confirms(
         router,
         projectID: "pB",
-        permissions: "full-access",
+        permissions: "ask",
         prompt: Draft(text: "B", revision: 2)
     )
     #expect(sentRetry)
@@ -196,4 +196,20 @@ func resumeIsOnlyForTheIntentKept() {
     var fresh = Attempt.next(after: kept, place: .directory("/w"), project: "App", chosen: nil, target: a)
     _ = fresh.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "B", revision: 4))
     #expect(fresh.id != kept.id && fresh.prompt?.text == "B")
+}
+
+/// A full-access start loses its reply, then the person lowers the
+/// permissions and leaves model and effort as they were: the resume is not
+/// sent at once with the broader access. It is said once, naming what it
+/// was sent with, and only a second Start resumes it as it was (#1499).
+@Test
+func lowerPermissionsAreConfirmedBeforeAResume() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    _ = first.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
+    var retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let atOnce = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(!atOnce, "sent with broader permissions than the page asks, unsaid")
+    #expect(retry.sentAs.contains("full-access"))
+    let again = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(again && retry.permissions == "full-access", "the second Start resumes it as it was")
 }

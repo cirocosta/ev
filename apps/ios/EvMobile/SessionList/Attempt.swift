@@ -95,7 +95,9 @@ struct Attempt: Equatable {
             (settings, self.projectID, self.permissions, self.prompt) = (now, projectID, permissions, prompt)
             return true
         }
-        if settings == now || announced {
+        // other permissions are a change like another model: a retry never
+        // runs with broader access than the page now asks without saying so.
+        if settings == now && self.permissions == permissions || announced {
             return true
         }
         announced = true
@@ -104,6 +106,13 @@ struct Attempt: Equatable {
 
     mutating func confirms(_ now: StartSettings) -> Bool {
         confirms(now, projectID: projectID, permissions: permissions, prompt: prompt)
+    }
+
+    /// The first request as the person can check it, for the warning that
+    /// a resume goes as it was sent.
+    var sentAs: String {
+        let model = settings?.model ?? "its model"
+        return permissions.map { "\(model), with \($0) permissions" } ?? model
     }
 
     /// After a try failed with `error`: whether the attempt is over, so the

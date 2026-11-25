@@ -429,7 +429,7 @@ private extension NewSessionView {
         guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
             self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
-                "A start here may already be under way, on \(attempt.settings?.model ?? "its model"). "
+                "A start here may already be under way, on \(attempt.sentAs). "
                     + "Start again to resume it as it was."
             )
         }
