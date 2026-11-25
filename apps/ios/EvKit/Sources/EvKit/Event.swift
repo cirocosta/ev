@@ -575,18 +575,14 @@ public struct Live: Decodable, Sendable {
     public var status: Status
     public var controller: String
     public var text: String
-    /// The life of the journal the replay was read from, on a server with
-    /// `journal-lineage-v1`; records of another life are not this one's.
-    public var lineage: String?
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         status = c.lenient(.status, Status())
         controller = c.lenient(.controller, "")
         text = c.lenient(.text, "")
-        lineage = c.lenient(.lineage, nil)
     }
 
-    enum CodingKeys: String, CodingKey { case status, controller, text, lineage }
+    enum CodingKeys: String, CodingKey { case status, controller, text }
 }
 
 public struct Control: Decodable, Sendable {
