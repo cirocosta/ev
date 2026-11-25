@@ -2432,7 +2432,22 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     assert_eq!(frame["control"]["client"], "phone");
     assert!(subscription.receiver.is_empty());
 
+    // desk reclaims control before the canceled turn can finish.
+    session.claim("desk").unwrap();
+    let frame = subscription.receiver.try_recv().unwrap();
+    assert_eq!(frame["control"]["client"], "desk");
+    session.interrupt_with_control("phone", "B", true).unwrap();
+    assert_eq!(session.info()["controller"], "desk");
+    assert!(subscription.receiver.is_empty());
+
     lock(&session.inner).cancel = None;
+    let error = session
+        .interrupt_with_control("phone", "B", true)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(session.info()["controller"], "desk");
+    assert!(subscription.receiver.is_empty());
+
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
