@@ -186,3 +186,41 @@ import Testing
     #expect(after.room == nil)
     #expect(after.ends == 1)
 }
+
+/// The server admitted room A and its answer was lost (#1495): A is let go
+/// by its attempt, which the server never admits after, and only once the
+/// server confirms none is held; the creating request is never sent again,
+/// and A gets no socket and no microphone.
+@MainActor @Test func aRoomWhoseAdmissionAnswerWasLostIsReleasedByItsAttempt() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    link.releaseAnswer.withLock { $0 = false }
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    await room.start()
+    #expect(await !room.release(), "not confirmed: not let go")
+    link.releaseAnswer.withLock { $0 = true }
+    #expect(await room.release())
+    #expect(link.opened == 1, "no second creating request")
+    #expect(link.releasedAttempts.count == 2 && Set(link.releasedAttempts) == Set(link.openedAttempts))
+    sound.hear()
+    #expect(link.socket.sends == 0 && sound.captureEpoch == nil, "no socket or capture for A")
+}
+
+/// A refused admission held nothing, and a server that cannot release by
+/// attempt lets an unattached room go by itself: neither is asked.
+@MainActor @Test func aRefusedOrLegacyAdmissionIsNotReleasedByAttempt() async {
+    let refused = FakeLink()
+    refused.openFailure.withLock { $0 = EvError(status: 409, code: "busy", message: "already on") }
+    refused.releaseAnswer.withLock { $0 = false }
+    let first = CodexRoom(link: refused, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
+    await first.start()
+    #expect(await first.release())
+    #expect(refused.releasedAttempts.isEmpty)
+
+    let legacy = FakeLink()
+    legacy.openFailure.withLock { $0 = URLError(.timedOut) }
+    let old = CodexRoom(link: legacy, session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
+    await old.start()
+    #expect(await old.release())
+    #expect(legacy.opened == 1)
+}

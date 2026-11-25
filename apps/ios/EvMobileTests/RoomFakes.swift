@@ -139,6 +139,14 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     let heldOpen = AsyncStream<Void>.makeStream()
     var holdsOpens = false
     private let counts = OSAllocatedUnfairLock(initialState: (opens: 0, ends: 0))
+    private let attempts = OSAllocatedUnfairLock(initialState: [String]())
+    /// What the next open throws, once: the server admitted the room and
+    /// its answer was lost, or it refused.
+    let openFailure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+
+    var openedAttempts: [String] {
+        attempts.withLock { $0 }
+    }
 
     var opened: Int {
         counts.withLock { $0.opens }
@@ -186,6 +194,10 @@ final class FakeLink: RoomLink, @unchecked Sendable {
 
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
         counts.withLock { $0.opens += 1 }
+        attempts.withLock { $0.append(attempt) }
+        if let lost = openFailure.withLock({ failure in defer { failure = nil }; return failure }) {
+            throw lost
+        }
         if holdsOpens {
             var go = heldOpen.stream.makeAsyncIterator()
             _ = await go.next()
@@ -218,6 +230,32 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         guard holdsEnds else { return true }
         var answers = heldEnd.stream.makeAsyncIterator()
         return await answers.next() ?? false
+    }
+
+    /// What a release by attempt answers: true, released; false, not
+    /// confirmed; nil, a server that cannot.
+    let releaseAnswer = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    private let releases = OSAllocatedUnfairLock(initialState: [String]())
+
+    var releasedAttempts: [String] {
+        releases.withLock { $0 }
+    }
+
+    /// While set, a release by attempt waits for the test's answer.
+    let heldRelease = AsyncStream<Bool>.makeStream()
+    var holdsReleases = false
+
+    func release(session _: String, attempt: String) async -> Bool? {
+        if holdsReleases {
+            releases.withLock { $0.append(attempt) }
+            var answers = heldRelease.stream.makeAsyncIterator()
+            return await answers.next() ?? false
+        }
+        let answer = releaseAnswer.withLock { $0 }
+        if answer != nil {
+            releases.withLock { $0.append(attempt) }
+        }
+        return answer
     }
 
     func socket(_: RoomKey) -> any RoomSocket {

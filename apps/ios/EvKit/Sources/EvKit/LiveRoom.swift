@@ -9,6 +9,9 @@ public enum LiveRoom {
     public static let journalIdentityCapability = "voice-room-journal-identity-v1"
     public static let version = 1
     public static let format = "pcm_s16le_24000_mono_20ms"
+    /// The capability of a server that releases a room by its attempt id
+    /// and never admits that attempt after (`DELETE` on the rooms).
+    public static let releaseByAttempt = "voice-room-release-by-attempt-v1"
     public static let sampleRate = 24000.0
     /// The samples of one packet: 20 ms.
     public static let samples = 480
@@ -455,6 +458,19 @@ public extension EvClient {
             method: "DELETE",
             query: query
         ))
+    }
+
+    /// Releases whatever room the server admitted under `attempt`, even
+    /// one still connecting or unattached, and keeps that attempt from
+    /// ever being admitted after; it answers once no room is held for it.
+    /// True only for `204`, the server's receipt that no room is held for
+    /// the attempt and none will be admitted for it; any other answer, a
+    /// `404` or another success included, or no answer, is no receipt.
+    func releaseRoom(session: String, attempt: String) async -> Bool {
+        let r = roomRequest(session, "", attempt: attempt, method: "DELETE")
+        let answer = try? await URLSession.shared.data(for: r, delegate: NoRedirect())
+        guard let (_, response) = answer else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 204
     }
 
     /// The request that upgrades to the room's media socket.

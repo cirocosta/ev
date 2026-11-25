@@ -22,6 +22,13 @@ final class CodexRoom {
     private let every: Duration
     private let media = Media()
     private var key: RoomKey?
+    /// This room's admission request, under one id for each explicit
+    /// Start, and when it went out if its answer was lost (#1495).
+    private let attempt = UUID().uuidString.lowercased()
+    private var uncertain = false
+    /// Its admission was asked for: set before the request goes, so a room
+    /// stopped before it asked is known to hold nothing (#1495).
+    private(set) var asked = false
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
@@ -185,8 +192,9 @@ final class CodexRoom {
         // ended while the person was asked: the server never hears of it.
         guard !over else { return }
         asking()
+        asked = true
         do {
-            let (key, first) = try await link.open(session: session, attempt: UUID().uuidString.lowercased())
+            let (key, first) = try await link.open(session: session, attempt: attempt)
             self.key = key
             guard !over else {
                 // opened after it ended: let it go, and keep the answer for
@@ -218,6 +226,10 @@ final class CodexRoom {
             }
             HangWatch.note("room audio started")
         } catch {
+            // only the server's own refusal says nothing was admitted.
+            if key == nil, (error as? EvError)?.isRefusal != true {
+                uncertain = true
+            }
             HangWatch.note("room start failed: \(error)")
             finish(Self.reason(error))
         }
@@ -375,7 +387,9 @@ final class CodexRoom {
             }
         }
     }
+}
 
+extension CodexRoom {
     /// The person ends the room.
     func end() {
         finish(nil)
@@ -427,11 +441,33 @@ extension CodexRoom {
     /// once, when its first answer was lost. Another room of the session
     /// waits for this: the server holds one room per session at a time.
     func release() async -> Bool {
-        guard over, let key else { return over }
+        guard over else { return false }
+        guard let key else { return await reconcile() }
         if await ending?.value == true {
             return true
         }
         return await link.end(key)
+    }
+
+    /// A room whose admission answer was lost may still hold the
+    /// session's room on the server, unattached. It is released by its
+    /// attempt, which the server never admits after, and counts as let go
+    /// only once the server says no room is held for it: no clock on the
+    /// phone can say so. A server that cannot release by attempt lets an
+    /// unattached room go by itself, as before (#1495).
+    private func reconcile() async -> Bool {
+        guard uncertain else { return true }
+        guard let released = await link.release(session: session, attempt: attempt) else { return true }
+        if released {
+            uncertain = false
+        }
+        return released
+    }
+
+    /// Ends a room that was never started, saying why: the room before it
+    /// may still hold the session's place on the server.
+    func refuse(_ reason: String) {
+        finish(reason)
     }
 
     private static func reason(_ error: Error) -> String {
