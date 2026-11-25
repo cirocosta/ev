@@ -150,12 +150,29 @@ enum Workplace: Hashable {
     }
 }
 
-extension NewSessionView {
-    /// Whether a started session takes the field's text with it: only the
-    /// revision of the draft it sent, unedited since; never for a voice
-    /// start, which sent none (`submitted` nil), and never newer typing,
-    /// even typing that came back to the same words (#1499).
-    nonisolated static func consumes(submitted: Draft?, revision: Int) -> Bool {
-        submitted?.revision == revision
+/// The start page's draft: its text, and a revision that every edit
+/// bumps in the same step, so a start can tell the draft it sent from
+/// newer typing, even typing that came back to the same words (#1499).
+struct DraftField: Equatable {
+    private(set) var text = ""
+    private(set) var revision = 0
+
+    var draft: Draft {
+        Draft(text: text, revision: revision)
+    }
+
+    mutating func edit(_ new: String) {
+        guard new != text else { return }
+        text = new
+        revision += 1
+    }
+
+    /// Takes the draft a started session sent: only that revision,
+    /// unedited since; never for a voice start, which sent none.
+    @discardableResult
+    mutating func consume(_ sent: Draft?) -> Bool {
+        guard let sent, sent.revision == revision else { return false }
+        edit("")
+        return true
     }
 }
