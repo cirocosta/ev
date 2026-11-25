@@ -47,7 +47,8 @@ struct Running {
     closing: bool,
 }
 
-async fn close_current(current: &mut Option<Running>) {
+// whether the relay finished normally (or there was no owner).
+async fn close_current(current: &mut Option<Running>) -> bool {
     if let Some(previous) = current.as_mut() {
         // keep both joins in the slot if the caller goes away.
         previous.closing = true;
@@ -55,14 +56,19 @@ async fn close_current(current: &mut Option<Running>) {
             previous.owner.close().await;
             previous.seal.cancel();
         }
-        if tokio::time::timeout(Duration::from_secs(1), &mut previous.relay)
-            .await
-            .is_err()
+        let drained = if let Ok(result) =
+            tokio::time::timeout(Duration::from_secs(1), &mut previous.relay).await
         {
+            result.is_ok()
+        } else {
             previous.relay.abort();
             let _ = (&mut previous.relay).await;
-        }
+            false
+        };
         *current = None;
+        drained
+    } else {
+        true
     }
 }
 
@@ -166,9 +172,7 @@ impl Service {
             let mut config = self.remote_config().await?;
             let mut current = self.current.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
-                return Err(ServerError::new(
-                    axum::http::StatusCode::CONFLICT,
-                    "conflict",
+                return Err(ServerError::conflict(
                     "voice start was superseded by another control",
                 ));
             }
@@ -182,7 +186,16 @@ impl Service {
             {
                 return Err(ServerError::conflict("session already has a voice room"));
             }
-            close_current(&mut current).await;
+            if !close_current(&mut current).await {
+                // a failed drain may not have published the terminal state.
+                self.transition(&VoiceState::default());
+            }
+            // a newer control can supersede this start while teardown waits.
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Err(ServerError::conflict(
+                    "voice start was superseded by another control",
+                ));
+            }
             config.audio = ev_voice::audio::device::Config {
                 input: std::env::var_os("EV_VOICE_INPUT")
                     .filter(|s| !s.is_empty())
