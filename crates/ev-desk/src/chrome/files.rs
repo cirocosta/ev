@@ -650,13 +650,13 @@ impl Tree {
                 partial |= entries.truncated;
                 for entry in &entries.entries {
                     let child = join(&path, &entry.name);
-                    if !entry.directory {
-                        files.push(child);
-                    } else {
+                    if entry.directory {
                         if entry.name != ".git" && !self.asked.contains_key(&child) {
                             folders.push(child.clone());
                         }
                         pending.push(child);
+                    } else {
+                        files.push(child);
                     }
                 }
             }
