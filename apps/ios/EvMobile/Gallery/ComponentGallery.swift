@@ -16,6 +16,7 @@
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied"
+            case question, questionShort = "question-short"
             var id: String {
                 rawValue
             }
@@ -35,6 +36,8 @@
                 case .jiraRetry: "Jira Paging"
                 case .jiraStale: "Jira, Refresh Failed"
                 case .jiraDenied: "Jira, Access Denied"
+                case .question: "Question, Two Parts"
+                case .questionShort: "Question, Short"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 }
@@ -95,6 +98,10 @@
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied:
                 if let part = JiraGallery.Part(rawValue: section.rawValue) {
                     JiraGallery(part: part)
+                }
+            case .question, .questionShort:
+                if let part = QuestionGallery.Part(rawValue: section.rawValue) {
+                    QuestionGallery(part: part)
                 }
             case .thinking: thinkingStates
             case .diff: diffStates

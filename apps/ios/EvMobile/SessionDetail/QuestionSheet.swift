@@ -14,7 +14,9 @@ struct QuestionSheet: View {
     init(question: Question, model: SessionModel) {
         self.question = question
         self.model = model
-        _detent = State(initialValue: Self.fitsMedium(question) ? .medium : .large)
+        // tall: every option in view at once, at any text size; a person
+        // can pull it down to see the feed (#1551).
+        _detent = State(initialValue: .large)
         _chosen = State(initialValue: Array(repeating: [], count: question.questions.count))
         _notes = State(initialValue: Array(repeating: "", count: question.questions.count))
     }
@@ -100,15 +102,6 @@ struct QuestionSheet: View {
             }
         }
         .presentationDetents([.medium, .large], selection: $detent)
-    }
-
-    /// Whether the whole question shows at the medium height: one short
-    /// question with a few undescribed options. Anything more opens tall,
-    /// so the options are in view without a drag (#1551).
-    nonisolated static func fitsMedium(_ question: Question) -> Bool {
-        guard question.questions.count == 1, let q = question.questions.first else { return false }
-        return q.question.count <= 120 && q.options.count <= 3 && q.options.allSatisfy(\.description.isEmpty)
-            && q.hint.isEmpty
     }
 
     /// Sends, and dismisses only once the server accepted: on a failure
