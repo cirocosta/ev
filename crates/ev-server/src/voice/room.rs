@@ -197,7 +197,7 @@ impl Room {
         };
         json!({"room":self.id,"attempt":self.attempt,"generation":self.generation,
             "state":status,"epoch":media.epoch,"capture_epoch":media.generation,"muted":media.muted,"error":state.error,
-            "cause":(state.stop_reason == Some(MEDIA_LOST)).then_some("media_lost"),
+            "cause":state.stop_reason.is_some_and(transport_lost).then_some("media_lost"),
             "transcripts":state.transcripts})
     }
     fn transcript(&self, frame: Value) {
@@ -808,7 +808,7 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
                 _ => return Err("invalid voice WebSocket message"),
             }
         }
-        Err("voice media disconnected without Close")
+        Err(MEDIA_LOST)
     };
     let writing = async {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
@@ -817,12 +817,12 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
                 biased;
                 _ = heartbeat.tick() => {
                     if pongs.borrow_and_update().elapsed() > Duration::from_secs(6) {
-                        return Err("voice media heartbeat timed out");
+                        return Err(HEARTBEAT_LOST);
                     }
                     Message::Ping(axum::body::Bytes::new())
                 }
                 _ = flushes.recv() => {
-                    tokio::time::timeout(WRITE, writer.flush()).await.map_err(|_| "voice media writer stalled")?.map_err(|_| "voice media write failed")?;
+                    tokio::time::timeout(WRITE, writer.flush()).await.map_err(|_| WRITER_STALLED)?.map_err(|_| WRITE_FAILED)?;
                     continue;
                 }
                 frame = room.media.next_playback() => Message::Binary(frame.bytes.into()),
@@ -840,8 +840,8 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
             };
             tokio::time::timeout(WRITE, send)
                 .await
-                .map_err(|_| "voice media writer stalled")?
-                .map_err(|_| "voice media write failed")?;
+                .map_err(|_| WRITER_STALLED)?
+                .map_err(|_| WRITE_FAILED)?;
         }
     };
     let outcome = tokio::select! {
@@ -853,10 +853,19 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
     close_media(room, &mut writer, outcome).await
 }
 
-/// Why a room stops when its media socket drops without a Close: what a
-/// network change does. Snapshots name it as the cause `media_lost`, so a
-/// client can offer to join again rather than show an ordinary end.
+/// Why a room stops when its media transport goes away: the socket drops
+/// without a Close, stops answering pings, or stops taking writes, as a
+/// network change does. Snapshots name any of them as the cause
+/// `media_lost`, so a client can offer to join again rather than show an
+/// ordinary end. An explicit End and bad packets are not among them.
 const MEDIA_LOST: &str = "voice media disconnected without Close";
+const HEARTBEAT_LOST: &str = "voice media heartbeat timed out";
+const WRITE_FAILED: &str = "voice media write failed";
+const WRITER_STALLED: &str = "voice media writer stalled";
+
+fn transport_lost(reason: &str) -> bool {
+    [MEDIA_LOST, HEARTBEAT_LOST, WRITE_FAILED, WRITER_STALLED].contains(&reason)
+}
 
 fn media_read_error(error: tungstenite::Error) -> &'static str {
     match error {

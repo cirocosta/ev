@@ -408,3 +408,32 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     await settle()
     #expect(room.interrupted)
 }
+
+/// An Unmute reply already on its way when the socket drops: it would
+/// open the microphone again, on the sound as well as for sends. The loss
+/// latch holds for both: the sound's epoch stays empty, and nothing is
+/// queued (#1405).
+@MainActor @Test func aLateUnmuteDoesNotReopenCaptureAfterTheSocketDrops() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(400)) { true }
+    await room.start()
+    await settle(40)
+    link.answers(muted: true)
+    room.mute(true)
+    await settle(40)
+    #expect(sound.captureEpoch == nil)
+    link.heldAction = "unmute"
+    link.answers(muted: false, capture: 3)
+    room.mute(false)
+    await settle(40)
+    link.holdsStatus = true
+    link.socket.close()
+    await settle(40)
+    link.reply.continuation.yield(true)
+    await settle(40)
+    #expect(sound.captureEpoch == nil, "the late Unmute opened the sound again")
+    sound.hear()
+    sound.captured?(3, Data(count: LiveRoom.samples * 2))
+    await settle(40)
+    #expect(link.socket.sends == 0)
+}
