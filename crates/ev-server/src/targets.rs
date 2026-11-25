@@ -1,10 +1,12 @@
 use std::sync::{Arc, OnceLock};
 
 use ev_client::{Client, Endpoint};
-use ev_remote::discovery::{Discovery, Resolution, Server};
+use ev_remote::discovery::{Discovery, Resolution, ResolveDnsError, Server};
 use ev_remote::ssh::WorkerPool;
 
 use crate::{Config, error::ServerError};
+
+pub(crate) const DISCOVERY_BUSY: &str = "discovery_busy";
 
 /// Resolve only saved profiles and host-discovered machines. Model arguments
 /// never become arbitrary network endpoints or SSH command fragments.
@@ -47,7 +49,16 @@ impl Targets {
         let resolution = if self.local_name().is_empty() {
             Resolution::Snapshot(0, Vec::new())
         } else {
-            self.discovery.resolve_dns(machine)?
+            self.discovery
+                .resolve_dns(machine)
+                .map_err(|error| match error {
+                    ResolveDnsError::Busy => ServerError::new(
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        DISCOVERY_BUSY,
+                        "target discovery is busy; retry later",
+                    ),
+                    ResolveDnsError::Unavailable(error) => error.into(),
+                })?
         };
         let target = match resolution {
             Resolution::Scoped(target) => target,

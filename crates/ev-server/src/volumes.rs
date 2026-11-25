@@ -176,7 +176,7 @@ pub(crate) fn pull(call: &Call) -> Reply {
         app,
         "Copying the volume between servers",
         std::time::Duration::from_hours(1),
-        move |cancel, _| {
+        move |cancel, _| -> Result<Value, ServerError> {
             let unavailable = |error: ev_client::Error| {
                 ev_session::SessionError::unavailable(format!(
                     "copying from {} failed: {error}",
@@ -185,7 +185,13 @@ pub(crate) fn pull(call: &Call) -> Reply {
             };
             let client = targets
                 .client(&request.machine, "ev-volumes")
-                .map_err(|error| ev_session::SessionError::unavailable(error.to_string()))?
+                .map_err(|error| {
+                    if error.code == crate::targets::DISCOVERY_BUSY {
+                        error
+                    } else {
+                        ev_session::SessionError::unavailable(error.to_string()).into()
+                    }
+                })?
                 .ok_or_else(|| {
                     ev_session::SessionError::invalid("the volume is already on this machine")
                 })?;
@@ -197,7 +203,9 @@ pub(crate) fn pull(call: &Call) -> Reply {
                 cancel: cancel.clone(),
             };
             let volume = manager.import_volume(&request.volume, labels, archive)?;
-            Ok(serde_json::to_value(describe(&volume))?)
+            serde_json::to_value(describe(&volume))
+                .map_err(ev_session::SessionError::from)
+                .map_err(ServerError::from)
         },
     ))
 }
