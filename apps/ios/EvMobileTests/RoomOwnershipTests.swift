@@ -87,10 +87,9 @@ import Testing
     await until("the packet during the cut is handled") { link.socket.entered == 5 }
     #expect(sound.played == 1)
     link.answers(muted: false, epoch: 3)
-    let polled = link.polled
     link.reply.continuation.yield(true)
-    // a poll after the answer has run: the epoch it reports is adopted.
-    await until("a poll after the cut's answer") { link.polled >= polled + 2 }
+    // the cut's own answer, adopted: the speaker plays newer sound again.
+    await until("the cut is answered") { !room.cutting }
     link.socket.deliver(sequence: 5, epoch: 2)
     link.socket.deliver(sequence: 6, epoch: 3)
     await until("the last two packets are handled") { link.socket.entered == 7 }
