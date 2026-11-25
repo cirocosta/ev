@@ -21,7 +21,7 @@ final class FlowTests: XCTestCase {
 
         let approve = app.buttons["Approve"]
         XCTAssertTrue(approve.waitForExistence(timeout: 20), "no approval to decide")
-        attach(app, "1-approval")
+        keep("1-approval", of: app)
         let before = turns(app)
         approve.tap()
 
@@ -35,14 +35,14 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(denied.count, 0, "the approval was not accepted")
         let ran = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ran '"))
         XCTAssertTrue(ran.firstMatch.waitForExistence(timeout: 10), "no call ran after the approval")
-        attach(app, "2-answer")
+        keep("2-answer", of: app)
 
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         composer.tap()
         composer.typeText("Thanks. Reply with exactly one word.")
         app.buttons["Send"].firstMatch.tap()
         XCTAssertTrue(wait(app) { $0 == "idle \(before + 2)" }, "the follow-up did not end; state \(state(app))")
-        attach(app, "3-follow-up")
+        keep("3-follow-up", of: app)
     }
 
     /// `session-state`'s value: `idle`, `running`, `approval`, or
@@ -64,12 +64,5 @@ final class FlowTests: XCTestCase {
             sleep(1)
         }
         return false
-    }
-
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

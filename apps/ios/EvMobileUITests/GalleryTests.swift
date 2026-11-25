@@ -43,11 +43,4 @@ final class GalleryTests: XCTestCase {
         }
         XCUIDevice.shared.appearance = .light
     }
-
-    private func keep(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
 }

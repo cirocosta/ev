@@ -64,8 +64,13 @@ final class PerfTests: XCTestCase {
     /// whatever its rows are. Rows of plain text lost 36 of 1,386 frames
     /// with gaps over 100 ms, these rows between 25 and 89 across runs,
     /// so the number says little about the rows and is no finger's scroll.
+    /// The control runs with the feed measurement above; on its own, 34
+    /// seconds more, only when asked for (`TEST_RUNNER_EV_LIST_ONLY=1`).
     @MainActor
     func testTheListScrollsItself() throws {
+        guard ProcessInfo.processInfo.environment["EV_LIST_ONLY"] != nil else {
+            throw XCTSkip("the list control already ran with the feed; set TEST_RUNNER_EV_LIST_ONLY=1 for it alone")
+        }
         _ = try listRatio()
     }
 

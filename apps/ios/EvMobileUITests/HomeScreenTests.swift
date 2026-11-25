@@ -45,11 +45,7 @@ final class HomeScreenTests: XCTestCase {
     }
 
     /// Keeps a picture of the screen and prints what can be pressed.
-    private func say(_ board: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "home-\(name)"
-        shot.lifetime = .keepAlways
-        add(shot)
-        print("HOME \(name):", board.buttons.allElementsBoundByIndex.prefix(40).map(\.label))
+    private func say(_: XCUIApplication, _ name: String) {
+        keep("home-\(name)")
     }
 }
