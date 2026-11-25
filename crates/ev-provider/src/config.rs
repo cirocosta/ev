@@ -260,6 +260,14 @@ impl Store {
                     "name": c.id, "models": models, "efforts": efforts,
                     "model_efforts": crate::catalog::model_efforts(&c.adapter)
                 });
+                if for_validation
+                    && let Some(model) = models.first()
+                    && (model.len() > 512
+                        || model.chars().any(char::is_control)
+                        || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
+                {
+                    entry["invalid_default_model"] = json!(true);
+                }
                 if c.adapter == "codex" {
                     entry["default_model"] = json!(codex_model(c, ""));
                     if for_validation {
