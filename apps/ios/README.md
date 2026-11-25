@@ -99,7 +99,9 @@ cd apps/ios/EvKit && swift test
 ```
 
 The EvKit tests decode every recorded session log in
-`crates/ev-protocol/tests/fixtures` and fold them into feeds.
+`crates/ev-protocol/tests/fixtures` and fold them into feeds. The [session protocol models](../../specs/sessions)
+check the retry, reconnect, control and archive boundaries against delayed
+responses and competing clients.
 
 Without a server, the UI tests run fixtures only. `GalleryTests` opens
 each gallery section once and checks that the section shows itself. The
