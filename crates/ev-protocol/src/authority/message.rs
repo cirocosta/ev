@@ -143,6 +143,7 @@ fn view_message(
         delegation: String::new(),
         mail: String::new(),
         role: fields.role.as_ref().into(),
+        phase: String::new(),
         text: String::new(),
         tool_calls: fields
             .tool_calls
@@ -429,6 +430,7 @@ fn lines_cover_every_field(
         delegation: _,
         mail: _,
         role: _,
+        phase: _,
         text: _,
         tool_calls: _,
         tool_call_id: _,
