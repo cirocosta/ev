@@ -331,7 +331,9 @@ final class CodexRoom {
 
     private func setCapture(_ epoch: UInt64?) {
         media.captureEpoch = epoch
-        audio.captureEpoch = epoch
+        // the latched value, for the sound too: none once the sound is lost,
+        // whatever reply about the old socket comes after.
+        audio.captureEpoch = media.captureEpoch
     }
 
     func mute(_ muted: Bool) {
