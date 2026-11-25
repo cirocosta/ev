@@ -606,9 +606,6 @@ mod tests {
     }
     impl Server {
         fn new() -> Self {
-            Self::with_preambles(false)
-        }
-        fn with_preambles(enabled: bool) -> Self {
             let root = std::env::temp_dir().join(format!("ev-prompt-tools-{}", crate::new_id()));
             std::fs::create_dir(&root).unwrap();
             let mut config = crate::tests::private_config(root.join("sessions"));
@@ -619,7 +616,6 @@ mod tests {
             std::fs::create_dir(&config.config_directory).unwrap();
             // empty until a test writes a replacement there.
             config.prompt_lab = Some(root.join("lab"));
-            config.tool_preambles = enabled;
             let manager = crate::Manager::open(config).unwrap();
             Self { root, manager }
         }
@@ -783,23 +779,6 @@ mod tests {
             assert!(hosted.is_empty(), "hosted {kind}: {hosted:?}");
         }
         server.end();
-    }
-
-    #[test]
-    fn tool_preamble_sentence_is_opt_in_and_only_with_tools() {
-        let sentence = "Before calling tools, write a short commentary preamble (8 to 12 words) saying what you intend to do.";
-        for enabled in [false, true] {
-            let server = Server::with_preambles(enabled);
-            let session = server.session(json!({}));
-            let request = session.request(&crate::Settings::default(), &session.toolset());
-            assert_eq!(
-                request.instructions.matches(sentence).count(),
-                usize::from(enabled)
-            );
-            let (request, _) = session.request_without_tools("test", "test-model");
-            assert!(!request.instructions.contains(sentence));
-            server.end();
-        }
     }
 
     #[test]

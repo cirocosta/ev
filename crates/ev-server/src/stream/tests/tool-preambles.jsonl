@@ -1,0 +1,16 @@
+{"seq":1,"time":"2026-06-01T12:00:00Z","type":"session","session":{"id":"22c278105e6ba81e83c2d2619b3ecba9","cwd":"/tmp","settings":{"provider":"codex","model":"test-model","permissions":"full-access"}}}
+{"seq":2,"time":"2026-06-01T12:00:01Z","type":"input","input":{"id":"input-one","text":"Check the directory.","mode":"queue"}}
+{"seq":3,"time":"2026-06-01T12:00:01Z","type":"turn.start","turn_start":{"id":"turn-one"}}
+{"seq":4,"time":"2026-06-01T12:00:01Z","type":"message","message":{"role":"user","input":"input-one","text":"Check the directory."}}
+{"seq":5,"time":"2026-06-01T12:00:02Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"Check which files are present in the directory.","replay":{"provider":"codex-output","model":"test-model","items":[{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Check which files are present in the directory."}]}]}}}
+{"seq":6,"time":"2026-06-01T12:00:03Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"call-one","name":"shell","arguments":{"command":"ls"}}]}}
+{"seq":7,"time":"2026-06-01T12:00:04Z","type":"message","message":{"role":"tool","tool_call_id":"call-one","text":"file.txt"}}
+{"seq":8,"time":"2026-06-01T12:00:05Z","type":"message","message":{"role":"assistant","phase":"commentary","text":"Check a second directory for any remaining files."}}
+{"seq":9,"time":"2026-06-01T12:00:05Z","type":"turn.end","turn_end":{"id":"turn-one","status":"interrupted","usage":{}}}
+{"seq":10,"time":"2026-06-01T12:00:06Z","type":"input","input":{"id":"input-two","text":"Print the working directory.","mode":"queue"}}
+{"seq":11,"time":"2026-06-01T12:00:06Z","type":"turn.start","turn_start":{"id":"turn-two"}}
+{"seq":12,"time":"2026-06-01T12:00:06Z","type":"message","message":{"role":"user","input":"input-two","text":"Print the working directory."}}
+{"seq":13,"time":"2026-06-01T12:00:07Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"call-two","name":"shell","arguments":{"command":"pwd"}}]}}
+{"seq":14,"time":"2026-06-01T12:00:08Z","type":"message","message":{"role":"tool","tool_call_id":"call-two","text":"/tmp"}}
+{"seq":15,"time":"2026-06-01T12:00:09Z","type":"message","message":{"role":"assistant","text":"/tmp"}}
+{"seq":16,"time":"2026-06-01T12:00:09Z","type":"turn.end","turn_end":{"id":"turn-two","status":"done","usage":{}}}
