@@ -8,27 +8,14 @@ public extension EvClient {
     /// and the server is asked only for what follows it. Reconnects with jittered backoff when the stream ends, and
     /// restarts from zero when the cursor is past the end of the log
     /// (signalled by a `.reset` element). Cancel the task to stop.
-    func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
+    ///
+    /// `lineage` is the life of the journal the records through `after`
+    /// are of, as a `.named` element last said; nil when none was (#1562).
+    func follow(_ session: String, after: UInt64 = 0, lineage: String? = nil) -> AsyncStream<StreamElement> {
         AsyncStream { continuation in
             let task = Task {
-                var position = Position(cursor: after, held: after)
                 let key = EventLog.key(base: endpoint.baseURL, session: session)
-                if let log {
-                    // the stream goes on from where the kept log ends, so
-                    // the log stays whole. when that is before `after`,
-                    // the records between come again and are passed over
-                    // by whoever holds them.
-                    // one element, not batches queued for a busy reader:
-                    // the reader folds it in slices, its actor free between.
-                    let kept = log.kept(key, after: after)
-                    if !kept.events.isEmpty {
-                        continuation.yield(.events(kept.events))
-                    }
-                    position.cursor = kept.cursor
-                    position.held = max(after, kept.cursor)
-                    position.generation = kept.generation
-                    position.lineage = kept.lineage
-                }
+                var position = Self.resume(key, after: after, lineage: lineage, from: log) { continuation.yield($0) }
                 var backoff = Backoff()
                 var attempt = 0
                 while !Task.isCancelled {
@@ -75,6 +62,39 @@ public extension EvClient {
         }
     }
 
+    /// Where a follower holding records through `after`, of `lineage`,
+    /// stands once it read what `log` kept, which it hands over first.
+    private static func resume(
+        _ key: String, after: UInt64, lineage: String?, from log: EventLog?, yield: (StreamElement) -> Void
+    ) -> Position {
+        var position = Position(cursor: after, held: after, lineage: lineage)
+        guard let log else { return position }
+        // the stream goes on from where the kept log ends, so the log stays
+        // whole. when that is before `after`, the records between come
+        // again and are passed over by whoever holds them.
+        var kept = log.kept(key, after: after)
+        if after > 0, kept.cursor > 0, kept.lineage != lineage {
+            // what the caller holds and the kept log are not known to be one
+            // journal's: the caller starts over from the kept log, which is
+            // left as it is.
+            yield(.reset)
+            kept = log.kept(key)
+            position.held = 0
+        }
+        // one element, not batches queued for a busy reader: the reader
+        // folds it in slices, its actor free between.
+        if !kept.events.isEmpty {
+            yield(.events(kept.events))
+        }
+        position.cursor = kept.cursor
+        position.held = max(position.held, kept.cursor)
+        position.generation = kept.generation
+        if kept.cursor > 0 {
+            position.lineage = kept.lineage
+        }
+        return position
+    }
+
     /// Where a follower stands: the last record it asks the server after,
     /// the last one whoever follows already holds, how many times in a
     /// row the next line could not be read, and which kept log its
@@ -96,9 +116,11 @@ public extension EvClient {
         /// view and the kept log start over from the first record.
         /// Records held are continued only by an answer of their own life.
         /// Records of no named life are continued only by an answer that
-        /// names none either, as an older server's does.
+        /// names none either, as an older server's does: that keeps how
+        /// such a server was always followed, and cannot tell its journal
+        /// was replaced, so it gives no guarantee against a mixed history.
         mutating func admit(_ named: String?) throws {
-            guard cursor > 0 else {
+            guard held > 0 || cursor > 0 else {
                 lineage = named
                 return
             }
@@ -142,6 +164,7 @@ public extension EvClient {
         // continue are never read into what is held (#1562).
         try position.admit((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Ev-Lineage"))
         yield(.connected)
+        yield(.named(position.lineage))
         // records wait here to be kept: written a batch at a time, and
         // whenever the stream pauses at a line that is not a record.
         var unkept: [(seq: UInt64, line: Data)] = []
@@ -188,6 +211,9 @@ public extension EvClient {
         case event(Event)
         /// Records of the kept log, in order, before the stream connects.
         case events([Event])
+        /// The life of the journal what was handed over is of, nil when
+        /// the server names none: given back to `follow` with its cursor.
+        case named(String?)
         /// A failure that a reconnect cannot fix, such as a bad token.
         case failed(EvError)
     }

@@ -275,7 +275,9 @@ private func other(_ seq: UInt64) -> String {
 /// answering the n-th connection with `answers[n]`, until a `live` came
 /// after any start over. What arrived, in order: "kept:<turns>",
 /// "<turn>", "live", "reset"; and the cursors asked from.
-private func follow(in dir: URL, _ answers: [ServerStub.Answer]) async -> (seen: [String], asked: [String]) {
+private func follow(
+    in dir: URL, after: UInt64 = 0, lineage: String? = nil, _ answers: [ServerStub.Answer]
+) async -> (seen: [String], asked: [String]) {
     let client = ServerStub.client(log: EventLog(directory: dir)) { n, _ in
         n < answers.count ? answers[n] : ServerStub.Answer()
     }
@@ -286,7 +288,7 @@ private func follow(in dir: URL, _ answers: [ServerStub.Answer]) async -> (seen:
         return "?"
     }
     var seen: [String] = []
-    following: for await element in client.follow("s") {
+    following: for await element in client.follow("s", after: after, lineage: lineage) {
         switch element {
         case let .events(kept): seen.append("kept:" + kept.map(turn).joined(separator: ","))
         case .reset: seen.append("reset")
@@ -383,4 +385,57 @@ private func follow(in dir: URL, _ answers: [ServerStub.Answer]) async -> (seen:
     let reopened = EventLog(directory: dir).kept(key)
     #expect(reopened.cursor == 2 && reopened.lineage == "A")
     #expect(reopened.events.map(\.seq) == [1, 2])
+}
+
+/// Writes life `lineage`'s records `seqs` to the kept log in `dir`, as
+/// another follower of the session would have.
+private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws {
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let records = lines.enumerated().map { (UInt64($0.offset + 1), Data($0.element.utf8)) }
+    log.keep(key, records, in: log.kept(key).generation, lineage: lineage)
+}
+
+/// A view that comes back holds life A's 1 and 2, while another follower
+/// rebuilt the kept log as life B's 1 to 3. None of B's records is handed
+/// over after A's: the view starts over from the kept log, which is kept,
+/// and the server is asked after it.
+@Test func aViewThatComesBackOverAnotherLifesLogStartsOver() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    try keptLog(in: dir, "B", [other(1), other(2), other(3)])
+    let back = await follow(in: dir, after: 2, lineage: "A", [answer("B", [other(4)])])
+    #expect(back.seen == ["reset", "kept:new1,new2,new3", "new4", "live"])
+    #expect(back.asked == ["3"])
+}
+
+/// The same with nothing kept, as after the log was pruned: the answer
+/// names life B before its replay, which does not continue the view's A,
+/// and the view starts over from the server's whole journal.
+@Test func aViewThatComesBackOverNoLogStartsOverOnAnotherLife() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    let back = await follow(in: dir, after: 2, lineage: "A", [
+        answer("B", [other(1), other(2), other(3)]),
+        answer("B", [other(1), other(2), other(3)]),
+    ])
+    #expect(back.seen == ["reset", "new1", "new2", "new3", "live"])
+    #expect(back.asked == ["0", "0"])
+}
+
+/// A view that comes back holding records of no named life is not known
+/// to be the kept log's life: it starts over from the kept log.
+@Test func aViewOfNoNamedLifeStartsOverFromANamedLog() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    try keptLog(in: dir, "B", [other(1), other(2)])
+    let back = await follow(in: dir, after: 2, [answer("B", [])])
+    #expect(back.seen == ["reset", "kept:new1,new2", "live"])
+}
+
+/// The control: the view holds life A's 1 and 2 and the kept log is A's
+/// 1 to 3. The view takes 3 from the log and goes on, with no start over.
+@Test func aViewThatComesBackOverItsOwnLifesLogGoesOn() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    try keptLog(in: dir, "A", [record(1), record(2), record(3)])
+    let back = await follow(in: dir, after: 2, lineage: "A", [answer("A", [record(4)])])
+    #expect(back.seen == ["kept:t3", "t4", "live"])
+    #expect(back.asked == ["3"])
 }

@@ -17,6 +17,7 @@ final class SessionModel {
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
     @ObservationIgnored private var projection = FeedProjection()
+    @ObservationIgnored private var lineage: String? // the journal life `transcript` is of (#1562).
     /// A room's finished lines, shown at the feed's end until `lines` has
     /// their rows: they leave in the update that installs those.
     private(set) var spoken = LiveRoom.Tail()
@@ -168,7 +169,7 @@ final class SessionModel {
         // on every way out: an early return is this follower's end too,
         // and a newer follower's is left to it.
         defer { endFollowing(mine) }
-        for await element in client.follow(id, after: transcript.cursor) {
+        for await element in client.follow(id, after: transcript.cursor, lineage: lineage) {
             // the view came back and follows anew: what this follower
             // still holds of its stream, the new one asked for too.
             guard mine == follower else { return }
@@ -449,16 +450,15 @@ extension SessionModel {
     func receive(_ element: EvClient.StreamElement) {
         switch element {
         case .connected:
-            // the stream is open, but live only once it has caught up:
-            // a connection made anew replays what the last one missed.
+            // open, but live only once caught up: a new connection replays what the last one missed.
             caughtUp = false
         case .disconnected:
             connection = .reconnecting
             caughtUp = false
+        case let .named(named): lineage = named
         case .reset:
-            transcript = Transcript()
-            // the log starts over, and may not hold what the last replay
-            // recorded: those sends stay until this one records them.
+            (transcript, lineage) = (Transcript(), nil)
+            // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
             preparation?.cancel()
             caughtUp = false
