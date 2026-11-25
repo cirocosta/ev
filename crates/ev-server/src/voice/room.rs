@@ -186,7 +186,18 @@ struct State {
     reserved: bool,
     online: bool,
     transcripts: VecDeque<Value>,
+    revision: u64,
+    last_controls: Option<StatusControls>,
 }
+
+#[derive(PartialEq, Eq)]
+struct StatusControls {
+    name: &'static str,
+    epoch: u64,
+    capture_epoch: u64,
+    muted: bool,
+}
+
 impl Room {
     fn running(&self) -> bool {
         !self.released.is_cancelled()
@@ -203,6 +214,7 @@ impl Room {
         if !self.stop.is_cancelled() && self.running() {
             state.stop_reason = Some(reason);
             state.error = error;
+            state.revision += 1;
             self.stop.cancel();
         }
     }
@@ -221,11 +233,10 @@ impl Room {
         };
         (reason, code)
     }
-    fn snapshot(&self) -> Value {
-        let state = self.state.lock().unwrap();
+    fn snapshot(&self, since: Option<u64>) -> Value {
+        let mut state = self.state.lock().unwrap();
         let media = self.media.state.lock().unwrap();
-        let running = state.owner.as_ref().map(|owner| owner.state());
-        let status = if !self.running() {
+        let name = if !self.running() {
             if state.error.is_some() {
                 "error"
             } else {
@@ -234,7 +245,10 @@ impl Room {
         } else if self.stop.is_cancelled() {
             "ending"
         } else if !state.online
-            || !running.is_some_and(|s| matches!(s.status.as_str(), "live" | "muted"))
+            || !state
+                .owner
+                .as_ref()
+                .is_some_and(|owner| matches!(owner.state().status.as_str(), "live" | "muted"))
         {
             "connecting"
         } else if media.muted {
@@ -246,8 +260,29 @@ impl Room {
         } else {
             "ready"
         };
-        json!({"room":self.id,"attempt":self.attempt,"generation":self.generation,
-            "state":status,"epoch":media.epoch,"capture_epoch":media.generation,"muted":media.muted,"error":state.error,
+        let controls = StatusControls {
+            name,
+            epoch: media.epoch,
+            capture_epoch: media.generation,
+            muted: media.muted,
+        };
+        drop(media);
+        // floor activity can expire without a write, so compare at snapshot time.
+        if state.last_controls.as_ref() != Some(&controls) {
+            state.revision += 1;
+        }
+        let StatusControls {
+            name,
+            epoch,
+            capture_epoch,
+            muted,
+        } = controls;
+        state.last_controls = Some(controls);
+        if since == Some(state.revision) {
+            return json!({"unchanged":true});
+        }
+        json!({"room":self.id,"attempt":self.attempt,"generation":self.generation,"revision":state.revision,
+            "state":name,"epoch":epoch,"capture_epoch":capture_epoch,"muted":muted,"error":state.error,
             "cause":state.stop_reason.is_some_and(transport_lost).then_some("media_lost"),
             "transcripts":state.transcripts})
     }
@@ -262,7 +297,10 @@ impl Room {
             if state.transcripts[at]["final"] == true && frame["final"] != true {
                 return;
             }
-            state.transcripts[at] = frame;
+            if state.transcripts[at] != frame {
+                state.transcripts[at] = frame;
+                state.revision += 1;
+            }
             return;
         }
         if state.transcripts.len() == 64 {
@@ -279,6 +317,7 @@ impl Room {
             }
         }
         state.transcripts.push_back(frame);
+        state.revision += 1;
     }
     async fn run(self: Arc<Self>, service: Arc<Service>) {
         let outcome = self.join(&service).await;
@@ -609,8 +648,8 @@ impl Port for RemotePort {
     }
 }
 
-fn snapshot_response(room: &Room) -> axum::response::Response {
-    let mut response = json_response(room.snapshot());
+fn snapshot_response(room: &Room, since: Option<u64>) -> axum::response::Response {
+    let mut response = json_response(room.snapshot(since));
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
@@ -644,7 +683,7 @@ pub(crate) fn create(call: Call) -> Pending {
             .iter()
             .find(|r| r.session == session && r.client == call.client && r.attempt == start.attempt)
         {
-            return Ok(snapshot_response(room));
+            return Ok(snapshot_response(room, None));
         }
         if *call.app.shutdown.borrow() || service.rooms.tasks.is_closed() {
             return Err(ServerError::conflict("server is stopping"));
@@ -704,7 +743,7 @@ pub(crate) fn create(call: Call) -> Pending {
         });
         rooms.push_back(room.clone());
         service.rooms.tasks.spawn(room.clone().run(service.clone()));
-        Ok(snapshot_response(&room))
+        Ok(snapshot_response(&room, None))
     })
 }
 
@@ -732,7 +771,7 @@ fn valid_attempt(attempt: &str) -> bool {
 pub(crate) fn status(call: Call) -> Pending {
     Box::pin(async move {
         let room = super::service(&call.app).rooms.find(&call)?;
-        Ok(snapshot_response(&room))
+        Ok(snapshot_response(&room, call.query("since").parse().ok()))
     })
 }
 pub(crate) fn end(call: Call) -> Pending {
@@ -825,7 +864,7 @@ pub(crate) fn control(call: Call) -> Pending {
             )
             .await
             .map_err(|e| ServerError::conflict(e.to_string()))?;
-        Ok(snapshot_response(&room))
+        Ok(snapshot_response(&room, None))
     })
 }
 fn find_generation(call: &Call) -> Result<Arc<Room>, ServerError> {
