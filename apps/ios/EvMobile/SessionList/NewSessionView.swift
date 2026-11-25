@@ -338,7 +338,7 @@ struct NewSessionView: View {
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
             let ref = SessionRef(server: machine, id: session.id)
-            let (input, kept) = await FirstInputs.shared.start(message, for: ref)
+            let (input, kept) = await FirstInputs.shared.start(message, for: ref, incarnation: session.incarnation)
             guard showing.isOn(asked) else {
                 // this page no longer owns the screen, or left it and
                 // came back since the tap; it offers the session when it

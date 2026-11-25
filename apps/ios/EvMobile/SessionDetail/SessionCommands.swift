@@ -18,6 +18,18 @@ extension SessionModel {
         await run(command)
     }
 
+    /// Starts a new session from this one's conversation through the
+    /// message recorded at `seq`, as session `id`, and returns it. Asking
+    /// again with the same id after a lost answer finds the same fork.
+    func fork(at seq: UInt64, as id: String) async -> SessionInfo? {
+        do {
+            return try await client.fork(self.id, id: id, at: seq)
+        } catch {
+            self.error = "Could not fork: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     /// Turns Plan mode on or off.
     func plan(_ on: Bool) async {
         await run(.setPlanning(on))

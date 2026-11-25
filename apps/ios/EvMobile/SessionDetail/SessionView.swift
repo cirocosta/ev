@@ -42,9 +42,11 @@ struct SessionView: View {
     /// has no first message, and its room starts with the page.
     init(
         client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        live: Bool = false
+        live: Bool = false, recovers: Bool = false
     ) {
-        let model = SessionModel(client: client, id: id, info: initial, first: first, firstID: firstID, fresh: live)
+        let model = SessionModel(
+            client: client, id: id, info: initial, first: first, firstID: firstID, fresh: live, recovers: recovers
+        )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
@@ -111,6 +113,13 @@ struct SessionView: View {
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
+        // a kept first message this journal was not made for: the
+        // person's to send, not the app's (#1566).
+        .onChange(of: model.recovered) { _, text in
+            if let text, draft.isEmpty {
+                draft = text
+            }
+        }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
         .onAppear {

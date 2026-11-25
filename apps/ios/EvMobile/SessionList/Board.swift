@@ -120,11 +120,7 @@ struct Board: View {
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
                         // a start the app ended before it sent: sent now (#1566).
-                        let first = FirstInputs.shared.pending(ref)
-                        SessionView(
-                            client: client, id: ref.id, initial: model.session(ref),
-                            first: first?.text, firstID: first?.id
-                        )
+                        SessionView(client: client, id: ref.id, initial: model.session(ref), recovers: true)
                         .onAppear { opened(ref) }
                         .onDisappear { closed(ref) }
                     }

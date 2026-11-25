@@ -125,9 +125,11 @@ final class SessionModel {
     @ObservationIgnored private let fresh: Bool
     /// Where the first message waits on the phone until the server has it.
     @ObservationIgnored let firsts: FirstInputs
-    /// The id of the first message `firsts` keeps for this session, while
-    /// it does (see SessionModel+First).
+    /// The first message `firsts` keeps, whether to look for one kept by an
+    /// earlier launch, and one not sent, for the composer (SessionModel+First).
     @ObservationIgnored var tracked: String?
+    @ObservationIgnored let recovers: Bool
+    var recovered: String?
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
@@ -136,12 +138,13 @@ final class SessionModel {
     /// the message under in `firsts`, settled there once the server has it.
     init(
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        fresh: Bool = false, firsts: FirstInputs = .shared, submit: Submit? = nil
+        fresh: Bool = false, recovers: Bool = false, firsts: FirstInputs = .shared, submit: Submit? = nil
     ) {
         self.client = client
         self.id = id
         self.info = info
         self.fresh = fresh
+        self.recovers = recovers
         self.firsts = firsts
         tracked = firstID
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
@@ -159,6 +162,9 @@ final class SessionModel {
         if let first, !firstSent {
             firstSent = true
             Task { await deliver(first) }
+        } else if recovers, !firstSent {
+            firstSent = true
+            Task { await recoverFirst() }
         }
         scheduleInfoRefresh(delay: .zero)
         let mine = beginFollowing()
@@ -358,6 +364,14 @@ final class SessionModel {
         }
     }
 
+    /// Sends the first message an earlier launch kept, as it was kept.
+    func adopt(_ input: FirstInput) {
+        let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: [], turn: nil)
+        (first, tracked) = (item, input.id)
+        outgoing.append(item)
+        Task { await deliver(item) }
+    }
+
     private func deliver(_ item: Outgoing) async {
         await holdFirst(item.id, at: "send")
         do {
@@ -510,18 +524,6 @@ extension SessionModel {
     func takeBack(_ item: Outgoing) -> Outgoing? {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
         return outgoing.remove(at: i)
-    }
-
-    /// Starts a new session from this one's conversation through the
-    /// message recorded at `seq`, as session `id`, and returns it. Asking
-    /// again with the same id after a lost answer finds the same fork.
-    func fork(at seq: UInt64, as id: String) async -> SessionInfo? {
-        do {
-            return try await client.fork(self.id, id: id, at: seq)
-        } catch {
-            self.error = "Could not fork: \(error.localizedDescription)"
-            return nil
-        }
     }
 
     /// A room's voice finished `lines`: see `spoken`.
