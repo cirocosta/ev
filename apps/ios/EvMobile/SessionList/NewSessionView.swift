@@ -20,7 +20,11 @@ struct NewSessionView: View {
     /// request's page.
     var preset: EvClient.Repository?
 
-    @State private var text = ""
+    @State private var field = DraftField() // text and revision, edited as one.
+    private var text: String {
+        field.text
+    }
+
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
@@ -44,7 +48,6 @@ struct NewSessionView: View {
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
     @State private var waitingDraft: Draft? // nil for a voice start.
-    @State private var revision = 0 // of the draft, at each edit.
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -89,9 +92,7 @@ struct NewSessionView: View {
                 // then would have covered whatever was on screen.
                 Button("Open the session that started") {
                     self.waiting = nil
-                    if Self.consumes(submitted: waitingDraft, revision: revision) {
-                        text = ""
-                    }
+                    _ = field.consume(waitingDraft)
                     waitingDraft = nil
                     open(waiting)
                 }
@@ -265,7 +266,8 @@ struct NewSessionView: View {
     // MARK: composer
 
     private var canStart: Bool {
-        !starting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target != nil
+        !starting && target != nil // a kept attempt resumes with its own words.
+            && (attempt?.prompt != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     // MARK: choices
@@ -313,7 +315,7 @@ struct NewSessionView: View {
     private func start(live: Bool = false) async {
         guard let target, !starting else { return }
         // typing goes on while the session is made: only this draft is its.
-        let draft = live ? nil : Draft(text: text, revision: revision)
+        let draft = live ? nil : field.draft
         let asked = showing.current
         starting = true
         error = nil
@@ -322,7 +324,6 @@ struct NewSessionView: View {
             progress = nil
         }
         do {
-            // a resumed attempt sends its own words, not what is typed now.
             let (session, done) = try await create(on: target, live: live, draft: draft)
             let (machine, sent) = (done.machine, done.prompt)
             let message = sent?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -341,9 +342,7 @@ struct NewSessionView: View {
                 return
             }
             started += 1
-            if Self.consumes(submitted: sent, revision: revision) {
-                text = ""
-            }
+            _ = field.consume(sent)
             open(Started(ref: ref, message: message, live: live))
         } catch {
             self.error = error.localizedDescription
@@ -355,7 +354,7 @@ private extension NewSessionView {
     var composer: some View {
         ComposerCard(
             placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
-            text: $text, focused: $focused
+            text: edits, focused: $focused
         ) {
             EmptyView()
         } speaking: {
@@ -367,20 +366,24 @@ private extension NewSessionView {
                 }
                 .transition(.opacity)
             }
-            DictationButton(text: $text, begin: $opening.dictates) { error = $0 }
+            DictationButton(text: edits, begin: $opening.dictates) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
             ComposerAction(
-                title: "Start", symbol: "arrow.up", look: starting ? .busy : canStart ? .ready : .idle
+                title: attempt == nil ? "Start" : "Resume", symbol: "arrow.up",
+                look: starting ? .busy : canStart ? .ready : .idle
             ) {
                 Task { await start() }
             }
         }
         .submitLabel(.send)
-        .onChange(of: text) { revision += 1 } // typed or dictated.
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
+    }
+
+    var edits: Binding<String> {
+        Binding(get: { field.text }, set: { field.edit($0) })
     }
 
     /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
@@ -414,13 +417,11 @@ private extension NewSessionView {
             after: attempt, place: place, project: project, live: live, chosen: machine, target: target.id
         )
         if attempt.settings == nil {
-            // a new request: its choice is checked where it goes.
             _ = try checked(on: target)
-        }
+        } // a new request: checked where it goes.
         let projectID = project.flatMap { name in model.projects(on: attempt.machine).first { $0.name == name }?.id }
         guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
-            // the menu moved on since it was sent: said once.
-            self.attempt = attempt
+            self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
                 "A start here may already be under way, on \(attempt.settings?.model ?? "its model"). "
                     + "Start again to resume it as it was."
@@ -438,8 +439,7 @@ private extension NewSessionView {
         }
     }
 
-    /// One try of the start's request. From repositories the server tells
-    /// each slow step, and the last frame is the session.
+    /// One try of the start's request; from repositories, step by step.
     func send(on client: EvClient, _ attempt: Attempt) async throws -> SessionInfo {
         let (id, project, permissions) = (attempt.id, attempt.projectID, attempt.permissions)
         let settings = attempt.settings ?? StartSettings(selection, usual: usualName)

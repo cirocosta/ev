@@ -108,17 +108,31 @@ func aPlainStartKeepsOneIdentityAcrossALostReply() {
     #expect(Attempt.next(after: first, place: .repositories([ev]), project: nil, chosen: nil, target: a).id != first.id)
 }
 
-/// A started session takes only the revision of the draft it sent: an
-/// edit since, even one back to the same words, keeps the field, and a
-/// voice start takes nothing (#1499).
+/// A started session takes only the revision of the draft it sent,
+/// recorded at the edit: typing since, even back to the same words, keeps
+/// the field, and a voice start takes nothing (#1499).
 @Test
 func aStartTakesOnlyTheDraftItSent() {
-    let sent = Draft(text: "A", revision: 3)
-    #expect(NewSessionView.consumes(submitted: sent, revision: 3), "unedited: cleared")
-    #expect(!NewSessionView.consumes(submitted: sent, revision: 4), "edited since: kept")
-    // A, then B, then A again: the same words, another revision.
-    #expect(!NewSessionView.consumes(submitted: sent, revision: 5), "A to B to A: kept")
-    #expect(!NewSessionView.consumes(submitted: nil, revision: 3), "a voice start takes none")
+    var field = DraftField()
+    field.edit("A")
+    let sent = field.draft
+    let taken = field.consume(sent)
+    #expect(taken && field.text.isEmpty, "unedited: taken")
+
+    field.edit("A")
+    let held = field.draft
+    field.edit("A and B")
+    let edited = field.consume(held)
+    #expect(!edited && field.text == "A and B", "edited since: kept")
+    // A, then B, then A again while the start was held: newer typing.
+    field.edit("A")
+    let again = field.draft
+    field.edit("B")
+    field.edit("A")
+    let aba = field.consume(again)
+    #expect(!aba && field.text == "A", "A to B to A: kept")
+    let voice = field.consume(nil)
+    #expect(!voice && field.text == "A", "a voice start takes none")
 }
 
 /// The project is the person's intent, by name; the request pins the id
