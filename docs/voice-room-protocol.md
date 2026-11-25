@@ -57,11 +57,15 @@ not retry after the admission window (10 seconds), restart, or origin switch.
 If ending after an uncertain create, use DELETE by attempt instead of replaying
 POST. Wait for `204` before starting a replacement with a fresh attempt. DELETE
 and admission share a lock. If DELETE wins the race, the server rejects a
-creating POST for that attempt if its request arrived before or within 10
-seconds after the release decision. A POST that spends 10 seconds waiting for
+creating POST for that attempt if its request reached the server handler less
+than 10 seconds after the release decision (including requests already in
+flight on the server). A POST that spends 10 seconds waiting for
 admission, including reading its body, cannot create a room. If the bounded
-cancellation history fills, DELETE waits for space before acknowledging release.
-Other attempts can still be admitted. Never reuse an ended attempt.
+cancellation history fills, DELETE can wait up to 20 seconds for space on each
+wait, in addition to room cleanup. Other attempts can still be admitted. A
+cancelled or timed-out DELETE does not acknowledge release: keep the old attempt
+pending and retry DELETE with the same attempt ID. Do not send the replacement
+POST until a DELETE returns `204`. Never reuse an ended attempt for POST.
 A busy session, duplicate media attachment or stale generation returns `409`.
 Wrong session or attachment returns `404`. Unsupported version/format is a
 client error. Missing realtime configuration/login must surface explicitly,

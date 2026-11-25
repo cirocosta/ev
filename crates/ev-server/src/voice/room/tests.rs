@@ -243,7 +243,7 @@ async fn release_by_attempt_rejects_wrong_scope_and_missing_credentials() {
     endpoint.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn release_by_attempt_prevents_racing_admission() {
     let endpoint = Endpoint::new().await;
     let service = crate::voice::service(&endpoint.app);
@@ -261,7 +261,6 @@ async fn release_by_attempt_prevents_racing_admission() {
     );
     tokio::pin!(post);
     assert!(futures_util::poll!(&mut post).is_pending());
-    let cutoff = Instant::now();
     let (status, _) = tokio::time::timeout(
         Duration::from_secs(2),
         call(&endpoint.app, "DELETE", &base, Value::Null),
@@ -269,8 +268,138 @@ async fn release_by_attempt_prevents_racing_admission() {
     .await
     .unwrap();
     assert_eq!(status, StatusCode::NO_CONTENT);
-    // Model POST reaching the admission lock just after its cancellation cutoff.
-    service.rooms.admissions.lock().unwrap().cancelled[0].until = cutoff;
+    // The POST is still fresh enough to admit without the cancellation fence.
+    drop(legacy);
+    assert_eq!(post.await.0, StatusCode::CONFLICT);
+    assert!(!service.rooms.busy(&endpoint.session));
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_by_attempt_retries_after_full_history_timeout() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    for index in 0..RECEIPTS {
+        let attempt = format!("e126eaf0-9ae5-4eb2-8a30-{index:012x}");
+        assert_eq!(
+            call_as(
+                &endpoint.app,
+                "DELETE",
+                &base,
+                Value::Null,
+                CLIENT,
+                &attempt
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    // Filling cancellation history must not consume admission capacity.
+    let fresh = "e126eaf0-9ae5-4eb2-8a30-0448defacccd";
+    let (status, room) = call(
+        &endpoint.app,
+        "POST",
+        &base,
+        json!({"attempt":fresh,"version":VERSION,"format":FORMAT}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let room = format!(
+        "{base}/{}?generation={}",
+        room["room"].as_str().unwrap(),
+        room["generation"]
+    );
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &room, Value::Null, CLIENT, fresh)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+
+    // A caller that times out has no 204 and must not start a replacement.
+    assert!(
+        tokio::time::timeout(JOIN, call(&endpoint.app, "DELETE", &base, Value::Null))
+            .await
+            .is_err()
+    );
+    // The retry itself waits for space and wakes when the oldest receipts expire.
+    assert_eq!(
+        call(&endpoint.app, "DELETE", &base, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            &endpoint.app,
+            "POST",
+            &base,
+            json!({"attempt":ATTEMPT,"version":VERSION,"format":FORMAT})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    endpoint.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_by_attempt_prunes_receipt_but_stale_post_cannot_admit() {
+    let endpoint = Endpoint::new().await;
+    let base = endpoint.base();
+    let service = crate::voice::service(&endpoint.app);
+    assert_eq!(
+        call(&endpoint.app, "DELETE", &base, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+
+    // Start a POST just before the fence cutoff, and hold it until its receipt is pruned.
+    let tick = Duration::from_millis(1);
+    tokio::time::advance(JOIN.checked_sub(tick).unwrap()).await;
+    let legacy = service.current.lock().await;
+    let app = endpoint.app.clone();
+    let post = call(
+        &app,
+        "POST",
+        &base,
+        json!({"attempt":ATTEMPT,"version":VERSION,"format":FORMAT}),
+    );
+    tokio::pin!(post);
+    assert!(futures_util::poll!(&mut post).is_pending());
+    let other = "e126eaf0-9ae5-4eb2-8a30-0448defacccd";
+    tokio::time::advance(JOIN).await;
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &base, Value::Null, CLIENT, other)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        service
+            .rooms
+            .admissions
+            .lock()
+            .unwrap()
+            .cancelled
+            .iter()
+            .any(|entry| entry.attempt == ATTEMPT)
+    );
+    tokio::time::advance(tick).await;
+    assert_eq!(
+        call_as(&endpoint.app, "DELETE", &base, Value::Null, CLIENT, other)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        !service
+            .rooms
+            .admissions
+            .lock()
+            .unwrap()
+            .cancelled
+            .iter()
+            .any(|entry| entry.attempt == ATTEMPT)
+    );
     drop(legacy);
     assert_eq!(post.await.0, StatusCode::CONFLICT);
     assert!(!service.rooms.busy(&endpoint.session));
