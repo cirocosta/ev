@@ -227,10 +227,11 @@ impl Views {
         }
     }
 
-    /// The serial of the Files view of `root` on `machine`.
-    pub fn find_files(&self, machine: &str, root: &str) -> Option<u64> {
+    /// The serial of the Files view for this session and root. Listings
+    /// and file clicks use this session, not another session with the same cwd.
+    pub fn find_files(&self, session: &SessionKey, root: &str) -> Option<u64> {
         self.list.iter().find_map(|view| match &view.body {
-            Body::Files(f) if *f.machine == *machine && *f.root == *root => Some(view.serial),
+            Body::Files(f) if f.session == *session && *f.root == *root => Some(view.serial),
             _ => None,
         })
     }

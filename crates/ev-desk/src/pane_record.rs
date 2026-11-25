@@ -20,7 +20,7 @@ impl Desk {
                 let extra = std::collections::BTreeMap::new();
                 Some(match &view.body {
                     Body::File(tab) => Tab::FileReference {
-                        file: (&tab.identity).into(),
+                        file: tab.as_ref().into(),
                         extra,
                     },
                     Body::Terminal(tab) => Tab::Terminal {
@@ -55,6 +55,7 @@ impl Desk {
                         view: ViewReference::Files {
                             machine: files.machine.to_string(),
                             root: files.root.to_string(),
+                            session: Some(record_key(&files.session)),
                             extra: extra.clone(),
                         },
                         extra,
@@ -153,7 +154,7 @@ impl Desk {
     fn resolve_record(&self, record: &Tab) -> Option<Resource> {
         if let Tab::File { owner } = record {
             let key = SessionKey::new(&owner.0, &owner.1);
-            let mut files = self.views.file_iter().filter(|file| file.session == key);
+            let mut files = self.views.file_iter().filter(|file| file.session() == &key);
             let file = files.next()?;
             // legacy markers identify an owner, not one of its files.
             return files
@@ -161,14 +162,17 @@ impl Desk {
                 .is_none()
                 .then_some(Resource::View(file.serial));
         }
-        self.tabs
+        let mut matches = self
+            .tabs
             .iter()
             .map(|tab| Resource::Session(tab.serial))
             .chain(self.views.iter().map(|view| Resource::View(view.serial)))
-            .find(|resource| {
+            .filter(|resource| {
                 self.resource_record(*resource)
                     .is_some_and(|one| one.same_resource(record))
-            })
+            });
+        let resource = matches.next()?;
+        matches.next().is_none().then_some(resource)
     }
 
     #[allow(clippy::too_many_lines)] // restore materialized views before placing all resources

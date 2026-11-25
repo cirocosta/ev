@@ -82,8 +82,7 @@ impl Desk {
             return;
         };
         let root = self.session_root(&session);
-        let serial = if let Some(serial) = self.views.find_files(&session.machine, &root) {
-            self.views.reparent(serial, &session);
+        let serial = if let Some(serial) = self.views.find_files(&session, &root) {
             serial
         } else {
             let body = Body::Files(Box::new(FilesView::new(&session, &root)));
@@ -553,7 +552,7 @@ impl Desk {
         }
         let root = self.session_root(owner);
         let existing = match choice {
-            0 => self.views.find_files(&owner.machine, &root),
+            0 => self.views.find_files(owner, &root),
             1 => self.views.find_details(owner),
             _ => self.views.find_timeline(owner),
         };
@@ -591,7 +590,7 @@ impl Desk {
             let serial = match record.kind.as_str() {
                 "files" => {
                     let root: Arc<str> = Arc::from(record.root.as_str());
-                    if self.views.find_files(&session.machine, &root).is_some() {
+                    if self.views.find_files(&session, &root).is_some() {
                         continue;
                     }
                     let body = Body::Files(Box::new(FilesView::new(&session, &root)));

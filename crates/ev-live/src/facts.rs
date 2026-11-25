@@ -52,6 +52,9 @@ pub struct SessionFacts {
     /// The session's working directory as its log records it, empty
     /// before the log says. A session in a pod runs in `pod_workspace`.
     pub cwd: Arc<str>,
+    /// The server resolves files directly in its filesystem, without a
+    /// session-specific workspace binding or pod snapshot.
+    pub native_file_root: bool,
     /// A turn is open or a delegation still runs: Stop does something.
     pub can_stop: bool,
     /// A person set the title, and the exact edit that can be reset.
@@ -108,6 +111,12 @@ impl SessionFacts {
             permissions: str_of(&settings.permissions, prev.map(|p| &p.permissions)),
             created: session.created,
             cwd: str_of(&session.cwd, prev.map(|p| &p.cwd)),
+            native_file_root: session.created.is_some()
+                && session.cwd.starts_with('/')
+                && session.pod.is_none()
+                && session.workspace.is_none()
+                && session.volume.is_none()
+                && session.discovery.is_none(),
             pod_workspace: session.pod.as_ref().map(|pod| {
                 str_of(
                     pod.workspace(&session.cwd),

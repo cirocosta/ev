@@ -7,7 +7,7 @@ use crate::common;
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
-use ev_live::{Command, SaveError};
+use ev_live::{Command, SaveError, SessionKey};
 
 fn node_from(rig: &Rig, label: &str) -> Option<Rect> {
     let geometry = rig.script.handler().geometry();
@@ -54,10 +54,11 @@ fn dirty(rig: &mut Rig) -> bool {
         .is_some_and(ev_desk::file_tabs::FileTab::dirty)
 }
 
-/// `notes.txt` edited to `Xabc` whose first save the server refused
-/// because another client controls the session.
-fn refused_for_control() -> (Rig, Bus) {
-    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
+/// `notes.txt` edited to `Xabc`, based on v1.
+fn edited_file() -> (Rig, Bus) {
+    let journal = journal_titled("A named session", &[("hi", "hello")]);
+    let other = journal.replace("\"cwd\":\"/w\"", "\"cwd\":\"/other\"");
+    let (mut rig, bus) = Rig::with_children(&journal, "", &[("other", &other)]);
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     bus.answer_dir(0, Ok(&["notes.txt"]));
@@ -74,6 +75,11 @@ fn refused_for_control() -> (Rig, Bus) {
     press(&mut rig, 'i');
     rig.type_text("X");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    (rig, bus)
+}
+
+fn refused_for_control() -> (Rig, Bus) {
+    let (mut rig, bus) = edited_file();
     command(&mut rig, "w");
     rig.settle("the save is sent", |_| bus.file_calls().len() == 2);
     consumed(&mut rig, || {
@@ -86,6 +92,118 @@ fn refused_for_control() -> (Rig, Bus) {
 fn click(rig: &mut Rig, label: &str) {
     let at = node_from(rig, label).unwrap_or_else(|| panic!("a {label} button"));
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
+}
+
+fn reopen(rig: &mut Rig, session: &SessionKey, cwd: &str) {
+    rig.desk().open_session(session);
+    rig.settle("the session has its workspace", |desk| {
+        desk.tabs()
+            .iter()
+            .any(|tab| tab.key == *session && &*tab.data.snapshot().facts.cwd == cwd)
+    });
+    rig.desk().open_file("notes.txt", 0);
+    rig.pump();
+}
+
+#[test]
+fn save_after_reopen_uses_the_live_session_and_the_original_draft() {
+    let (mut rig, bus) = edited_file();
+    let a = rig.desk().active_key().unwrap().clone();
+    let b = SessionKey::new(&a.machine, "second");
+    let serial = rig.desk().file_tabs().shown;
+    reopen(&mut rig, &b, "/w");
+    assert_eq!(rig.desk().file_tabs().shown, serial);
+    *bus.retired_file_session.lock().unwrap() = Some(a);
+    command(&mut rig, "w");
+    rig.settle("the explicit save arrives", |_| bus.file_calls().len() == 2);
+    assert_eq!(bus.files.lock().unwrap()[1].session, b);
+    assert_eq!(
+        bus.file_calls()[1],
+        ("notes.txt".into(), Some(("Xabc\n".into(), "v1".into())))
+    );
+    consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
+    assert!(!dirty(&mut rig));
+    assert_eq!(bus.file_calls().len(), 2);
+}
+
+#[test]
+fn a_held_claim_cannot_retry_a_save_after_reopen() {
+    let (mut rig, bus) = refused_for_control();
+    bus.hold(true);
+    click(&mut rig, "Take control to save");
+    bus.await_entered(1);
+    let a = rig.desk().active_key().unwrap().clone();
+    let b = SessionKey::new(&a.machine, "second");
+    reopen(&mut rig, &b, "/w");
+    let before = rig.desk().documents_consumed();
+    bus.hold(false);
+    rig.settle("A's held claim reached the server reply", |desk| {
+        bus.sent().contains(&Command::Claim) && desk.hub().requests().load().pending(&a) == 0
+    });
+    rig.settle("Desk observed the retired claim", |desk| {
+        desk.documents_consumed() > before
+    });
+    let tab = rig.desk().file_tabs().shown_tab().unwrap();
+    assert_eq!(tab.host.editor().text(), "Xabc\n");
+    assert_eq!(tab.host.editor().files.version.as_deref(), Some("v1"));
+    assert!(tab.dirty());
+    assert_eq!(
+        tab.host.editor().files.operation,
+        ev_edit::session::Operation::Idle
+    );
+    // A retry is queued synchronously when Desk consumes a successful claim.
+    assert!(
+        !tab.host.saving(),
+        "the stale claim must not trigger a save"
+    );
+    assert_eq!(bus.file_calls().len(), 2);
+}
+
+#[test]
+fn equal_file_paths_on_different_machines_stay_separate() {
+    let (mut rig, bus) = edited_file();
+    let a = rig.desk().active_key().unwrap().clone();
+    let b = SessionKey::new("beta", &a.id);
+    reopen(&mut rig, &b, "/w");
+    rig.settle("the other machine's file is read", |_| {
+        bus.file_calls().len() == 2
+    });
+    assert_eq!(rig.desk().file_tabs().len(), 2);
+    assert_eq!(bus.files.lock().unwrap()[1].session, b);
+}
+
+#[test]
+fn equal_relative_paths_in_different_workspaces_stay_separate() {
+    let (mut rig, bus) = edited_file();
+    let b = SessionKey::new(&rig.desk().active_key().unwrap().machine, "other");
+    reopen(&mut rig, &b, "/other");
+    rig.settle("the other workspace's file is read", |_| {
+        bus.file_calls().len() == 2
+    });
+    assert_eq!(rig.desk().file_tabs().len(), 2);
+    assert_eq!(bus.files.lock().unwrap()[1].session, b);
+}
+
+#[test]
+fn reopening_does_not_resend_an_outstanding_save() {
+    let (mut rig, bus) = edited_file();
+    let a = rig.desk().active_key().unwrap().clone();
+    let b = SessionKey::new(&a.machine, "second");
+    command(&mut rig, "w");
+    rig.settle("A's save is outstanding", |_| bus.file_calls().len() == 2);
+    reopen(&mut rig, &b, "/w");
+    command(&mut rig, "w");
+    assert_eq!(bus.file_calls().len(), 2);
+    assert_eq!(bus.files.lock().unwrap()[1].session, a);
+    consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
+    assert!(!dirty(&mut rig));
+    assert_eq!(bus.file_calls().len(), 2);
+    command(&mut rig, "w");
+    rig.settle("the new explicit save reaches B", |_| {
+        bus.file_calls().len() == 3
+    });
+    assert_eq!(bus.files.lock().unwrap()[2].session, b);
+    assert_eq!(bus.file_calls()[2].1, Some(("Xabc\n".into(), "v2".into())));
 }
 
 #[test]

@@ -241,6 +241,9 @@ pub struct Host<A: Adapter> {
     /// Names the load in flight (0: none), and the newest ever asked.
     load: u64,
     tickets: u64,
+    /// Tickets at or below this watermark belong to a retired route.
+    route_generation: u64,
+    save_unresolved: bool,
     /// The save and the claim in flight, by ticket.
     saving: Option<(u64, SaveRequest)>,
     claiming: Option<u64>,
@@ -269,6 +272,8 @@ impl<A: Adapter> Host<A> {
             phase: Phase::Loading,
             load: 0,
             tickets: 0,
+            route_generation: 0,
+            save_unresolved: false,
             saving: None,
             claiming: None,
             retry: None,
@@ -314,6 +319,23 @@ impl<A: Adapter> Host<A> {
         self.saving.is_some()
     }
 
+    /// Retires the current route without replacing the draft or its version.
+    /// A sent save must be reconciled on the route that sent it.
+    pub(crate) fn change_route(&mut self) -> bool {
+        if self.saving() || self.save_unresolved {
+            return false;
+        }
+        self.tickets += 1;
+        self.route_generation = self.tickets;
+        self.load = 0;
+        self.claiming = None;
+        self.retry = None;
+        self.reload_from = None;
+        self.conflict = None;
+        self.editor.files.route_changed();
+        true
+    }
+
     /// The ticket of the newest request: what a staged answer names.
     pub fn newest_ticket(&self) -> u64 {
         self.tickets
@@ -350,6 +372,9 @@ impl<A: Adapter> Host<A> {
 
     /// Applies an answer to the request `ticket`.
     pub fn answer(&mut self, ticket: u64, answer: Answer) -> Answered {
+        if ticket <= self.route_generation {
+            return Answered::Stale;
+        }
         match answer {
             Answer::Loaded(result) => {
                 if ticket != self.load {
@@ -434,6 +459,7 @@ impl<A: Adapter> Host<A> {
 
     fn apply(&mut self, file: &Loaded) {
         self.retry = None;
+        self.save_unresolved = false;
         // the file is replaced: what was out was for the old one, and its
         // answer is dropped as stale instead of waiting for it
         self.saving = None;
@@ -466,6 +492,7 @@ impl<A: Adapter> Host<A> {
         };
         match result {
             Ok(version) => {
+                self.save_unresolved = false;
                 if self.editor.save_succeeded(request, version) {
                     self.save_closed = true;
                     return Step::Close;
@@ -491,6 +518,7 @@ impl<A: Adapter> Host<A> {
                     }
                     SaveFailure::Refused { code, message } => (code, message),
                 };
+                self.save_unresolved |= matches!(code.as_deref(), None | Some("saved_uncertain"));
                 self.retry = (code.as_deref() == Some("not_controller")).then_some(request.close);
                 self.editor.save_failed(request, code.as_deref(), &message);
                 if code.as_deref() == Some("conflict")

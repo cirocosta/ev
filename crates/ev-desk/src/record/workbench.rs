@@ -131,7 +131,10 @@ impl Tab {
                         file.root.clone()
                     }
                 };
-                a.machine == b.machine && root(a) == root(b) && path(a) == path(b)
+                a.machine == b.machine
+                    && (a.session.is_none() || b.session.is_none() || a.session == b.session)
+                    && root(a) == root(b)
+                    && path(a) == path(b)
             }
             (Self::ViewReference { view: a, .. }, Self::ViewReference { view: b, .. }) => {
                 match (a, b) {
@@ -147,14 +150,16 @@ impl Tab {
                         ViewReference::Files {
                             machine: a,
                             root: ar,
+                            session: ak,
                             ..
                         },
                         ViewReference::Files {
                             machine: b,
                             root: br,
+                            session: bk,
                             ..
                         },
-                    ) => a == b && ar == br,
+                    ) => a == b && ar == br && (ak.is_none() || bk.is_none() || ak == bk),
                     (
                         ViewReference::Review {
                             machine: a,
@@ -256,6 +261,8 @@ pub struct FileReference {
     pub machine: String,
     pub root: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionKey>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -285,10 +292,11 @@ pub enum ViewReference {
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },
-    /// The answering session stays in `state.views` metadata, not identity.
     Files {
         machine: String,
         root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionKey>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },

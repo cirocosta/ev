@@ -126,7 +126,8 @@ fn open_preview(rig: &mut Rig, request: &DocumentImageRequest) {
     rig.desk().open_file(&request.document, 0);
     rig.settle("the editor has the document", |desk| {
         desk.shown_file_tab_mut().is_some_and(|tab| {
-            tab.session == request.session && *tab.host.phase() == ev_desk::document::Phase::Ready
+            tab.session() == &request.session
+                && *tab.host.phase() == ev_desk::document::Phase::Ready
         })
     });
     toggle(rig);

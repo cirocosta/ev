@@ -312,7 +312,7 @@ impl Desk {
                 let Some((key, name)) = preview.ready_image(hit.index, hit.id) else {
                     return;
                 };
-                let session = tab.session.clone();
+                let session = tab.session().clone();
                 self.open_workspace_preview(key, session, name)
             }
             Some(crate::feed::hit::EXPAND)
