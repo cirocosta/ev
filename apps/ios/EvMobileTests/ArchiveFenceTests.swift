@@ -96,3 +96,32 @@ func anArchiveDuringTheFreshReadOwesOneMore() async throws {
     #expect(lists.requests.count == 4, "exactly one trailing read")
     #expect(!lists.requests[2...].contains(b))
 }
+
+/// A read owed after a second archive, when a session opened while the
+/// first read was out: nothing is read under the open session; its close
+/// catches up, as for any covered list (#1497).
+@MainActor
+@Test
+func aReadOwedUnderAnOpenSessionWaitsForItsClose() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
+    let first = Task { await model.refresh() }
+    await lists.settle(requests: 1)
+    try lists.answer(0, title: "work")
+    await first.value
+
+    model.archivedOnServer(SessionRef(server: a, id: "42"))
+    await lists.settle(requests: 2)
+    model.archivedOnServer(SessionRef(server: a, id: "43"))
+    model.sessionOpened()
+    lists.answerEmpty(1)
+    for _ in 0 ..< 300 {
+        await Task.yield()
+    }
+    #expect(lists.requests.count == 2, "a read went out under the open session")
+
+    model.sessionClosed()
+    await lists.settle(requests: 3)
+    #expect(lists.requests.count == 3)
+}

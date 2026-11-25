@@ -84,8 +84,7 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
-    /// Servers with a fresh read after an archive on its way; true when
-    /// another archive landed since it started and one more is owed.
+    /// Servers with a read after an archive on its way; true: one more owed.
     @ObservationIgnored private var catchingUp: [URL: Bool] = [:]
     @ObservationIgnored private var openSessions = 0
     /// Bumps when a session covers the lists: an answer to a request made
@@ -477,6 +476,7 @@ extension SessionsModel {
         Task {
             repeat {
                 catchingUp[ref.server] = false
+                guard openSessions == 0 else { break } // its close catches up.
                 await refresh(only: ref.server)
             } while catchingUp[ref.server] == true
             catchingUp[ref.server] = nil
