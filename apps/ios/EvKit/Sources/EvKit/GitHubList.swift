@@ -1,8 +1,9 @@
 import Foundation
 
 // The list of issues or pull requests, apart from the view so that tests
-// drive it event by event: a read fenced by generation. See
-// specs/github/ListPages.tla for the model it follows.
+// drive it event by event: a read fenced by generation, and for a warm
+// open pull request list, a paging run fenced by page 1's revision. See
+// specs/github/ListPages.tla for the model the legacy list follows.
 
 public extension GitHub {
     /// What a list shows: the server, repository, kind and state filter.
@@ -11,12 +12,15 @@ public extension GitHub {
         public var repository: Repository
         public var kind: Kind
         public var state: String
+        /// Open pull requests from a server with `warmPullsCapability`.
+        public var warm: Bool
 
-        public init(server: URL, repository: Repository, kind: Kind, state: String) {
+        public init(server: URL, repository: Repository, kind: Kind, state: String, warm: Bool = false) {
             self.server = server
             self.repository = repository
             self.kind = kind
             self.state = state
+            self.warm = warm && kind == .pull && state == "open"
         }
     }
 
@@ -26,6 +30,12 @@ public extension GitHub {
         public var query: ListQuery
         public var generation: Int
         public var cursor: Int
+        /// A warm page 1 checked with GitHub now, the rows on screen kept.
+        public var refresh = false
+        /// The live run a warm later page continues.
+        public var paging: String?
+        /// Tells apart two asks for the same page of the same run.
+        var serial = 0
     }
 
     enum ListPhase: Equatable, Sendable {
@@ -33,9 +43,36 @@ public extension GitHub {
         case failed(String)
     }
 
+    /// When a warm list's page 1 was last checked with GitHub.
+    struct Freshness: Equatable, Sendable {
+        public var fetchedAt: Date?
+        /// The last check failed, or is at least six minutes old.
+        public var stale: Bool
+        /// A check runs on the server.
+        public var checking: Bool
+
+        public init(fetchedAt: Date?, stale: Bool, checking: Bool) {
+            self.fetchedAt = fetchedAt
+            self.stale = stale
+            self.checking = checking
+        }
+    }
+
+    /// The row to keep at the top after page 1 changed under it.
+    struct ListAnchor: Equatable, Sendable {
+        public var id: Int
+        var change: Int
+    }
+
     /// Pages of issues or pull requests. A new query or a refresh starts
     /// a generation; a late page of an older one is dropped. A failed next
     /// page keeps the rows and its cursor for a retry.
+    ///
+    /// A warm list (#1514) shows the server's saved page 1 at once. Only
+    /// a revalidated live page 1 starts a paging run: GitHub's offset
+    /// pages move, so a live page 2 after a saved page 1 can skip a pull
+    /// request that moved to the front. A changed page 1 replaces the
+    /// rows and the run together; an unchanged one touches neither.
     struct ListModel: Sendable {
         public private(set) var query: ListQuery?
         public private(set) var generation = 0
@@ -47,46 +84,102 @@ public extension GitHub {
         public private(set) var inFlight: ListTicket?
         /// Pull requests seen merged, which a later row cannot demote.
         public private(set) var merges = MergeEvidence()
+        /// A warm list's page 1 check; nil for any other list.
+        public private(set) var freshness: Freshness?
+        public private(set) var anchor: ListAnchor?
+        /// Counts the times a warm page 1 replaced the rows.
+        public private(set) var rebuilds = 0
+        private var revision: String?
+        private var paging: String?
+        /// Whether the rows start with a live page 1: only then may a
+        /// warm list page.
+        private var live = false
+        /// Whether a later page of the live run was shown.
+        private var tail = false
+        /// `more()` is wanted again: page 1 was loading, stale, or its
+        /// run superseded, or a check made for paging came back live.
+        private var again = false
+        /// Whether the page 1 check in flight was made to page.
+        private var paged = false
+        private var serial = 0
 
         public init() {}
 
         /// Shows `query` from its first page.
         public mutating func open(_ query: ListQuery) -> ListTicket {
             self.query = query
-            return restart()
+            return restart(refresh: false)
         }
 
-        /// The first page again, as a new generation.
+        /// The first page again: a new generation, or for a warm list
+        /// with rows, a check of page 1 that keeps them on screen.
         public mutating func refresh() -> ListTicket? {
-            query == nil ? nil : restart()
+            guard let query else { return nil }
+            guard query.warm, !rows.isEmpty else { return restart(refresh: query.warm) }
+            paged = false
+            return revalidate()
         }
 
-        private mutating func restart() -> ListTicket {
+        private mutating func restart(refresh: Bool) -> ListTicket {
             generation += 1
             rows = []
             next = nil
             pageError = nil
             phase = .loading
-            let ticket = ListTicket(query: query!, generation: generation, cursor: 1)
+            freshness = nil
+            revision = nil
+            paging = nil
+            live = false
+            tail = false
+            again = false
+            paged = false
+            return ticket(1, refresh: refresh)
+        }
+
+        private mutating func revalidate() -> ListTicket {
+            pageError = nil
+            again = false
+            return ticket(1, refresh: true)
+        }
+
+        private mutating func ticket(_ cursor: Int, refresh: Bool = false, paging: String? = nil) -> ListTicket {
+            serial += 1
+            let ticket = ListTicket(
+                query: query!, generation: generation, cursor: cursor, refresh: refresh, paging: paging, serial: serial
+            )
             inFlight = ticket
             return ticket
         }
 
-        /// The next page, unless one is in flight or there is none.
+        /// The next page, unless one is in flight or there is none. A warm
+        /// list without a live page 1 checks page 1 first.
         public mutating func more() -> ListTicket? {
-            guard let query, inFlight == nil, let next else { return nil }
+            guard let query, inFlight == nil else { return nil }
+            if query.warm, !live {
+                guard !rows.isEmpty || again else { return nil }
+                // reaching the end of the rows is a wish to page.
+                paged = paged || !again
+                return revalidate()
+            }
+            guard let next else { return nil }
             pageError = nil
-            let ticket = ListTicket(query: query, generation: generation, cursor: next)
-            inFlight = ticket
-            return ticket
+            return ticket(next, paging: paging)
+        }
+
+        /// Whether a warm page 1 check is in flight.
+        public var revalidating: Bool {
+            inFlight?.refresh == true
         }
 
         /// Applies an answer; false when it belongs to a request no longer
         /// in flight. A page with no rows but a next cursor, as the issues
         /// endpoint gives when a page holds only pull requests, leaves
-        /// `wantsMore` true.
+        /// `wantsMore` true. `visible` names the rows on screen, from which
+        /// a changed warm page 1 picks the one to keep in place.
         @discardableResult
-        public mutating func apply(_ ticket: ListTicket, _ result: Result<Page, Error>) -> Bool {
+        public mutating func apply(
+            _ ticket: ListTicket, _ result: Result<Page, Error>, visible: Set<Int> = []
+        ) -> Bool {
             guard ticket == inFlight, ticket.query == query, ticket.generation == generation else { return false }
             inFlight = nil
             switch result {
@@ -97,34 +190,124 @@ public extension GitHub {
                     phase = rows.isEmpty ? .failed("The server answered for another list") : phase
                     return false
                 }
-                var seen = Set(rows.map(\.id))
-                for item in page.items where seen.insert(item.id).inserted {
-                    merges.observe(item)
-                    rows.append(merges.shown(item))
-                }
-                next = page.next
-                phase = rows.isEmpty && next == nil ? .empty : .ready
-            case let .failure(error):
-                let message = error.localizedDescription
-                if (error as? EvError)?.status == 403 {
-                    // a known denial: private rows go.
-                    rows = []
-                    next = nil
-                    phase = .failed(message)
-                } else if rows.isEmpty {
-                    next = ticket.cursor
-                    phase = .failed(message)
+                if !ticket.query.warm {
+                    append(page.items)
+                    next = page.next
+                } else if ticket.cursor == 1 {
+                    applyFirst(page, refresh: ticket.refresh, visible: visible)
+                } else if page.revision == revision {
+                    append(page.items)
+                    next = page.next
+                    tail = true
                 } else {
-                    next = ticket.cursor
-                    pageError = message
+                    // a tail of another run than the rows: page 1 again.
+                    live = false
+                    again = true
                 }
+                if page.source != "loading" {
+                    phase = rows.isEmpty && next == nil ? .empty : .ready
+                }
+            case let .failure(error):
+                fail(ticket, error)
             }
             return true
         }
 
-        /// Whether the page shown had no rows but more follow.
+        private mutating func append(_ items: [Item]) {
+            var seen = Set(rows.map(\.id))
+            for item in items where seen.insert(item.id).inserted {
+                merges.observe(item)
+                rows.append(merges.shown(item))
+            }
+        }
+
+        private mutating func applyFirst(_ page: Page, refresh: Bool, visible: Set<Int>) {
+            if page.source == "loading" {
+                // the server has no rows yet; ask again, keeping any shown.
+                freshness = Freshness(fetchedAt: nil, stale: false, checking: true)
+                if rows.isEmpty {
+                    phase = .loading
+                }
+                live = false
+                again = true
+                return
+            }
+            let stale = page.stale ?? false
+            let checking = page.checking ?? false
+            freshness = Freshness(fetchedAt: page.fetchedAt.flatMap(EvTime.parse), stale: stale, checking: checking)
+            if page.revision != revision || rows.isEmpty {
+                let old = rows
+                rows = []
+                append(page.items)
+                tail = false
+                revision = page.revision
+                rebuilds += 1
+                if !old.isEmpty {
+                    // fence every reply of the replaced run.
+                    generation += 1
+                    anchor = keep(old, visible).map { ListAnchor(id: $0, change: rebuilds) }
+                }
+            }
+            live = page.source == "live"
+            paging = live ? page.paging : nil
+            if !tail {
+                next = live ? page.next : nil
+            }
+            if refresh, !live {
+                // no usable continuation: offer to check again, never a tail.
+                pageError = "GitHub could not be checked just now"
+            } else if !refresh {
+                again = rows.isEmpty || stale || checking
+            } else {
+                // the check came from reaching the end: go on to page 2.
+                again = paged && next != nil
+            }
+            paged = false
+        }
+
+        /// The top row shown before that is still listed, unless the list
+        /// was at its top, where it stays to show what came in.
+        private func keep(_ old: [Item], _ visible: Set<Int>) -> Int? {
+            let shown = old.filter { visible.contains($0.id) }
+            guard let top = shown.first, top.id != old.first?.id else { return nil }
+            let listed = Set(rows.map(\.id))
+            return shown.first { listed.contains($0.id) }?.id
+        }
+
+        private mutating func fail(_ ticket: ListTicket, _ error: Error) {
+            let message = error.localizedDescription
+            let status = (error as? EvError)?.status
+            // a warm list's 404 is the server's known denial too.
+            if status == 403 || (ticket.query.warm && status == 404) {
+                // a known denial: private rows go.
+                rows = []
+                next = nil
+                freshness = nil
+                revision = nil
+                live = false
+                again = false
+                phase = .failed(message)
+            } else if ticket.query.warm, ticket.cursor > 1, status == 409 {
+                // the run was superseded: page 1 again, rows kept, then on.
+                live = false
+                again = true
+                paged = true
+            } else if rows.isEmpty {
+                next = ticket.cursor
+                phase = .failed(message)
+            } else if ticket.query.warm, ticket.cursor == 1 {
+                live = false
+                pageError = message
+            } else {
+                next = ticket.cursor
+                pageError = message
+            }
+        }
+
+        /// Whether the page shown had no rows but more follow, or a warm
+        /// page 1 is wanted again.
         public var wantsMore: Bool {
-            rows.isEmpty && next != nil && inFlight == nil && pageError == nil && phase == .ready
+            (again || (rows.isEmpty && next != nil && phase == .ready)) && inFlight == nil && pageError == nil
         }
     }
 
