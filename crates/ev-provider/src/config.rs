@@ -262,7 +262,8 @@ impl Store {
                 });
                 if for_validation
                     && let Some(model) = models.first()
-                    && (model.len() > 512
+                    && (model.trim().is_empty()
+                        || model.len() > 512
                         || model.chars().any(char::is_control)
                         || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
                 {
