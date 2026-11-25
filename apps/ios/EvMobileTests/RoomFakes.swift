@@ -241,7 +241,16 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         releases.withLock { $0 }
     }
 
+    /// While set, a release by attempt waits for the test's answer.
+    let heldRelease = AsyncStream<Bool>.makeStream()
+    var holdsReleases = false
+
     func release(session _: String, attempt: String) async -> Bool? {
+        if holdsReleases {
+            releases.withLock { $0.append(attempt) }
+            var answers = heldRelease.stream.makeAsyncIterator()
+            return await answers.next() ?? false
+        }
         let answer = releaseAnswer.withLock { $0 }
         if answer != nil {
             releases.withLock { $0.append(attempt) }

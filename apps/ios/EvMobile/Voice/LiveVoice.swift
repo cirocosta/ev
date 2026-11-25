@@ -539,9 +539,9 @@ extension LiveVoice {
         isRoom = false
         phase = .off
         again = nil
-        // a room refused before it asked holds nothing: the release still
-        // owed is the room before it.
-        if !room.refused {
+        // a room that never asked for admission, refused or stopped while it
+        // waited, holds nothing: the release still owed is the room before.
+        if room.asked {
             owe(room)
         }
         if let reason {

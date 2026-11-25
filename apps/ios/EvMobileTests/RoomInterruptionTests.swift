@@ -474,3 +474,43 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     #expect(links[0].releasedAttempts.count >= 2)
     live.end()
 }
+
+/// A's admission answer was lost and its release is held. B is started,
+/// then stopped while it still waits, before it ever asked: B holds
+/// nothing, so A stays owed. A's release comes back unconfirmed, and C
+/// sends no admission until A's own release is confirmed (#1495).
+@MainActor @Test func aRoomStoppedBeforeItAskedLeavesTheDebtWithTheRoomBefore() async throws {
+    let links = [FakeLink(), FakeLink(), FakeLink()]
+    links[0].openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    links[0].holdsReleases = true
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let start = {
+        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    }
+    start() // A: its admission answer is lost; its release is held.
+    await settle()
+    start() // B waits for A.
+    await settle()
+    live.end() // B is stopped before it asked.
+    await settle()
+    links[0].heldRelease.continuation.yield(false) // A's release: not confirmed.
+    await settle()
+    links[0].heldRelease.continuation.yield(false) // B's retry for A: not confirmed either.
+    await settle()
+    #expect(links[1].opened == 0, "B never asked")
+    start() // C asks for A's release again first.
+    await settle()
+    #expect(links[2].opened == 0, "no admission for C while A is unconfirmed")
+    links[0].heldRelease.continuation.yield(true) // A's own release, confirmed.
+    await settle()
+    #expect(links[2].opened == 1, "C asks once A is let go")
+    #expect(links[0].releasedAttempts.count == 3)
+    live.end()
+}

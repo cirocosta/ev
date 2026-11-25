@@ -26,8 +26,9 @@ final class CodexRoom {
     /// Start, and when it went out if its answer was lost (#1495).
     private let attempt = UUID().uuidString.lowercased()
     private var uncertain = false
-    /// Never started: ended before it asked, holding nothing to let go.
-    private(set) var refused = false
+    /// Its admission was asked for: set before the request goes, so a room
+    /// stopped before it asked is known to hold nothing (#1495).
+    private(set) var asked = false
     private var socket: (any RoomSocket)?
     private var tasks: [Task<Void, Never>] = []
     private var over = false
@@ -191,6 +192,7 @@ final class CodexRoom {
         // ended while the person was asked: the server never hears of it.
         guard !over else { return }
         asking()
+        asked = true
         do {
             let (key, first) = try await link.open(session: session, attempt: attempt)
             self.key = key
@@ -465,7 +467,6 @@ extension CodexRoom {
     /// Ends a room that was never started, saying why: the room before it
     /// may still hold the session's place on the server.
     func refuse(_ reason: String) {
-        refused = true
         finish(reason)
     }
 

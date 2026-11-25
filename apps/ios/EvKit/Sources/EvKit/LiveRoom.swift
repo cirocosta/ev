@@ -463,8 +463,14 @@ public extension EvClient {
     /// Releases whatever room the server admitted under `attempt`, even
     /// one still connecting or unattached, and keeps that attempt from
     /// ever being admitted after; it answers once no room is held for it.
-    func releaseRoom(session: String, attempt: String) async throws {
-        _ = try await roomData(roomRequest(session, "", attempt: attempt, method: "DELETE"))
+    /// True only for `204`, the server's receipt that no room is held for
+    /// the attempt and none will be admitted for it; any other answer, a
+    /// `404` or another success included, or no answer, is no receipt.
+    func releaseRoom(session: String, attempt: String) async -> Bool {
+        let r = roomRequest(session, "", attempt: attempt, method: "DELETE")
+        let answer = try? await URLSession.shared.data(for: r, delegate: NoRedirect())
+        guard let (_, response) = answer else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 204
     }
 
     /// The request that upgrades to the room's media socket.

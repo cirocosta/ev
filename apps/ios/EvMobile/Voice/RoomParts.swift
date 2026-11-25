@@ -90,15 +90,7 @@ struct ServerLink: RoomLink {
     func release(session: String, attempt: String) async -> Bool? {
         guard let info = try? await client.info() else { return false }
         guard info.capabilities.contains(LiveRoom.releaseByAttempt) else { return nil }
-        do {
-            try await client.releaseRoom(session: session, attempt: attempt)
-            return true
-        } catch let e as EvError where e.status == 404 {
-            // no such session here: no room of it is held.
-            return true
-        } catch {
-            return false
-        }
+        return await client.releaseRoom(session: session, attempt: attempt)
     }
 
     func socket(_ key: RoomKey) -> any RoomSocket {
