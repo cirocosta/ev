@@ -102,7 +102,7 @@ async fn reading_posts_the_ids_or_all_as_the_blocking_call_does() {
         ok("{}"),
         ok("{}"),
         ok(""),
-        refused("204 No Content", ""),
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".into(),
     ])
     .await;
     transport

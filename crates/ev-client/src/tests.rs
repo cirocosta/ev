@@ -1211,7 +1211,7 @@ fn async_command_retries_send_identical_bodies() {
             None,
             None,
             Some("503 Service Unavailable"),
-            Some("409 Conflict"),
+            Some("503 Service Unavailable"),
         ],
     );
     let input = Input {
@@ -1232,7 +1232,7 @@ fn async_command_retries_send_identical_bodies() {
         ));
         assert!(matches!(
             transport.discard("s", &input.id).await,
-            Err(Error::Refused { status: 409, .. })
+            Err(Error::Refused { status: 503, .. })
         ));
     });
     let seen = server.join().unwrap();
