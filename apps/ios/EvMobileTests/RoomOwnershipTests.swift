@@ -257,6 +257,9 @@ import Testing
 @MainActor
 private final class LastState {
     var state: LiveRoom.State?
+    var speaking = false
+    /// The revision and mute of each snapshot shown, in order.
+    var shown: [(revision: UInt64?, muted: Bool)] = []
 }
 
 /// A server that names its snapshot's revision is asked with the one last
@@ -279,5 +282,61 @@ private final class LastState {
     #expect(sound.captureEpoch != nil && seen.state == .ready, "a brief answer keeps the room as it was")
     link.endsRoom()
     await until("the end is read") { seen.state == .ended }
+    room.end()
+}
+
+/// A poll answered briefly for revision 1 is held while a control's
+/// answer for revision 2 is adopted: when the poll's answer arrives, the
+/// older snapshot is not shown again, and the poll is no miss (#1417).
+@MainActor @Test func aLateBriefAnswerDoesNotShowAnOlderRoom() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.revises = true
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(20)) { true }
+    let seen = LastState()
+    room.changed = { snapshot, _ in seen.shown.append((snapshot.revision, snapshot.muted)) }
+    await room.start()
+    await until("quiet polls are answered briefly") { link.briefs >= 2 }
+    link.holdsStatus = true
+    let polled = link.polled
+    await until("a brief poll is held") { link.polled == polled + 1 }
+    link.answers(muted: true) // revision 2, which the mute's answer says.
+    room.mute(true)
+    await until("the mute's answer is shown") { seen.shown.last?.revision == 2 }
+    let before = seen.shown.count
+    link.holdsStatus = false
+    link.heldStatus.continuation.yield()
+    await until("the held poll is answered, and the next") { link.polled >= polled + 2 }
+    #expect(seen.shown.dropFirst(before).allSatisfy { $0.revision == 2 && $0.muted }, "no older room shown")
+    #expect(!room.interrupted)
+    room.end()
+}
+
+/// Brief answers still carry what only the phone knows: playout that ends
+/// shows at once, and a brief answer ends a streak of misses (#1417).
+@MainActor @Test func aBriefAnswerKeepsLocalPlayoutAndEndsMisses() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    link.revises = true
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(10)) { true }
+    let seen = LastState()
+    room.changed = { _, speaking in seen.speaking = speaking }
+    await room.start()
+    await until("quiet polls are answered briefly") { link.briefs >= 2 }
+    sound.speaking = true
+    await until("playout shows") { seen.speaking }
+    let briefs = link.briefs
+    sound.speaking = false
+    await until("playout's end shows") { !seen.speaking }
+    #expect(link.briefs > briefs, "on brief answers")
+    // six misses, a brief answer, six more: never ten in a row.
+    link.failsStatus = true
+    var polled = link.polled
+    await until("six misses") { link.polled >= polled + 6 }
+    let answered = link.briefs
+    link.failsStatus = false
+    await until("a brief answer") { link.briefs > answered }
+    link.failsStatus = true
+    polled = link.polled
+    await until("six more misses") { link.polled >= polled + 6 }
+    #expect(!room.interrupted, "a brief answer ended the streak")
     room.end()
 }

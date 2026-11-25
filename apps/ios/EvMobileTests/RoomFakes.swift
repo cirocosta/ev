@@ -29,8 +29,10 @@ final class FakeSound: RoomSound, @unchecked Sendable {
         return available
     }
 
+    /// Whether what the room said is still playing out.
+    var speaking = false
     var isSpeaking: Bool {
-        false
+        speaking
     }
 
     var summary: String {
@@ -244,15 +246,18 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         if failsStatus {
             throw URLError(.notConnectedToInternet)
         }
+        // the answer is the server's as it stood when asked: a held one
+        // arrives as it was.
+        let brief = revises && kept != nil && kept?.revision == state.withLock { $0.revision }
+        let answer = try brief ? kept : snapshot()
         if holdsStatus {
             var go = heldStatus.stream.makeAsyncIterator()
             _ = await go.next()
         }
-        if revises, let kept, kept.revision == state.withLock({ $0.revision }) {
+        if brief {
             briefs += 1
-            return kept
         }
-        return try snapshot()
+        return try answer ?? snapshot()
     }
 
     func control(_: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
