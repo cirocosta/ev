@@ -2415,15 +2415,28 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 #[tokio::test]
-async fn provider_only_change_rejects_an_invalid_default_model() {
+async fn provider_only_change_rejects_an_invalid_claude_default_model() {
+    check_invalid_default_model("claude", "sonnet", "claude-sonnet-5-5").await;
+}
+
+#[tokio::test]
+async fn provider_only_change_rejects_a_blank_chat_default_model() {
+    check_invalid_default_model("chat", " ", "custom").await;
+}
+
+async fn check_invalid_default_model(adapter: &str, invalid_model: &str, valid_model: &str) {
     let (root, mut app, revision) = info_fixture(&[]);
     let (mut config, _) = app.providers.config().unwrap();
     config.connections.push(ev_provider::config::Connection {
-        id: "claude".into(),
-        name: "claude".into(),
-        adapter: "claude".into(),
-        models: vec!["claude-sonnet-5-5".into()],
-        ..ev_provider::config::Connection::default()
+        id: adapter.into(),
+        name: adapter.into(),
+        adapter: adapter.into(),
+        models: vec![valid_model.into()],
+        base_url: if adapter == "chat" {
+            "https://example.com/v1".into()
+        } else {
+            String::new()
+        },
     });
     app.providers.save(&revision, config).unwrap();
     let id = "a".repeat(32);
@@ -2438,16 +2451,16 @@ async fn provider_only_change_rejects_an_invalid_default_model() {
         app.config.config_dir.clone(),
         root.path().join("codex"),
         [
-            ("EV_PROVIDER".into(), "claude".into()),
-            ("EV_MODEL".into(), "sonnet".into()),
+            ("EV_PROVIDER".into(), adapter.into()),
+            ("EV_MODEL".into(), invalid_model.into()),
         ]
         .into(),
     ));
     assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
     let before = journal_events(&app, &id);
     let path = format!("/v1/sessions/{id}/commands");
-    let implicit = r#"{"type":"settings.change","provider":"claude"}"#;
-    let response = request(app.clone(), "POST", &path, implicit).await;
+    let implicit = json!({"type":"settings.change","provider":adapter});
+    let response = request(app.clone(), "POST", &path, &implicit.to_string()).await;
     let after = journal_events(&app, &id);
     assert_eq!(
         response.status(),
@@ -2458,14 +2471,14 @@ async fn provider_only_change_rejects_an_invalid_default_model() {
     assert_eq!(value(response).await["code"], "invalid");
     assert_eq!(after, before);
 
-    let explicit = r#"{"type":"settings.change","provider":"claude","model":"claude-sonnet-5-5"}"#;
-    let response = request(app.clone(), "POST", &path, explicit).await;
+    let explicit = json!({"type":"settings.change","provider":adapter,"model":valid_model});
+    let response = request(app.clone(), "POST", &path, &explicit.to_string()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let after = journal_events(&app, &id);
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(
         after[before.len()]["settings"],
-        json!({"provider":"claude","model":"claude-sonnet-5-5"})
+        json!({"provider":adapter,"model":valid_model})
     );
     app.sessions.shutdown().unwrap();
 }
