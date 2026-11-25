@@ -169,29 +169,29 @@ impl Discovery {
         if let Some(snapshot) = cached()? {
             return Ok(snapshot);
         }
-        let machines = match self.daemon.machines() {
-            Ok(machines) => machines,
-            Err(error) => return cached()?.ok_or(error),
-        };
-        let mut matches = machines
-            .iter()
-            .filter(|machine| machine.dns.trim_end_matches('.').eq_ignore_ascii_case(name));
-        if let (Some(machine), None) = (matches.next(), matches.next()) {
-            let cache = self.read_cache()?;
-            if cache.fresh(asked, false) {
-                return Ok(Resolution::Snapshot(
-                    cache.generation,
-                    cache.servers.clone(),
-                ));
+        let machines = self.daemon.machines();
+        if let Ok(machines) = &machines {
+            let mut matches = machines
+                .iter()
+                .filter(|machine| machine.dns.trim_end_matches('.').eq_ignore_ascii_case(name));
+            if let (Some(machine), None) = (matches.next(), matches.next()) {
+                let cache = self.read_cache()?;
+                if cache.fresh(asked, false) {
+                    return Ok(Resolution::Snapshot(
+                        cache.generation,
+                        cache.servers.clone(),
+                    ));
+                }
+                let hint = cache.last.get(&machine.dns).cloned();
+                drop(cache);
+                return Ok(Resolution::Scoped(discover_machine(
+                    machine,
+                    hint.as_deref(),
+                    self.ports(),
+                )));
             }
-            let hint = cache.last.get(&machine.dns).cloned();
-            drop(cache);
-            return Ok(Resolution::Scoped(discover_machine(
-                machine,
-                hint.as_deref(),
-                self.ports(),
-            )));
         }
+        // let an in-flight full refresh satisfy this lookup even if status failed.
         drop(scoped);
         let (generation, servers) =
             self.snapshot_from(false, asked, Some(machines), self.ports())?;
@@ -206,7 +206,7 @@ impl Discovery {
         &self,
         refresh: bool,
         asked: Instant,
-        machines: Option<Vec<Machine>>,
+        machines: Option<Result<Vec<Machine>, Error>>,
         ports: &[u16],
     ) -> Result<(u64, Vec<Server>), Error> {
         // only the full refresh owner publishes; scoped reads can borrow hints
@@ -216,7 +216,7 @@ impl Discovery {
         if cache.fresh(asked, refresh) {
             return Ok((cache.generation, cache.servers.clone()));
         }
-        let machines = machines.map_or_else(|| self.daemon.machines(), Ok)?;
+        let machines = machines.unwrap_or_else(|| self.daemon.machines())?;
         // At most four machines and ten ports per machine are probed at once.
         // A large tailnet cannot allocate one thread for every device. a free
         // worker takes the next machine, so a slow peer holds only its slot.
