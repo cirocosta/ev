@@ -605,14 +605,11 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
 /// Stream progress while slow work prepares a result, such as a session's
 /// directory. A client that disconnects cancels the work; a retry with the
 /// same request resumes it.
-pub(crate) fn prepared(
+pub(crate) fn prepared<E: Into<ServerError> + Send + 'static>(
     app: App,
     message: &'static str,
     limit: Duration,
-    work: impl FnOnce(
-        &tokio_util::sync::CancellationToken,
-        &(dyn Fn(&str) + Sync),
-    ) -> ev_session::Result<Value>
+    work: impl FnOnce(&tokio_util::sync::CancellationToken, &(dyn Fn(&str) + Sync)) -> Result<Value, E>
     + Send
     + 'static,
 ) -> Response {

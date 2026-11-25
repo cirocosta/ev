@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 const DNS: &str = "same.second.fixture";
 const WAIT: Duration = Duration::from_secs(3);
@@ -63,8 +63,6 @@ async fn tailnet(
     let reply = json!({"Self":{"DNSName":"self.fixture","UserID":42},"Peer":{
         "a":node(first_dns, &first), "b":node(DNS, &second)
     }});
-    let path = root.path().join("tailnet.sock");
-    let listener = UnixListener::bind(&path).unwrap();
     let status = Arc::new(Status::default());
     let state = status.clone();
     let router = Router::new().route(
@@ -81,6 +79,13 @@ async fn tailnet(
             (StatusCode::OK, Json(reply))
         }),
     );
+    install_tailnet(&root, &mut app, port, router);
+    (root, app, status, [first, second])
+}
+
+fn install_tailnet(root: &tempfile::TempDir, app: &mut App, port: u16, router: Router) {
+    let path = root.path().join("tailnet.sock");
+    let listener = UnixListener::bind(&path).unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     app.shared_mut().targets = Arc::new(crate::targets::Targets {
         config: app.config.clone(),
@@ -94,17 +99,20 @@ async fn tailnet(
         host: std::sync::OnceLock::new(),
         presence: crate::notifications::Presence::new(app.notifications.clone()),
     });
-    (root, app, status, [first, second])
 }
 
-async fn pull(app: App, machine: &str) -> Value {
-    let response = request(
+async fn pull_response(app: App, machine: &str) -> Response {
+    request(
         app,
         "POST",
         "/v1/volumes/pull",
         &json!({"machine":machine,"volume":"a".repeat(32)}).to_string(),
     )
-    .await;
+    .await
+}
+
+async fn pull(app: App, machine: &str) -> Value {
+    let response = pull_response(app, machine).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let frame: Value =
@@ -242,6 +250,73 @@ async fn scoped_dns_does_not_wait_for_or_publish_a_full_refresh() {
     assert_eq!(pull(app.clone(), DNS).await, error);
     assert_eq!(status.calls.load(Relaxed), 2);
     assert_eq!(probes(&peers), [1, 2]);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn scoped_dns_returns_busy_until_capacity_frees() {
+    let (root, mut app) = fixture(true);
+    let a = peer(9, 1, 0, true).await;
+    let port = a.addr.port();
+    let b = peer(9, 2, port, true).await;
+    let c = peer(9, 3, port, true).await;
+    let node = |dns: &str, peer: &Peer| json!({"DNSName":dns,"TailscaleIPs":[peer.addr.ip()],"OS":"linux","UserID":42,"Online":true});
+    let reply = json!({"Self":{"DNSName":"self.fixture","UserID":42},"Peer":{
+        "a":node("a.fixture", &a), "b":node("b.fixture", &b), "c":node("c.fixture", &c)
+    }});
+    let entered = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let router = Router::new().route(
+        "/localapi/v0/status",
+        get({
+            let entered = entered.clone();
+            let release = release.clone();
+            move || async move {
+                entered.add_permits(1);
+                release.acquire().await.unwrap().forget();
+                Json(reply)
+            }
+        }),
+    );
+    install_tailnet(&root, &mut app, port, router);
+    let first = tokio::spawn(pull(app.clone(), "a.fixture"));
+    let second = tokio::spawn(pull(app.clone(), "b.fixture"));
+    tokio::time::timeout(WAIT, entered.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let disconnected = pull_response(app.clone(), "a.fixture").await;
+    let discovery = &app.targets.discovery;
+    tokio::time::timeout(WAIT, async {
+        while discovery.fixture_waiters("a.fixture") != 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("request did not join the held route");
+    drop(disconnected);
+    assert_eq!(discovery.fixture_waiters("a.fixture"), 1);
+    let busy = tokio::time::timeout(WAIT, pull(app.clone(), "c.fixture")).await;
+    assert_eq!(c.probes.load(Relaxed), 0);
+    release.add_permits(3);
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_eq!(discovery.fixture_waiters("a.fixture"), 0);
+    assert_eq!(a.probes.load(Relaxed), 1);
+    assert_eq!(c.probes.load(Relaxed), 0);
+    let retried = pull(app.clone(), "c.fixture").await;
+    assert_eq!(c.probes.load(Relaxed), 1);
+    assert!(
+        retried["message"]
+            .as_str()
+            .unwrap()
+            .contains("volume missing on peer 3"),
+        "{retried}"
+    );
+    let busy = busy.unwrap();
+    assert_eq!(busy["status"], 503);
+    assert_eq!(busy["code"], "discovery_busy");
     app.sessions.shutdown().unwrap();
 }
 

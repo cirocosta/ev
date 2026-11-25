@@ -94,11 +94,25 @@ pub enum Resolution {
     Snapshot(u64, Vec<Server>),
 }
 
+#[derive(Debug, Clone)]
+pub enum ResolveDnsError {
+    /// No capacity for this lookup now; this says nothing about reachability.
+    Busy,
+    Unavailable(Error),
+}
+
+impl From<Error> for ResolveDnsError {
+    fn from(error: Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
 // Two independent cold routes can probe alongside the four full-refresh
-// slots. Bound joined callers too: they occupy their own blocking workers.
+// slots. Joined callers occupy blocking workers. Their slots are retained
+// until leader completion, even if the caller disconnects.
 const SCOPED_ROUTES: usize = 2;
 const SCOPED_WAITERS: usize = 8;
-type ScopedResult = Result<Resolution, Error>;
+type ScopedResult = Result<Resolution, ResolveDnsError>;
 type ScopedRoutes = Mutex<HashMap<String, ScopedRoute>>;
 
 #[derive(Default)]
@@ -170,6 +184,15 @@ impl Discovery {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn fixture_waiters(&self, name: &str) -> usize {
+        self.scoped
+            .lock()
+            .unwrap()
+            .get(name)
+            .map_or(0, |route| route.waiters.len())
+    }
+
     #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
     fn ports(&self) -> &[u16] {
         #[cfg(any(test, feature = "test-support"))]
@@ -192,7 +215,7 @@ impl Discovery {
 
     /// Use the full snapshot when warm or ambiguous. A scoped result never
     /// publishes a snapshot, even when the selected peer does not answer.
-    pub fn resolve_dns(&self, name: &str) -> Result<Resolution, Error> {
+    pub fn resolve_dns(&self, name: &str) -> Result<Resolution, ResolveDnsError> {
         let asked = Instant::now();
         let name = name.trim_end_matches('.');
         if !name.contains('.')
@@ -233,20 +256,18 @@ impl Discovery {
         }
     }
 
-    fn admit_scoped<'a>(&'a self, name: &'a str) -> Result<ScopedAdmission<'a>, Error> {
+    fn admit_scoped<'a>(&'a self, name: &'a str) -> Result<ScopedAdmission<'a>, ResolveDnsError> {
         let mut routes = self.scoped.lock().map_err(|_| lock_error())?;
         if let Some(route) = routes.get_mut(name) {
             if route.waiters.len() >= SCOPED_WAITERS {
-                return Err(Error(
-                    "too many callers waiting for scoped discovery".into(),
-                ));
+                return Err(ResolveDnsError::Busy);
             }
             let (send, recv) = mpsc::channel();
             route.waiters.push(send);
             return Ok(ScopedAdmission::Join(recv));
         }
         if routes.values().filter(|route| !route.fallback).count() >= SCOPED_ROUTES {
-            return Err(Error("scoped discovery is busy".into()));
+            return Err(ResolveDnsError::Busy);
         }
         routes.insert(name.into(), ScopedRoute::default());
         Ok(ScopedAdmission::Lead(ScopedLookup {
@@ -295,9 +316,7 @@ impl Discovery {
             let mut routes = self.scoped.lock().map_err(|_| lock_error())?;
             if routes.values().filter(|route| route.fallback).count() >= SCOPED_ROUTES {
                 drop(routes);
-                return self
-                    .cached_resolution(asked)?
-                    .ok_or_else(|| Error("scoped discovery fallback is busy".into()));
+                return self.cached_resolution(asked)?.ok_or(ResolveDnsError::Busy);
             }
             routes
                 .get_mut(name)
@@ -879,7 +898,7 @@ mod tests {
         serde_json::json!({"Self": {"DNSName": "self.example."}, "Peer": peers})
     }
 
-    fn scoped_url(result: Result<Resolution, Error>) -> String {
+    fn scoped_url(result: ScopedResult) -> String {
         match result.unwrap() {
             Resolution::Scoped(peer) => peer.url,
             Resolution::Snapshot(..) => panic!("expected a scoped result"),
@@ -908,9 +927,10 @@ mod tests {
             let started = Instant::now();
             let healthy = scope.spawn(|| discovery.resolve_dns("b.example"));
             let fast = info_request(&b);
-            assert!(
-                matches!(discovery.resolve_dns("c.example"), Err(Error(message)) if message == "scoped discovery is busy")
-            );
+            assert!(matches!(
+                discovery.resolve_dns("c.example"),
+                Err(ResolveDnsError::Busy)
+            ));
             let extra_probe = a.accept();
             assert_eq!(b.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
             reply(&fast, 200, ev_protocol::API.into());
@@ -1010,21 +1030,26 @@ mod tests {
                 assert!(Instant::now() < until, "waiter did not join the held route");
                 std::thread::sleep(Duration::from_millis(1));
             }
-            // Fill the other waiter slots, then cancel those receivers. The
-            // remaining waiter must still get the result and the slot clear.
-            let cancelled: Vec<_> = (1..SCOPED_WAITERS)
+            // Receiver drops model a failed notification, not HTTP cancellation.
+            let disconnected: Vec<_> = (1..SCOPED_WAITERS)
                 .map(|_| match discovery.admit_scoped("a.example").unwrap() {
                     ScopedAdmission::Join(waiter) => waiter,
                     ScopedAdmission::Lead(_) => panic!("expected to join the held route"),
                 })
                 .collect();
-            assert!(
-                matches!(discovery.resolve_dns("a.example"), Err(Error(message)) if message == "too many callers waiting for scoped discovery")
-            );
-            drop(cancelled);
+            assert!(matches!(
+                discovery.resolve_dns("a.example"),
+                Err(ResolveDnsError::Busy)
+            ));
+            drop(disconnected);
+            assert!(matches!(
+                discovery.resolve_dns("a.example"),
+                Err(ResolveDnsError::Busy)
+            ));
             reply(&held, 200, ev_protocol::API.into());
             let first = scoped_url(leader.join().unwrap());
             assert_eq!(scoped_url(waiter.join().unwrap()), first);
+            assert!(discovery.scoped.lock().unwrap().is_empty());
             assert_eq!(
                 calls.load(Ordering::Relaxed),
                 1,
