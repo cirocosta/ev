@@ -3516,6 +3516,14 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
 
     let untracked = get(format!("{url}?path=untracked&git_head=defer")).await;
     assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
+    let before = calls();
+    // keep the inode, length, and mtime so only the content can invalidate HEAD.
+    rewrite_preserving_mtime(&repo.join("untracked"), "old");
+    assert_eq!(
+        head("untracked", &untracked).await,
+        json!({"git_head": null})
+    );
+    assert_eq!(calls(), before, "same-length edit ran Git");
     std::fs::remove_file(repo.join("untracked")).unwrap();
     let before = calls();
     let version = untracked["head_version"].as_str().unwrap();
@@ -3529,6 +3537,17 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(calls(), before, "missing file ran Git");
     git_calls.lock().unwrap().remove(&repo);
+}
+
+fn rewrite_preserving_mtime(path: &std::path::Path, content: &str) {
+    let file = std::fs::File::open(path).unwrap();
+    let metadata = file.metadata().unwrap();
+    assert_eq!(metadata.len(), content.len() as u64);
+    let modified = metadata.modified().unwrap();
+    std::fs::write(path, content).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(file.metadata().unwrap().modified().unwrap(), modified);
 }
 
 #[tokio::test]
