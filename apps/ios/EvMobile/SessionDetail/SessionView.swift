@@ -213,10 +213,9 @@ struct SessionView: View {
         )
     }
 
-    /// The held message as it is known now: a steer whose turn ended is
-    /// sent again under a new id, and stays the same message.
+    /// The held message.
     private var target: String? {
-        anchor.map(model.latest)
+        anchor
     }
 
     /// Notes where a message sits, if it is the one held.

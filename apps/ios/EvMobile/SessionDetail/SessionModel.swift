@@ -101,7 +101,6 @@ final class SessionModel {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
     @ObservationIgnored private var recorded: Set<String> = []
-    @ObservationIgnored private var replaced: [String: String] = [:] // inputs sent anew, by their first id.
     private var infoDirty = false
     var error: String?
     var claiming = false // a Take Control on its way: one at a time (#1500).
@@ -328,9 +327,7 @@ final class SessionModel {
     /// from the editable draft. A failure keeps it here to retry with the
     /// same id, so a lost receipt can never run it twice.
     @discardableResult
-    func send(
-        _ text: String, mode: InputTarget, attachments: [Attachment] = [], again: Bool = false
-    ) -> String? {
+    func send(_ text: String, mode: InputTarget, attachments: [Attachment] = []) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, mode.turn != "" else { return nil }
         let item = Outgoing(
@@ -341,14 +338,13 @@ final class SessionModel {
             turn: mode.turn
         )
         outgoing.append(item)
-        // a message the model sends again under a new id is the same
-        // message to whoever holds it in view: found through `latest`.
-        if !again {
-            sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
-        }
+        sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
         Task { await deliver(item) }
         return item.id
     }
+
+    /// What a steer says when its turn ended before it arrived.
+    static let missedTurn = "Its turn ended before it arrived. Edit it to queue it for the next turn."
 
     func retry(_ item: Outgoing) {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].failure != nil else { return }
@@ -389,15 +385,13 @@ final class SessionModel {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].acknowledged = true
             }
-        } catch let e as EvError where e.missedSteerTurn && item.turn != nil {
-            // the turn it steered ended first, so the server recorded
-            // nothing; queue it for the next turn under a new id.
-            outgoing.removeAll { $0.id == item.id }
-            // whoever waits on the old id finds the new one.
-            replaced[item.id] = send(item.text, mode: .queue, attachments: item.attachments, again: true)
         } catch {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
-                outgoing[i].failure = error.localizedDescription
+                // a steer whose turn ended is not queued by itself: the refusal
+                // speaks for the journal that answered, which may not be the
+                // one steered. the person queues it, from Edit when refused.
+                let missed = (error as? EvError)?.missedSteerTurn == true
+                outgoing[i].failure = missed ? Self.missedTurn : error.localizedDescription
                 // only the server's own refusal, with no doubtful attempt
                 // before it, says nothing was recorded. a gateway's error
                 // or a lost connection leaves delivery unknown.
@@ -540,7 +534,7 @@ extension SessionModel {
     /// What the session answered to the input `id`, or to the input that
     /// took its place.
     func reply(to id: String) -> InputReply {
-        transcript.reply(toInput: latest(id))
+        transcript.reply(toInput: id)
     }
 
     /// Asks the server what it can run sessions on, once.
@@ -567,18 +561,7 @@ extension SessionModel {
 
     /// The send of `id`, or of what took its place, failed.
     func failed(_ id: String) -> Bool {
-        let id = latest(id)
-        return outgoing.contains { $0.id == id && $0.failure != nil }
-    }
-
-    /// The input that stands for `id` now: a steer whose turn ended first
-    /// is sent again under a new id.
-    func latest(_ id: String) -> String {
-        var id = id
-        while let next = replaced[id] {
-            id = next
-        }
-        return id
+        outgoing.contains { $0.id == id && $0.failure != nil }
     }
 }
 

@@ -462,35 +462,66 @@ func aGenericSteerConflictDoesNotQueueAnotherInput(afterTimeout: Bool) async thr
     }
 }
 
-/// A steer whose turn ended first is sent again under a new id; whoever
-/// waits on the first id finds the second.
+private let turnEnded = EvError(status: 409, code: "conflict", message: "the turn ended", reason: "steer_turn_mismatch")
+
+/// A steer whose turn ended first is not queued by itself: the refusal
+/// speaks for the journal that answered, which may be a replacement of
+/// the one steered. Nothing more is posted; the message stays, refused,
+/// and Edit hands it back whole to be queued by the person.
 @MainActor
 @Test
-func aSteerSentAgainIsFoundByItsFirstId() async throws {
+func aMissedSteerIsNotQueuedByItself() async throws {
     let receipts = Receipts()
     let model = session(receipts)
     let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
-    let first = try #require(model.send("to the left", mode: .steer("t1")))
+    let steer = try #require(model.send("to the left", mode: .steer("t1")))
     await receipts.settle(posts: 1)
-    receipts.fail(
-        first,
-        with: EvError(status: 409, code: "conflict", message: "the turn ended", reason: "steer_turn_mismatch")
-    )
-    await receipts.settle(posts: 2)
-    let second = receipts.posted[1]
-    #expect(second != first)
-    #expect(model.latest(first) == second)
-    #expect(!model.failed(first))
-    receipts.lose(second)
-    while !model.failed(first) {
+    receipts.fail(steer, with: turnEnded)
+    while !model.failed(steer) {
         await Task.yield()
     }
+    await settle()
+    #expect(receipts.posted == [steer], "no queue was posted")
+    let item = try #require(model.outgoing.first)
+    #expect(item.rejected && item.failure == SessionModel.missedTurn)
+    let back = try #require(model.takeBack(item))
+    #expect(back.text == "to the left" && model.outgoing.isEmpty)
 }
 
-/// The feed holds the message a send put there: a send names it, a retry
-/// names it again, and a steer sent again under a new id stays the same
-/// message, found through its first id, without counting as a new send.
+/// The steer's first answer was lost: it may be in the journal steered,
+/// which another may have replaced since. Its retry is refused as a
+/// missed turn by whichever journal answers. Still nothing is queued,
+/// and the message stays, its delivery unknown, never edited into a
+/// second copy.
+@MainActor
+@Test
+func aMissedSteerAfterALostAnswerStaysUnconfirmed() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let steer = try #require(model.send("to the left", mode: .steer("t1")))
+    await receipts.settle(posts: 1)
+    receipts.lose(steer)
+    while !model.failed(steer) {
+        await Task.yield()
+    }
+    model.retry(model.outgoing[0])
+    await receipts.settle(posts: 2)
+    receipts.fail(steer, with: turnEnded)
+    while !model.failed(steer) {
+        await Task.yield()
+    }
+    await settle()
+    #expect(receipts.posted == [steer, steer], "the same input twice, and no queue")
+    let item = try #require(model.outgoing.first)
+    #expect(item.uncertain && !item.rejected && item.text == "to the left")
+    #expect(model.takeBack(item) == nil, "not handed back to be sent anew")
+}
+
+/// The feed holds the message a send put there: a send names it, and a
+/// retry names it again.
 @MainActor
 @Test
 func theHeldMessageFollowsTheSend() async throws {
@@ -512,15 +543,13 @@ func theHeldMessageFollowsTheSend() async throws {
     let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
     let steer = try #require(model.send("to the left", mode: .steer("t1")))
-    let before = model.sent
+    #expect(model.sent == .init(id: steer, revision: 3))
     await receipts.settle(posts: 3)
-    receipts.fail(
-        steer,
-        with: EvError(status: 409, code: "conflict", message: "the turn ended", reason: "steer_turn_mismatch")
-    )
-    await receipts.settle(posts: 4)
-    #expect(model.sent == before, "sent again by the model, not by the person")
-    #expect(model.latest(steer) == receipts.posted[3])
+    receipts.fail(steer, with: turnEnded)
+    while !model.failed(steer) {
+        await Task.yield()
+    }
+    #expect(receipts.posted.count == 3, "a missed steer is not sent again by the model")
 }
 
 /// A settings change that is accepted and cannot be read back keeps the

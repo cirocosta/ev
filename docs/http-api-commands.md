@@ -126,9 +126,12 @@ nothing. The same `id` with other content answers `409` with
 An input with `turn` never starts a turn. An exact retry of an admitted
 input still answers `200` after that turn ends. For a new input whose
 named turn is no longer running, the server can return
-`409 conflict` with `"reason": "steer_turn_mismatch"`. A client may then
-queue a replacement with a fresh id. A generic `409 conflict`, including
-one from an older server, does not establish that the target turn ended.
+`409 conflict` with `"reason": "steer_turn_mismatch"`. The check runs in
+the journal that answers: after a journal replacement under the same
+session id it proves nothing about the one steered, so a client should
+let the person queue a replacement with a fresh id rather than do it
+itself. A generic `409 conflict`, including one from an older server,
+does not establish that the target turn ended.
 
 If the server admits the input and the turn ends before it reads it,
 the server records a `discard` with the reason
