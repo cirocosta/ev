@@ -90,10 +90,14 @@ import Testing
     link.reply.continuation.yield(true)
     // the cut's own answer, adopted: the speaker plays newer sound again.
     await until("the cut is answered") { !room.cutting }
+    // each at its own boundary: the old epoch stays out after the answer,
+    // and the newest plays.
     link.socket.deliver(sequence: 5, epoch: 2)
+    await until("the old-epoch packet is handled") { link.socket.entered == 6 }
+    #expect(sound.played == 1, "the old epoch stays out after the answer")
     link.socket.deliver(sequence: 6, epoch: 3)
-    await until("the last two packets are handled") { link.socket.entered == 7 }
-    #expect(sound.played == 2)
+    await until("the newest packet is handled") { link.socket.entered == 7 }
+    #expect(sound.played == 2, "the newest epoch plays")
     room.end()
 }
 
