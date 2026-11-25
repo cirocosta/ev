@@ -309,7 +309,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = heartbeat(&mut Jitter::new());
         let mut attached = attached;
-        let mut first = true;
+        let mut lineage: Option<String> = None;
         let mut reattaches = 0;
         loop {
             let (replay, live, next) = match &mut attached {
@@ -324,11 +324,19 @@ fn follow(app: App, id: String, attached: ev_session::Attached, view: EventView)
                     dormant.next,
                 ),
             };
+            let Some(current) = live["live"]["lineage"].as_str() else {
+                return;
+            };
+            let first = lineage.is_none();
+            if lineage.get_or_insert_with(|| current.to_owned()) != current {
+                // the cursor belongs to another history. Let the client reconnect.
+                return;
+            }
             if !send_replay(&sender, replay, live).await {
                 return;
             }
             // the first replay's end flushes a compressed stream.
-            if std::mem::take(&mut first) && !send(&sender, Vec::new()).await {
+            if first && !send(&sender, Vec::new()).await {
                 return;
             }
             // a shutdown before this task subscribed changes nothing later.

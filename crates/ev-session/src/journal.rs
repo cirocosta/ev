@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::MetadataExt as _,
     path::Path,
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -48,6 +49,9 @@ impl EncodedRecord<'_> {
 
 trait Storage: Write + Send {
     fn truncate(&mut self, size: u64) -> std::io::Result<()>;
+    fn metadata(&self) -> Option<std::fs::Metadata> {
+        None
+    }
     /// Make the written bytes durable, returning how long that took.
     fn sync(&mut self) -> std::io::Result<Duration>;
     fn unlock(&mut self) -> std::io::Result<()> {
@@ -55,6 +59,9 @@ trait Storage: Write + Send {
     }
 }
 impl Storage for File {
+    fn metadata(&self) -> Option<std::fs::Metadata> {
+        File::metadata(self).ok()
+    }
     fn truncate(&mut self, size: u64) -> std::io::Result<()> {
         self.set_len(size)?;
         self.seek(SeekFrom::Start(size))?;
@@ -108,6 +115,8 @@ struct Seq {
 
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
+    pub(crate) file: (u64, u64),
+    pub(crate) lineage: String,
     pub(crate) size: u64,
     /// Each record's journaled line, newline included, shared with the
     /// authority's retained messages and with subscribers. The lines of
@@ -148,6 +157,8 @@ impl Journal {
     fn from_parts(storage: Box<dyn Storage>, size: u64, lines: Vec<Bytes>, ends: Vec<u64>) -> Self {
         Self {
             storage,
+            file: (0, 0),
+            lineage: crate::new_id(),
             size,
             lines,
             ends,
@@ -258,7 +269,7 @@ impl Journal {
         scan_text(&open_bounded(path)?, each).map(|_| ())
     }
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        Self::open_with_lines(path, |_, _| Ok(()))
+        Self::open_with_lines(path, |_, _| Ok(()), || {})
     }
     /// Lock and open the journal, passing each record to `each` in order as
     /// its line's text, checked to be one JSON value but not decoded, and
@@ -266,14 +277,25 @@ impl Journal {
     pub(crate) fn open_with_lines(
         path: &Path,
         each: impl FnMut(&str, &Bytes) -> Result<()>,
+        on_trim: impl FnOnce(),
     ) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).append(true);
         private_options(&mut options);
         let file = options.open(path)?;
         lock_writer(&file)?;
-        match Self::load(&file, each) {
-            Ok((size, lines, ends)) => Ok(Self::from_parts(Box::new(file), size, lines, ends)),
+        match file
+            .metadata()
+            .map_err(SessionError::from)
+            .and_then(|metadata| {
+                Self::load(&file, &metadata, each, on_trim)
+                    .map(|(size, lines, ends)| (metadata, size, lines, ends))
+            }) {
+            Ok((metadata, size, lines, ends)) => {
+                let mut journal = Self::from_parts(Box::new(file), size, lines, ends);
+                journal.file = (metadata.dev(), metadata.ino());
+                Ok(journal)
+            }
             Err(error) => {
                 // closing alone keeps the lock while a child forked meanwhile
                 // holds the open file, until it execs.
@@ -286,10 +308,11 @@ impl Journal {
     /// returning its size, lines, and record ends.
     fn load(
         file: &File,
+        metadata: &std::fs::Metadata,
         mut each: impl FnMut(&str, &Bytes) -> Result<()>,
+        on_trim: impl FnOnce(),
     ) -> Result<(u64, Vec<Bytes>, Vec<u64>)> {
-        let metadata = file.metadata()?;
-        check_bounded(&metadata)?;
+        check_bounded(metadata)?;
         let mut lines = Vec::new();
         let (ends, size) = scan_text(file, |text, line| {
             each(text, &line)?;
@@ -300,6 +323,7 @@ impl Journal {
         // sync a metadata commit and changes the listing cache stamp.
         if size < metadata.len() {
             file.set_len(size)?;
+            on_trim();
         }
         // records a crashed writer completed but never synced become durable
         // before this owner acts on them.
@@ -455,6 +479,7 @@ impl Journal {
             .map(|line| Ok(Arc::new(serde_json::from_slice::<Value>(line)?)))
             .collect::<Result<Vec<_>>>()?;
         self.storage.truncate(self.size)?;
+        self.lineage = crate::new_id();
         let lines = self.write_pending()?;
         Ok(events.into_iter().zip(lines).collect())
     }
@@ -490,6 +515,9 @@ impl Journal {
             .iter()
             .filter(move |line| finder.find(line).is_some())
             .map(|line| decode(line))
+    }
+    pub(crate) fn metadata(&self) -> Option<std::fs::Metadata> {
+        self.storage.metadata()
     }
     /// Release the writer lock and close the file, so another owner may
     /// open the journal; later writes and reads fail.
@@ -1446,18 +1474,22 @@ mod ownership_tests {
         let mut child = 0;
         // fork while the journal is open and locked, as a concurrent spawn
         // does; the child keeps the descriptor until it execs or exits.
-        let opened = Journal::open_with_lines(&path, |_, _| {
-            child = unsafe { libc::fork() };
-            assert!(child >= 0);
-            if child == 0 {
-                let mut byte = 0u8;
-                unsafe {
-                    libc::read(go, (&raw mut byte).cast(), 1);
-                    libc::_exit(0);
+        let opened = Journal::open_with_lines(
+            &path,
+            |_, _| {
+                child = unsafe { libc::fork() };
+                assert!(child >= 0);
+                if child == 0 {
+                    let mut byte = 0u8;
+                    unsafe {
+                        libc::read(go, (&raw mut byte).cast(), 1);
+                        libc::_exit(0);
+                    }
                 }
-            }
-            Err(SessionError::invalid("refused"))
-        });
+                Err(SessionError::invalid("refused"))
+            },
+            || {},
+        );
         assert_eq!(opened.err().map(|e| e.code), Some(ErrorCode::Invalid));
         let reopened = Journal::open(&path).map(|journal| journal.len());
         release.write_all(b"x").unwrap();

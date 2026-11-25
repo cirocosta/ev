@@ -315,7 +315,7 @@ impl Manager {
             return session.receive_mail(mail);
         }
         // another writer holds the journal; nothing was written, so a retry is safe.
-        let (mut journal, state) = crate::open_journal(&self.path(id)).map_err(|error| {
+        let (mut journal, state) = self.open_managed_journal(id).map_err(|error| {
             // a fence may have removed the journal while this waited.
             if !self.path(id).is_file() {
                 SessionError::not_found()

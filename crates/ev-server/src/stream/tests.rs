@@ -48,11 +48,12 @@ fn fixture() -> (tempfile::TempDir, App, std::sync::Arc<ev_session::Session>) {
 }
 
 fn journal(root: &tempfile::TempDir) -> Vec<u8> {
-    std::fs::read(
-        root.path()
-            .join("state/sessions/0123456789abcdef0123456789abcdef.jsonl"),
-    )
-    .unwrap()
+    std::fs::read(journal_path(root)).unwrap()
+}
+
+fn journal_path(root: &tempfile::TempDir) -> std::path::PathBuf {
+    root.path()
+        .join(format!("state/sessions/{}.jsonl", session_id()))
 }
 
 /// Read `body` until it holds at least `length` bytes.
@@ -255,6 +256,99 @@ async fn ends(body: &mut Body) {
             Err(elapsed) => panic!("the stream did not end: {elapsed}"),
         }
     }
+}
+
+async fn live_lineage(app: &App, after: u64) -> Value {
+    let mut body = events(app.clone(), session_id(), after, EventView::Full)
+        .await
+        .unwrap()
+        .into_body();
+    let mut received = Vec::new();
+    loop {
+        let length = received.len() + 1;
+        read(&mut body, &mut received, length).await;
+        if let Some(lineage) = received.split(|byte| *byte == b'\n').find_map(|line| {
+            let frame = serde_json::from_slice::<Value>(line).ok()?;
+            (frame["type"] == "live").then(|| frame["live"]["lineage"].clone())
+        }) {
+            return lineage;
+        }
+    }
+}
+
+#[tokio::test]
+async fn journal_lineage_changes_after_a_same_length_offline_restore() {
+    let (root, app, session) = fixture();
+    title(&session, "first");
+    session.close("first").unwrap();
+    drop(session);
+    let before = journal(&root);
+    let cursor = records(&before).len() as u64;
+    let lineage = live_lineage(&app, cursor).await;
+    app.sessions.shutdown().unwrap();
+    drop(app);
+
+    let restored = String::from_utf8(before.clone())
+        .unwrap()
+        .replace("title from first", "title from other");
+    assert_ne!(restored.as_bytes(), before);
+    assert_eq!(restored.len(), before.len());
+    assert_eq!(records(restored.as_bytes()).last(), records(&before).last());
+    // An independent app has no in-memory state from the original process.
+    let restarted = tempfile::tempdir().unwrap();
+    let app = test_app(&restarted);
+    let path = journal_path(&restarted);
+    std::fs::write(&path, before).unwrap();
+    std::fs::write(path, restored).unwrap();
+    assert_ne!(live_lineage(&app, cursor).await, lineage);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn journal_lineage_survives_appends_and_unload_reload() {
+    let (root, app, session) = fixture();
+    let lineage = live_lineage(&app, 1).await;
+    assert!(lineage.as_str().is_some_and(|id| !id.is_empty()));
+    title(&session, "first");
+    let cursor = records(&journal(&root)).len() as u64;
+    assert_eq!(live_lineage(&app, cursor).await, lineage);
+    drop(session);
+    unload(&app);
+    assert_eq!(live_lineage(&app, cursor).await, lineage);
+    assert_eq!(app.sessions.loaded_infos().len(), 0);
+    let session = app.sessions.get(&session_id()).unwrap();
+    assert_eq!(live_lineage(&app, cursor).await, lineage);
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn journal_lineage_change_ends_an_existing_http_stream() {
+    let (root, app, session) = fixture();
+    let mut body = events(app.clone(), session_id(), 1, EventView::Full)
+        .await
+        .unwrap()
+        .into_body();
+    read(&mut body, &mut Vec::new(), 1).await; // initial live frame
+    drop(session);
+    unload(&app);
+    let (replacement_root, replacement_app, replacement_session) = fixture();
+    title(&replacement_session, "replacement");
+    drop(replacement_session);
+    replacement_app.sessions.shutdown().unwrap();
+    let replacement = root.path().join("replacement");
+    std::fs::write(&replacement, journal(&replacement_root)).unwrap();
+    std::fs::rename(replacement, journal_path(&root)).unwrap();
+    // Skip the initial flush marker, but reject any replay or second live frame.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = body.frame().await {
+            let data = frame.unwrap().into_data().unwrap();
+            assert_eq!(data, Bytes::new(), "the stream continued after replacement");
+        }
+    })
+    .await
+    .unwrap();
+    app.sessions.shutdown().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

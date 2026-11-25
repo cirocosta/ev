@@ -793,7 +793,7 @@ impl Manager {
         let session = if let Some(session) = loaded {
             session
         } else {
-            let (journal, state) = match crate::open_journal(&self.path(id)) {
+            let (journal, state) = match self.open_managed_journal(id) {
                 Ok(opened) => opened,
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),

@@ -2,8 +2,8 @@
 //! loaded session through a passive subscription, which an unload ends;
 //! it reads a settled, unloaded session's records from its journal and
 //! waits for a change, then attaches again from the cursor after the
-//! records it has. Each attach starts from that cursor, so a viewer never
-//! misses or repeats a record across the handoffs.
+//! records it has. A viewer can use that cursor across handoffs only
+//! while the journal's lineage is unchanged.
 //!
 //! A dormant read holds a reservation of the id and runs, as a load does,
 //! so no load, unload, or fence (mail, lifecycle work) writes the journal
@@ -81,6 +81,7 @@ const SPARSE: usize = if cfg!(test) { 16 } else { 1024 };
 /// file is the same one and as long.
 struct Synced {
     file: (u64, u64),
+    lineage: String,
     durable: u64,
     /// (records, the byte where the last of them ends), ascending.
     marks: Vec<(u64, u64)>,
@@ -88,6 +89,20 @@ struct Synced {
     sparse: Vec<(u64, u64)>,
 }
 impl Synced {
+    fn new(file: (u64, u64), lineage: String) -> Self {
+        Self {
+            file,
+            lineage,
+            durable: 0,
+            marks: Vec::new(),
+            sparse: Vec::new(),
+        }
+    }
+
+    fn matches(&self, file: (u64, u64), size: u64) -> bool {
+        self.file == file && self.durable <= size
+    }
+
     /// The last mark at or before cursor `after`, else the start.
     fn base(&self, after: u64) -> (u64, u64) {
         let last = |marks: &[(u64, u64)]| {
@@ -181,14 +196,21 @@ impl Dormancy {
     }
     /// Keep what an unloaded session's viewers and next load need: call
     /// it under the session's lock, with its journal fully synced.
-    pub(crate) fn park(&self, id: &str, controller: &str, journal: &Journal, file: (u64, u64)) {
+    pub(crate) fn park(
+        &self,
+        id: &str,
+        controller: &str,
+        journal: &Journal,
+        metadata: &std::fs::Metadata,
+    ) {
         let mut parked = lock(&self.parked);
         let parked = parked.entry(id.to_owned()).or_default();
         controller.clone_into(&mut parked.controller);
         let ends = journal.ends();
         let first = ends.len().saturating_sub(MARKS);
         parked.synced = Some(Synced {
-            file,
+            file: (metadata.dev(), metadata.ino()),
+            lineage: journal.lineage.clone(),
             durable: journal.size,
             marks: (first..ends.len())
                 .map(|index| (index as u64 + 1, ends[index]))
@@ -205,6 +227,43 @@ impl Dormancy {
 }
 
 impl Manager {
+    pub(crate) fn open_managed_journal(
+        &self,
+        id: &str,
+    ) -> Result<(Journal, crate::AuthoritativeState)> {
+        let (mut journal, state) = crate::open_journal(&self.path(id), || {
+            // invalidate even if the sync after truncation fails.
+            if let Some(parked) = lock(&self.dormancy.parked).get_mut(id) {
+                parked.synced = None;
+            }
+            self.signal_changed(id);
+        })?;
+        self.reconcile_lineage(id, &mut journal);
+        Ok((journal, state))
+    }
+
+    /// Carry continuity from dormant reads or an unload into a writer.
+    fn reconcile_lineage(&self, id: &str, journal: &mut Journal) {
+        let changed = {
+            let mut parked = lock(&self.dormancy.parked);
+            let synced = &mut parked.entry(id.to_owned()).or_default().synced;
+            if let Some(previous) = synced
+                .as_ref()
+                .filter(|old| old.matches(journal.file, journal.size))
+            {
+                journal.lineage.clone_from(&previous.lineage);
+                false
+            } else {
+                synced
+                    .replace(Synced::new(journal.file, journal.lineage.clone()))
+                    .is_some()
+            }
+        };
+        if changed {
+            self.signal_changed(id);
+        }
+    }
+
     /// Follow session `id` after cursor `after` without loading it when it
     /// is settled; an unsettled session loads, so recovery and resumed
     /// work record what they must, as before.
@@ -268,7 +327,7 @@ impl Manager {
         }
         self.dormancy.step(id, "described");
         let (changed, watch) = self.watch(id);
-        let (replay, next) = self.read_dormant(id, after)?;
+        let (replay, next, lineage) = self.read_dormant(id, after)?;
         self.dormancy.step(id, "read");
         drop(running);
         drop(reservation);
@@ -278,7 +337,7 @@ impl Manager {
             live: frame(
                 "live",
                 "live",
-                json!({"controller":self.dormancy.controller(id),"status":{"activity":""},"text":""}),
+                json!({"lineage":lineage,"controller":self.dormancy.controller(id),"status":{"activity":""},"text":""}),
             ),
             changed,
             _watch: watch,
@@ -286,7 +345,7 @@ impl Manager {
     }
     /// The records of unloaded session `id` after `after`; call it under
     /// a reservation of the id.
-    fn read_dormant(&self, id: &str, after: u64) -> Result<(Vec<u8>, u64)> {
+    fn read_dormant(&self, id: &str, after: u64) -> Result<(Vec<u8>, u64, String)> {
         let file = Journal::open_reader(&self.path(id))?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
@@ -295,13 +354,8 @@ impl Manager {
         let mut synced = lock(&self.dormancy.parked)
             .get_mut(id)
             .and_then(|parked| parked.synced.take())
-            .filter(|synced| synced.file == identity && synced.durable <= metadata.len())
-            .unwrap_or(Synced {
-                file: identity,
-                durable: 0,
-                marks: Vec::new(),
-                sparse: Vec::new(),
-            });
+            .filter(|synced| synced.matches(identity, metadata.len()))
+            .unwrap_or_else(|| Synced::new(identity, crate::new_id()));
         let read = (|| {
             // a writer that stopped, or a mail write whose sync failed, can
             // leave bytes no sync made durable.
@@ -322,7 +376,7 @@ impl Manager {
                 .read
                 .fetch_add(metadata.len() - offset, Ordering::Relaxed);
             synced.mark(next, end);
-            Ok((replay, next))
+            Ok((replay, next, synced.lineage.clone()))
         })();
         lock(&self.dormancy.parked)
             .entry(id.to_owned())

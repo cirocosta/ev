@@ -2465,6 +2465,7 @@ async fn info_advertises_route_capabilities() {
             .any(|c| c == "interrupt-take-control-v1"),
         "{info}"
     );
+    assert!(capabilities.iter().any(|c| c == "journal-lineage-v1"));
     assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
@@ -2481,6 +2482,7 @@ async fn info_advertises_route_capabilities() {
                     | "archive-incarnation-precondition-v1"
                     | "interrupt-take-control-v1"
                     | "file-head-defer-v1"
+                    | "journal-lineage-v1"
                     | "decision-take-control-v1"
             )
         )),
@@ -4021,6 +4023,7 @@ async fn info_keeps_the_provider_row_schema() {
             "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
+            "journal-lineage-v1",
             "decision-take-control-v1"
         ])
     );
@@ -4082,6 +4085,7 @@ async fn info_reads_credentials_on_every_request() {
             "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
+            "journal-lineage-v1",
             "decision-take-control-v1"
         ])
     );
@@ -4147,6 +4151,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
+            "journal-lineage-v1",
             "decision-take-control-v1"
         ])
     );
