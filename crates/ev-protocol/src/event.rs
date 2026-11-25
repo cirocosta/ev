@@ -2473,7 +2473,11 @@ pub fn jira_issue_url(raw: &str) -> Option<(url::Url, &str)> {
         url::Host::Ipv6(ip) => ip.is_loopback(),
         url::Host::Domain(_) => false,
     };
-    (scheme == "https" || (scheme == "http" && loopback)).then_some((url, key))
+    ((scheme == "https" || (scheme == "http" && loopback))
+        && url.path().strip_prefix('/') == Some(path)
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some((url, key))
 }
 
 #[must_use]
@@ -3181,6 +3185,8 @@ mod input_tests {
             "https://token@acme.atlassian.net/browse/PAY-123",
             "https://acme.atlassian.net/browse/PAY-123?token=query",
             "https://acme.atlassian.net/browse/PAY-123#token",
+            "https://acme.atlassian.net/browse/PAY-123?",
+            "https://acme.atlassian.net/browse/PAY-123#",
             "https://acme.atlassian.net/other/../browse/PAY-123",
             "https://acme.atlassian.net/browse/PAY%2D123",
             "https://acme.atlassian.net/browse/PAY-123/",

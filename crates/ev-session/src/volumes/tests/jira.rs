@@ -100,6 +100,8 @@ fn refuses_wrong_origin_and_mixed_selectors_before_network_and_redacts_errors() 
     for input in [
         inputs(&other)[0].clone(),
         json!({"name":"ticket","jira":format!("{}/browse/PAY-123?secret={TOKEN}", http.url)}),
+        json!({"name":"ticket","jira":format!("{}/browse/PAY-123#", http.url)}),
+        json!({"name":"ticket","jira":format!("{}/browse/PAY-123/", http.url)}),
         json!({"name":"ticket","jira":inputs(&http)[0]["jira"],"volume":"a".repeat(64)}),
         json!({"name":"ticket","jira":inputs(&http)[0]["jira"],"path":"issue.json"}),
     ] {
@@ -116,6 +118,71 @@ fn refuses_wrong_origin_and_mixed_selectors_before_network_and_redacts_errors() 
     assert!(!error.message.contains(TOKEN));
     assert_eq!(fixture.manager.list_volumes().unwrap().as_slice(), &[]);
     assert_eq!(http.count("GET", "/rest/api/3/issue/PAY-123"), 1);
+}
+
+#[test]
+fn refuses_to_reuse_a_capture_with_invalid_files() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let inputs = inputs(&http);
+    let session = fixture.create(&new_id(), &inputs).unwrap();
+    let handle = &header(&session).inputs[0].volume;
+    let data = fixture.manager.get_volume(handle).unwrap().path;
+    let issue = data.join(JIRA_FILE);
+    let bytes = fs::read(&issue).unwrap();
+    let refuses_reuse = || {
+        let id = new_id();
+        let error = fixture.create(&id, &inputs).err().unwrap();
+        assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+        assert!(error.message.contains("integrity verification"));
+        assert!(!fixture.manager.path(&id).exists());
+    };
+
+    let extra = data.join("extra.txt");
+    fs::write(&extra, b"unexpected file").unwrap();
+    refuses_reuse();
+    fs::remove_file(extra).unwrap();
+    fs::remove_file(&issue).unwrap();
+    refuses_reuse();
+    fs::create_dir(&issue).unwrap();
+    refuses_reuse();
+    fs::remove_dir(&issue).unwrap();
+    fs::File::create(&issue)
+        .unwrap()
+        .set_len(super::super::capture::MAX_JIRA_CAPTURE + 1)
+        .unwrap();
+    refuses_reuse();
+    fs::write(&issue, b"{}\n").unwrap();
+    refuses_reuse();
+    fs::write(&issue, &bytes).unwrap();
+    let retry = fixture.create(&new_id(), &inputs).unwrap();
+    assert_eq!(&header(&retry).inputs[0].volume, handle);
+    assert_eq!(
+        fs::read(cwd(&retry).join("ticket").join(JIRA_FILE)).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn jira_retirement_does_not_wait_for_a_store_reader() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let volumes = fixture.manager.volume_store().unwrap();
+    let input: VolumeInput = serde_json::from_value(inputs(&http)[0].clone()).unwrap();
+    let capture = fixture
+        .manager
+        .resolve_jira(&input, &volumes, &CancellationToken::new())
+        .unwrap();
+    let reader = volumes.reader(&capture.volume).unwrap();
+    let start = std::time::Instant::now();
+    let error = fixture.manager.destroy_volume(&capture.volume).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+    assert!(start.elapsed() < Duration::from_millis(1500));
+    assert!(reader.volume().path.exists());
+    drop(reader);
+    fixture.manager.destroy_volume(&capture.volume).unwrap();
 }
 
 #[test]
@@ -165,13 +232,32 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
         fixture.manager.destroy_volume(&capture).unwrap_err().code,
         ErrorCode::Conflict
     );
+    let issue = fixture
+        .manager
+        .get_volume(&capture)
+        .unwrap()
+        .path
+        .join(JIRA_FILE);
+    let bytes = fs::read(&issue).unwrap();
+    fs::write(&issue, b"{}\n").unwrap();
+    let error = fixture.create(&id, &inputs).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+    assert!(error.message.contains("integrity verification"));
+    assert!(
+        !path.exists(),
+        "failed composition must not publish partial files"
+    );
+    fs::write(&issue, &bytes).unwrap();
     let session = fixture.create(&id, &inputs).unwrap();
     assert_eq!(header(&session), volume);
     assert_eq!(
         fs::read_to_string(path.join("app/README")).unwrap(),
         "one\n"
     );
-    assert!(path.join("ticket/issue.json").exists());
+    assert_eq!(
+        fs::read(path.join("ticket").join(JIRA_FILE)).unwrap(),
+        bytes
+    );
     fixture.close(&session);
     fixture.manager.delete(&id).unwrap();
     fixture.manager.destroy_volume(&capture).unwrap();

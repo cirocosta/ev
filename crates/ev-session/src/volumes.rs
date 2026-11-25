@@ -5,7 +5,9 @@
 //! the resolved spec, then composes the volume and records readiness. A retry
 //! with the same id and inputs finds the recorded spec and only finishes what
 //! is missing; it never follows a newer commit or resets a ready volume.
-use self::capture::{JIRA_RESOURCE, publish_capture, run_source_read};
+use self::capture::{
+    JIRA_FILE, JIRA_RESOURCE, publish_capture, run_source_read, verified_jira_bytes,
+};
 use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::lifecycle::{RequestSettings, hash_json, run_project, validate_history};
@@ -564,6 +566,14 @@ impl Manager {
                     ))?;
                     continue;
                 }
+                if !input.jira.is_empty() {
+                    let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
+                    let bytes = verified_jira_bytes(reader.volume(), &input.volume)?;
+                    let destination = staged.data().join(to);
+                    fs::create_dir(&destination)?;
+                    fs::write(destination.join(JIRA_FILE), bytes)?;
+                    continue;
+                }
                 if input.repository.is_empty() {
                     let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
                     self.check_settled(reader.volume())?;
@@ -678,11 +688,24 @@ impl Manager {
     }
 
     fn retire_volume(&self, handle: &str) -> Result<Retired> {
-        let _operation = self.operation();
         let volume = self.get_volume(handle)?;
         if is_jira_capture(&volume) {
+            let _operation = self.operation();
             self.check_unrecorded_jira_capture(handle)?;
+            self.check_volume_removal(&volume)?;
+            // Never wait behind an exporter while holding the admission fence.
+            return self
+                .volume_store()?
+                .retire_current_now(&volume)
+                .map_err(dirty_as_conflict);
         }
+        self.check_volume_removal(&volume)?;
+        self.volume_store()?
+            .retire_current(&volume)
+            .map_err(dirty_as_conflict)
+    }
+
+    fn check_volume_removal(&self, volume: &Volume) -> Result<()> {
         if let Some(owner) = volume.labels.get("session")
             && self.path(owner).exists()
         {
@@ -695,9 +718,7 @@ impl Manager {
                 "close session {other}, which works in this volume, before removing it"
             )));
         }
-        self.volume_store()?
-            .retire(handle)
-            .map_err(dirty_as_conflict)
+        Ok(())
     }
 
     fn check_unrecorded_jira_capture(&self, handle: &str) -> Result<()> {
