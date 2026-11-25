@@ -78,6 +78,24 @@ private func deleteFiles(in dir: URL) throws {
     #expect(EventLog(directory: dir).kept("k").events.map(\.seq) == [1, 2, 3])
 }
 
+/// The view holds more than is on disk. An in-place overwrite kept the
+/// file's length and inode: the last valid line still decides the cursor.
+@Test func resumingAheadOfDiskRepairsASameLengthOverwrite() throws {
+    let dir = scratch()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = EventLog(directory: dir)
+    log.keep("k", [line(1), line(2)], in: log.kept("k").generation)
+    let url = dir.appending(path: "k.ndjson")
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.seek(toOffset: UInt64(line(1).line.count + 1))
+    try handle.write(contentsOf: Data([0x21]))
+    try handle.close()
+
+    let resumed = log.kept("k", after: 3)
+    #expect(resumed.events.isEmpty && resumed.cursor == 1)
+    #expect(try Data(contentsOf: url) == line(1).line + [0x0A])
+}
+
 /// A file is the start of the journal or nothing: its first record is
 /// seq 1 and each record is one after the last (#1379).
 @Test func aLogIsOnlyEverTheStartOfTheJournal() throws {
