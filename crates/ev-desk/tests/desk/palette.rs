@@ -367,6 +367,46 @@ fn cmd_p_replaces_a_file_renamed_during_refresh() {
 }
 
 #[test]
+fn cmd_p_does_not_open_a_stale_file_when_switching_back_to_files() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["old.rs"]));
+    rig.settle("root accepted", |desk| desk.listings_consumed() == 1);
+    refresh_files_root(&mut rig);
+    rig.settle("refresh held", |_| bus.dir_calls() == ["", ""]);
+    rig.cmd('p', code::P);
+    assert_eq!(labels(&mut rig), ["old.rs"]);
+    let (c, hw) = common::digit(4);
+    rig.key(Key::char(c), Modifiers::CTRL, hw);
+    assert_eq!(palette(&mut rig).scope(), Scope::Actions);
+    bus.answer_dir(1, Ok(&["new.rs"]));
+    rig.settle("rename accepted", |desk| desk.listings_consumed() == 2);
+
+    let (c, hw) = common::digit(6);
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char(c))
+            .with_modifiers(Modifiers::CTRL)
+            .with_code(hw),
+    ));
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.desk().file_tabs().is_empty(), "opened a stale file");
+    rig.settle("fresh catalogue", |desk| {
+        desk.palette()
+            .and_then(|p| p.row(0))
+            .is_some_and(|item| item.label == "new.rs")
+    });
+    // A removed selection stays disarmed until the reader chooses again.
+    press(&mut rig, Key::Down);
+    press(&mut rig, Key::Enter);
+    rig.settle("fresh file requested", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "new.rs");
+}
+
+#[test]
 fn cmd_p_ignores_a_late_listing_for_a_removed_subtree() {
     let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
     rig.desk().show_files(&[]);
