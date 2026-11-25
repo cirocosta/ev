@@ -843,22 +843,15 @@ fn file_identity(file: &OpenFile) -> Tab {
                 file.root.clone()
             },
             path: crate::file_tabs::normalized(&file.path),
+            session: Some(file.session.clone()),
             extra: std::collections::BTreeMap::default(),
         },
         extra: std::collections::BTreeMap::default(),
     }
 }
 
-fn view_identity(view: &OpenView) -> (&str, &str, &str) {
-    (
-        &view.kind,
-        &view.session.0,
-        if view.kind == "files" {
-            &view.root
-        } else {
-            &view.session.1
-        },
-    )
+fn view_identity(view: &OpenView) -> (&str, &str, &str, &str) {
+    (&view.kind, &view.session.0, &view.session.1, &view.root)
 }
 
 fn merge_placement(

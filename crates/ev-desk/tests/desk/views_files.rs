@@ -957,6 +957,31 @@ fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
 }
 
 #[test]
+fn opening_files_through_b_uses_b_even_with_a_listing_out() {
+    let (mut rig, bus) = listed(&["notes.txt"]);
+    let a = rig.desk().active_key().unwrap().clone();
+    let tree_a = rig.desk().views().shown.unwrap();
+    rig.desk().show_view(tree_a);
+    rig.settle("A's refresh is held", |_| bus.dir_calls().len() == 2);
+    let b = ev_live::SessionKey::new(&a.machine, "second");
+    rig.desk().open_session(&b);
+    rig.settle("B's workspace is known", |desk| {
+        desk.tabs()
+            .iter()
+            .any(|tab| tab.key == b && &*tab.data.facts().facts.cwd == "/w")
+    });
+    rig.desk().open_files_view();
+    rig.settle("B's listing is requested", |_| bus.dir_calls().len() == 3);
+    assert_eq!(bus.dir_polled.lock().unwrap().last().unwrap().0, b);
+    bus.answer_dir(2, Ok(&["new.txt"]));
+    bus.answer_dir(1, Ok(&["old.txt"]));
+    rig.settle("both listings settle", |desk| desk.listings_consumed() == 3);
+    rig.pump();
+    assert!(tree_node(&rig, "new.txt").is_some());
+    assert!(tree_node(&rig, "old.txt").is_none());
+}
+
+#[test]
 fn the_same_folder_path_on_another_machine_does_not_join_a_held_refresh() {
     let (mut rig, bus) = listed(&["alpha.txt"]);
     let alpha = rig.desk().active_key().unwrap().clone();

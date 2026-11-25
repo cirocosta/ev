@@ -1648,6 +1648,10 @@ impl Desk {
             .iter()
             .any(|save| next.fate(&save.key, save.request) != Fate::Waiting)
             || self
+                .views
+                .file_iter()
+                .any(|tab| tab.host.adapter().claim_ready(&next))
+            || self
                 .tabs
                 .active_tab()
                 .filter(|_| !self.covered())

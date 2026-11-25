@@ -10,7 +10,8 @@
 use std::sync::Arc;
 
 use ev_live::{
-    FileContent, FileReadError, FileRequests, RequestId, SaveError, SessionKey, Unsupported,
+    Fate, FileContent, FileReadError, FileRequests, Hub, RequestId, Requests, SaveError,
+    SessionKey, Unsupported,
 };
 
 use crate::document::{Adapter, Answer, LoadFailure, Loaded, Port, SaveFailure};
@@ -20,32 +21,54 @@ pub struct FileAdapter {
     files: FileRequests,
     session: SessionKey,
     path: String,
-    /// The claim of control in flight: its id, whose fate the window
-    /// reads, and the way back for its answer.
-    claim: Option<(RequestId, Port)>,
+    pub(crate) shared_root: Option<Arc<str>>,
+    // Claims from retired routes still need their original outcomes acknowledged.
+    claims: Vec<(SessionKey, RequestId, Port)>,
 }
 
 impl FileAdapter {
     /// An adapter of `path` in the workspace of `session`.
-    pub fn new(files: FileRequests, session: SessionKey, path: &str) -> Self {
+    pub fn new(
+        files: FileRequests,
+        session: SessionKey,
+        path: &str,
+        shared_root: Option<Arc<str>>,
+    ) -> Self {
         Self {
             files,
             session,
             path: path.to_owned(),
-            claim: None,
+            shared_root,
+            claims: Vec::new(),
         }
     }
 
-    /// The claim of control that waits for its outcome.
-    pub fn claim_request(&self) -> Option<RequestId> {
-        self.claim.as_ref().map(|(id, _)| *id)
+    pub(crate) fn claim_ready(&self, requests: &Requests) -> bool {
+        self.claims
+            .iter()
+            .any(|(session, id, _)| requests.fate(session, *id) != Fate::Waiting)
     }
 
-    /// Answers the claim in flight, once: control was taken, or why not.
-    pub fn end_claim(&mut self, outcome: Result<(), String>) {
-        if let Some((_, port)) = self.claim.take() {
+    pub(crate) fn settle_claims(&mut self, hub: &Hub, requests: &Requests) {
+        let mut at = 0;
+        while let Some((session, id, _)) = self.claims.get(at) {
+            let outcome = match requests.fate(session, *id) {
+                Fate::Waiting => {
+                    at += 1;
+                    continue;
+                }
+                Fate::Accepted => Ok(()),
+                Fate::Failed(error) => Err(error.to_string()),
+                Fate::Unknown => Err("Could not tell whether control was taken: the server's answer was lost. Your draft is kept; check the session's control and try again.".into()),
+            };
+            let (session, id, port) = self.claims.swap_remove(at);
+            hub.acknowledge(&session, id);
             port.send(Answer::Claimed(outcome));
         }
+    }
+
+    pub(crate) fn rebind(&mut self, session: &SessionKey) {
+        self.session = session.clone();
     }
 
     /// The session whose workspace the file is in.
@@ -88,11 +111,8 @@ impl Adapter for FileAdapter {
     }
 
     fn claim(&mut self, port: Port) {
-        // the outcome is the hub's request outcome, which the window
-        // reads (`Desk::settle_file_claims`); a second claim cannot start
-        // while one waits, because the editor is busy with it
         let id = self.files.claim(&self.session);
-        self.claim = Some((id, port));
+        self.claims.push((self.session.clone(), id, port));
     }
 }
 
