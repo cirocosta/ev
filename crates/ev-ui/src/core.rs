@@ -422,6 +422,10 @@ impl Core {
     /// under `id` with this `key`, in place of declaring them again,
     /// when the window, the scale and the kind of parent are as they
     /// were. Returns whether it did.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep the index remapping and cached node copy together"
+    )]
     pub fn copy_cached(&mut self, id: Id, key: u64) -> bool {
         let Some(parent) = self.open.last().map(|o| o.index as usize) else {
             return false;

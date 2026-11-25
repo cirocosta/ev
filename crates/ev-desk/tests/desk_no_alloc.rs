@@ -140,6 +140,7 @@ fn warm_svg_preview() -> (Rig, std::sync::Arc<TextureUploads>) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // keep the warm-up and allocation measurement together
 fn a_warm_svg_crop_pose_frame_allocates_nothing() {
     use ev_host::{Scroll, ScrollPhase, ScrollUnit};
     use std::sync::atomic::Ordering;

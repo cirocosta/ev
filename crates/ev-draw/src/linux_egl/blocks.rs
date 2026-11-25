@@ -136,8 +136,8 @@ mod tests {
         assert_eq!(scratch.len(), 192);
         assert_eq!(runs, [(0, 0..192)]);
         b.drain(&mut scratch, &mut runs);
-        assert!(scratch.is_empty());
-        assert!(runs.is_empty());
+        assert_eq!(scratch, []);
+        assert_eq!(runs, []);
         let added = arena.upload(&[item]);
         b.drain(&mut scratch, &mut runs);
         assert_eq!(scratch.len(), 64);

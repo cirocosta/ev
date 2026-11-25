@@ -89,6 +89,8 @@ impl Shell<'_> {
 
 /// What the reader did in the shell, and what it was laid out from.
 #[derive(Default, Debug, PartialEq, Eq)]
+// button responses and scroll state describe independent facts
+#[allow(clippy::struct_excessive_bools)]
 pub struct Out {
     /// "Back to app".
     pub back: bool,

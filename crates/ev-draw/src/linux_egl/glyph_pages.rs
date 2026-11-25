@@ -30,6 +30,7 @@ pub(super) struct Pages {
 }
 
 impl Pages {
+    #[allow(clippy::cast_sign_loss)] // allocation stores nonnegative sides and capacities
     pub(super) fn bytes(&self) -> usize {
         self.arrays
             .iter()
@@ -73,7 +74,7 @@ impl Pages {
                 gl.bind_texture(TARGET, Some(next));
                 gl.tex_storage_3d(TARGET, 1, STORAGE[kind], size, size, capacity);
                 for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                    gl.tex_parameter_i32(TARGET, param, glow::LINEAR as i32);
+                    gl.tex_parameter_i32(TARGET, param, glow::LINEAR.cast_signed());
                 }
                 if let Some(old) = array.texture {
                     gl.copy_image_sub_data(
@@ -136,7 +137,8 @@ impl Pages {
             return Err("bad glyph atlas rect".into());
         }
         let bpp = if page.kind == 0 { 1 } else { 4 };
-        let len = ((h as usize - 1) * usize::from(rect.stride) + w as usize) * bpp;
+        let len =
+            ((usize::from(rect.h) - 1) * usize::from(rect.stride) + usize::from(rect.w)) * bpp;
         let data = rect
             .offset
             .checked_add(len)
@@ -163,7 +165,7 @@ impl Pages {
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
             gl.active_texture(glow::TEXTURE0);
         }
-        Ok(w as usize * h as usize * bpp)
+        Ok(usize::from(rect.w) * usize::from(rect.h) * bpp)
     }
 
     pub(super) fn slot(&self, entry: SlotEntry) -> Result<[u32; 4], String> {
@@ -181,7 +183,7 @@ impl Pages {
         Ok([
             pack(entry.x, entry.y),
             pack(entry.w, entry.h),
-            (page.kind as u32) << 16 | page.layer as u32,
+            (u32::from(entry.kind) << 16) | page.layer.cast_unsigned(),
             0,
         ])
     }

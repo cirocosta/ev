@@ -7,6 +7,7 @@ use crate::common::{
 };
 use ev_draw::geom::Point;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, PointerKind};
+use std::fmt::Write as _;
 
 #[test]
 fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
@@ -26,6 +27,7 @@ fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
     assert_rests(&mut rig, "dismissed diagram");
 }
 
+#[allow(clippy::float_cmp)] // the modal clip starts at exactly 48 logical pixels
 fn modal_images(
     rig: &crate::common::Rig,
 ) -> Vec<(ev_draw::image::ImageDraw, ev_draw::frame::Slot)> {
@@ -73,6 +75,7 @@ fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // pinch, pan, and fit share the same retained overview
 fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
     let mut rig = fixture();
@@ -86,7 +89,10 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     rig.send(Event::Magnify(Magnify::new(15.0, anchor)));
     rig.pump();
     let zoomed = modal_images(&rig);
-    assert!(!zoomed.is_empty());
+    assert_ne!(
+        zoomed,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     assert_eq!(zoomed[0].0.key, before[0].0.key);
     assert_eq!(zoomed[0].0.src, before[0].0.src);
     assert!((zoomed[0].0.rect.w - before[0].0.rect.w * 16.0).abs() < 0.01);
@@ -97,7 +103,10 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     ));
     rig.pump();
     let panned = modal_images(&rig);
-    assert!(!panned.is_empty());
+    assert_ne!(
+        panned,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     assert_eq!(panned[0].1.clip, clip);
     assert!((panned[0].0.rect.x - zoomed[0].0.rect.x + 50.0).abs() < 0.01);
     assert!((panned[0].0.rect.y - zoomed[0].0.rect.y + 30.0).abs() < 0.01);
@@ -214,7 +223,10 @@ fn blur_cancels_expanded_scroll_and_pinch_tails() {
         rig.send(Event::Focus(true));
         rig.pump();
         let before = modal_images(&rig);
-        assert!(!before.is_empty());
+        assert_ne!(
+            before,
+            [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+        );
         for phase in [
             Phase::Changed,
             Phase::Ended,
@@ -1315,7 +1327,10 @@ fn accepted_document_replacement_fences_old_scroll_momentum() {
     rig.pump();
     let gate = rig.desk().md_gate().clone();
     gate.hold(true);
-    let replacement: String = (0..100).map(|n| format!("Paragraph {n}.\n\n")).collect();
+    let mut replacement = String::new();
+    for n in 0..100 {
+        writeln!(replacement, "Paragraph {n}.\n").unwrap();
+    }
     replace(&mut rig, &replacement);
     rig.send(Event::Visibility(true));
     frame(&mut rig);

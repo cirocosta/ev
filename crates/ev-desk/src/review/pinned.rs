@@ -41,6 +41,8 @@ enum Navigation {
     File(usize),
 }
 
+// visibility, split layout and input cancellation are independent
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct Reader {
     root: Option<Id>,
     pub(super) keys: Id,
@@ -105,6 +107,8 @@ impl Reader {
         self.root == Some(id)
     }
 
+    // keep navigation and body declaration in reader order
+    #[allow(clippy::too_many_lines)]
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -548,6 +552,8 @@ impl Reader {
         focus_order
     }
 
+    // resolve offsets and the sticky header in the same layout pass
+    #[allow(clippy::too_many_lines)]
     pub(super) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>, diff: &mut diff::Diff) {
         if self.show_message {
             cx.set_span_extent(body::VIEW, self.message.view.surface().content_extent());

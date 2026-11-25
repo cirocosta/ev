@@ -174,7 +174,7 @@ mod tests {
             let shaped = shape(&cache, &text);
             let mut nearby = WordLine::default();
             assert_eq!(nearby.at(&shaped, 1), Some(0..4));
-            assert!(nearby.ends.is_empty());
+            assert_eq!(nearby.ends, [] as [u32; 0]);
             for start in [prefix.len(), text.len() - suffix.len(), prefix.len()] {
                 for at in suffix
                     .char_indices()

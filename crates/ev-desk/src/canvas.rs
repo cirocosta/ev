@@ -971,7 +971,7 @@ impl Canvas {
         job
     }
 
-    pub(crate) fn glyph_reply(&mut self, reply: WarmReply, epoch: u64) {
+    pub(crate) fn glyph_reply(&mut self, reply: &WarmReply, epoch: u64) {
         if self.warm.complete(reply, epoch) {
             self.invalidate_vectors();
         }
@@ -994,6 +994,8 @@ impl Canvas {
     }
 
     /// The sheet owns the drag from the first accepted press to release.
+    // keep gesture routing and state transitions in event order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn pointer(&mut self, target: Option<Id>, p: &Pointer) -> bool {
         if p.kind == PointerKind::Down && self.toolbar.outside_press(target) && target == self.sheet
         {
@@ -1295,6 +1297,8 @@ impl Canvas {
         }
     }
 
+    // keep controls and focus routing in declaration order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn declare(
         &mut self,
         ui: &mut Ui,
@@ -1502,6 +1506,8 @@ impl Canvas {
         action
     }
 
+    // keep canvas layers in compositing order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn paint(
         &mut self,
         cx: &mut PaintCx,
@@ -1704,6 +1710,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // exercise eviction and recovery on the same canvas
+    #[allow(clippy::too_many_lines)]
     fn removing_the_last_unplaceable_label_restores_ready_only_preview() {
         use ev_draw::arena::{Arena, HeapBlocks};
         use ev_draw::text::{FixedShaper, FontId, ShapeCache};
@@ -1759,7 +1767,7 @@ mod tests {
         let mut canvas = Canvas::new((pane, None), SessionKey::new("local", "test"), 1);
         canvas.edit(Edit::Insert(0, mark(Weight::Thick, "A")));
         let oversized = canvas.glyph_job(&atlas, &shaper).unwrap().run();
-        canvas.glyph_reply(oversized, atlas.epoch());
+        canvas.glyph_reply(&oversized, atlas.epoch());
         assert!(canvas.warm.synchronous());
 
         let mut moved = canvas.marks[0].clone();
@@ -1813,7 +1821,7 @@ mod tests {
         );
 
         let ordinary = canvas.glyph_job(&atlas, &shaper).unwrap().run();
-        canvas.glyph_reply(ordinary, atlas.epoch());
+        canvas.glyph_reply(&ordinary, atlas.epoch());
         assert_eq!(draw(&canvas), 1);
         assert_eq!(atlas.stats().misses, misses + 1);
     }

@@ -444,6 +444,8 @@ mod tests {
     }
 
     #[test]
+    // density uses discrete powers of two; count exact level changes
+    #[allow(clippy::float_cmp)]
     fn alternating_density_and_superseded_pan_keep_held_work_bounded() {
         use ev_draw::geom::{Point, Size};
         use std::time::Duration;

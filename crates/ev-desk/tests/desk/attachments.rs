@@ -843,7 +843,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     assert!(
         resolved.into_iter().any(|item| match item {
             ev_draw::render::Drawn::Image(held, _, key) => key == detail && held.src == draw.src,
-            _ => false,
+            ev_draw::render::Drawn::Instance(..) => false,
         }),
         "the old crop keeps its own source mapping during replacement"
     );
@@ -858,6 +858,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one preview owns commands across open, first paint, and dismissal
 fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     use ev_desk::keys::Action;
     use ev_host::{Command, KeyEvent, KeyState, Scroll, ScrollPhase, ScrollUnit, TextEvent};

@@ -117,7 +117,7 @@ impl Warm {
         })
     }
 
-    pub(super) fn complete(&mut self, reply: WarmReply, current_epoch: u64) -> bool {
+    pub(super) fn complete(&mut self, reply: &WarmReply, current_epoch: u64) -> bool {
         // The owner routes by canvas ticket and permits just one job.
         let Some(cancelled) = self.pending.take() else {
             return false;
@@ -212,17 +212,17 @@ impl Layout {
             return None;
         }
         let len = u32::try_from(source.len()).ok()?;
-        let shaped = shape(shaper, source, &[StyleRun { len, style }]);
-        let mut lines = Lines::default();
-        shaped.wrap(Some(width.max(1.0)), &mut lines);
-        if lines.lines.len() > MAX_LINES {
+        let run = shape(shaper, source, &[StyleRun { len, style }]);
+        let mut wrapped = Lines::default();
+        run.wrap(Some(width.max(1.0)), &mut wrapped);
+        if wrapped.lines.len() > MAX_LINES {
             return None;
         }
-        let mut glyphs = Vec::with_capacity(shaped.glyphs().len());
+        let mut glyphs = Vec::with_capacity(run.glyphs().len());
         let size_q = size_q(style.size);
-        for line in &lines.lines {
+        for line in &wrapped.lines {
             let mut pen = line.left;
-            for glyph in &shaped.glyphs()[line.glyphs.start as usize..line.glyphs.end as usize] {
+            for glyph in &run.glyphs()[line.glyphs.start as usize..line.glyphs.end as usize] {
                 let x = pen + glyph.x_offset;
                 let whole = x.floor();
                 glyphs.push(Placed {
@@ -241,7 +241,7 @@ impl Layout {
         Some(Self {
             source: source.into(),
             glyphs,
-            size: lines.size,
+            size: wrapped.size,
         })
     }
 
@@ -453,7 +453,7 @@ mod tests {
             warm.request(&atlas, &shaper, labels()).is_none(),
             "one reserved job"
         );
-        assert!(!warm.complete(old.run(), atlas.epoch()));
+        assert!(!warm.complete(&old.run(), atlas.epoch()));
         assert_eq!(atlas.stats().misses, 0, "canceled glyphs never ran");
         let current = warm.request(&atlas, &shaper, labels()).unwrap();
         let unique = label
@@ -462,7 +462,7 @@ mod tests {
             .iter()
             .map(|glyph| glyph.key)
             .collect::<FxHashSet<_>>();
-        assert!(warm.complete(current.run(), atlas.epoch()));
+        assert!(warm.complete(&current.run(), atlas.epoch()));
         assert_eq!(atlas.stats().misses, u64::try_from(unique.len()).unwrap());
         assert_eq!(draw(), 2);
         assert!(warm.request(&atlas, &shaper, labels()).is_none());
@@ -479,7 +479,7 @@ mod tests {
             let job = warm.request(&atlas, &shaper, labels()).unwrap();
             let reply = job.run();
             assert_eq!(atlas.epoch(), expected_epoch);
-            assert!(warm.complete(reply, atlas.epoch()));
+            assert!(warm.complete(&reply, atlas.epoch()));
             assert_eq!(warm.synchronous(), expected_epoch == 2);
         }
         assert!(warm.request(&atlas, &shaper, labels()).is_none());

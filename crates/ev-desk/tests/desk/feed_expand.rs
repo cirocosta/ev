@@ -48,7 +48,7 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_some());
     assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
-    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "");
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
     rig.pump();
@@ -206,6 +206,7 @@ fn ready(desk: &mut ev_desk::app::Desk) -> bool {
     })
 }
 
+#[allow(clippy::float_cmp)] // the modal clip starts at exactly 48 logical pixels
 fn modal_images(rig: &Rig) -> Vec<ev_draw::image::ImageDraw> {
     rig.script
         .handler()
@@ -288,7 +289,7 @@ fn open_settled_modal() -> crate::common::timeline::TimelineRig {
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
     rig.nudge();
     assert_rests(&mut rig, "fitted modal");
-    assert!(!modal_images(&rig).is_empty());
+    assert_ne!(modal_images(&rig), [] as [ev_draw::image::ImageDraw; 0]);
     rig
 }
 

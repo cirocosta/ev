@@ -19,6 +19,8 @@ struct FeedExpansion {
 }
 
 #[derive(Default)]
+// focus, modal ownership and gesture tails have separate lifetimes
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Input {
     owner: Option<Resource>,
     preview: bool,

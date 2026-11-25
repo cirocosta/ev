@@ -199,10 +199,8 @@ impl Expanded {
                     .is_some_and(|r| r.contains(Point::new(p.position.0, p.position.1)));
                 match p.kind {
                     ev_host::PointerKind::Down => self.fit_pressed = inside,
-                    ev_host::PointerKind::Up => {
-                        if std::mem::take(&mut self.fit_pressed) && inside {
-                            self.viewport.fit();
-                        }
+                    ev_host::PointerKind::Up if std::mem::take(&mut self.fit_pressed) && inside => {
+                        self.viewport.fit();
                     }
                     _ => {}
                 }
@@ -212,7 +210,7 @@ impl Expanded {
                 self.scroll_canvas = None;
             }
             Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
-                self.viewport.fit()
+                self.viewport.fit();
             }
             _ => {}
         }
@@ -333,6 +331,8 @@ impl Expanded {
         self.focus = false;
     }
 
+    // keep overview, refinement and overlays in paint order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn paint(&mut self, cx: &mut PaintCx, float: Id) -> bool {
         if self.declared != Some(float) {
             return false;

@@ -3,6 +3,7 @@
 use crate::common::{self, Rig};
 use crate::md_preview::{shown, toggle};
 
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use ev_desk::app::{Desk, Setup};
@@ -201,10 +202,10 @@ fn failed_decodes_release_the_document_image_budget() {
         (path, receive)
     })
     .collect();
-    let text = "abcde"
-        .chars()
-        .map(|name| format!("![{name}](../img/{name}.png)\n\n"))
-        .collect();
+    let mut text = String::new();
+    for name in "abcde".chars() {
+        writeln!(text, "![{name}](../img/{name}.png)\n").unwrap();
+    }
     let (mut rig, _) = image_rig(&expected, text, held);
     open_preview(&mut rig, &expected);
 
