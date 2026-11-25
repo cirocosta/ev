@@ -350,9 +350,10 @@ final class SessionsModel {
     /// A session was archived from its own page: it leaves the lists now,
     /// and the lists ask again when the session leaves the screen (see
     /// `sessionClosed`). A problem the server reported after closing it
-    /// is said here, where the person lands.
-    func archived(_ ref: SessionRef, problem: String?) {
-        archivedOnServer(ref)
+    /// is said here, where the person lands. `incarnation` is the one
+    /// archived, when known: a replacement under the same id stays.
+    func archived(_ ref: SessionRef, incarnation: String? = nil, problem: String? = nil) {
+        archivedOnServer(ref, incarnation: incarnation)
         failure = problem.map { "The session was archived, with a problem: \($0)" }
     }
 
@@ -373,10 +374,10 @@ final class SessionsModel {
             )
             switch outcome {
             case .done:
-                archivedOnServer(ref)
+                archivedOnServer(ref, incarnation: s.incarnation)
                 failure = nil
             case let .doneWith(problem):
-                archived(ref, problem: problem)
+                archived(ref, incarnation: s.incarnation, problem: problem)
             case .wouldStopTurn, .turnMoved, .childrenRunning:
                 break
             }
@@ -454,21 +455,14 @@ extension SessionsModel {
             s.projectName = labels.projects[s.projectID] ?? ""
             return s
         }
-        let running = mine.count(where: \.isAtWork)
-        let waiting = mine.count(where: \.needsAttention)
-        if machines[i].running != running {
-            machines[i].running = running
-        }
-        if machines[i].waiting != waiting {
-            machines[i].waiting = waiting
-        }
+        machines[i].tally(mine)
         return mine
     }
 
     /// Archived there: no read of that server started before brings it back (#1497).
-    func archivedOnServer(_ ref: SessionRef) {
+    func archivedOnServer(_ ref: SessionRef, incarnation: String? = nil) {
         accepted[ref.server] = max(accepted[ref.server, default: 0], started[ref.server, default: 0])
-        remove(ref) // under an open session, the lists ask on its close.
+        remove(ref, incarnation: incarnation) // under an open session, the lists ask on its close.
         guard openSessions == 0 else { return }
         // a read on its way may have started before this archive: one more.
         guard catchingUp[ref.server] == nil else { return catchingUp[ref.server] = true }
@@ -488,12 +482,18 @@ extension SessionsModel {
     /// and from its machine's snapshot, so another machine's answer does
     /// not bring it back first. That is no longer the list the server
     /// named: an answer of "unchanged" would keep the session out though
-    /// the archive failed.
-    private func remove(_ ref: SessionRef) {
-        sessions.removeAll { $0.ref == ref }
-        snapshots[ref.server]?.removeAll { $0.id == ref.id }
+    /// the archive failed. A row of another incarnation is a replacement
+    /// made since, and stays, with the list as the server named it (#1565).
+    private func remove(_ ref: SessionRef, incarnation: String?) {
+        let before = (sessions.count, snapshots[ref.server]?.count)
+        sessions.removeAll { $0.server == ref.server && $0.isArchived(ref.id, incarnation) }
+        snapshots[ref.server]?.removeAll { $0.isArchived(ref.id, incarnation) }
+        guard (sessions.count, snapshots[ref.server]?.count) != before else { return }
         tags[ref.server] = nil
         recount()
+        if let i = machines.firstIndex(where: { $0.id == ref.server }) {
+            machines[i].tally(sessions.filter { $0.server == ref.server })
+        }
     }
 
     /// Counts the sessions shown by project, in one pass, after a change
