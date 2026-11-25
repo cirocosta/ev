@@ -200,7 +200,7 @@ fn a_drag_keeps_the_presented_tail_when_output_arrives_in_its_first_frame() {
             })
             .nth(1)
             .unwrap();
-        (slot, scroll, common::text_point(row, 1))
+        (slot, scroll, common::text_point(&row, 1))
     };
     rig.send(Event::Pointer(Pointer::new(
         PointerKind::Down,

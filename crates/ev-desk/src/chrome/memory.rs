@@ -889,6 +889,8 @@ pub struct Out {
 /// Declares the panel: suggestions, the rows, "Show N more", the
 /// `Forgot` line, the listing's error, and "Remember something" or its
 /// field.
+// keep declarations and edits in panel order
+#[allow(clippy::too_many_lines)]
 pub fn show(
     ui: &mut Ui,
     styles: &Styles,

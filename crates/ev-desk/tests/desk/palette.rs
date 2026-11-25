@@ -120,6 +120,7 @@ fn the_palette_is_modal_and_a_click_outside_closes_it() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // match the exact palette shadow, not a nearby blur
 fn hovering_and_pressing_palette_chrome_do_not_paint_wrapper_overlays() {
     let mut tinted = Vec::new();
     for appearance in [Appearance::Light, Appearance::Dark] {
@@ -341,6 +342,131 @@ fn cmd_p_lists_the_workspace_files_asked_for_folder_by_folder_and_opens_one() {
     assert_eq!(rig.desk().file_tabs().len(), 1);
     assert!(rig.desk().file_tabs().shown.is_some());
     assert_eq!(rig.desk().notice(), None);
+}
+
+#[test]
+fn cmd_p_replaces_a_file_renamed_during_refresh() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["old.rs"]));
+    rig.settle("root accepted", |desk| desk.listings_consumed() == 1);
+    refresh_files_root(&mut rig);
+    rig.settle("refresh held", |_| bus.dir_calls() == ["", ""]);
+    rig.cmd('p', code::P);
+    assert_eq!(labels(&mut rig), ["old.rs"]);
+    bus.answer_dir(1, Ok(&["new.rs"]));
+    rig.settle("rename accepted", |desk| desk.listings_consumed() == 2);
+    rig.type_text("old.rs");
+    assert_eq!(labels(&mut rig), Vec::<String>::new());
+    rig.cmd('a', code::A);
+    rig.type_text("new.rs");
+    assert_eq!(labels(&mut rig), ["new.rs"]);
+    press(&mut rig, Key::Enter);
+    rig.settle("renamed file requested", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "new.rs");
+}
+
+#[test]
+fn cmd_p_does_not_open_a_stale_file_when_switching_back_to_files() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["old.rs"]));
+    rig.settle("root accepted", |desk| desk.listings_consumed() == 1);
+    refresh_files_root(&mut rig);
+    rig.settle("refresh held", |_| bus.dir_calls() == ["", ""]);
+    rig.cmd('p', code::P);
+    assert_eq!(labels(&mut rig), ["old.rs"]);
+    let (c, hw) = common::digit(4);
+    rig.key(Key::char(c), Modifiers::CTRL, hw);
+    assert_eq!(palette(&mut rig).scope(), Scope::Actions);
+    bus.answer_dir(1, Ok(&["new.rs"]));
+    rig.settle("rename accepted", |desk| desk.listings_consumed() == 2);
+
+    let (c, hw) = common::digit(6);
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char(c))
+            .with_modifiers(Modifiers::CTRL)
+            .with_code(hw),
+    ));
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(rig.desk().file_tabs().len(), 0, "opened a stale file");
+    rig.settle("fresh catalogue", |desk| {
+        desk.palette()
+            .and_then(|p| p.row(0))
+            .is_some_and(|item| item.label == "new.rs")
+    });
+    // A removed selection stays disarmed until the reader chooses again.
+    press(&mut rig, Key::Down);
+    press(&mut rig, Key::Enter);
+    rig.settle("fresh file requested", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "new.rs");
+}
+
+#[test]
+fn cmd_p_ignores_a_late_listing_for_a_removed_subtree() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["old/", "keep.rs"]));
+    rig.settle("root accepted", |desk| desk.listings_consumed() == 1);
+    rig.cmd('p', code::P);
+    rig.settle("old folder held", |_| bus.dir_calls() == ["", "old"]);
+    press(&mut rig, Key::Escape);
+    refresh_files_root(&mut rig);
+    rig.settle("root refresh held", |_| bus.dir_calls() == ["", "old", ""]);
+    bus.answer_dir(2, Ok(&["keep.rs"]));
+    rig.settle("removal accepted", |desk| desk.listings_consumed() == 2);
+    rig.cmd('p', code::P);
+    bus.answer_dir(1, Ok(&["gone.rs", "deeper/"]));
+    rig.settle("late reply consumed", |desk| desk.listings_consumed() == 3);
+    assert_eq!(labels(&mut rig), ["keep.rs"]);
+    assert_eq!(bus.dir_calls(), ["", "old", ""]);
+
+    press(&mut rig, Key::Escape);
+    refresh_files_root(&mut rig);
+    rig.settle("next root refresh held", |_| bus.dir_calls().len() == 4);
+    bus.answer_dir(3, Ok(&["old/", "keep.rs"]));
+    rig.settle("folder reappeared", |desk| desk.listings_consumed() == 4);
+    rig.cmd('p', code::P);
+    rig.settle("old folder gets a fresh ticket", |_| {
+        bus.dir_calls().len() == 5
+    });
+    assert_eq!(bus.dir_calls()[4], "old");
+    assert_eq!(labels(&mut rig), ["keep.rs"]);
+}
+
+#[test]
+fn cmd_p_shows_partial_results_for_a_truncated_child_listing() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["src/"]));
+    rig.settle("child requested", |_| bus.dir_calls() == ["", "src"]);
+    bus.answer_dir_cut(1, Ok(&["main.rs"]), true);
+    rig.settle("partial listing accepted", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert_eq!(labels(&mut rig), ["main.rs"]);
+    rig.type_text("missing");
+    assert_eq!(labels(&mut rig), Vec::<String>::new());
+    assert!(
+        palette(&mut rig).note().contains("partial"),
+        "{}",
+        palette(&mut rig).note()
+    );
+}
+
+fn refresh_files_root(rig: &mut Rig) {
+    let serial = rig.desk().views().iter().next().unwrap().serial;
+    rig.desk().activate_tab(0);
+    rig.pump();
+    rig.desk().show_view(serial);
+    rig.nudge();
 }
 
 #[test]

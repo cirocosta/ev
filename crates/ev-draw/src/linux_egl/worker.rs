@@ -336,6 +336,7 @@ impl GraphicsWorker {
         self.surface.publish(size)
     }
 
+    #[allow(clippy::too_many_lines)] // keep worker boot, packet processing, and shutdown in one ownership scope
     fn launch(
         arena: Arena,
         pixel_size: (i32, i32),
@@ -387,6 +388,8 @@ impl GraphicsWorker {
                                 ));
                                 continue;
                             }
+                            #[allow(clippy::cast_sign_loss)]
+                            // Surface::new validated the startup dimensions
                             let mut pixels = vec![0; w as usize * h as usize * 4];
                             let result = renderer.read_rgba(&mut pixels).map(|()| pixels);
                             let _ = reply.try_send(result);
@@ -463,6 +466,7 @@ impl GraphicsWorker {
                         let complete_from_admission = packet.submitted.elapsed();
                         let pixels = if packet.capture && !timings.image_upload_pending {
                             // Renderer already validated these dimensions.
+                            #[allow(clippy::cast_sign_loss)]
                             let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
                             renderer.read_rgba(&mut pixels)?;
                             Some(pixels)
@@ -580,6 +584,8 @@ impl GraphicsWorker {
         };
         let size = frame.size();
         let scale = frame.scale().0;
+        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        // require an exact match in rounded drawable pixels
         if (size.w * scale).round() != w as f32 || (size.h * scale).round() != h as f32 {
             return Ok(None);
         }
@@ -694,14 +700,14 @@ mod tests {
         let mut f = Frame::new();
         let size = Size { w: 32.0, h: 24.0 };
         let color = |v| Rgba::hex(v);
-        let black = color(0x000000ff);
+        let black = color(0x0000_00ff);
         let p = Palette::default();
         f.begin(size, Scale(1.0), black);
         let slot = f.slot(Slot::new(Point::default(), Rect::default(), 1.0));
         let mut chunk = ChunkBuilder::new();
         chunk.back(Instance::quad(
             Rect::new(0.0, 0.0, 32.0, 24.0),
-            color(0x110000ff).into(),
+            color(0x1100_00ff).into(),
         ));
         let chunk = chunk.finish(size, &arena);
         let queued_range = chunk.back();
@@ -711,11 +717,11 @@ mod tests {
         drop(chunk);
         let pressure = arena.upload(&[Instance::quad(
             Rect::new(0.0, 0.0, 32.0, 24.0),
-            color(0xcdcdcdff).into(),
+            color(0xcdcd_cdff).into(),
         )]);
-        f.begin(size, Scale(1.0), color(0x002200ff));
+        f.begin(size, Scale(1.0), color(0x0022_00ff));
         let second = worker.try_submit(&f, &p, true);
-        f.begin(size, Scale(1.0), color(0x000033ff));
+        f.begin(size, Scale(1.0), color(0x0000_33ff));
         let saturated = worker.try_submit(&f, &p, true);
         // Always release the held renderer before ordinary assertions.
         release.send(()).unwrap();
@@ -731,8 +737,10 @@ mod tests {
                 report
                     .pixels
                     .unwrap()
-                    .chunks_exact(4)
-                    .all(|p| p == expected)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == expected)
             );
         }
         let reused = arena.upload(&[Instance::default()]);
@@ -745,8 +753,10 @@ mod tests {
             report
                 .pixels
                 .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == [0, 0, 0x33, 0xff])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0x33, 0xff])
         );
         drop(worker);
         assert_eq!(wakes.load(Ordering::Relaxed), 3);
@@ -796,8 +806,8 @@ mod tests {
         .unwrap();
         let mut f = Frame::new();
         let size = Size { w: 16.0, h: 16.0 };
-        let black = Rgba::hex(0x000000ff);
-        let red = Rgba::hex(0xff0000ff);
+        let black = Rgba::hex(0x0000_00ff);
+        let red = Rgba::hex(0xff00_00ff);
         let paint = |g: GlyphSlot| Instance::glyph(Rect::new(4.0, 4.0, 4.0, 4.0), g, red.into());
         let p = Palette::default();
         f.begin(size, Scale(1.0), black);
@@ -870,7 +880,11 @@ mod tests {
         .unwrap();
         let palette = Palette::default();
         let mut frame = Frame::new();
-        frame.begin(Size { w: 16.0, h: 16.0 }, Scale(1.0), Rgba::hex(0x771100ff));
+        frame.begin(
+            Size { w: 16.0, h: 16.0 },
+            Scale(1.0),
+            Rgba::hex(0x7711_00ff),
+        );
         let r = worker.try_submit(&frame, &palette, true);
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
         worker.surface.publish(Some((12, 10))).unwrap();
@@ -899,8 +913,10 @@ mod tests {
             report
                 .pixels
                 .unwrap()
-                .chunks_exact(4)
-                .all(|p| p == [0x77, 0x11, 0, 0xff])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0x77, 0x11, 0, 0xff])
         );
     }
 }

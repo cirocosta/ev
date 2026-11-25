@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The outer native key loop joins the canvas and the page currently
-/// receiving keyboard input. WebKit still owns focus within the page.
+/// receiving keyboard input. `WebKit` still owns focus within the page.
 #[derive(Default)]
 pub(super) struct Keyboard {
     linked: RefCell<Option<Retained<BrowserView>>>,
@@ -110,7 +110,7 @@ impl Keyboard {
             BrowserFocusDirection::Forward => window.selectKeyViewFollowingView(canvas),
             BrowserFocusDirection::Backward => window.selectKeyViewPrecedingView(canvas),
         }
-        if !focused_browser(window).is_some_and(|focused| ptr::eq(&*focused, browser)) {
+        if !focused_browser(window).is_some_and(|focused| ptr::eq(&raw const *focused, browser)) {
             self.clear(canvas);
             return Err(BrowserError::Denied);
         }

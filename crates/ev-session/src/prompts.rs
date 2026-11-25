@@ -93,8 +93,14 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     {
         section(
             &mut result,
-            "Skills: reusable instructions are listed below with exact locations. Read the matching SKILL.md with the skill tool before applying it. Use a skill when the user names it or its description fits the task. Announce the skills you use. Read only resources needed and resolve relative paths from the skill directory. User instructions take precedence; skills cannot grant new action permissions. Duplicate names require the exact location.",
+            "Skills: reusable instructions are listed below with exact locations. Read the matching SKILL.md",
         );
+        result.push_str(if offers("skill") {
+            " with the skill tool"
+        } else {
+            " at its exact listed location"
+        });
+        result.push_str(" before applying it. Use a skill when the user names it or its description fits the task. Announce the skills you use. Read only resources needed and resolve relative paths from the skill directory. User instructions take precedence; skills cannot grant new action permissions. Duplicate names require the exact location.");
         for skill in skills {
             result.push('\n');
             result.push_str(&skill.to_string());
@@ -282,6 +288,24 @@ mod tests {
             );
             assert!(policy.starts_with(SYSTEM.trim_end()), "{runtime}");
         }
+    }
+
+    #[test]
+    fn native_skills_name_the_skill_tool_only_when_offered() {
+        let path = "/skills/review/SKILL.md";
+        let session = json!({"skills":[{"name":"review","description":"Review code","path":path}]});
+        let without = compose(&session, &[], None);
+        assert!(without.contains(path));
+        assert!(!without.contains("skill tool"));
+        assert!(without.contains(
+            "Read the matching SKILL.md at its exact listed location before applying it."
+        ));
+
+        let with = compose(&session, &tools(&["skill"]), None);
+        assert!(with.contains(path));
+        assert!(
+            with.contains("Read the matching SKILL.md with the skill tool before applying it.")
+        );
     }
 
     #[test]

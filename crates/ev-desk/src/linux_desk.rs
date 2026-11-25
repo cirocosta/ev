@@ -32,6 +32,8 @@ mod timeline;
 mod worker;
 
 #[cfg(target_os = "linux")]
+// keep diagnostic setup, measurement, and teardown in execution order.
+#[allow(clippy::too_many_lines)]
 pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     use ev_desk::app::Desk;
     use ev_desk::chrome::gallery::Section;
@@ -40,6 +42,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
     use ev_draw::text::{LinuxShaper, ShapeCache, Shaper};
     use ev_host::{Appearance, Event, Script, WindowOptions};
     use ev_ui::{Context, Driver, surface::Pool};
+    use std::os::unix::fs::FileTypeExt;
     use std::sync::Arc;
 
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -164,7 +167,6 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
             std::env::var_os("EV_LINUX_SESSION_SOCKET")
                 .ok_or("session requires EV_LINUX_SESSION_SOCKET")?,
         );
-        use std::os::unix::fs::FileTypeExt;
         if !socket.is_absolute()
             || !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket())
         {
@@ -240,7 +242,7 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = include_bytes!("../../../perf/linux-desk/evidence/native-resize-narrow.png");
         store.request(LAB_IMAGE_KEY, move |ctx| {
             let image = decode(bytes, &Limits::default(), Target::default(), |w, h| {
-                ctx.set_size(w, h)
+                ctx.set_size(w, h);
             })?;
             if image.premultiplied {
                 Pixels::from_premultiplied(image.width, image.height, image.rgba)
@@ -791,7 +793,12 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
             )
         );
         assert!(
-            image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p.as_slice() != &image.rgba[..4]),
             "nonuniform screenshot"
         );
         write_png(std::path::Path::new(path), &image)?;
@@ -869,6 +876,8 @@ fn encode_png(out: impl std::io::Write, image: &presenter::Snapshot<'_>) -> std:
 /// Opens the experimental Linux window. Unlike capture, this runs until closed
 /// and ignores diagnostic environment settings.
 #[cfg(feature = "linux-sdl-capture")]
+// keep window setup and graphics worker ownership together.
+#[allow(clippy::too_many_lines)]
 pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::FileTypeExt;
     use std::path::PathBuf;
@@ -921,8 +930,8 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let images = ImageStore::new();
     setup.images = Some(images.clone());
-    let (width, height) = (1120, 760);
-    let size = (width as f32, height as f32);
+    let (width, height) = (1120_u16, 760_u16);
+    let size = (f32::from(width), f32::from(height));
     let blocks = Arc::new(RetainedBlocks::default());
     let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
     let atlas = Atlas::default();
@@ -931,7 +940,7 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         blocks,
         arena: arena.clone(),
         atlas: atlas.clone(),
-        pixel_size: (width, height),
+        pixel_size: (i32::from(width), i32::from(height)),
         delay: Duration::ZERO,
         images: Some(images),
         native_swap_first: false,
@@ -950,8 +959,8 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(std::io::Error::other)?;
     let mut backend = presenter::Backend::Worker(Box::new(worker::Worker::new(
         graphics,
-        width as usize,
-        height as usize,
+        usize::from(width),
+        usize::from(height),
         true,
     )));
     let signal = backend.enable_window_events()?;

@@ -285,7 +285,8 @@ impl Desk {
             return;
         }
         if tab.preview.is_none() {
-            let key = ev_live::SessionKey::new(&tab.session.machine, &format!("preview-{serial}"));
+            let key =
+                ev_live::SessionKey::new(&tab.session().machine, &format!("preview-{serial}"));
             #[allow(unused_mut)] // a probe build hands it the window's gate
             let mut preview = MdPreview::new(
                 &self.cx,
@@ -298,7 +299,7 @@ impl Desk {
             {
                 preview.gate = self.md_gate.clone();
             }
-            preview.set_image_source(&tab.session, &tab.identity.root, &tab.identity.path);
+            preview.set_image_source(tab.session(), &tab.identity.root, &tab.identity.path);
             tab.preview = Some(Box::new(preview));
         }
     }

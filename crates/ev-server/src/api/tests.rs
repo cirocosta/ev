@@ -1517,6 +1517,109 @@ async fn claim(app: &App, id: &str) -> Response {
 }
 
 #[tokio::test]
+async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK, "{}", value(created).await);
+    let path = format!("/v1/sessions/{id}/commands");
+    let router = crate::router(app.clone());
+    let command = |client: &'static str, body: Value| {
+        router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("X-Ev-Client", client)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let session = app.sessions.get(&id).unwrap();
+    let start = |id: &str| {
+        command(
+            "desk",
+            json!({"type":"shell.run","id":id,"command":"sleep 30"}),
+        )
+    };
+    let stop = |client, turn: &Value, take_control| {
+        let mut body = json!({"type":"turn.interrupt","expect":{"turn":turn}});
+        if take_control {
+            body["take_control"] = json!(true);
+        }
+        command(client, body)
+    };
+    let claim_desk = || command("desk", json!({"type":"control.claim"}));
+    let settled = || async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while session.info()["turn"] != "" {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn did not end after Stop");
+    };
+
+    assert_eq!(claim_desk().await.unwrap().status(), StatusCode::OK);
+    let started = start(&"b".repeat(32)).await.unwrap();
+    assert_eq!(started.status(), StatusCode::OK);
+    let a = session.info()["turn"].clone();
+    assert_ne!(a, "");
+    let refused = stop("phone", &a, false).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["code"], "not_controller");
+    let stopped = stop("desk", &a, false).await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    settled().await;
+    // The shell worker may still be clearing its cancel handle after turn.end.
+    let input_b = "c".repeat(32);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let response = start(&input_b).await.unwrap();
+            if response.status() == StatusCode::OK {
+                break;
+            }
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                value(response).await["error"],
+                "wait for the session to be idle before running a shell command"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("desk could not start the replacement turn");
+    let b = session.info()["turn"].clone();
+    assert_ne!(b, "");
+    assert_ne!(a, b);
+    let subscription = session.subscribe(0).unwrap();
+
+    let stale = stop("phone", &a, true).await.unwrap();
+    let status = stale.status();
+    let body = value(stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"],
+        "the turn changed; reload before interrupting"
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], b);
+    let mut frames = subscription.receiver.try_iter();
+    assert!(frames.all(|frame| frame["type"] != "control"));
+
+    let stopped = stop("phone", &b, true).await.unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    settled().await;
+    assert_eq!(session.info()["controller"], "phone");
+
+    assert_eq!(claim_desk().await.unwrap().status(), StatusCode::OK);
+    let retry = stop("phone", &b, true).await.unwrap();
+    assert_eq!(retry.status(), StatusCode::CONFLICT);
+    assert_eq!(session.info()["controller"], "desk");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn commands_check_their_preconditions_after_the_session() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
@@ -1531,6 +1634,15 @@ async fn commands_check_their_preconditions_after_the_session() {
     let empty = json!({"type":"turn.interrupt","expect":{"turn":""}}).to_string();
     let response = request(app.clone(), "POST", &commands, &empty).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for invalid in [
+        json!({"type":"turn.interrupt","take_control":true}),
+        json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":""}}),
+        json!({"type":"turn.interrupt","take_control":true,"expect":{"turn":"A"},
+            "stop_children":{"incarnation":"parent","children":[]}}),
+    ] {
+        let response = request(app.clone(), "POST", &commands, &invalid.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
     let any = r#"{"type":"turn.interrupt"}"#;
     let response = request(app.clone(), "POST", &commands, any).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -2046,6 +2158,12 @@ async fn info_advertises_route_capabilities() {
         "{info}"
     );
     assert!(
+        capabilities
+            .iter()
+            .any(|c| c == "interrupt-take-control-v1"),
+        "{info}"
+    );
+    assert!(
         capabilities.iter().all(|c| matches!(
             c.as_str(),
             Some(
@@ -2056,6 +2174,7 @@ async fn info_advertises_route_capabilities() {
                     | "voice-room-journal-identity-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
+                    | "interrupt-take-control-v1"
             )
         )),
         "{info}"
@@ -3469,7 +3588,8 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -3524,7 +3644,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -3552,7 +3673,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -3572,7 +3694,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -3591,7 +3714,8 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -3613,7 +3737,8 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
-            "archive-turn-precondition-v1"
+            "archive-turn-precondition-v1",
+            "interrupt-take-control-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

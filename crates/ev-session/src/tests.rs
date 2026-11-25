@@ -2407,6 +2407,51 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
+    let (root, manager, session) = fixture(&Script::default());
+    session.claim("desk").unwrap();
+    append_event(&session, "turn.start", "turn_start", json!({"id":"B"}));
+    let cancel = Arc::new(AtomicBool::new(false));
+    lock(&session.inner).cancel = Some(cancel.clone());
+    let subscription = session.subscribe(0).unwrap();
+
+    let error = session
+        .interrupt_with_control("phone", "A", true)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], "B");
+    assert!(!cancel.load(Ordering::Acquire));
+    assert!(subscription.receiver.is_empty());
+
+    session.interrupt_with_control("phone", "B", true).unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    assert_eq!(session.info()["controller"], "phone");
+    let frame = subscription.receiver.try_recv().unwrap();
+    assert_eq!(frame["control"]["client"], "phone");
+    assert!(subscription.receiver.is_empty());
+
+    // desk reclaims control before the canceled turn can finish.
+    session.claim("desk").unwrap();
+    let frame = subscription.receiver.try_recv().unwrap();
+    assert_eq!(frame["control"]["client"], "desk");
+    session.interrupt_with_control("phone", "B", true).unwrap();
+    assert_eq!(session.info()["controller"], "desk");
+    assert!(subscription.receiver.is_empty());
+
+    lock(&session.inner).cancel = None;
+    let error = session
+        .interrupt_with_control("phone", "B", true)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(session.info()["controller"], "desk");
+    assert!(subscription.receiver.is_empty());
+
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Append an event as the owner would, outside any turn's work.
 fn append_event(session: &Session, kind: &str, field: &str, value: Value) {
     session

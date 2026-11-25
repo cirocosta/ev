@@ -118,7 +118,10 @@ pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
     let catalogs = LABELS.map(catalog);
     let listing = listing::<DENSE>(ROWS, &catalogs[0], "Review sample");
     let hub = Hub::new(
-        Arc::new(Staged::new(Vec::new(), Default::default())),
+        Arc::new(Staged::new(
+            Vec::new(),
+            std::collections::HashMap::default(),
+        )),
         Wakes::new(|| {}),
         Config::default(),
     );

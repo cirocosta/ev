@@ -30,6 +30,8 @@ impl Desk {
         self.feed_click_at(tab_index, click);
     }
 
+    // keep hit routing in priority order against the clicked row
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn feed_click_at(&mut self, tab_index: usize, click: &Click) {
         let Some(hit) = click.hit.hit.and_then(Hit::decode) else {
             // a call that started a child session opens it in place

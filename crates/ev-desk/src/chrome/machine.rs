@@ -110,6 +110,8 @@ pub struct ChartView {
 
 /// What the reader did in the page in one frame.
 #[derive(Default)]
+// independent frame actions and scroll state can coexist
+#[allow(clippy::struct_excessive_bools)]
 pub struct Out {
     /// "Back to app".
     pub back: bool,

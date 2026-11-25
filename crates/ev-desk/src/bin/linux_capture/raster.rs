@@ -115,6 +115,8 @@ impl Raster {
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )]
+    // keep the reference pixel math together and use conventional geometry names.
+    #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
     fn instance(&mut self, item: Instance, slot: Slot, scale: f32, palette: &Palette) {
         let [x, y, w, h] = item.rect;
         let mut low = [x * scale, y * scale];
@@ -130,8 +132,8 @@ impl Raster {
             low = low.map(|v| (v + 0.5).floor());
             span = span.map(|v| (v + 0.5).floor());
         }
-        for i in 0..2 {
-            low[i] += (slot.offset[i] * scale + 0.5).floor();
+        for (pos, offset) in low.iter_mut().zip(slot.offset) {
+            *pos += (offset * scale + 0.5).floor();
         }
         if item.flags() & SEGMENT != 0 {
             self.segments_drawn += 1;
@@ -355,8 +357,10 @@ impl Presenter for Raster {
         self.pixels.resize(self.width * self.height * 4, 0);
         let c = frame.clear();
         self.pixels
-            .chunks_exact_mut(4)
-            .for_each(|p| p.copy_from_slice(&[c.r, c.g, c.b, c.a]));
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|p| *p = [c.r, c.g, c.b, c.a]);
         let slots = frame.slots();
         self.images_omitted = frame.image_draws().len();
         if let Some(packet) = &mut self.packet {

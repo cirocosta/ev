@@ -615,7 +615,7 @@ impl Desk {
     fn saves_in(&self, plan: &DeletePlan) -> bool {
         self.file_tabs()
             .iter()
-            .any(|tab| tab.host.saving() && plan.targets.contains(&tab.session))
+            .any(|tab| tab.host.saving() && plan.targets.contains(tab.session()))
     }
 
     /// Whether a file tab or an unsent message of one of `plan`'s
@@ -624,7 +624,7 @@ impl Desk {
         let planned = |key: &SessionKey| plan.targets.contains(key);
         self.file_tabs()
             .iter()
-            .any(|tab| tab.dirty() && planned(&tab.session))
+            .any(|tab| tab.dirty() && planned(tab.session()))
             || self.tabs.iter().any(|tab| {
                 planned(&tab.key)
                     && (!tab.data.composer.field.text().is_empty()
@@ -727,7 +727,7 @@ impl Desk {
             let serials: Vec<u64> = self
                 .file_tabs()
                 .iter()
-                .filter(|t| t.session == *key)
+                .filter(|t| t.session() == key)
                 .map(|t| t.serial)
                 .collect();
             for serial in serials {
@@ -826,7 +826,7 @@ impl Desk {
         blocker(
             self.file_tabs()
                 .iter()
-                .map(|t| (&t.session, t.dirty(), t.host.saving())),
+                .map(|t| (t.session(), t.dirty(), t.host.saving())),
             in_tree,
         )
     }

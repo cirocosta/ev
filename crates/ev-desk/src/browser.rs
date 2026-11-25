@@ -45,6 +45,8 @@ impl BrowserTab {
     }
 
     #[cfg(feature = "native-browser")]
+    // used by the macOS viewer only
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn at(url: &str) -> Self {
         let mut address = TextFieldState::bounded(4096);
         if url != ev_host::BROWSER_BLANK_URL {

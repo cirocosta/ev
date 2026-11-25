@@ -99,15 +99,15 @@ impl Source {
         }
     }
 
-    fn cut(&self, shaper: &dyn Shaper, shapes: &ShapeCache, style: TextStyle, width: f32) -> Cut {
+    fn cut(&self, shaper: &dyn Shaper, cache: &ShapeCache, style: TextStyle, width: f32) -> Cut {
         let prefix = &self.text[..self.preview_end];
-        let shaped = shapes.shape(shaper, prefix, &[run(prefix, style)]);
-        let mut lines = Lines::default();
-        shaped.wrap(Some(width), &mut lines);
+        let paragraph = cache.shape(shaper, prefix, &[run(prefix, style)]);
+        let mut wrapped = Lines::default();
+        paragraph.wrap(Some(width), &mut wrapped);
         Cut {
             width,
-            more: self.preview_end != self.text.len() || lines.lines.len() > PREVIEW_LINES,
-            lines: lines
+            more: self.preview_end != self.text.len() || wrapped.lines.len() > PREVIEW_LINES,
+            lines: wrapped
                 .lines
                 .into_iter()
                 .take(PREVIEW_LINES)
@@ -392,8 +392,8 @@ mod tests {
         let source = Source::new("  intro\n\n  detail\nfour\nfive\nsix\nseven".to_owned());
         let shaper = FixedShaper;
         let style = Type::UI.style(&shaper, role::TEXT_2);
-        let shapes = ShapeCache::default();
-        let cut = source.cut(&shaper, &shapes, style, 800.0);
+        let cache = ShapeCache::default();
+        let cut = source.cut(&shaper, &cache, style, 800.0);
         assert_eq!(cut.lines.len(), 6);
         assert!(cut.more);
         let text: Vec<_> = cut
@@ -404,9 +404,9 @@ mod tests {
         assert_eq!(text, ["  intro", "", "  detail", "four", "five", "six"]);
 
         let source = Source::new("word ".repeat(50));
-        let wide = source.cut(&shaper, &shapes, style, 800.0);
+        let wide = source.cut(&shaper, &cache, style, 800.0);
         assert!(!wide.more);
-        let narrow = source.cut(&shaper, &shapes, style, 100.0);
+        let narrow = source.cut(&shaper, &cache, style, 100.0);
         assert_eq!(narrow.lines.len(), 6);
         assert!(narrow.more);
     }

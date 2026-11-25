@@ -136,7 +136,9 @@ impl Gl {
             ];
             let mut config = null_mut();
             let mut n = 0;
-            if eglChooseConfig(display, attrs.as_ptr(), &mut config, 1, &mut n) == 0 || n != 1 {
+            if eglChooseConfig(display, attrs.as_ptr(), &raw mut config, 1, &raw mut n) == 0
+                || n != 1
+            {
                 return Err("EGL has no RGBA pbuffer config".into());
             }
             egl.surface =
@@ -223,7 +225,7 @@ impl Gl {
     #[cfg(feature = "linux-sdl")]
     pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
         match &self.target {
-            Target::Sdl(owner) => owner.publish_copy(text),
+            Target::Sdl(sdl) => sdl.publish_copy(text),
             _ => Err("clipboard requires the window-owning thread".into()),
         }
     }
@@ -317,7 +319,7 @@ mod tests {
         let a = Gl::new(4, 4).unwrap();
         let b = Gl::new(4, 4).unwrap();
         drop(a);
-        assert!(!b.adapter().is_empty());
+        assert_ne!(b.adapter(), "");
         assert!(b.make_current().is_ok());
     }
 }

@@ -43,6 +43,8 @@ use toolbar::Toolbar;
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
+#[allow(clippy::cast_precision_loss)] // the paper sides are small constants
+const PAPER_SIZE: Size = Size::new(WIDTH as f32, HEIGHT as f32);
 const MAX_MARKS: usize = 256;
 const MAX_SEGMENTS: usize = 24_000;
 // 256 maximally tessellated ellipses stay below 24,000 segments.
@@ -449,9 +451,24 @@ struct Photo {
     local: Option<Arc<[u8]>>,
     name: String,
     texture: ImageKey,
+    expected: Size,
     raster: Arc<OnceLock<Raster>>,
     state: PhotoState,
     replacing: Option<ReadyImage>,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn expected_size(width: u32, height: u32) -> Size {
+    if width == 0 || height == 0 {
+        PAPER_SIZE
+    } else {
+        Size::new(width as f32, height as f32)
+    }
+}
+
+fn fit(pixels: Size, room: Size) -> Size {
+    let scale = (room.w / pixels.w).min(room.h / pixels.h).min(1.0);
+    Size::new(pixels.w * scale, pixels.h * scale)
 }
 
 impl Photo {
@@ -645,6 +662,7 @@ impl Canvas {
                 format!("{stem}-annotated.png")
             },
             texture: ImageKey::of(b"canvas-image").derive(&[self.ticket]),
+            expected: expected_size(preview.width, preview.height),
             raster: Arc::default(),
             state: PhotoState::Loading,
             replacing,
@@ -660,13 +678,19 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn load_local(&mut self, name: String, bytes: Arc<[u8]>, pictures: &Pictures) {
+    pub(crate) fn load_local(
+        &mut self,
+        name: String,
+        image: &ev_raster::prepare::Prepared,
+        pictures: &Pictures,
+    ) {
         let mut photo = Photo {
             session: None,
             blob: Arc::from(""),
-            local: Some(bytes),
+            local: Some(Arc::clone(&image.bytes)),
             name,
             texture: ImageKey::of(b"canvas-image").derive(&[self.ticket]),
+            expected: expected_size(image.width, image.height),
             raster: Arc::default(),
             state: PhotoState::Loading,
             replacing: None,
@@ -971,7 +995,7 @@ impl Canvas {
         job
     }
 
-    pub(crate) fn glyph_reply(&mut self, reply: WarmReply, epoch: u64) {
+    pub(crate) fn glyph_reply(&mut self, reply: &WarmReply, epoch: u64) {
         if self.warm.complete(reply, epoch) {
             self.invalidate_vectors();
         }
@@ -994,6 +1018,8 @@ impl Canvas {
     }
 
     /// The sheet owns the drag from the first accepted press to release.
+    // keep gesture routing and state transitions in event order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn pointer(&mut self, target: Option<Id>, p: &Pointer) -> bool {
         if p.kind == PointerKind::Down && self.toolbar.outside_press(target) && target == self.sheet
         {
@@ -1295,6 +1321,8 @@ impl Canvas {
         }
     }
 
+    // keep controls and focus routing in declaration order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn declare(
         &mut self,
         ui: &mut Ui,
@@ -1306,13 +1334,13 @@ impl Canvas {
         let padding = space::S16;
         let room_w = (size.w - 4.0 * padding).max(1.0);
         let gap = space::S12;
-        let status_height = self.status().map_or(0.0, |(_, ink)| {
-            if ink == role::DANGER {
-                2.0 * styles.label.line_height
-            } else {
-                styles.label.line_height
-            }
-        });
+        // reserve the image status row even after a successful decode.
+        let status_lines = match (self.photo.is_some(), self.status()) {
+            (true, _) | (_, Some((_, role::DANGER))) => 2.0,
+            (_, Some(_)) => 1.0,
+            _ => 0.0,
+        };
+        let status_height = status_lines * styles.label.line_height;
         // two controls, the panel padding and gutters, and the optional status.
         let chrome = 2.0 * (height::CONTROL + gap) + 4.0 * padding;
         let extra = if status_height > 0.0 {
@@ -1329,11 +1357,19 @@ impl Canvas {
             0.0
         };
         let room_h = (size.h - chrome - extra - label_room).max(1.0);
-        let pixels = self.pixels();
-        let fit = (room_w / pixels.w).min(room_h / pixels.h).min(1.0);
-        let paper = Size::new(pixels.w * fit, pixels.h * fit);
+        let expected = self
+            .photo
+            .as_ref()
+            .map_or(PAPER_SIZE, |photo| photo.expected);
+        let shell = fit(expected, Size::new(room_w, room_h));
         // keep the toolbar and footer usable when the image is narrow.
-        let content_width = paper.w.max(384.0_f32.min(room_w));
+        let content_width = shell.w.max(384.0_f32.min(room_w));
+        let pixels = self.pixels();
+        let paper = if self.editable() && pixels != expected {
+            fit(pixels, Size::new(content_width, shell.h))
+        } else {
+            shell
+        };
         let cover = Style::column()
             .size(Sizing::Fixed(size.w), Sizing::Fixed(size.h))
             .align(Align::Center, Align::Center)
@@ -1382,19 +1418,36 @@ impl Canvas {
                     if self.editable() && !self.save.busy() && self.can_draw() {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
-                    self.sheet = Some(
-                        ui.control(SHEET, Role::Group, "Drawing surface", &sheet, |ui, _| {
-                            if self.photo.is_none() && self.marks.is_empty() && self.live.is_none()
-                            {
-                                let hint = ev_draw::text::TextStyle {
-                                    paint: Rgba::new(92, 89, 82, 255).into(),
-                                    ..styles.label
-                                };
-                                ui.label(Id::new("hint"), self.toolbar.tool.hint(), &hint, false);
-                            }
-                        })
-                        .id(),
-                    );
+                    let mut declare_sheet = |ui: &mut Ui| {
+                        self.sheet = Some(
+                            ui.control(SHEET, Role::Group, "Drawing surface", &sheet, |ui, _| {
+                                if self.photo.is_none()
+                                    && self.marks.is_empty()
+                                    && self.live.is_none()
+                                {
+                                    let hint = ev_draw::text::TextStyle {
+                                        paint: Rgba::new(92, 89, 82, 255).into(),
+                                        ..styles.label
+                                    };
+                                    ui.label(
+                                        Id::new("hint"),
+                                        self.toolbar.tool.hint(),
+                                        &hint,
+                                        false,
+                                    );
+                                }
+                            })
+                            .id(),
+                        );
+                    };
+                    if paper.h < shell.h {
+                        let stage = Style::column()
+                            .size(Sizing::GROW, Sizing::Fixed(shell.h))
+                            .align(Align::Center, Align::Center);
+                        ui.container(Id::new("stage"), &stage, declare_sheet);
+                    } else {
+                        declare_sheet(ui);
+                    }
                     self.declare_label(ui, styles, shaper);
                     if let Some((text, ink)) = self.status() {
                         let style = ev_draw::text::TextStyle {
@@ -1405,6 +1458,8 @@ impl Canvas {
                         ui.scroll(Id::new("status-scroll"), &line, |ui| {
                             ui.label(Id::new("status"), text, &style, true);
                         });
+                    } else if status_height > 0.0 {
+                        ui.spacer(Sizing::GROW, Sizing::Fixed(status_height));
                     }
                     action = self.actions(ui, styles);
                 });
@@ -1449,8 +1504,6 @@ impl Canvas {
                 .photo
                 .as_ref()
                 .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
-            // consume a presented Apply even when a later edit would re-enable it
-            self.apply_button = (!failed_photo).then(|| ui.scoped(Id::new("attach")));
             let help = Style::row().size(Sizing::GROW, Sizing::FIT);
             ui.container(Id::new("help"), &help, |ui| {
                 let label = TextStyle {
@@ -1485,23 +1538,39 @@ impl Canvas {
                 (_, _, _, Some(_)) => "Attach copy",
                 _ => "Attach drawing",
             };
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("attach"),
-                Button::new(Kind::Primary, label).enabled(can_edit || failed_photo),
-            ) {
-                action = Some(if failed_photo {
-                    Action::RetryImage
-                } else {
-                    Action::Apply
-                });
+            let has_photo = self.photo.is_some();
+            let mut primary_button = |ui: &mut Ui| {
+                // consume a presented Apply even when a later edit would re-enable it
+                self.apply_button = (!failed_photo).then(|| ui.scoped(Id::new("attach")));
+                if button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("attach"),
+                    Button::new(Kind::Primary, label).enabled(can_edit || failed_photo),
+                ) {
+                    action = Some(if failed_photo {
+                        Action::RetryImage
+                    } else {
+                        Action::Apply
+                    });
+                }
+            };
+            if has_photo {
+                // keep the space after Cancel independent of the image action's label.
+                let primary = Style::row()
+                    .size(Sizing::Fixed(128.0), Sizing::FIT)
+                    .align(Align::End, Align::Center);
+                ui.container(Id::new("primary"), &primary, primary_button);
+            } else {
+                primary_button(ui);
             }
         });
         action
     }
 
+    // keep canvas layers in compositing order
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn paint(
         &mut self,
         cx: &mut PaintCx,
@@ -1704,6 +1773,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // exercise eviction and recovery on the same canvas
+    #[allow(clippy::too_many_lines)]
     fn removing_the_last_unplaceable_label_restores_ready_only_preview() {
         use ev_draw::arena::{Arena, HeapBlocks};
         use ev_draw::text::{FixedShaper, FontId, ShapeCache};
@@ -1759,7 +1830,7 @@ mod tests {
         let mut canvas = Canvas::new((pane, None), SessionKey::new("local", "test"), 1);
         canvas.edit(Edit::Insert(0, mark(Weight::Thick, "A")));
         let oversized = canvas.glyph_job(&atlas, &shaper).unwrap().run();
-        canvas.glyph_reply(oversized, atlas.epoch());
+        canvas.glyph_reply(&oversized, atlas.epoch());
         assert!(canvas.warm.synchronous());
 
         let mut moved = canvas.marks[0].clone();
@@ -1813,7 +1884,7 @@ mod tests {
         );
 
         let ordinary = canvas.glyph_job(&atlas, &shaper).unwrap().run();
-        canvas.glyph_reply(ordinary, atlas.epoch());
+        canvas.glyph_reply(&ordinary, atlas.epoch());
         assert_eq!(draw(&canvas), 1);
         assert_eq!(atlas.stats().misses, misses + 1);
     }

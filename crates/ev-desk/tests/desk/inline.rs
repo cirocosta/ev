@@ -155,6 +155,7 @@ fn picture_journal(id: &str, reference: &str) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // the nested fetch and parent copy share the same attachment
 fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent() {
     const BLOB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let (root, child) = parent("fixture", "beta");

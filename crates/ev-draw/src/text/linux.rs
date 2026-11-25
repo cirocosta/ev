@@ -105,6 +105,7 @@ impl LinuxShaper {
     }
 
     /// Opt in to the bounded per-thread shape plan/cache experiment.
+    #[must_use]
     pub fn with_plan_reuse(mut self, enabled: bool) -> Self {
         self.reuse_shape_plans = enabled;
         self
@@ -324,7 +325,7 @@ mod tests {
                     original.push_str(span);
                     let wanted = tuple(&rustybuzz::shape(face, &[], original));
                     shape_span(face, font, span, |got| {
-                        assert_eq!(tuple(got), wanted, "{span:?}")
+                        assert_eq!(tuple(got), wanted, "{span:?}");
                     });
                 }
             }
@@ -347,7 +348,7 @@ mod tests {
             font: sans,
             size: 16.0,
             line_height: 22.0,
-            paint: Rgba::hex(0xffffffff).into(),
+            paint: Rgba::hex(0xffff_ffff).into(),
             underline: false,
             strike: false,
             background: None,

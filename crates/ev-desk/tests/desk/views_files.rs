@@ -639,13 +639,14 @@ fn opening_files_twice_for_one_folder_shows_the_one_view() {
 
 #[test]
 fn a_hidden_files_view_asks_nothing_and_a_shown_one_lists_again() {
+    use ev_desk::keys::{Action, PaneAction};
+
     let (mut rig, bus) = rig();
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     bus.answer_dir(0, Ok(&["a.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
     // switch tabs in the same pane so Files is no longer visible
-    use ev_desk::keys::{Action, PaneAction};
     rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().activate_tab(0);
     rig.pump();
@@ -954,6 +955,35 @@ fn a_second_retarget_keeps_the_shown_rows_until_the_current_read_finishes() {
     assert!(tree_node(&rig, "obsolete-b.txt").is_none());
     let url = format!("/v1/sessions/{ID}/files");
     assert_eq!(c.seen_where("GET", &url).len(), 1);
+}
+
+#[test]
+fn opening_files_through_b_uses_b_even_with_a_listing_out() {
+    let (mut rig, bus) = listed(&["notes.txt"]);
+    let a = rig.desk().active_key().unwrap().clone();
+    let tree_a = rig.desk().views().shown.unwrap();
+    rig.desk().show_view(tree_a);
+    rig.settle("A's refresh is held", |_| {
+        bus.dir_polled.lock().unwrap().len() == 2
+    });
+    let b = ev_live::SessionKey::new(&a.machine, "second");
+    rig.desk().open_session(&b);
+    rig.settle("B's workspace is known", |desk| {
+        desk.tabs()
+            .iter()
+            .any(|tab| tab.key == b && &*tab.data.facts().facts.cwd == "/w")
+    });
+    rig.desk().open_files_view();
+    rig.settle("B's listing is requested", |_| {
+        bus.dir_polled.lock().unwrap().len() == 3
+    });
+    assert_eq!(bus.dir_polled.lock().unwrap().last().unwrap().0, b);
+    bus.answer_dir(2, Ok(&["new.txt"]));
+    bus.answer_dir(1, Ok(&["old.txt"]));
+    rig.settle("both listings settle", |desk| desk.listings_consumed() == 3);
+    rig.pump();
+    assert!(tree_node(&rig, "new.txt").is_some());
+    assert!(tree_node(&rig, "old.txt").is_none());
 }
 
 #[test]

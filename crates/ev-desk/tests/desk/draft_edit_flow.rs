@@ -236,7 +236,7 @@ fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
     let composer = &rig.desk().feed().unwrap().composer;
     assert!(composer.confirming(), "the first Enter must ask again");
     assert!(!composer.sending());
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 
     rig.enter(false);
     rig.settle("claim and message reached the source", |_| {

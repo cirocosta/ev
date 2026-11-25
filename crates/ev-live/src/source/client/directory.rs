@@ -216,6 +216,10 @@ async fn target_changed(
 
 /// Lists one machine until cancelled, or until it has stayed missing for
 /// good; answers its name.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep route changes, listings, and cancellation in one lifecycle"
+)]
 async fn machine(
     inner: Arc<Inner>,
     name: Arc<str>,

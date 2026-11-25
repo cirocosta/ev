@@ -31,4 +31,19 @@ fn a_file_opened_again_from_another_session_is_shown_under_that_session() {
         Some(&second),
         "the conversation that shows is the one the tab sits under"
     );
+    rig.settle("the new route reads the still-loading file", |_| {
+        bus.file_calls().len() == 2
+    });
+    assert_eq!(bus.files.lock().unwrap()[1].session, second);
+    bus.answer_read(1, Ok(("current\n", "v2")));
+    rig.settle("the current load arrived", |desk| {
+        desk.documents_consumed() == 1
+    });
+    bus.answer_read(0, Ok(("stale\n", "v1")));
+    rig.settle("the old load arrived", |desk| {
+        desk.documents_consumed() == 2
+    });
+    let tab = rig.desk().file_tabs().shown_tab().unwrap();
+    assert_eq!(tab.host.editor().text(), "current\n");
+    assert_eq!(tab.host.editor().files.version.as_deref(), Some("v2"));
 }

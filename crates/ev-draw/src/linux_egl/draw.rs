@@ -49,7 +49,9 @@ impl Buffer {
             gl.bind_buffer(SSBO, Some(self.name));
             gl.buffer_data_size(SSBO, size, glow::DYNAMIC_DRAW);
         }
-        self.size = size as usize;
+        #[allow(clippy::cast_sign_loss)] // the checked power of two is positive
+        let size = size as usize;
+        self.size = size;
         Ok(true)
     }
 
@@ -283,6 +285,7 @@ impl RetainedGl {
         let adapter = context.adapter();
         let program = program(gl, include_str!("quad.vert"), include_str!("quad.frag"))?;
         // SAFETY: setup owns all resources and GL context is current.
+        #[allow(clippy::cast_precision_loss)] // the viewport shader uniform takes f32 dimensions
         let (vao, first_ref, glyph_base, glyph_count, pixel_scale, palette_location, viewport) = unsafe {
             gl.use_program(Some(program));
             let vao = gl.create_vertex_array()?;
@@ -361,6 +364,7 @@ impl RetainedGl {
         self.context.make_current()?;
         let gl = &self.context.gl;
         // SAFETY: the checked-out context remains on this worker.
+        #[allow(clippy::cast_precision_loss)] // drawable dimensions are bounded to 4096
         unsafe {
             gl.use_program(Some(self.program));
             gl.viewport(0, 0, size.0, size.1);
@@ -566,7 +570,7 @@ impl RetainedGl {
     }
 
     /// Runs the synchronous diagnostic control. Interactive clients
-    /// should use try_draw and poll_fences instead.
+    /// should use `try_draw` and `poll_fences` instead.
     pub fn draw(
         &mut self,
         frame: &Frame,
@@ -682,7 +686,7 @@ impl RetainedGl {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::too_many_lines)] // keep uploads, draws, and fence submission in command order
     pub(super) fn try_draw_reserved(
         &mut self,
         frame: &Frame,
@@ -695,6 +699,8 @@ impl RetainedGl {
         let start = Instant::now();
         let scale = frame.scale().0;
         let rect = frame.size();
+        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        // require an exact match in rounded drawable pixels
         if (rect.w * scale).round() != self.width as f32
             || (rect.h * scale).round() != self.height as f32
         {
@@ -859,6 +865,7 @@ impl RetainedGl {
 
     /// Reads one final frame (bottom-up actual EGL RGBA).
     pub fn read_rgba(&self, out: &mut [u8]) -> Result<(), String> {
+        #[allow(clippy::cast_sign_loss)] // dimensions belong to an initialized drawable
         if out.len() != self.width as usize * self.height as usize * 4 {
             return Err("wrong readback length".into());
         }
@@ -954,9 +961,9 @@ mod tests {
             let (dx, dy) = ((to.0 - from.0) * 2.0, (to.1 - from.1) * 2.0);
             let length_squared = dx * dx + dy * dy;
             let mut covered = 0;
-            for row in 0..48 {
-                for col in 0..64 {
-                    let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
+            for row in 0_u16..48 {
+                for col in 0_u16..64 {
+                    let (x, y) = (f32::from(col) + 0.5, f32::from(row) + 0.5);
                     let t = if length_squared == 0.0 {
                         0.0
                     } else {
@@ -972,7 +979,9 @@ mod tests {
                     {
                         coverage = 0.0;
                     }
-                    let at = ((47 - row) * 64 + col) * 4;
+                    let at = usize::from((47 - row) * 64 + col) * 4;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    // rounded, clamped coverage fits in one byte
                     let expected = (coverage * 0.75 * 255.0).round() as u8;
                     assert!(
                         pixels[at].abs_diff(expected) <= 1,
@@ -1016,8 +1025,10 @@ mod tests {
         renderer.read_rgba(&mut pixels).unwrap();
         assert!(
             pixels
-                .chunks_exact(4)
-                .all(|pixel| pixel == [0, 0, 0x33, 0xff])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [0, 0, 0x33, 0xff])
         );
     }
 
@@ -1033,7 +1044,7 @@ mod tests {
             .with_images(store.clone());
         let size = Size::new(16.0, 16.0);
         let mut frame = Frame::new();
-        let clear = Rgba::hex(0x000000ff);
+        let clear = Rgba::hex(0x0000_00ff);
         frame.begin(size, Scale(1.0), clear);
         renderer.draw(&frame, &Palette::default()).unwrap();
         assert!(
@@ -1070,6 +1081,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    #[allow(clippy::too_many_lines)] // upload, layering, and reuse checks share one renderer and its cache
     fn image_upload_is_bounded_preserves_layer_order_and_reuses_texture() {
         use crate::atlas::GlyphKey;
         use crate::chunk::ChunkBuilder;
@@ -1112,7 +1124,7 @@ mod tests {
         let size = Size::new(64.0, 48.0);
         let mut frame = Frame::new();
         let c = |n| Rgba::hex(n);
-        frame.begin(size, Scale(1.0), c(0x000000ff));
+        frame.begin(size, Scale(1.0), c(0x0000_00ff));
         let normal = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
         let clipped = frame.slot(Slot::new(
             Point::new(3.0, 4.0),
@@ -1122,12 +1134,12 @@ mod tests {
         let mut builder = ChunkBuilder::new();
         builder.back(Instance::quad(
             Rect::new(0.0, 0.0, 64.0, 48.0),
-            c(0x0000ffff).into(),
+            c(0x0000_ffff).into(),
         ));
         builder.fore(Instance::glyph(
             Rect::new(22.0, 13.0, 2.0, 2.0),
             glyph,
-            c(0xffffffff).into(),
+            c(0xffff_ffff).into(),
         ));
         let chunk = builder.finish(size, &arena);
         frame.draw(&chunk, normal);
@@ -1136,7 +1148,7 @@ mod tests {
             clipped,
         );
         frame.mid(
-            Instance::quad(Rect::new(16.0, 10.0, 8.0, 8.0), c(0x00ff00ff).into()),
+            Instance::quad(Rect::new(16.0, 10.0, 8.0, 8.0), c(0x00ff_00ff).into()),
             normal,
         );
         frame.layer();
@@ -1207,8 +1219,8 @@ mod tests {
         let a = mask(1, 255);
         let red = atlas.image(8, 8, &raw_color(128, 0, 0, 128));
         let mut frame = Frame::new();
-        let fg: crate::color::Paint = Rgba::hex(0xffffffff).into();
-        let black = Rgba::hex(0x000000ff);
+        let fg: crate::color::Paint = Rgba::hex(0xffff_ffff).into();
+        let black = Rgba::hex(0x0000_00ff);
         let size = Size::new(48.0, 16.0);
         frame.begin(size, Scale(1.0), black);
         let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
@@ -1264,7 +1276,7 @@ mod tests {
         let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
         renderer.enable_draw_clock().unwrap();
         let mut frame = Frame::new();
-        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0xeeeeeeff));
+        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0xeeee_eeff));
         let palette = Palette::default();
         let result = (0..2)
             .map(|_| renderer.try_draw(&frame, &palette).unwrap().is_some())
@@ -1296,7 +1308,7 @@ mod tests {
         let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
         renderer.enable_draw_clock().unwrap();
         let mut frame = Frame::new();
-        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0x573d25ff));
+        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0x573d_25ff));
         renderer
             .try_draw(&frame, &Palette::default())
             .unwrap()
@@ -1308,8 +1320,10 @@ mod tests {
         renderer.read_rgba(&mut pixels).unwrap();
         assert!(
             pixels
-                .chunks_exact(4)
-                .all(|px| px == [0x57, 0x3d, 0x25, 0xff])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| *px == [0x57, 0x3d, 0x25, 0xff])
         );
     }
 }

@@ -61,6 +61,7 @@ impl Listed {
             dirs: Arc::clone(&f.dirs),
             dir_polled: Arc::clone(&f.dir_polled),
             files: Arc::clone(&f.files),
+            retired_file_session: Arc::clone(&f.retired_file_session),
             git: Arc::clone(&f.git),
             uploaded: Arc::clone(&f.uploaded),
             upload_entered: Arc::clone(&f.upload_entered),

@@ -942,6 +942,10 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
     let _ = route(&shared, &mut stream, &request).await;
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep fake HTTP routes in one dispatch match"
+)]
 async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -> io::Result<()> {
     let (path, query) = request
         .path

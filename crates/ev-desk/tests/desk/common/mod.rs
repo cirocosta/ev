@@ -187,7 +187,7 @@ impl Rig {
             Driver::new(
                 desk,
                 NullPresenter(renderer),
-                Arc::clone(&shaper),
+                shaper,
                 atlas.clone(),
                 arena.clone(),
                 options,
@@ -591,6 +591,7 @@ pub struct Fixture {
     /// The file reads and saves asked for, each waiting for
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
+    pub retired_file_session: Arc<std::sync::Mutex<Option<SessionKey>>>,
     pub git: GitAsks,
     /// The images the source took: name, content type, length.
     pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
@@ -606,6 +607,7 @@ pub struct Fixture {
 
 /// One file request the source received.
 pub struct FileAsk {
+    pub session: SessionKey,
     /// The path of the file in the workspace.
     pub path: String,
     /// For a save: the text and the version it named.
@@ -659,6 +661,7 @@ impl Fixture {
             dirs: Arc::default(),
             dir_polled: Arc::default(),
             files: Arc::default(),
+            retired_file_session: Arc::default(),
             git: Arc::default(),
             uploaded: Arc::default(),
             upload_entered: Arc::default(),
@@ -952,11 +955,12 @@ impl ev_live::Source for Fixture {
     /// A read waits until the test answers it.
     fn read_file(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         path: String,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::FileReadError>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.files.lock().expect("files").push(FileAsk {
+            session,
             path,
             save: None,
             read: Some(tx),
@@ -971,17 +975,25 @@ impl ev_live::Source for Fixture {
     /// A save waits until the test answers it.
     fn save_file(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         file: ev_live::FileContent,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::SaveError>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let retired = self.retired_file_session.lock().unwrap().as_ref() == Some(&session);
         self.files.lock().expect("files").push(FileAsk {
+            session,
             path: file.path.clone(),
             save: Some((file.content, file.version)),
             read: None,
             saved: Some(tx),
         });
         Box::pin(async move {
+            if retired {
+                return Err(ev_live::SaveError::Refused {
+                    code: "not_found".into(),
+                    message: "session retired".into(),
+                });
+            }
             rx.await
                 .unwrap_or_else(|_| Err(ev_live::RequestError::new("nobody answered").into()))
         })
@@ -1067,6 +1079,7 @@ pub struct Bus {
     pub dirs: Dirs,
     pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
     pub files: Files,
+    pub retired_file_session: Arc<std::sync::Mutex<Option<SessionKey>>>,
     pub git: GitAsks,
     pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
     pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
@@ -1168,6 +1181,10 @@ impl Bus {
     /// Answers the `n`th listing asked for: the names it holds (a
     /// trailing `/` marks a folder), or why there is none.
     pub fn answer_dir(&self, n: usize, answer: Result<&[&str], &str>) {
+        self.answer_dir_cut(n, answer, false);
+    }
+
+    pub fn answer_dir_cut(&self, n: usize, answer: Result<&[&str], &str>, truncated: bool) {
         let mut dirs = self.dirs.lock().expect("dirs");
         let (path, tx) = &mut dirs[n];
         let tx = tx.take().expect("answered once");
@@ -1182,7 +1199,7 @@ impl Bus {
                         git_status: String::new(),
                     })
                     .collect(),
-                truncated: false,
+                truncated,
                 git_deferred: false,
             })
             .map_err(ev_live::RequestError::new);
@@ -1452,6 +1469,7 @@ impl Rig {
             dirs: Arc::clone(&fixture.dirs),
             dir_polled: Arc::clone(&fixture.dir_polled),
             files: Arc::clone(&fixture.files),
+            retired_file_session: Arc::clone(&fixture.retired_file_session),
             git: Arc::clone(&fixture.git),
             uploaded: Arc::clone(&fixture.uploaded),
             upload_entered: Arc::clone(&fixture.upload_entered),
@@ -1512,7 +1530,7 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
     drop(writer);
     out
 }
-pub fn text_point(row: ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
+pub fn text_point(row: &ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
     let text = row
         .chunk
         .expect("prepared row")

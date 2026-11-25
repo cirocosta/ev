@@ -3,6 +3,7 @@
 use crate::common::{self, Rig};
 use crate::md_preview::{shown, toggle};
 
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use ev_desk::app::{Desk, Setup};
@@ -126,7 +127,8 @@ fn open_preview(rig: &mut Rig, request: &DocumentImageRequest) {
     rig.desk().open_file(&request.document, 0);
     rig.settle("the editor has the document", |desk| {
         desk.shown_file_tab_mut().is_some_and(|tab| {
-            tab.session == request.session && *tab.host.phase() == ev_desk::document::Phase::Ready
+            tab.session() == &request.session
+                && *tab.host.phase() == ev_desk::document::Phase::Ready
         })
     });
     toggle(rig);
@@ -200,10 +202,10 @@ fn failed_decodes_release_the_document_image_budget() {
         (path, receive)
     })
     .collect();
-    let text = "abcde"
-        .chars()
-        .map(|name| format!("![{name}](../img/{name}.png)\n\n"))
-        .collect();
+    let mut text = String::new();
+    for name in "abcde".chars() {
+        writeln!(text, "![{name}](../img/{name}.png)\n").unwrap();
+    }
     let (mut rig, _) = image_rig(&expected, text, held);
     open_preview(&mut rig, &expected);
 

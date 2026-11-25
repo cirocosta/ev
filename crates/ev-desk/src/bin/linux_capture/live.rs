@@ -25,8 +25,15 @@ const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
 fn next_demand(previous: Instant, now: Instant) -> Instant {
     let late = now.saturating_duration_since(previous);
     let interval = DEMAND_INTERVAL.as_nanos();
+    // the remainder is below the fixed 8,333,333 ns interval.
+    #[allow(clippy::cast_possible_truncation)]
     let elapsed_in_slot = (late.as_nanos() % interval) as u64;
-    now + (DEMAND_INTERVAL - Duration::from_nanos(elapsed_in_slot))
+    #[allow(
+        clippy::unchecked_time_subtraction,
+        reason = "the remainder is below the interval"
+    )]
+    let until_next = DEMAND_INTERVAL - Duration::from_nanos(elapsed_in_slot);
+    now + until_next
 }
 
 /// If a press cannot start against the swap-acknowledged frame, don't
@@ -84,6 +91,8 @@ pub enum Mode {
     Preview,
 }
 
+// keep input dispatch, frame scheduling, and timing in loop order.
+#[allow(clippy::too_many_lines)]
 pub fn run(
     script: &mut Script<Driver<Desk, Backend>>,
     window: WindowId,
@@ -195,24 +204,28 @@ pub fn run(
             .window(window)
             .ok_or_else(|| io::Error::other("no replay window"))?;
         let size = ev_host::Window::size(shape);
+        // SDL takes integral coordinates; keep the fractional position truncated.
+        #[allow(clippy::cast_possible_truncation)]
         let at = ((size.0 * 0.7) as i32, (size.1 * 0.5) as i32);
         replay_requested = settings.count;
         let wake = script
             .handler_mut()
             .presenter_mut()
             .enable_window_events()?;
-        replay = Some(super::replay::Replay::start(settings, wake, at)?);
+        replay = Some(super::replay::Replay::start(&settings, wake, at)?);
     }
 
     while end.is_none_or(|end| last < end) {
-        let wants = visible
+        let frame_pending = visible
             && can_build(script.handler().presenter())
-            && script.window(window).is_some_and(|w| w.frame_requested());
+            && script
+                .window(window)
+                .is_some_and(ev_host::ScriptWindow::frame_requested);
         let mut wake_at = end.unwrap_or(last + Duration::from_secs(300));
         if let Some(delay) = script.next_timer_delay() {
             wake_at = wake_at.min(last + delay);
         }
-        if wants {
+        if frame_pending {
             wake_at = wake_at.min(next_frame);
         }
         let remaining = wake_at.saturating_duration_since(Instant::now());
@@ -275,7 +288,6 @@ pub fn run(
                     }
                     None
                 }
-                SdlEvent::Capture => None,
                 SdlEvent::Reveal => {
                     visible = true;
                     script.send(window, Event::Visibility(true));
@@ -410,7 +422,7 @@ pub fn run(
                         .with_modifiers(modifiers)
                         .with_time(stamped),
                 )),
-                SdlEvent::Wake | SdlEvent::Other => None,
+                SdlEvent::Capture | SdlEvent::Wake | SdlEvent::Other => None,
             };
             if let Some(event) = translated {
                 let is_input = event.time().is_some();
@@ -449,7 +461,9 @@ pub fn run(
         }
         let due = visible
             && now >= next_frame
-            && script.window(window).is_some_and(|w| w.frame_requested());
+            && script
+                .window(window)
+                .is_some_and(ev_host::ScriptWindow::frame_requested);
         let available = can_build(script.handler().presenter());
         if due && !available {
             slot_gated_checks += 1;
@@ -655,17 +669,21 @@ fn selection_targets(script: &mut Script<Driver<Desk, Backend>>) -> io::Result<[
                     {
                         continue;
                     }
-                    let caret = text.lines.caret(
-                        &text.shaped,
-                        (start + 1) as u32,
-                        ev_draw::text::Affinity::Downstream,
-                    );
+                    // offsets here are within the short synthetic feed fixture.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let offset = (start + 1) as u32;
+                    let caret =
+                        text.lines
+                            .caret(&text.shaped, offset, ev_draw::text::Affinity::Downstream);
                     let point = Point::new(
                         row.rect.x + text.origin.x + caret.x + 1.0,
                         row.rect.y + text.origin.y + caret.y + caret.h * 0.5,
                     );
                     if clip.contains(point) && row.rect.contains(point) {
-                        return Some((point.x.round() as i32, point.y.round() as i32));
+                        // the clipped point is rounded to SDL pixel coordinates.
+                        #[allow(clippy::cast_possible_truncation)]
+                        let pixel = (point.x.round() as i32, point.y.round() as i32);
+                        return Some(pixel);
                     }
                 }
             }
@@ -794,7 +812,7 @@ fn terminal_shortcut(symbol: i32, scancode: i32, modifiers: u16) -> Option<(Key,
     } else {
         code::UNKNOWN
     };
-    let key = char::from_u32(symbol as u32)
+    let key = char::from_u32(symbol.cast_unsigned())
         .filter(|c| !c.is_control())
         .map_or(Key::Other(code), Key::char);
     Some((key, code))

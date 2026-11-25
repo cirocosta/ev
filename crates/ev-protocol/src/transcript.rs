@@ -1045,15 +1045,6 @@ impl Transcript {
         })
     }
 
-    /// The turns after the first `skip`, without walking the entries before them.
-    pub fn turns_from(&self, skip: usize) -> impl Iterator<Item = &Turn> {
-        let start = self
-            .turn_models
-            .get(skip)
-            .map_or(self.entries.len(), |(entry, _)| *entry);
-        self.entries[start..].iter().filter_map(turn_of)
-    }
-
     pub fn turn_count(&self) -> usize {
         self.turn_models.len()
     }

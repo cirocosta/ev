@@ -179,6 +179,60 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
 }
 
 #[test]
+fn legacy_references_do_not_steal_exact_placement() {
+    use ev_desk::panes::Resource;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_file("/tmp/notes.txt", 0);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+
+    let path = dir.path().join("view-workbench/workbench.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state = &mut value["content"]["state"];
+    state["views"] = json!([{"kind": "files", "session": ["alpha", "fixture"], "root": "/w"}]);
+    let bench = &mut state["workbench"];
+    let file = bench["columns"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab.get("file").is_some())
+        .unwrap()
+        .clone();
+    let files = json!({"view": {"kind": "files", "machine": "alpha", "root": "/w", "session": ["alpha", "fixture"]}});
+    let legacy = |mut tab: serde_json::Value, kind: &str| {
+        tab[kind].as_object_mut().unwrap().remove("session");
+        tab
+    };
+    bench["columns"] = json!([
+        {"id": 1, "tabs": [["alpha", "fixture"], legacy(file.clone(), "file"), legacy(files.clone(), "view")], "width": 500},
+        {"id": 2, "tabs": [file, files], "active": file, "width": 500}
+    ]);
+    bench["focused"] = file;
+    bench["next_id"] = json!(3);
+    std::fs::write(&path, value.to_string()).unwrap();
+
+    let (mut rig, _) = Rig::with_records(&journal(), dir.path());
+    let desk = rig.desk();
+    for view in desk.views().iter() {
+        assert_eq!(
+            desk.panes()
+                .placement(Resource::View(view.serial))
+                .unwrap()
+                .serial(),
+            2
+        );
+    }
+    assert_eq!(desk.views().iter().count(), 2);
+    assert_eq!(desk.panes().command().serial(), 2);
+    rig.desk().shutdown();
+}
+
+#[test]
 fn ambiguous_legacy_file_marker_does_not_select_a_file() {
     use ev_desk::panes::Resource;
     let dir = tempfile::tempdir().unwrap();

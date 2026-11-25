@@ -101,8 +101,22 @@ cd apps/ios/EvKit && swift test
 The EvKit tests decode every recorded session log in
 `crates/ev-protocol/tests/fixtures` and fold them into feeds.
 
-The UI tests skip unless you point them at a server. Both spend model
-tokens:
+Without a server, the UI tests run fixtures only. `GalleryTests` opens
+each gallery section once and checks that the section shows itself. The
+visual matrix runs only when you ask for it: every section in light,
+dark and large type, with screenshots kept in the result.
+
+```sh
+TEST_RUNNER_EV_GALLERY_VISUAL=1 TEST_RUNNER_EV_GALLERY_ONLY=plan,diff \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -only-testing:EvMobileUITests/GalleryTests
+```
+
+Leave out `EV_GALLERY_ONLY` to capture every section.
+
+The tests against a server skip unless you point them at one. Both of
+these spend model tokens:
 
 - `FlowTests` approves the waiting call of the session `EV_OPEN` and
   sends one follow-up.

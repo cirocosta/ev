@@ -49,6 +49,8 @@ impl Panel {
         matches!(self, Self::Loading)
     }
 
+    // QR module coordinates are bounded by the QR version
+    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn for_target(target: Target) -> Self {
         let url = match target.url() {
             Ok(url) => url,

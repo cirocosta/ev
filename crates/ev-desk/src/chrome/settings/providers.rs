@@ -412,7 +412,7 @@ fn effort_options<'a>(
     styles: &Styles,
     width: f32,
     role: usize,
-    values: impl Iterator<Item = &'a str> + Clone,
+    values: &(impl Iterator<Item = &'a str> + Clone),
     selection: (&str, bool),
     out: &mut Out,
 ) {
@@ -613,7 +613,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, o
                             styles,
                             width,
                             i,
-                            values,
+                            &values,
                             (roles[i][1].text(), editable),
                             out,
                         );

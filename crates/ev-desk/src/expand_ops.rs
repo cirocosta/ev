@@ -19,6 +19,8 @@ struct FeedExpansion {
 }
 
 #[derive(Default)]
+// focus, modal ownership and gesture tails have separate lifetimes
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Input {
     owner: Option<Resource>,
     preview: bool,
@@ -312,7 +314,7 @@ impl Desk {
                 let Some((key, name)) = preview.ready_image(hit.index, hit.id) else {
                     return;
                 };
-                let session = tab.session.clone();
+                let session = tab.session().clone();
                 self.open_workspace_preview(key, session, name)
             }
             Some(crate::feed::hit::EXPAND)

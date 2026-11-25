@@ -52,7 +52,7 @@ impl Desk {
             },
             NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
         );
-        canvas.load_local(name, Arc::clone(&prepared.bytes), &self.pictures);
+        canvas.load_local(name, &prepared, &self.pictures);
         self.canvas = Some(canvas);
         self.canvas_owned = true;
         self.again = true;
@@ -393,7 +393,7 @@ impl Desk {
         }
         if let Answer::Glyphs(reply) = answer {
             let canvas = self.canvas.as_mut().expect("current drawing");
-            canvas.glyph_reply(reply, self.cx.atlas.epoch());
+            canvas.glyph_reply(&reply, self.cx.atlas.epoch());
             // A stale reply still releases the reservation for the next edit.
             self.again = true;
             return;

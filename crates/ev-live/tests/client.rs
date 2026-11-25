@@ -62,7 +62,6 @@ fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {
     let cancel = CancellationToken::new();
     let (send, mut receive) = tokio::sync::mpsc::channel(8);
     local.block_on(async {
-        let watch = tokio::spawn(source.watch(cancel.clone(), send));
         async fn next_peer(
             receive: &mut tokio::sync::mpsc::Receiver<DirectoryUpdate>,
         ) -> DirectoryUpdate {
@@ -83,6 +82,7 @@ fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {
             .await
             .expect("replacement must not wait for the old route or next poll")
         }
+        let watch = tokio::spawn(source.watch(cancel.clone(), send));
         let expect_listing = |update, title: &str| {
             let DirectoryUpdate::Listing { sessions, .. } = update else {
                 panic!("expected a list from beta, got {update:?}");
@@ -370,7 +370,7 @@ fn phone_pairing_uses_only_the_selected_machines_route() {
         assert_eq!(target.token, "local-test-token");
         let target = source.phone_pairing("gamma".into()).await.unwrap().unwrap();
         assert_eq!(target.address, url);
-        assert!(target.token.is_empty());
+        assert_eq!(target.token, "");
         assert!(
             source
                 .phone_pairing("ssh:beta".into())
@@ -574,7 +574,7 @@ fn fork_routes_to_source_machine_and_can_create_an_idle_target() {
     let send = || {
         let (tx, rx) = std::sync::mpsc::channel();
         rig.hub.fork(&source, request.clone(), move |answer| {
-            tx.send(answer).unwrap()
+            tx.send(answer).unwrap();
         });
         rx.recv_timeout(WAIT).unwrap()
     };
@@ -651,7 +651,7 @@ fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity(
     let send = |created| {
         let (tx, rx) = std::sync::mpsc::channel();
         rig.hub.fork(&source, request(created), move |answer| {
-            tx.send(answer).unwrap()
+            tx.send(answer).unwrap();
         });
         rx.recv_timeout(WAIT).unwrap().unwrap()
     };

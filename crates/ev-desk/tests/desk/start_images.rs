@@ -138,7 +138,9 @@ fn local_only(ledger: &Ledger) {
     assert!(ledger.uploads.lock().unwrap().is_empty());
     assert!(ledger.sent.lock().unwrap().is_empty());
 }
-fn submissions(ledger: &Ledger) -> Vec<(SessionKey, String, String, Vec<ev_protocol::Attachment>)> {
+type Submission = (SessionKey, String, String, Vec<ev_protocol::Attachment>);
+
+fn submissions(ledger: &Ledger) -> Vec<Submission> {
     ledger
         .sent
         .lock()
@@ -217,8 +219,13 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     let uploads = ledger.uploads.lock().unwrap();
     assert_eq!(uploads[0].1.name, "Screenshot 1.png");
     let pixels = |bytes: &[u8]| {
-        ev_raster::decode::decode_still(bytes, &Default::default(), Default::default(), |_, _| {})
-            .unwrap()
+        ev_raster::decode::decode_still(
+            bytes,
+            &ev_raster::decode::Limits::default(),
+            ev_raster::decode::Target::default(),
+            |_, _| {},
+        )
+        .unwrap()
     };
     let original = pixels(&png(320, 160));
     let annotated = pixels(&uploads[0].1.bytes);
@@ -272,7 +279,7 @@ fn a_home_prepare_reply_after_creation_reaches_the_created_session() {
     assert_eq!(chip.id, id);
     assert_eq!(chip.state, State::Preparing);
     assert!(ledger.uploads.lock().unwrap().is_empty());
-    assert!(submissions(&ledger).is_empty());
+    assert_eq!(submissions(&ledger), [] as [Submission; 0]);
     let waker = rig.script.host().waker();
     rig.desk().inbox().push(answer, &waker);
     rig.settle("late prepare uploaded and submitted", |_| {
@@ -379,7 +386,7 @@ fn removing_initial_image_keeps_text_until_send() {
     rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
     let sent = submissions(&ledger);
     assert_eq!(sent[0].1, "look here");
-    assert!(sent[0].3.is_empty());
+    assert_eq!(sent[0].3, [] as [ev_live::Attachment; 0]);
     assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
     ledger.send_hold.store(false, Ordering::SeqCst);
 }

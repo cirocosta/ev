@@ -76,6 +76,7 @@ impl Images {
         self.textures.bytes
     }
 
+    #[allow(clippy::too_many_arguments)] // pass the layer, draw state, and texture budget without repacking them
     pub(super) fn draw_layer(
         &mut self,
         gl: &glow::Context,
@@ -91,6 +92,7 @@ impl Images {
             return Ok(());
         }
         // SAFETY: GL context/VAO current. Unit 0 remains the glyph atlas.
+        #[allow(clippy::cast_precision_loss)] // the shader takes viewport dimensions as f32
         unsafe {
             gl.use_program(Some(self.shader.program));
             gl.active_texture(glow::TEXTURE1);
@@ -172,59 +174,60 @@ impl Textures {
         if let Some(name) = self.ready(image, serial) {
             return Ok(Some(name));
         }
-        let at = match self.entries.iter().position(|e| e.image.same(image)) {
-            Some(at) => at,
-            None => {
-                if work.budget < step || work.opened == TEXTURE_OPENS_PER_FRAME {
-                    work.pending = true;
-                    return Ok(None);
-                }
-                while self.bytes + bytes > MAX_TEXTURE_BYTES || self.entries.len() == MAX_TEXTURES {
-                    let Some(oldest) = self
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| e.last <= self.completed && e.protected != serial)
-                        .min_by_key(|(_, e)| e.last)
-                        .map(|(at, _)| at)
-                    else {
-                        work.pending |= self.entries.iter().any(|e| {
-                            e.last < serial && e.last > self.completed && e.protected != serial
-                        });
-                        return Ok(None);
-                    };
-                    let entry = self.entries.swap_remove(oldest);
-                    self.bytes -= entry.image.bytes();
-                    // SAFETY: last use has a completed fence.
-                    unsafe {
-                        gl.delete_texture(entry.name);
-                    }
-                }
-                // SAFETY: current context. Allocate bounded immutable
-                // storage; no image bytes until a later sliced upload.
-                let name = unsafe {
-                    let id = gl.create_texture()?;
-                    gl.bind_texture(glow::TEXTURE_2D, Some(id));
-                    gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, w as i32, h as i32);
-                    for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                        gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::LINEAR as i32);
-                    }
-                    for p in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                        gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::CLAMP_TO_EDGE as i32);
-                    }
-                    id
-                };
-                self.bytes += bytes;
-                work.opened += 1;
-                self.entries.push(Entry {
-                    image: image.clone(),
-                    name,
-                    rows: 0,
-                    last: serial,
-                    protected: serial,
-                });
-                self.entries.len() - 1
+        let at = if let Some(at) = self.entries.iter().position(|e| e.image.same(image)) {
+            at
+        } else {
+            if work.budget < step || work.opened == TEXTURE_OPENS_PER_FRAME {
+                work.pending = true;
+                return Ok(None);
             }
+            while self.bytes + bytes > MAX_TEXTURE_BYTES || self.entries.len() == MAX_TEXTURES {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.last <= self.completed && e.protected != serial)
+                    .min_by_key(|(_, e)| e.last)
+                    .map(|(at, _)| at)
+                else {
+                    work.pending |= self.entries.iter().any(|e| {
+                        e.last < serial && e.last > self.completed && e.protected != serial
+                    });
+                    return Ok(None);
+                };
+                let entry = self.entries.swap_remove(oldest);
+                self.bytes -= entry.image.bytes();
+                // SAFETY: last use has a completed fence.
+                unsafe {
+                    gl.delete_texture(entry.name);
+                }
+            }
+            // SAFETY: current context. Allocate bounded immutable
+            // storage; no image bytes until a later sliced upload.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            // the texture byte budget bounds both dimensions
+            let name = unsafe {
+                let id = gl.create_texture()?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(id));
+                gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, w as i32, h as i32);
+                for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::LINEAR.cast_signed());
+                }
+                for p in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::CLAMP_TO_EDGE.cast_signed());
+                }
+                id
+            };
+            self.bytes += bytes;
+            work.opened += 1;
+            self.entries.push(Entry {
+                image: image.clone(),
+                name,
+                rows: 0,
+                last: serial,
+                protected: serial,
+            });
+            self.entries.len() - 1
         };
         let entry = &mut self.entries[at];
         let rows = (work.budget / step).min(h - entry.rows);
@@ -233,6 +236,8 @@ impl Textures {
             let last = first + rows * step;
             // SAFETY: tightly packed rows of the exact immutable image,
             // checked source and offset, and correct active texture unit.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            // the texture byte budget bounds the row range
             unsafe {
                 gl.bind_texture(glow::TEXTURE_2D, Some(entry.name));
                 gl.tex_sub_image_2d(
@@ -315,6 +320,7 @@ impl Shader {
             return false;
         }
         let [x, y, w, h] = item.slot.clip;
+        #[allow(clippy::cast_precision_loss)] // use the same f32 viewport as the shader uniform
         let clip = if w > 0.0 && h > 0.0 {
             [x * scale, y * scale, (x + w) * scale, (y + h) * scale]
         } else {

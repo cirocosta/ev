@@ -1201,7 +1201,18 @@ fn async_command_retries_send_identical_bodies() {
     let ok = Some("200 OK");
     let server = answer_in_turn(
         listener,
-        vec![Some("502 Bad Gateway"), ok, None, ok, None, ok],
+        vec![
+            Some("502 Bad Gateway"),
+            ok,
+            None,
+            None,
+            ok,
+            None,
+            None,
+            None,
+            Some("503 Service Unavailable"),
+            Some("503 Service Unavailable"),
+        ],
     );
     let input = Input {
         id: "stable".into(),
@@ -1211,21 +1222,30 @@ fn async_command_retries_send_identical_bodies() {
     block_on(async {
         transport.submit("s", &input).await.unwrap();
         transport.claim("s").await.unwrap();
-        transport.discard("s", &input.id).await.unwrap();
+        assert!(matches!(
+            transport.discard("s", &input.id).await,
+            Err(Error::Io(_))
+        ));
+        assert!(matches!(
+            transport.claim("s").await,
+            Err(Error::Refused { status: 503, .. })
+        ));
+        assert!(matches!(
+            transport.discard("s", &input.id).await,
+            Err(Error::Refused { status: 503, .. })
+        ));
     });
     let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 6);
-    let expected = [
-        Command::Input((&input).into()),
-        Command::Claim(command::Empty {}),
-        Command::Discard(command::Discard { input: input.id }),
+    let submit = encode(&Command::Input((&input).into())).unwrap();
+    let claim = br#"{"type":"control.claim"}"#;
+    let discard = br#"{"type":"input.discard","input":"stable"}"#;
+    let expected: [&[u8]; 10] = [
+        &submit, &submit, claim, claim, claim, discard, discard, discard, claim, discard,
     ];
-    let (pairs, _) = seen.as_chunks::<2>();
-    for (pair, expected) in pairs.iter().zip(expected) {
-        let (request, body) = &pair[0];
+    assert_eq!(seen.len(), expected.len());
+    for ((request, body), expected) in seen.iter().zip(expected) {
         assert_eq!(request, "POST /v1/sessions/s/commands HTTP/1.1");
-        assert_eq!(&pair[0], &pair[1], "retry of {expected:?}");
-        assert_eq!(serde_json::from_slice::<Command>(body).unwrap(), expected);
+        assert_eq!(body, expected);
     }
 }
 

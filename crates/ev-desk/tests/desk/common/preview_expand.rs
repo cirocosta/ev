@@ -4,6 +4,7 @@ use crate::common::{Rig, journal_titled, timeline::TimelineRig};
 use ev_desk::feed::hit::Hit;
 use ev_draw::geom::Point;
 use ev_host::{Button, Event, Pointer, PointerKind};
+use std::fmt::Write as _;
 
 pub const COLD_SOURCE: &str =
     "```mermaid\nflowchart LR\nA-->B-->C-->D-->E-->F-->G-->H-->I-->J-->K-->L\n```\n";
@@ -13,12 +14,13 @@ const SOURCE: &str = "```mermaid\nflowchart LR\nA-->B\n```\n\nAfter the diagram.
 pub fn wide_source() -> String {
     let mut source = String::from("```mermaid\nflowchart LR\n");
     for n in 0..25 {
-        source.push_str(&format!("A{n}-->A{};\n", n + 1));
+        writeln!(source, "A{n}-->A{};", n + 1).unwrap();
     }
     source.push_str("```\n");
     source
 }
 
+#[allow(clippy::float_cmp)] // the modal clip starts at exactly 48 logical pixels
 pub fn cold_right_edge(rig: &mut TimelineRig, point: Point) {
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.send(Event::Visibility(true));
@@ -130,6 +132,7 @@ pub fn pointer(rig: &mut Rig, kind: PointerKind, button: Button, point: Point) {
 }
 
 /// Opens through the actual hit path with the independently fitted overview held.
+#[allow(clippy::float_cmp)] // the modal clip starts at exactly 48 logical pixels
 pub fn cold_open(rig: &mut TimelineRig, point: Point) {
     use ev_draw::render::Drawn;
     use ev_host::Magnify;
@@ -146,7 +149,7 @@ pub fn cold_open(rig: &mut TimelineRig, point: Point) {
         .into_iter()
         .filter_map(|draw| match draw {
             Drawn::Image(image, _, _) => Some(image),
-            _ => None,
+            Drawn::Instance(..) => None,
         })
         .collect();
     assert!(!inline.is_empty(), "ready inline pixels before opening");
@@ -184,7 +187,10 @@ pub fn cold_open(rig: &mut TimelineRig, point: Point) {
         !before.is_empty(),
         "inline pixels survive a held cold overview"
     );
-    assert!(!zoomed.is_empty());
+    assert_ne!(
+        zoomed,
+        [] as [(ev_draw::image::ImageDraw, ev_draw::frame::Slot); 0]
+    );
     for (new, next_clip) in &zoomed {
         let (old, clip) = before
             .iter()
