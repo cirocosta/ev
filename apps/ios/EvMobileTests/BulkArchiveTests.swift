@@ -158,6 +158,18 @@ struct BulkArchiveTests {
         #expect(outcome.archived == 1 && outcome.unsupported == 1)
     }
 
+    /// A row closed with a cleanup problem counts as archived, is not to
+    /// be archived again, and its warning is still said for the batch.
+    @Test func aCleanupWarningIsSaidNotRetried() async throws {
+        let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") }, Self.both)])
+        let outcome = await model.archive(picked: [pick("1"), pick("2"), pick("3"), pick("4")]) {
+            $0.id == "4" ? .doneWith(problem: "worktree left behind") : .done
+        }
+        #expect(outcome == BulkOutcome(archived: 4, warned: 1))
+        #expect(outcome.settled, "all closed: nothing to retry")
+        #expect(model.failure == "4 archived · 1 cleanup warning")
+    }
+
     /// Every answer of the single-row archive is counted once.
     @Test func everyAnswerIsCounted() async throws {
         let model = try await model([Machine(guarded, (1 ... 4).map { try row(String($0), "idle") }, Self.both)])
