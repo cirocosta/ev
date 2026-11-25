@@ -14,6 +14,9 @@ pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 /// The server accepts a turn precondition on session archive requests.
 pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
 
+/// The server accepts an incarnation precondition on session archive requests.
+pub const ARCHIVE_INCARNATION_PRECONDITION: &str = "archive-incarnation-precondition-v1";
+
 /// The server supports taking control with an interrupt of a named turn.
 pub const INTERRUPT_TAKE_CONTROL: &str = "interrupt-take-control-v1";
 
@@ -45,12 +48,15 @@ pub struct ArchiveRequest {
     pub force: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
-    #[serde(deserialize_with = "archive_expected_turn")]
+    #[serde(deserialize_with = "archive_precondition")]
     pub expected_turn: Option<String>,
+    /// The nonempty incarnation from the selected session entry.
+    #[serde(deserialize_with = "archive_precondition")]
+    pub expected_incarnation: Option<String>,
     pub stop_children: Option<StopChildren>,
 }
 
-fn archive_expected_turn<'de, D: serde::Deserializer<'de>>(
+fn archive_precondition<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     serde::Deserialize::deserialize(deserializer).map(Some)

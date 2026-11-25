@@ -856,6 +856,60 @@ async fn archive_checks_the_turn_the_client_observed() {
 }
 
 #[tokio::test]
+async fn a_delayed_ios_archive_leaves_the_replacement_open() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let path = format!("/v1/sessions/{id}");
+    let archive = format!("{path}/archive");
+
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let a = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(a["status"], "idle");
+    assert_eq!(a["turn"], "");
+    assert_ne!(a["incarnation"].as_str().unwrap(), "");
+    let held = json!({"expected_turn":a["turn"], "expected_incarnation":a["incarnation"]});
+
+    for malformed in [json!(null), json!(7), json!("")] {
+        let body = json!({"expected_incarnation": malformed}).to_string();
+        let refused = request(app.clone(), "PUT", &archive, &body).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    assert_eq!(
+        request(app.clone(), "PUT", &archive, "").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let b = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(b["status"], "idle");
+    assert_eq!(b["turn"], a["turn"]);
+    assert_ne!(b["incarnation"], a["incarnation"]);
+
+    let delayed = request(app.clone(), "PUT", &archive, &held.to_string()).await;
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(
+        (delayed.status(), after["status"].as_str()),
+        (StatusCode::CONFLICT, Some("idle"))
+    );
+    assert_eq!(value(delayed).await["code"], "archive_incarnation_mismatch");
+    assert_eq!(after["incarnation"], b["incarnation"]);
+
+    let current = json!({"expected_turn":b["turn"], "expected_incarnation":b["incarnation"]});
+    let archived = request(app.clone(), "PUT", &archive, &current.to_string()).await;
+    assert_eq!(archived.status(), StatusCode::OK);
+    let after = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(after["status"], "closed");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     use ev_store::project::{Definition, Provisioner, recipe_key};
     use std::{fs, path::Path};
@@ -2416,6 +2470,7 @@ async fn info_advertises_route_capabilities() {
                     | "voice-room-journal-identity-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
+                    | "archive-incarnation-precondition-v1"
                     | "interrupt-take-control-v1"
                     | "file-head-defer-v1"
                     | "decision-take-control-v1"
@@ -3934,6 +3989,7 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "decision-take-control-v1"
@@ -3992,6 +4048,7 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "decision-take-control-v1"
@@ -4013,21 +4070,7 @@ async fn info_reads_credentials_on_every_request() {
 
     audit_key("logged-out", "");
     let logged_out = info_now(&app).await;
-    assert_eq!(
-        logged_out["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1",
-            "decision-take-control-v1"
-        ])
-    );
+    assert_eq!(logged_out["capabilities"], signed_in["capabilities"]);
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
 
     // a record saved for another connection stays refused.
@@ -4036,21 +4079,7 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
     );
     let mismatched = info_now(&app).await;
-    assert_eq!(
-        mismatched["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1",
-            "decision-take-control-v1"
-        ])
-    );
+    assert_eq!(mismatched["capabilities"], signed_in["capabilities"]);
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
     assert!(
         problem.as_str().unwrap().contains("another connection"),
@@ -4060,18 +4089,7 @@ async fn info_reads_credentials_on_every_request() {
     audit_key("key", INFO_KEY);
     assert_eq!(
         info_now(&app).await["capabilities"],
-        json!([
-            "goals",
-            "goals-v2",
-            "goal-milestones-v1",
-            "voice-room-v1",
-            "voice-room-journal-identity-v1",
-            "pod-image-hint-v1",
-            "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1",
-            "decision-take-control-v1"
-        ])
+        signed_in["capabilities"]
     );
     app.sessions.shutdown().unwrap();
 }
@@ -4093,6 +4111,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
+            "archive-incarnation-precondition-v1",
             "interrupt-take-control-v1",
             "file-head-defer-v1",
             "decision-take-control-v1"
