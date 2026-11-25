@@ -92,7 +92,8 @@ impl From<ev_session::SessionError> for ServerError {
         let status = match e.code {
             ErrorCode::NotFound => StatusCode::NOT_FOUND,
             ErrorCode::Closed => StatusCode::GONE,
-            ErrorCode::ArchiveTurnMismatch
+            ErrorCode::ArchiveIncarnationMismatch
+            | ErrorCode::ArchiveTurnMismatch
             | ErrorCode::ChildBlockers
             | ErrorCode::Conflict
             | ErrorCode::NotController

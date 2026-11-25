@@ -603,10 +603,12 @@ impl Manager {
         drain: impl FnOnce(&Arc<Session>),
     ) -> Result<()> {
         let finish_close = |result: Result<()>| {
-            if !result
-                .as_ref()
-                .is_err_and(|error| error.code == ErrorCode::ArchiveTurnMismatch)
-                && session.is_closed()
+            if !result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.code,
+                    ErrorCode::ArchiveTurnMismatch | ErrorCode::ArchiveIncarnationMismatch
+                )
+            }) && session.is_closed()
             {
                 drain(session);
             }
@@ -619,6 +621,9 @@ impl Manager {
         }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
+        if let Some(expected) = archive.expected_incarnation.as_deref() {
+            Session::check_archive_incarnation(&lock(&session.inner), expected)?;
+        }
         let _cascade = if let Some(confirmation) = &archive.stop_children {
             let fence = session.admit_cascade(
                 client,
@@ -1485,6 +1490,21 @@ impl Session {
         })
     }
 
+    fn check_archive_incarnation(owner: &Inner, expected: &str) -> Result<()> {
+        if expected.is_empty() {
+            return Err(SessionError::invalid(
+                "expected_incarnation must be nonempty",
+            ));
+        }
+        if expected != text(&owner.state.session, "incarnation") {
+            return Err(SessionError::new(
+                ErrorCode::ArchiveIncarnationMismatch,
+                "the session incarnation does not match; refresh the session before retrying",
+            ));
+        }
+        Ok(())
+    }
+
     fn admit_archive(owner: &Inner, client: &str, archive: &ArchiveRequest) -> Result<()> {
         check_controller(owner, client)?;
         if client.is_empty() {
@@ -1492,6 +1512,9 @@ impl Session {
         }
         if let Some(error) = &owner.broken {
             return Err(error.clone());
+        }
+        if let Some(expected) = archive.expected_incarnation.as_deref() {
+            Self::check_archive_incarnation(owner, expected)?;
         }
         // a committed close has no live turn: only its receipt can confirm
         // that this request already passed the fence for a nonempty turn.

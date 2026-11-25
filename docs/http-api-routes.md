@@ -140,7 +140,7 @@ never echoes a credential.
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one command. See [Session commands](http-api-commands.md). |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn` and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
@@ -150,11 +150,17 @@ never echoes a credential.
 
 ### Archiving a session
 
-An empty archive body or a body without `expected_turn` can stop whichever
-turn is active. With an `expected_turn` [precondition](http-api.md#conditional-archive),
-a turn waiting for approval or an answer still counts as active. A mismatch
-refuses the close and does not record an archive review or start workspace
-cleanup. Session loading and subagent reconciliation still run as usual.
+Without `expected_turn`, archive can stop whichever turn is active. Send `""`
+for no active turn, or the confirmed turn ID (a turn waiting for approval or an
+answer is still active). A mismatch returns `409 archive_turn_mismatch`.
+
+Send `expected_incarnation` with the nonempty `incarnation` from the selected
+session entry to guard against ID reuse. A mismatch or a journal without an
+incarnation yields `409 archive_incarnation_mismatch` before child preflight
+or cascade work. An empty `expected_incarnation` yields `400`.
+Clients that need this guarantee should not archive if the server lacks the
+capability or the session entry lacks an incarnation. Omit the field for legacy
+behavior. Neither precondition accepts `null` or can be bypassed with `force`.
 
 If directly owned subagents block archive, the server returns `409` with
 `code: "child_blockers"` and a `children` array of `{id, machine, status,

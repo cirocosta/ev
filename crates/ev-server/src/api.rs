@@ -182,7 +182,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(9);
+    let mut capabilities = Vec::with_capacity(10);
     if providers.goals {
         capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
     }
@@ -191,6 +191,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::voice_room::JOURNAL_IDENTITY,
         ev_protocol::POD_IMAGE_HINT,
         ev_protocol::ARCHIVE_TURN_PRECONDITION,
+        ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
         ev_protocol::INTERRUPT_TAKE_CONTROL,
         "file-head-defer-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
