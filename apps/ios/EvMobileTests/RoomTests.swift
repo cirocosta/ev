@@ -217,17 +217,6 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).isEmpty)
 }
 
-@Test func whereTheComposerWasOnlyThePersonsWordsShow() {
-    let exchange = [
-        LiveVoice.Line(id: 1, mine: true, text: "status?"),
-        LiveVoice.Line(id: 2, mine: false, text: "All green."),
-    ]
-    // the session answered last, and its answer is not what shows.
-    #expect(LiveVoice.mine(of: exchange, heard: "") == "status?")
-    #expect(LiveVoice.mine(of: exchange, heard: "and the") == "and the")
-    #expect(LiveVoice.mine(of: [exchange[1]], heard: "") == nil)
-}
-
 @Test func theRoomSaysOnlyWhatTheRoomDoes() {
     // in a room with codex the session may work while the room listens:
     // the word is the room's, whatever the session does, and the feed

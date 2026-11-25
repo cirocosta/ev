@@ -20,7 +20,11 @@ struct NewSessionView: View {
     /// request's page.
     var preset: EvClient.Repository?
 
-    @State private var text = ""
+    @State private var field = DraftField() // text and revision, edited as one.
+    private var text: String {
+        field.text
+    }
+
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
@@ -43,6 +47,7 @@ struct NewSessionView: View {
     @State private var attempt: Attempt?
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
+    @State private var waitingDraft: Draft? // nil for a voice start.
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -87,7 +92,8 @@ struct NewSessionView: View {
                 // then would have covered whatever was on screen.
                 Button("Open the session that started") {
                     self.waiting = nil
-                    text = ""
+                    _ = field.consume(waitingDraft)
+                    waitingDraft = nil
                     open(waiting)
                 }
                 .font(.footnote.weight(.semibold))
@@ -212,7 +218,7 @@ struct NewSessionView: View {
                     Picker("Folder", selection: $place) {
                         Text("Own folder").tag(Workplace.ownFolder)
                         ForEach(shortcuts, id: \.path) { d in
-                            Text(folderLabel(d)).tag(Workplace.directory(d.path))
+                            Text(d.label(among: shortcuts)).tag(Workplace.directory(d.path))
                         }
                     }
                 } label: {
@@ -260,7 +266,13 @@ struct NewSessionView: View {
     // MARK: composer
 
     private var canStart: Bool {
-        !starting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target != nil
+        !starting && target != nil && (resumes || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// A kept text attempt the page still asks for: Start resumes it, with
+    /// its own words.
+    private var resumes: Bool {
+        attempt?.prompt != nil && attempt?.matches(place: place, project: project, live: false, chosen: machine) == true
     }
 
     // MARK: choices
@@ -306,8 +318,10 @@ struct NewSessionView: View {
     /// what is typed stays here. either way the session is made by
     /// `create`, with the choice checked where it goes.
     private func start(live: Bool = false) async {
-        guard let target, !starting else { return }
-        let message = live ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // a new start needs words, unless it speaks; a resume has its own.
+        guard let target, !starting, live || canStart else { return }
+        // typing goes on while the session is made: only this draft is its.
+        let draft = live ? nil : field.draft
         let asked = showing.current
         starting = true
         error = nil
@@ -316,8 +330,9 @@ struct NewSessionView: View {
             progress = nil
         }
         do {
-            let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
-            let (session, machine) = try await create(on: target, project: projectID)
+            let (session, done) = try await create(on: target, live: live, draft: draft)
+            let (machine, sent) = (done.machine, done.prompt)
+            let message = sent?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // the session sends its first message itself, shown at once and
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
@@ -329,13 +344,12 @@ struct NewSessionView: View {
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
                 waiting = Started(ref: ref, message: message)
+                waitingDraft = sent
                 return
             }
             started += 1
+            _ = field.consume(sent)
             open(Started(ref: ref, message: message, live: live))
-            if !live {
-                text = ""
-            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -346,7 +360,7 @@ private extension NewSessionView {
     var composer: some View {
         ComposerCard(
             placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
-            text: $text, focused: $focused
+            text: edits, focused: $focused
         ) {
             EmptyView()
         } speaking: {
@@ -358,12 +372,13 @@ private extension NewSessionView {
                 }
                 .transition(.opacity)
             }
-            DictationButton(text: $text, begin: $opening.dictates) { error = $0 }
+            DictationButton(text: edits, begin: $opening.dictates) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
             ComposerAction(
-                title: "Start", symbol: "arrow.up", look: starting ? .busy : canStart ? .ready : .idle
+                title: resumes ? "Resume" : "Start", symbol: "arrow.up",
+                look: starting ? .busy : canStart ? .ready : .idle
             ) {
                 Task { await start() }
             }
@@ -371,6 +386,10 @@ private extension NewSessionView {
         .submitLabel(.send)
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
+    }
+
+    var edits: Binding<String> {
+        Binding(get: { field.text }, set: { field.edit($0) })
     }
 
     /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
@@ -397,70 +416,61 @@ private extension NewSessionView {
         return request == .starts && catalogOf != target?.id ? .waits : request
     }
 
-    /// Creates the session and says which machine it is on.
-    func create(on target: Machine, project: String?) async throws -> (SessionInfo, URL) {
-        let place: EvClient.Place
-        switch self.place {
-        case .ownFolder: place = .ownFolder
-        case let .directory(path): place = .directory(path)
-        case let .repositories(repositories):
-            return try await create(from: repositories, on: target, project: project)
-        }
-        let settings = try checked(on: target)
-        let session = try await target.client.createSession(
-            place: place, project: project, permissions: permissions,
-            provider: settings.provider, model: settings.model, effort: settings.effort
-        )
-        return (session, target.id)
-    }
-
-    /// Starts from a repository. A stream that ends without its last frame
-    /// leaves the outcome unknown: the server may hold the session already.
-    /// So a try of the same request goes to the same machine under the same
-    /// id, which the server resumes, even if another machine is now the
-    /// least busy; only a different request starts another session. The
-    /// try goes with the model it first went with: the server resumes the
-    /// session as it made it, whatever the menu says by then.
-    func create(
-        from repositories: [EvClient.Repository], on target: Machine, project: String?
-    ) async throws -> (SessionInfo, URL) {
+    /// Creates the session under an attempt a lost reply leaves to resume.
+    func create(on target: Machine, live: Bool, draft: Draft?) async throws -> (SessionInfo, Attempt) {
         let now = StartSettings(selection, usual: usualName)
         var attempt = Attempt.next(
-            after: attempt, repositories: repositories, project: project, chosen: machine, target: target.id
+            after: attempt, place: place, project: project, live: live, chosen: machine, target: target.id
         )
         if attempt.settings == nil {
-            // a new request: its choice is checked where it goes.
             _ = try checked(on: target)
-        }
-        guard attempt.confirms(now) else {
-            // the menu moved on since it was sent. said once, before it
-            // resumes as something other than what the menu shows.
-            self.attempt = attempt
+        } // a new request: checked where it goes.
+        let projectID = project.flatMap { name in model.projects(on: attempt.machine).first { $0.name == name }?.id }
+        guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
+            self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
-                "A start from this repository may already be under way, on \(attempt.settings?.model ?? "its model"). "
+                "A start here may already be under way, on \(attempt.sentAs). "
                     + "Start again to resume it as it was."
             )
         }
-        guard let client = model.client(for: attempt.machine) else {
-            throw URLError(.cannotFindHost)
-        }
+        guard let client = model.client(for: attempt.machine) else { throw URLError(.cannotFindHost) }
         self.attempt = attempt
-        let settings = attempt.settings ?? now
-        // the server tells each slow step; the last frame is the session.
-        let steps = client.createSession(
-            id: attempt.id, from: repositories, project: project, permissions: permissions,
+        do {
+            let session = try await send(on: client, attempt)
+            self.attempt = nil
+            return (session, attempt)
+        } catch {
+            self.attempt = attempt.settle(after: error) ? nil : attempt
+            throw error
+        }
+    }
+
+    /// One try of the start's request; from repositories, step by step.
+    func send(on client: EvClient, _ attempt: Attempt) async throws -> SessionInfo {
+        let (id, project, permissions) = (attempt.id, attempt.projectID, attempt.permissions)
+        let settings = attempt.settings ?? StartSettings(selection, usual: usualName)
+        let place: EvClient.Place
+        switch attempt.place {
+        case .ownFolder: place = .ownFolder
+        case let .directory(path): place = .directory(path)
+        case let .repositories(repositories):
+            let steps = client.createSession(
+                id: id, from: repositories, project: project, permissions: permissions,
+                provider: settings.provider, model: settings.model, effort: settings.effort
+            )
+            for try await step in steps {
+                switch step {
+                case let .progress(message): progress = message
+                case let .created(session): return session
+                }
+            }
+            // the stream throws when it ends without a session.
+            throw URLError(.badServerResponse)
+        }
+        return try await client.createSession(
+            id: id, place: place, project: project, permissions: permissions,
             provider: settings.provider, model: settings.model, effort: settings.effort
         )
-        for try await step in steps {
-            switch step {
-            case let .progress(message): progress = message
-            case let .created(session):
-                self.attempt = nil
-                return (session, attempt.machine)
-            }
-        }
-        // the stream throws when it ends without a session.
-        throw URLError(.badServerResponse)
     }
 }
 
@@ -585,12 +595,5 @@ private extension NewSessionView {
             let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
             withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
         }
-    }
-
-    /// A folder by its name; with the folder it is in when two share one.
-    func folderLabel(_ directory: Directory) -> String {
-        guard shortcuts.count(where: { $0.name == directory.name }) > 1 else { return directory.name }
-        let parent = URL(fileURLWithPath: directory.path).deletingLastPathComponent().lastPathComponent
-        return parent.isEmpty ? directory.name : "\(parent)/\(directory.name)"
     }
 }

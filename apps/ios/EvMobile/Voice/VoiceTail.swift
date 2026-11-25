@@ -180,13 +180,6 @@ extension LiveVoice {
         let key: LiveRoom.LineKey
         var text: String
     }
-
-    /// The person's own words that the room shows, where the composer
-    /// was: what is heard now, else their last line of this conversation.
-    /// Never the session's: its answer is a message in the feed.
-    nonisolated static func mine(of exchange: [Line], heard: String) -> String? {
-        heard.isEmpty ? exchange.last(where: \.mine)?.text : heard
-    }
 }
 
 /// What a room says that the rows do not have yet, at the end of the

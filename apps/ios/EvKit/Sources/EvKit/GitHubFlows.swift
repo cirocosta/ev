@@ -128,14 +128,6 @@ public extension GitHub {
         public var wantsMore: Bool {
             rows.isEmpty && next != nil && inFlight == nil && pageError == nil && phase == .ready
         }
-
-        /// A row as a detail read showed it, merged state included.
-        public mutating func observe(_ item: Item) {
-            merges.observe(item)
-            if let i = rows.firstIndex(where: { $0.id == item.id }) {
-                rows[i] = merges.shown(item)
-            }
-        }
     }
 
     /// Once a pull request is seen merged, it stays merged: a less
