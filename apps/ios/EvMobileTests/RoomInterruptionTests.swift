@@ -514,3 +514,42 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     #expect(links[0].releasedAttempts.count == 3)
     live.end()
 }
+
+/// A's admission answer was lost. B's retry of A's release is out when B
+/// is stopped, and a new Start C joins that retry instead of sending its
+/// own: one request, and C opens on its yes (#1612).
+@MainActor @Test func aStartAfterAStoppedRetryJoinsIt() async throws {
+    let links = [FakeLink(), FakeLink(), FakeLink()]
+    links[0].openFailure.withLock { $0 = URLError(.networkConnectionLost) }
+    links[0].holdsReleases = true
+    var made = 0
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, muted in
+        defer { made += 1 }
+        return CodexRoom(
+            link: links[made], session: session, sound: FakeSound(), every: .milliseconds(20), muted: muted
+        ) { true }
+    }
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let start = {
+        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    }
+    start() // A: its admission answer is lost; its release is held.
+    await settle()
+    start() // B waits for A.
+    await settle()
+    links[0].heldRelease.continuation.yield(false) // A's release: not confirmed.
+    await settle()
+    #expect(links[0].releasedAttempts.count == 2, "B retries A's release")
+    live.end() // B is stopped while its retry is out.
+    await settle()
+    start() // C finds A still owed.
+    await settle()
+    #expect(links[0].releasedAttempts.count == 2, "C joins B's retry")
+    // two answers, so a second request, if one was sent, cannot hang.
+    links[0].heldRelease.continuation.yield(true)
+    links[0].heldRelease.continuation.yield(true)
+    await settle()
+    #expect(links[2].opened == 1, "C opens once A is let go")
+    #expect(links[0].releasedAttempts.count == 2)
+    live.end()
+}
