@@ -92,7 +92,7 @@ func whatProjectingALongHistoryCosts(records: Int) throws {
     print("ROWS \(seq) split: blocks \(folding / 10), lines \(lining / 10)")
     // what a real append costs now: one more answer on a history whose
     // lines are kept.
-    var kept = FeedProjection()
+    var kept = FeedProjection(keeps: true)
     kept.update(t.blocks, touched: nil)
     var appends = Duration.zero
     for n in 0 ..< 10 {

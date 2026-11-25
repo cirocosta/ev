@@ -7,7 +7,7 @@ import Testing
 /// records beside the lines made anew: the two must always agree.
 private struct Told {
     var transcript = Transcript()
-    var kept = FeedProjection()
+    var kept = FeedProjection(keeps: true)
     var seq = 0
     var checked = 0
 
@@ -91,7 +91,7 @@ func keptLinesAreTheLinesMadeAnew() throws {
     }
     #expect(told.checked > 80)
     // and from nothing, as after a replay.
-    var fresh = FeedProjection()
+    var fresh = FeedProjection(keeps: true)
     fresh.update(told.transcript.blocks, touched: nil)
     #expect(Told.show(fresh.lines) == Told.show(FeedLine.lines(of: told.transcript.blocks)))
 }
@@ -116,4 +116,26 @@ func thePartsOfATableShareOnePlan() throws {
     let grid = try plans(short + ["| a much longer name | 1 |"])
     #expect(grid.count == 2)
     #expect(grid.allSatisfy { $0.isGrid && $0.weights == [20, 6] })
+}
+
+/// Off by default, the projection makes the rows anew each time, as
+/// `FeedLine.lines(of:)` does, and keeps none of the boundaries only a kept
+/// remake reads (#1294).
+@Test func anUnkeptProjectionKeepsNoBounds() throws {
+    var told = Told()
+    for turn in 0 ..< 3 {
+        try told.input(turn * 10)
+        try told.call("c\(turn)")
+        try told.result("c\(turn)")
+        try told.say("Answer \(turn).")
+    }
+    let blocks = told.transcript.blocks
+    var plain = FeedProjection(keeps: false)
+    plain.update(blocks, touched: nil)
+    plain.update(blocks, touched: 3)
+    #expect(Told.show(plain.lines) == Told.show(FeedLine.lines(of: blocks)))
+    #expect(plain.bounds.isEmpty)
+    var kept = FeedProjection(keeps: true)
+    kept.update(blocks, touched: nil)
+    #expect(!kept.bounds.isEmpty, "the control: a kept projection does record them")
 }
