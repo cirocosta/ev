@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm};
+use ev_client::VolumeSessionCreate;
 use ev_desk::app::Setup;
+use ev_desk::mention::Mention;
 use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
@@ -19,6 +21,7 @@ use ev_live::{
 #[derive(Default)]
 struct Ledger {
     created: Mutex<Vec<(String, Create)>>,
+    volumes: Mutex<Vec<(String, VolumeSessionCreate)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
     refusals: Mutex<VecDeque<String>>,
     hold: AtomicBool,
@@ -62,6 +65,62 @@ impl Source for Starter {
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().expect("sent").push((session, command));
         Box::pin(async { Ok(()) })
+    }
+
+    fn info(
+        &self,
+        machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::Info, RequestError>> {
+        Box::pin(async move {
+            if &*machine != "beta" {
+                return Err(RequestError::new("no defaults"));
+            }
+            serde_json::from_value(serde_json::json!({
+                "api": 4, "name": &*machine,
+                "defaults": {"model": "base-model", "effort": "medium", "permissions": "ask"}
+            }))
+            .map_err(|e| RequestError::new(&e.to_string()))
+        })
+    }
+
+    fn models(
+        &self,
+        machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::Models, RequestError>> {
+        Box::pin(async move {
+            if &*machine != "beta" {
+                return Err(RequestError::new("no model catalog"));
+            }
+            Ok(ev_live::Models {
+                providers: vec![ev_live::Provider {
+                    name: "codex".into(),
+                    models: vec!["test-model".into()],
+                    ..Default::default()
+                }],
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..Default::default()
+            })
+        })
+    }
+
+    fn create_volume_session(
+        &self,
+        machine: Arc<str>,
+        create: VolumeSessionCreate,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let id = create.id.as_str().into();
+        self.0
+            .volumes
+            .lock()
+            .unwrap()
+            .push((machine.to_string(), create));
+        let refusal = self.0.refusals.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match refusal {
+                Some(why) => Err(RequestError::new(&why)),
+                None => Ok(SessionKey { machine, id }),
+            }
+        })
     }
 
     fn create_session(
@@ -161,6 +220,210 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
         matches!(&sent[0], (k, Command::Submit { text, .. }) if *k == key && text == "fix the build"),
         "{sent:?}"
     );
+}
+
+const GIT: &str = "code=git:https://github.com/acme/app.git#main";
+const PR: &str = "review=github-pr:https://github.com/acme/app/pull/42";
+const JIRA: &str = "ticket=jira:https://acme.atlassian.net/browse/APP-42";
+
+fn nothing_created(ledger: &Ledger) {
+    assert!(created(ledger).is_empty());
+    assert!(ledger.volumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn sources_stage_and_reopen_on_narrow_home_without_moving_the_message() {
+    let (mut rig, ledger) = rig();
+    rig.resize(640.0, Rig::window_size().1);
+    let message = rig.rect_of("New session message").unwrap();
+    rig.click_label("Sources");
+    assert_eq!(rig.rect_of("New session message"), Some(message));
+    for label in [
+        "Git: code=git:https://example.com/app#main",
+        "GitHub PR: pr=github-pr:https://github.com/a/b/pull/42",
+        "Jira ticket: t=jira:https://jira.test/browse/APP-42",
+        "Stage sources",
+    ] {
+        let (x, y, w, h) = rig.rect_of(label).unwrap();
+        assert!(
+            x >= message.0 && x + w <= message.0 + message.2 + 0.5,
+            "{label}: ({x}, {y}, {w}, {h}), message {message:?}"
+        );
+        assert!(y + h <= message.1, "{label}");
+    }
+    assert!(
+        rig.rect_of("Jira ticket: t=jira:https://jira.test/browse/APP-42")
+            .unwrap()
+            .3
+            > 20.0,
+        "example wraps"
+    );
+    rig.type_text(GIT);
+    rig.enter(false);
+    rig.type_text(JIRA);
+    assert!(rig.center_of("Sources (2)").is_some());
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    assert!(rig.center_of("Stage sources").is_none());
+    assert_eq!(rig.rect_of("New session message"), Some(message));
+    assert_eq!(rig.desk().start_message(), Some(""));
+    nothing_created(&ledger);
+
+    cmd_shift(&mut rig, 'n', code::N);
+    assert_eq!(page(&mut rig), Some("directory"));
+    rig.cmd('n', code::N);
+    rig.click_label("Sources (2)");
+    rig.cmd('a', code::A);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    rig.click_label("Stage sources");
+    assert!(rig.center_of("Sources").is_some());
+    assert!(rig.center_of("Stage sources").is_none());
+    assert_eq!(rig.desk().start_message(), Some(""));
+    nothing_created(&ledger);
+}
+
+#[test]
+fn sources_refuse_directory_collisions_and_bad_locators_locally() {
+    let (mut rig, ledger) = rig();
+    rig.desk()
+        .stage_home(&[], vec![Mention::Directory("/work".into())], "hello");
+    rig.nudge();
+    rig.click_label("Sources");
+    rig.type_text(GIT);
+    rig.click_label("Stage sources");
+    let conflict = "Remove the in-place directory or clear Sources before starting.";
+    assert!(rig.center_of(conflict).is_some());
+    rig.click_label("Start");
+    assert!(rig.center_of(conflict).is_some());
+    nothing_created(&ledger);
+
+    rig.desk()
+        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "hello");
+    rig.nudge();
+    rig.click_label("Sources");
+    rig.type_text("\napp=jira:https://acme.atlassian.net/browse/APP-42");
+    rig.click_label("Stage sources");
+    assert!(
+        rig.center_of("Line 2: duplicate source name app.")
+            .is_some()
+    );
+    rig.cmd('a', code::A);
+    rig.type_text("ticket=git:https://user:secret@example.com/repo");
+    rig.click_label("Stage sources");
+    assert!(
+        rig.center_of("Line 1: expected git:ENDPOINT#BRANCH[#COMMIT].")
+            .is_some()
+    );
+    assert_eq!(rig.desk().start_message(), Some("hello"));
+    nothing_created(&ledger);
+}
+
+#[test]
+fn source_only_start_opens_without_sending_a_message() {
+    let (mut rig, ledger) = rig();
+    rig.click_label("Sources");
+    rig.type_text(JIRA);
+    rig.click_label("Stage sources");
+    nothing_created(&ledger);
+    rig.click_label("Start");
+    rig.settle("the source-only session opens", |desk| {
+        desk.active_key().is_some()
+    });
+    assert!(created(&ledger).is_empty());
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(
+        volumes[0].1.inputs,
+        [ev_protocol::VolumeInput::parse(JIRA).unwrap()]
+    );
+    assert!(ledger.sent.lock().unwrap().is_empty());
+    drop(volumes);
+    rig.cmd('n', code::N);
+    assert!(rig.center_of("Sources").is_some());
+}
+
+#[test]
+fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_message() {
+    let (mut rig, ledger) = rig();
+    let project = "project-1";
+    rig.desk().stage_home(
+        &[(project, "Project")],
+        vec![
+            Mention::Machine("beta".into()),
+            Mention::Project {
+                id: project.into(),
+                name: "Project".into(),
+            },
+        ],
+        "",
+    );
+    rig.nudge();
+    rig.type_text("@repo:acme/app#topic");
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    assert_eq!(rig.desk().start_message(), Some(""));
+    rig.click_label("Sources");
+    rig.type_text(&format!("{GIT}\n{PR}\n{JIRA}"));
+    rig.click_label("Stage sources");
+    nothing_created(&ledger);
+    rig.settle("beta settings are loaded", |desk| desk.start_lists_in());
+    rig.click_label("base-model");
+    rig.click_label("test-model");
+    rig.click_label("medium");
+    rig.click_label("high");
+    rig.click_label("Permissions: ask");
+    rig.click_label("read-only");
+    ledger
+        .refusals
+        .lock()
+        .unwrap()
+        .push_back("prepare failed".into());
+    rig.click_label("New session message");
+    rig.type_text("first message");
+    assert_eq!(rig.desk().start_message(), Some("first message"));
+    rig.enter(false);
+    rig.settle("the failure is visible", |desk| {
+        desk.start_failure().is_some()
+    });
+    assert_eq!(rig.desk().start_message(), Some("first message"));
+    assert!(ledger.sent.lock().unwrap().is_empty());
+    rig.click_label("Sources (3)");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.click_label("Retry");
+    rig.settle("first message after preparation", |_| {
+        !ledger.sent.lock().unwrap().is_empty()
+    });
+    assert!(created(&ledger).is_empty());
+    let volumes = ledger.volumes.lock().unwrap();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(
+        volumes[0], volumes[1],
+        "retry must be exact, including ID and machine"
+    );
+    let (machine, request) = &volumes[0];
+    assert_eq!(machine, "beta");
+    assert_eq!(request.project_id.as_deref(), Some(project));
+    assert_eq!(
+        request.settings,
+        ev_protocol::Settings {
+            provider: "codex".into(),
+            model: "test-model".into(),
+            effort: "high".into(),
+            permissions: "read-only".into(),
+        }
+    );
+    assert!(request.pod.is_none());
+    assert_eq!(
+        request.inputs,
+        [
+            "app=git:https://github.com/acme/app.git#topic",
+            GIT,
+            PR,
+            JIRA
+        ]
+        .map(|line| ev_protocol::VolumeInput::parse(line).unwrap())
+    );
+    let sent = ledger.sent.lock().unwrap();
+    assert!(matches!(&sent[..], [(key, Command::Submit { text, .. })]
+        if &*key.machine == "beta" && &*key.id == request.id && text == "first message"));
 }
 
 #[test]

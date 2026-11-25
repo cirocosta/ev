@@ -263,6 +263,7 @@ pub struct Desk {
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
+    pub(crate) home_sources_kept: String,
     pub(crate) home_images: crate::chrome::attach::Attachments,
     pub(crate) home_owner: u64,
     pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
@@ -741,6 +742,7 @@ impl Desk {
             catalog_failed: Vec::new(),
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
+            home_sources_kept: String::new(),
             home_images: crate::chrome::attach::Attachments::local(),
             home_owner: crate::attach_ops::home_owner(),
             home_thumbs: Vec::new(),

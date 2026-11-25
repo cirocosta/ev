@@ -149,6 +149,7 @@ pub(crate) struct HomeOut {
     pub pick: picker::Out,
     /// Start (or Retry, in its place) was clicked.
     pub start: bool,
+    pub stage_sources: bool,
     pub pasted: Option<ev_host::ClipboardImage>,
     pub images: super::chips::Out,
 }
@@ -168,6 +169,7 @@ pub(crate) fn home(
     pickers: (&mut Option<Which>, &mut Option<Which>),
     message: &mut TextFieldState,
     focus: &mut bool,
+    sources: Option<&mut super::sources::Draft>,
     marks: &mut Vec<Mark>,
     thumbs: &mut Vec<super::chips::Thumb>,
 ) -> HomeOut {
@@ -241,6 +243,10 @@ pub(crate) fn home(
                             ui.label(Id::new("notice"), text, ink, true);
                         });
                     }
+                }
+                if let Some(sources) = sources {
+                    out.stage_sources =
+                        super::sources::show(ui, styles, sources, facts.locked, focus);
                 }
                 out.images =
                     super::chips::show(ui, facts.images, |_| !facts.locked, None, thumbs, marks);

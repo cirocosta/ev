@@ -26,6 +26,7 @@ use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
+use crate::chrome::sources;
 use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
 use crate::directory_picker::{self, Browser, Query, Rows, Shown};
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
@@ -93,6 +94,7 @@ pub(crate) struct Start {
     pub kind: Kind,
     /// The Home box, and the first-message box while a session starts.
     pub message: TextFieldState,
+    sources: sources::Draft,
     pub path: TextFieldState,
     /// The machine chosen on the directory page, by name.
     pub machine: Option<String>,
@@ -215,6 +217,7 @@ impl Start {
         Self {
             kind,
             message: TextFieldState::new(),
+            sources: sources::Draft::default(),
             path: TextFieldState::new(),
             machine: None,
             error: None,
@@ -427,6 +430,7 @@ impl Desk {
         self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
+        self.home_sources_kept.clear();
         self.start_context_kept = (Vec::new(), None);
         self.open_home();
         if let Some(start) = &mut self.start {
@@ -518,6 +522,7 @@ impl Desk {
             }
             if kind == Kind::Home {
                 let (mentions, pinned) = &self.start_context_kept;
+                page.sources.restore(&self.home_sources_kept);
                 page.mentions.clone_from(mentions);
                 page.pinned.clone_from(pinned);
             }
@@ -559,6 +564,11 @@ impl Desk {
         match start.kind {
             Kind::Home => {
                 start.message.text().clone_into(&mut self.start_kept.0);
+                start
+                    .sources
+                    .field
+                    .text()
+                    .clone_into(&mut self.home_sources_kept);
                 self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
             }
             Kind::Directory => start.path.text().clone_into(&mut self.start_kept.1),
@@ -621,6 +631,17 @@ impl Desk {
         let Some(start) = &self.start else {
             return;
         };
+        let inputs = match start.sources.inputs(&start.mentions) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                if let Some(start) = &mut self.start {
+                    start.sources.refuse(error);
+                    start.focus = false;
+                }
+                self.again = true;
+                return;
+            }
+        };
         let context = self.context(start);
         let Some(machine) = context.machine else {
             self.notify(NO_SERVER.to_owned());
@@ -649,19 +670,13 @@ impl Desk {
             Mention::Repository(spec) => Some(spec.as_str()),
             _ => None,
         });
-        let (mut create, status) = if let Some(spec) = repository {
-            if !create.general {
-                self.notify(mention::REPO_OR_DIRECTORY.to_owned());
-                return;
-            }
-            let Some(input) = mention::repository_input(spec) else {
-                self.notify("Invalid GitHub repository mention".to_owned());
-                return;
-            };
+        let (mut create, status) = if inputs.is_empty() {
+            (StartRequest::Plain(create), status)
+        } else {
             let request = VolumeSessionCreate {
                 id: create.id,
                 project_id: create.project_id,
-                inputs: vec![input],
+                inputs,
                 settings: ev_protocol::Settings {
                     provider: create.provider,
                     model: create.model,
@@ -672,10 +687,11 @@ impl Desk {
             };
             (
                 StartRequest::Volume(request),
-                format!("Preparing {spec} on {machine}\u{2026}"),
+                match repository {
+                    Some(spec) => format!("Preparing {spec} on {machine}\u{2026}"),
+                    None => format!("Preparing sources on {machine}\u{2026}"),
+                },
             )
-        } else {
-            (StartRequest::Plain(create), status)
         };
         if let Some(old) = &start.prep
             && old.machine == machine
@@ -1293,6 +1309,7 @@ impl Desk {
         match kind {
             Kind::Home => {
                 self.start_kept.0.clear();
+                self.home_sources_kept.clear();
                 self.start_context_kept = (Vec::new(), None);
             }
             Kind::Directory => self.start_kept.1.clear(),
@@ -1301,6 +1318,8 @@ impl Desk {
         // the box keeps its words and takes more while the server works:
         // what it holds when the session opens is the first message
         start.prep = Some(prep);
+        start.sources.open = false;
+        start.sources.error = None;
         start.retry = false;
         start.picker = None;
         start.open = None;
@@ -1404,7 +1423,11 @@ impl Desk {
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
     fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> HomeDid {
         // what the frame's edits are measured against
-        let edits = (start.rev, start.message.revision());
+        let edits = (
+            start.rev,
+            start.message.revision(),
+            start.sources.field.revision(),
+        );
         let locked = start.locked();
         self.refresh_line(start);
         if locked {
@@ -1503,7 +1526,8 @@ impl Desk {
             can_start: !busy
                 && (prep.is_some_and(|p| p.retry)
                     || !start.message.text().trim().is_empty()
-                    || !images.is_empty()),
+                    || !images.is_empty()
+                    || start.sources.has_lines()),
         };
         let mut out = empty::home(
             ui,
@@ -1513,6 +1537,7 @@ impl Desk {
             (&mut start.open, &mut start.focus_picker),
             &mut start.message,
             &mut start.focus,
+            (start.kind == Kind::Home).then_some(&mut start.sources),
             &mut self.marks,
             &mut self.home_thumbs,
         );
@@ -1551,11 +1576,33 @@ impl Desk {
         }
         // an edit of the words, the chips or the settings makes Retry
         // Start again
-        if start.retry && edits != (start.rev, start.message.revision()) {
+        if start.retry
+            && edits
+                != (
+                    start.rev,
+                    start.message.revision(),
+                    start.sources.field.revision(),
+                )
+        {
             start.retry = false;
             self.again = true;
         }
-        self.home_action(start, &out, retry)
+        if out.stage_sources {
+            match start.sources.inputs(&start.mentions) {
+                Ok(_) => {
+                    start.sources.open = false;
+                    start.sources.error = None;
+                    start.focus = true;
+                }
+                Err(error) => {
+                    start.sources.refuse(error);
+                    start.focus = false;
+                }
+            }
+            self.again = true;
+            return HomeDid::Nothing;
+        }
+        self.home_action(start, &out, start.retry || start.kind == Kind::Directory)
     }
 
     /// Keeps the folder rows this frame painted, under `route`, for the keys
@@ -1591,7 +1638,8 @@ impl Desk {
                 Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
                 Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty()
-                    && (start.kind != Kind::Home || self.home_images.is_empty()) =>
+                    && (start.kind != Kind::Home
+                        || (self.home_images.is_empty() && !start.sources.has_lines())) =>
                 {
                     HomeDid::Nothing
                 }
