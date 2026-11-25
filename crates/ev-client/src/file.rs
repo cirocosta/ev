@@ -142,8 +142,11 @@ impl Client {
     }
 
     /// Fetch HEAD using the `head_version` from [`Client::file_working`], not
-    /// the save version. An empty string is a known empty baseline; `None`
-    /// means unavailable or stale.
+    /// the save version. The token binds the working version and resolved path,
+    /// not the Git commit. An empty string is a known empty baseline; `None`
+    /// means unavailable or stale. A removed file returns a 404 error instead.
+    /// Keep the working draft on follow-up failure and apply a baseline only
+    /// to the load that requested it.
     pub fn file_head(&self, session: &str, working: &WorkingFile) -> Result<Option<String>, Error> {
         let reply: FileHead =
             self.get_json_with_timeout(&file_head_path(session, working), crate::HEAD_TIMEOUT)?;
