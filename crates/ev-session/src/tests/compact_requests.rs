@@ -76,6 +76,7 @@ struct CheckpointFactory {
     factory: Arc<ev_provider::Factory>,
     requests: Arc<Mutex<Vec<Value>>>,
     compact_next: AtomicBool,
+    reject_next: AtomicBool,
 }
 impl RuntimeFactory for CheckpointFactory {
     fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
@@ -83,6 +84,7 @@ impl RuntimeFactory for CheckpointFactory {
             codex: codex_encoder(&self.factory, settings)?,
             requests: self.requests.clone(),
             automatic: self.compact_next.swap(false, Ordering::AcqRel),
+            reject: AtomicBool::new(self.reject_next.swap(false, Ordering::AcqRel)),
         }))
     }
 }
@@ -106,10 +108,14 @@ struct CheckpointWire {
     codex: ev_provider::codex::Codex,
     requests: Arc<Mutex<Vec<Value>>>,
     automatic: bool,
+    reject: AtomicBool,
 }
 impl Provider for CheckpointWire {
     fn model(&self) -> &str {
         self.codex.model()
+    }
+    fn supports_commentary_phase(&self) -> bool {
+        self.codex.supports_commentary_phase()
     }
     fn context_budget(&self) -> Option<(usize, usize)> {
         Some((1 << 20, if self.automatic { 1 } else { 900_000 }))
@@ -121,6 +127,9 @@ impl Provider for CheckpointWire {
         _: &mut dyn FnMut(Progress),
     ) -> std::result::Result<Response, Error> {
         lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, false)?)?);
+        if self.reject.swap(false, Ordering::AcqRel) {
+            return Err(Error::ContextLimit("fixture context limit".into()));
+        }
         Ok(Response {
             message: Message {
                 role: "assistant".into(),
@@ -181,6 +190,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
         factory: config.provider.clone(),
         requests: Arc::default(),
         compact_next: AtomicBool::new(false),
+        reject_next: AtomicBool::new(false),
     });
     config.runtime = Some(capture.clone());
     (config, capture)
@@ -196,6 +206,30 @@ fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
             &|_| {},
         )
         .unwrap()
+}
+
+#[test]
+fn reactive_compaction_omits_the_tool_preamble() {
+    let root = std::env::temp_dir().join(format!("ev-preamble-compaction-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (mut config, capture) = checkpoint_config(&root);
+    config.tool_preambles = true;
+    let manager = Manager::open(config).unwrap();
+    let session = inherited_volume(&manager, &new_id());
+    converse(&session, 2);
+    capture.reject_next.store(true, Ordering::Release);
+    converse_from(&session, 3, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = lock(&capture.requests);
+    assert_eq!(requests.len(), 5);
+    let has_preamble =
+        |request| text(request, "instructions").contains("write a short commentary preamble");
+    assert!(has_preamble(&requests[2]));
+    assert!(!has_preamble(&requests[3]));
+    assert!(has_preamble(&requests[4]));
+    drop(requests);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

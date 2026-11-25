@@ -794,7 +794,7 @@ impl Session {
         // each call sends the whole conversation; decode a record once.
         let mut decoded = DecodedMessages::default();
         let effective_model = provider.model();
-        let tool_preambles = self.config.tool_preambles && adapter == "codex";
+        let tool_preambles = self.config.tool_preambles && provider.supports_commentary_phase();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
@@ -851,6 +851,7 @@ impl Session {
                     Err(error) => return (usage, Some(error.to_string())),
                 }
             }
+            let instructions_len = request.instructions.len();
             if wrap_up {
                 request.tools.clear();
                 request.max_output_tokens = Some(512);
@@ -897,6 +898,7 @@ impl Session {
                         && !failed_compaction
                         && !wrap_up =>
                 {
+                    request.instructions.truncate(instructions_len);
                     match self.compact(
                         provider.as_ref(),
                         &request,

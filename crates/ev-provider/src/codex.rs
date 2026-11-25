@@ -428,6 +428,9 @@ impl Provider for Codex {
     fn model(&self) -> &str {
         &self.config.model
     }
+    fn supports_commentary_phase(&self) -> bool {
+        true
+    }
     fn history_effort(&self) -> Option<ReasoningEffort> {
         self.history_effort
     }
