@@ -20,7 +20,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant as AdmissionInstant};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -71,11 +71,16 @@ struct CancelledAttempt {
     session: String,
     client: String,
     attempt: String,
-    until: Instant,
+    until: AdmissionInstant,
 }
 
 impl Admissions {
-    fn cancel_attempt(&mut self, call: &Call, attempt: &str, now: Instant) -> Option<Instant> {
+    fn cancel_attempt(
+        &mut self,
+        call: &Call,
+        attempt: &str,
+        now: AdmissionInstant,
+    ) -> Option<AdmissionInstant> {
         while self
             .cancelled
             .front()
@@ -166,7 +171,7 @@ struct Room {
     generation: u64,
     session: String,
     client: String,
-    admitted: Instant,
+    admitted: AdmissionInstant,
     stop: CancellationToken,
     released: CancellationToken,
     attached: tokio::sync::Notify,
@@ -296,7 +301,7 @@ impl Room {
         self.released.cancel();
     }
     async fn join(self: &Arc<Self>, service: &Service) -> Result<(), Error> {
-        let deadline = tokio::time::Instant::from_std(self.admitted + JOIN);
+        let deadline = self.admitted + JOIN;
         tokio::select! {
             biased;
             () = self.stop.cancelled() => return Ok(()),
@@ -633,7 +638,7 @@ pub(crate) fn create(call: Call) -> Pending {
         let service = super::service(&call.app);
         let legacy = service.current.lock().await;
         let mut admissions = service.rooms.admissions.lock().unwrap();
-        let now = Instant::now();
+        let now = AdmissionInstant::now();
         if let Some(room) = admissions
             .rooms
             .iter()
@@ -690,7 +695,7 @@ pub(crate) fn create(call: Call) -> Pending {
                 + 1,
             session,
             client: call.client,
-            admitted: Instant::now(),
+            admitted: AdmissionInstant::now(),
             stop: CancellationToken::new(),
             released: CancellationToken::new(),
             attached: tokio::sync::Notify::new(),
@@ -767,7 +772,7 @@ pub(crate) fn release_attempt(call: Call) -> Pending {
                 if room.is_some() || checked {
                     checked = true;
                     // keep the fence even if the room's original receipt is evicted.
-                    match admissions.cancel_attempt(&call, attempt, Instant::now()) {
+                    match admissions.cancel_attempt(&call, attempt, AdmissionInstant::now()) {
                         None => break room,
                         retry_at => retry_at,
                     }
@@ -776,7 +781,7 @@ pub(crate) fn release_attempt(call: Call) -> Pending {
                 }
             };
             if let Some(retry_at) = retry_at {
-                tokio::time::sleep_until(retry_at.into()).await;
+                tokio::time::sleep_until(retry_at).await;
                 continue;
             }
             // an unknown attempt still requires an existing session. Check a cold
