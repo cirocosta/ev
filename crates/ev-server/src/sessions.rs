@@ -476,6 +476,12 @@ fn select_model(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .into();
+        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
+            return Err(SessionError::invalid(format!(
+                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
+                settings.model
+            )));
+        }
     }
     if !model.is_empty() {
         settings.model = model.into();

@@ -93,6 +93,16 @@ fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>)
 pub(crate) fn is_alias(model: &str) -> bool {
     ["default", "opus", "sonnet", "haiku", "fable"].contains(&model)
 }
+pub(crate) fn is_exact_model(model: &str) -> bool {
+    // versioned IDs end in a numeric version or date, never a rolling alias.
+    let version = model.rsplit('-').next().unwrap_or_default();
+    model.starts_with("claude-")
+        && !version.is_empty()
+        && version.bytes().all(|c| c.is_ascii_digit())
+        && !model
+            .split('-')
+            .any(|part| ["default", "latest"].contains(&part))
+}
 impl Claude {
     fn start(
         &self,
@@ -100,16 +110,7 @@ impl Claude {
         cwd: &Path,
         environment: &BTreeMap<String, String>,
     ) -> Result<Process, Error> {
-        // versioned IDs end in a numeric version or date, never a rolling alias.
-        let version = self.model.rsplit('-').next().unwrap_or_default();
-        if !self.model.starts_with("claude-")
-            || version.is_empty()
-            || !version.bytes().all(|c| c.is_ascii_digit())
-            || self
-                .model
-                .split('-')
-                .any(|part| ["default", "latest"].contains(&part))
-        {
+        if !is_exact_model(&self.model) {
             return Err(Error::Protocol(
                 "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
             ));

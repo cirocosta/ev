@@ -2415,6 +2415,62 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 #[tokio::test]
+async fn provider_only_change_rejects_an_invalid_default_model() {
+    let (root, mut app, revision) = info_fixture(&[]);
+    let (mut config, _) = app.providers.config().unwrap();
+    config.connections.push(ev_provider::config::Connection {
+        id: "claude".into(),
+        name: "claude".into(),
+        adapter: "claude".into(),
+        models: vec!["claude-sonnet-5-5".into()],
+        ..ev_provider::config::Connection::default()
+    });
+    app.providers.save(&revision, config).unwrap();
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"model":"gpt-6.2-sol","effort":"medium"});
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        [
+            ("EV_PROVIDER".into(), "claude".into()),
+            ("EV_MODEL".into(), "sonnet".into()),
+        ]
+        .into(),
+    ));
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+    let before = journal_events(&app, &id);
+    let path = format!("/v1/sessions/{id}/commands");
+    let implicit = r#"{"type":"settings.change","provider":"claude"}"#;
+    let response = request(app.clone(), "POST", &path, implicit).await;
+    let after = journal_events(&app, &id);
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "implicit switch appended {} events",
+        after.len() - before.len()
+    );
+    assert_eq!(value(response).await["code"], "invalid");
+    assert_eq!(after, before);
+
+    let explicit = r#"{"type":"settings.change","provider":"claude","model":"claude-sonnet-5-5"}"#;
+    let response = request(app.clone(), "POST", &path, explicit).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after = journal_events(&app, &id);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(
+        after[before.len()]["settings"],
+        json!({"provider":"claude","model":"claude-sonnet-5-5"})
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn delayed_effort_change_checks_the_committed_model() {
     let (_root, app, _) = info_fixture(&[]);
     let id = "a".repeat(32);
