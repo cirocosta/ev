@@ -42,6 +42,9 @@ struct BulkOutcome: Equatable {
     /// On a machine that cannot guard an archive by both its turn and its
     /// life: never sent, as one archived alone can be.
     var unsupported = 0
+    /// Archived, of them, with a problem cleaning up after: closed, not to
+    /// be archived again, but said.
+    var warned = 0
 
     var settled: Bool {
         changed + replaced + failed + unsupported == 0
@@ -51,6 +54,7 @@ struct BulkOutcome: Equatable {
     var summary: String {
         [
             archived > 0 ? "\(archived) archived" : nil,
+            warned > 0 ? "\(warned) cleanup warning\(warned == 1 ? "" : "s")" : nil,
             changed > 0 ? "\(changed) became active" : nil,
             replaced > 0 ? "\(replaced) replaced" : nil,
             failed > 0 ? "\(failed) could not be archived" : nil,
@@ -67,7 +71,8 @@ struct BulkOutcome: Equatable {
 
     mutating func count(_ sent: Sent) {
         switch sent {
-        case .answered(.done?), .answered(.doneWith?): archived += 1
+        case .answered(.done?): archived += 1
+        case .answered(.doneWith?): (archived, warned) = (archived + 1, warned + 1)
         case .answered(.wouldStopTurn?), .answered(.turnMoved?), .answered(.childrenRunning?): changed += 1
         case .answered(.replaced?): replaced += 1
         case .answered(nil): failed += 1
@@ -143,7 +148,8 @@ extension SessionsModel {
             }
             answers.forEach { outcome.count($0) }
         }
-        failure = outcome.settled ? nil : outcome.summary
+        // a cleanup warning leaves selecting, as all were closed, but is said.
+        failure = outcome.settled && outcome.warned == 0 ? nil : outcome.summary
         return outcome
     }
 }
