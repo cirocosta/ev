@@ -37,6 +37,8 @@ final class CodexRoom {
     private var over = false
     /// The system took the room's sound: an interruption, not an end.
     private(set) var interrupted = false
+    /// The newest snapshot read, by poll or control (#1417).
+    private var newest: LiveRoom.Snapshot?
     /// The server's answer to ending the room: whether it let it go.
     private var ending: Task<Bool, Never>?
     /// What polling the room's status costs, for the diagnostics notes;
@@ -291,13 +293,12 @@ final class CodexRoom {
     private func watch(_ key: RoomKey) async {
         var misses = 0
         var last: LiveRoom.State?
-        var kept: LiveRoom.Snapshot?
         while !Task.isCancelled, !over {
             do {
-                let snapshot = try await link.status(key, kept: kept)
-                kept = snapshot
+                let reply = try await link.status(key, kept: newest)
                 misses = 0
-                traffic?.note(snapshot)
+                traffic?.note(reply)
+                let snapshot = latest(reply)
                 if let traffic, traffic.polls % 14 == 1 {
                     // every two seconds: which half of the sound moves, and
                     // how many of the answers so far said nothing new.
@@ -327,6 +328,18 @@ final class CodexRoom {
             // often: what is being said arrives a word at a time.
             try? await Task.sleep(for: every)
         }
+    }
+
+    /// The newer of `arrived` and the newest snapshot read, by poll or
+    /// control, as their revisions say: a poll answered before a control's
+    /// newer answer was adopted is not shown over it. Without revisions,
+    /// the one that arrived, as before.
+    private func latest(_ arrived: LiveRoom.Snapshot) -> LiveRoom.Snapshot {
+        if let newest, let had = newest.revision, let got = arrived.revision, got < had {
+            return newest
+        }
+        newest = arrived
+        return arrived
     }
 
     private func adopt(_ snapshot: LiveRoom.Snapshot) {
@@ -391,7 +404,7 @@ final class CodexRoom {
                     }
                     confirmedCapture = epoch
                 }
-                adopt(snapshot)
+                adopt(latest(snapshot))
             } catch {
                 finish("Live voice control was not confirmed. Start a new room to continue.")
             }
