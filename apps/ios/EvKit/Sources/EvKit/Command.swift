@@ -9,7 +9,9 @@ public enum Command: Encodable, Sendable {
     /// refuses it with `409` once that turn has ended.
     case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil)
     case discard(input: String)
-    case interrupt(turn: String?)
+    /// `takeControl` takes control only if `turn` still runs, with the
+    /// interrupt, under one lock (`interrupt-take-control-v1`).
+    case interrupt(turn: String?, takeControl: Bool = false)
     case decide(approval: String, approved: Bool, reason: String? = nil)
     case answer(question: String, answers: [Reply], reason: String? = nil)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
@@ -41,6 +43,7 @@ public enum Command: Encodable, Sendable {
         case provider, model, effort, enabled, objective, implementation, version, content, goal
         case title
         case request = "request_id"
+        case takeControl = "take_control"
     }
 
     private struct SentAttachment: Encodable {
@@ -67,10 +70,13 @@ public enum Command: Encodable, Sendable {
         case let .discard(input):
             try c.encode("input.discard", forKey: .type)
             try c.encode(input, forKey: .input)
-        case let .interrupt(turn):
+        case let .interrupt(turn, takeControl):
             try c.encode("turn.interrupt", forKey: .type)
             if let turn, !turn.isEmpty {
                 try c.encode(["turn": turn], forKey: .expect)
+            }
+            if takeControl {
+                try c.encode(true, forKey: .takeControl)
             }
         case let .decide(approval, approved, reason):
             try c.encode("approval.decide", forKey: .type)
