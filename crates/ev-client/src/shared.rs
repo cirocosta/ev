@@ -481,6 +481,7 @@ impl Transport {
             question: answer.question.clone(),
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
+            take_control: false,
         };
         self.post(session, encode(&Command::Answer(answer))?.into())
             .await
