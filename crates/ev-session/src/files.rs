@@ -107,6 +107,10 @@ impl OpenFile {
         })
     }
     fn read(&mut self) -> Result<Value> {
+        let (content, version) = self.read_text()?;
+        Ok(json!({"path":self.path,"content":content,"version":version}))
+    }
+    fn read_text(&mut self) -> Result<(String, String)> {
         let metadata = self.file.metadata()?;
         check_metadata(&metadata)?;
         let mut bytes = Vec::new();
@@ -118,9 +122,10 @@ impl OpenFile {
                 "file must be UTF-8 text of at most 1 MB",
             ));
         }
-        let content = String::from_utf8(bytes.clone())
+        let content = String::from_utf8(bytes)
             .map_err(|_| SessionError::invalid("file must contain UTF-8 text"))?;
-        Ok(json!({"path":self.path,"content":content,"version":file_version(&metadata,&bytes)}))
+        let version = file_version(&metadata, content.as_bytes());
+        Ok((content, version))
     }
 }
 fn components(path: &str) -> Result<Vec<&str>> {
@@ -221,8 +226,18 @@ impl SkillRoot {
 }
 
 impl Session {
-    /// Native text files use server-account access; pod snapshots stay confined.
     pub fn read_file(&self, path: &str) -> Result<(Value, crate::PathBuf)> {
+        let (mut opened, target) = self.open_file(path)?;
+        Ok((opened.read()?, target))
+    }
+    /// Validate the working text and return its save version and resolved target.
+    pub fn read_file_version(&self, path: &str) -> Result<(String, crate::PathBuf)> {
+        let (mut opened, target) = self.open_file(path)?;
+        let (_, version) = opened.read_text()?;
+        Ok((version, target))
+    }
+    /// Native text files use server-account access; pod snapshots stay confined.
+    fn open_file(&self, path: &str) -> Result<(OpenFile, crate::PathBuf)> {
         self.verify_workspace()?;
         let (cwd, pod) = {
             let owner = lock(&self.inner);
@@ -232,10 +247,10 @@ impl Session {
             )
         };
         if pod {
-            return Ok((read_file(&cwd, path)?, Path::new(&cwd).join(path)));
+            return Ok((OpenFile::open(&cwd, path)?, Path::new(&cwd).join(path)));
         }
         let target = accessible_target(&cwd, path)?;
-        Ok((OpenFile::captured(&target, path)?.read()?, target))
+        Ok((OpenFile::captured(&target, path)?, target))
     }
     /// Keep native target coordination through the caller's final journal append.
     pub(crate) fn with_plan_file<T>(

@@ -30,7 +30,8 @@ pub(crate) fn read_session(
 ) -> Result<Value, ServerError> {
     let (mut file, target) = session.read_file(path)?;
     if defer_head {
-        file["head_version"] = json!(head_version(&file, &target));
+        let version = file["version"].as_str().expect("working file version");
+        file["head_version"] = json!(head_version(version, &target));
     } else if let Some(head) = target_git_head(&target) {
         file["git_head"] = json!(head);
     }
@@ -42,18 +43,18 @@ pub(crate) fn read_session_head(
     path: &str,
     version: &str,
 ) -> Result<Option<String>, ServerError> {
-    let (file, target) = session.read_file(path)?;
-    if head_version(&file, &target) != version {
+    let (save_version, target) = session.read_file_version(path)?;
+    if head_version(&save_version, &target) != version {
         return Ok(None);
     }
     Ok(target_git_head(&target))
 }
 
-fn head_version(file: &Value, target: &Path) -> String {
+fn head_version(save_version: &str, target: &Path) -> String {
     use sha2::{Digest, Sha256};
     // hard links share a save version, but Git selects HEAD text by path.
     let mut hash = Sha256::new();
-    hash.update(file["version"].as_str().expect("working file version"));
+    hash.update(save_version);
     hash.update([0]);
     hash.update(target.as_os_str().as_encoded_bytes());
     format!("{:x}", hash.finalize())
