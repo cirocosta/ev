@@ -49,7 +49,10 @@ a removed repository applies to the next request. It never returns the
 token. The opt-in open PR list can serve a server-local snapshot; see
 [the warm list contract](http-api.md#warm-github-pull-requests). The server
 reconciles it about every five minutes with jitter and backs off on GitHub
-rate limits. The server looks for `gh` on its own path, then in
+rate limits. Background checks give never-tried repositories the first turn,
+then prefer the oldest attempt, while reserving at least one attempt for
+interactive reads. A budget of `1` allows only on-demand reads. The server
+looks for `gh` on its own path, then in
 `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 
 **The token acts as you on GitHub.** Any client admitted by the server
