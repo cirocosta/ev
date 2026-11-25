@@ -196,16 +196,12 @@ public extension EvClient {
     /// `GET /v1/jira/mine`: a page of the tickets assigned to the person.
     func jiraMine(cursor: String? = nil) async throws -> Jira.Page {
         let query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
-        let (data, response) = try await session.data(for: request("/v1/jira/mine", query: query))
-        try Self.check(response, data)
-        return try Jira.decoder.decode(Jira.Page.self, from: data)
+        return try await send(request("/v1/jira/mine", query: query), as: Jira.Page.self, decoder: Jira.decoder)
     }
 
     /// `GET /v1/jira/issues/{key}`: one ticket with its children.
     func jiraIssue(_ key: String) async throws -> Jira.Issue {
         let path = "/v1/jira/issues/\(key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? key)"
-        let (data, response) = try await session.data(for: request(path))
-        try Self.check(response, data)
-        return try Jira.decoder.decode(Jira.Issue.self, from: data)
+        return try await send(request(path), as: Jira.Issue.self, decoder: Jira.decoder)
     }
 }
