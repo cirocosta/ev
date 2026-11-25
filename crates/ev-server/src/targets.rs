@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use ev_client::{Client, Endpoint};
-use ev_remote::discovery::{Discovery, Server};
+use ev_remote::discovery::{Discovery, Resolution, Server};
 use ev_remote::ssh::WorkerPool;
 
 use crate::{Config, error::ServerError};
@@ -44,14 +44,22 @@ impl Targets {
                 .map(Some)
                 .map_err(client_error);
         }
-        let target = self
-            .reachable(false)?
-            .into_iter()
-            .find(|target| target.named(machine))
-            .ok_or_else(|| {
-                // the CLI and the viewer both show this, so it names no client's action.
-                ServerError::not_found(format!("machine {machine:?} is not reachable"))
-            })?;
+        let resolution = if self.local_name().is_empty() {
+            Resolution::Snapshot(0, Vec::new())
+        } else {
+            self.discovery.resolve_dns(machine)?
+        };
+        let target = match resolution {
+            Resolution::Scoped(target) => target,
+            Resolution::Snapshot(generation, machines) => self
+                .with_workers(generation, machines)?
+                .into_iter()
+                .find(|target| target.named(machine))
+                .ok_or_else(|| {
+                    // the CLI and the viewer both show this, so it names no client's action.
+                    ServerError::not_found(format!("machine {machine:?} is not reachable"))
+                })?,
+        };
         if target.self_ {
             return Ok(None);
         }
@@ -89,11 +97,19 @@ impl Targets {
     /// operation on a remote child does, needs no report of this host,
     /// which visits every loaded session.
     fn reachable(&self, refresh: bool) -> Result<Vec<Server>, ServerError> {
-        let (generation, mut machines) = if self.local_name().is_empty() {
+        let (generation, machines) = if self.local_name().is_empty() {
             (0, Vec::new())
         } else {
             self.discovery.snapshot(refresh)?
         };
+        self.with_workers(generation, machines)
+    }
+
+    fn with_workers(
+        &self,
+        generation: u64,
+        mut machines: Vec<Server>,
+    ) -> Result<Vec<Server>, ServerError> {
         if generation > 0 {
             self.presence.observe(generation, &machines)?;
         }

@@ -54,6 +54,7 @@ perf = ["ev-session/perf", "dep:mimalloc"]
 sysctl = "0.7.1"
 
 [dev-dependencies]
+ev-remote = { path = "../ev-remote", features = ["test-support"] }
 ev-session = { path = "../ev-session", features = ["test-support"] }
 opus = "0.4"
 ev-voice = { path = "../ev-voice", features = ["test-support"] }
