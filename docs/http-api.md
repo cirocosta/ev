@@ -1,22 +1,17 @@
 # HTTP API
 
-The ev server owns every session and exposes them over an HTTP/1.1 API
-under `/v1`. The `ev` command-line interface (CLI) and the desktop viewer
-are clients of this API, and a script can do what they do. Read this page
-to script against a server or to write a client.
+The ev server owns sessions and exposes them over HTTP/1.1 under `/v1`.
+The `ev` CLI, desktop viewer, and scripts use the same API.
 
-The smallest request needs only `curl` and a running local server (any
-`ev` command starts one):
+The smallest request needs `curl` and a running server (any `ev` command starts one):
 
 ```sh
 sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
 curl --unix-socket "$sock" http://localhost/v1/info
 ```
 
-This page covers server access, route conventions, and event streams.
-[HTTP API routes](http-api-routes.md) lists every route, including
-[Jira ticket browsing](http-api-routes.md#jira). [Session commands](http-api-commands.md)
-describes the commands that drive a session.
+[HTTP API routes](http-api-routes.md) lists the routes, including [Jira](http-api-routes.md#jira).
+[Session commands](http-api-commands.md) describes the commands that drive a session.
 
 ## Reach the server
 
@@ -145,14 +140,19 @@ reference gives another limit. A larger body gets `413`. The body must
 arrive within 30 seconds or the server answers `408`. Request headers
 must arrive within 10 seconds.
 
-**Compression.** On the network listeners, the server gzips a `200` JSON
-or NDJSON response of at least 1400 bytes when the request sends
-`Accept-Encoding: gzip`. The Unix socket never compresses.
+**Compression.** Network listeners gzip `200` JSON or NDJSON responses of at
+least 1400 bytes with `Accept-Encoding: gzip`. The Unix socket never compresses.
 
 **Caching.** `GET /v1/sessions` and `GET /v1/sessions/{id}` return a
-strong `ETag`. Send it back in `If-None-Match` to get `304` with no body
-when nothing changed. The session list is one JSON array and is not
-paginated.
+strong `ETag`. Send it in `If-None-Match` to get an empty `304` when nothing
+changed. The session list is one unpaginated JSON array.
+
+**Voice room status.** With `voice-room-revision-v1` in `/v1/info`, a full
+[room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text) includes a
+room-local integer `revision` covering control state and the transcript window.
+On GET status, send it as `?since=<revision>` for the same room. A match returns
+`200 {"unchanged":true}`: keep the snapshot and count this as a successful poll.
+An absent, invalid, or different revision returns the full snapshot.
 
 **Pagination.** The peer routes page with `after` and `limit` query
 parameters. `limit` defaults to 10 and may be at most 20. Each response

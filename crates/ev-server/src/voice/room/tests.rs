@@ -640,6 +640,112 @@ async fn silent_provider_packets_do_not_own_the_floor() {
 }
 
 #[tokio::test]
+async fn status_revision_omits_an_unchanged_transcript_window() {
+    let endpoint = Endpoint::new().await;
+    let (room, _) = endpoint.start().await;
+    let lease = lease(&endpoint);
+    for id in 0..64 {
+        lease.transcript(json!({"id":id.to_string(),"role":"user","text":"fixture","final":true}));
+    }
+    let (status, full) = call(&endpoint.app, "GET", &room, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(full["transcripts"].as_array().unwrap().len(), 64);
+    let revision = full["revision"].as_u64().expect("missing status revision");
+    let since = format!("{room}?since={revision}");
+    let (status, unchanged) = call(&endpoint.app, "GET", &since, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, json!({"unchanged":true}));
+    eprintln!(
+        "room status JSON: {} bytes full, {} bytes unchanged",
+        full.to_string().len(),
+        unchanged.to_string().len()
+    );
+    assert_eq!(call(&endpoint.app, "GET", &room, Value::Null).await.1, full);
+    assert_eq!(
+        call_as(&endpoint.app, "GET", &since, Value::Null, "other", ATTEMPT)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    endpoint.close().await;
+}
+
+async fn changed_since(endpoint: &Endpoint, room: &str, prior: &Value) -> Value {
+    let revision = prior["revision"].as_u64().expect("missing status revision");
+    let (status, next) = call(
+        &endpoint.app,
+        "GET",
+        &format!("{room}?since={revision}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        next["revision"].as_u64().is_some_and(|r| r > revision),
+        "{next}"
+    );
+    assert!(next["transcripts"].is_array(), "{next}");
+    next
+}
+
+#[tokio::test]
+async fn status_revision_tracks_controls_floor_transcripts_and_end() {
+    let provider = Transport::start().await;
+    let (endpoint, room, generation, _socket) = joined(&provider).await;
+    let lease = lease(&endpoint);
+    let mut prior = call(&endpoint.app, "GET", &room, Value::Null).await.1;
+    for (action, field, expected) in [
+        ("mute", "muted", json!(true)),
+        ("unmute", "capture_epoch", json!(2)),
+        ("interrupt", "epoch", json!(2)),
+    ] {
+        let (status, reply) = call(
+            &endpoint.app,
+            "POST",
+            &format!("{room}/control"),
+            json!({"generation":generation,"action":action}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        prior = changed_since(&endpoint, &room, &prior).await;
+        assert_eq!(prior[field], expected);
+        assert_eq!(prior, reply);
+    }
+    for (activity, state) in [(Some(Instant::now()), "listening"), (None, "ready")] {
+        lease.media.state.lock().unwrap().captured = activity;
+        prior = changed_since(&endpoint, &room, &prior).await;
+        assert_eq!(prior["state"], state);
+    }
+    lease.media.state.lock().unwrap().played = Some(Instant::now());
+    prior = changed_since(&endpoint, &room, &prior).await;
+    assert_eq!(prior["state"], "speaking");
+    // Expire the floor timestamp without a new media event.
+    lease.media.state.lock().unwrap().played = Instant::now().checked_sub(Duration::from_secs(1));
+    prior = changed_since(&endpoint, &room, &prior).await;
+    assert_eq!(prior["state"], "ready");
+
+    for final_ in [false, true] {
+        lease.transcript(json!({"id":"t1","text":"caption","final":final_}));
+        prior = changed_since(&endpoint, &room, &prior).await;
+        assert_eq!(prior["transcripts"][0]["final"], final_);
+    }
+    let (status, _) = call(
+        &endpoint.app,
+        "DELETE",
+        &format!("{room}?generation={generation}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        changed_since(&endpoint, &room, &prior).await["state"],
+        "ended"
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
+#[tokio::test]
 async fn transcript_updates_keep_first_seen_order() {
     let provider = Transport::start().await;
     let (endpoint, room, _, _socket) = joined(&provider).await;
@@ -896,7 +1002,7 @@ async fn room_stays_joined_with_repeated_100ms_capture_bursts() {
         .unwrap_or_else(|_| {
             panic!(
                 "capture was not forwarded; snapshot: {:?}",
-                lease(&endpoint).snapshot()
+                lease(&endpoint).snapshot(None)
             )
         });
         tokio::time::sleep_until(sent + Duration::from_millis(100)).await;

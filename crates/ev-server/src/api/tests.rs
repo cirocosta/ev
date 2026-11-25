@@ -2475,6 +2475,7 @@ async fn info_advertises_route_capabilities() {
                     | "voice-room-v1"
                     | "voice-room-journal-identity-v1"
                     | "voice-room-release-by-attempt-v1"
+                    | "voice-room-revision-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
                     | "archive-incarnation-precondition-v1"
@@ -4014,6 +4015,7 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "voice-room-release-by-attempt-v1",
+            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",
@@ -4074,6 +4076,7 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "voice-room-release-by-attempt-v1",
+            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",
@@ -4138,6 +4141,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-v1",
             "voice-room-journal-identity-v1",
             "voice-room-release-by-attempt-v1",
+            "voice-room-revision-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",

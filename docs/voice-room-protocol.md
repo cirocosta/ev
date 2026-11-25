@@ -27,13 +27,13 @@ A working coding role does not imply a working realtime role. The additional
 `voice-room-release-by-attempt-v1` capability advertises release without a room ID.
 
 Paths below are relative to `/v1/sessions/{session}/voice/rooms`. The session
-must exist on this server. All responses other than the WebSocket and DELETE
-are JSON snapshots (create/status/control), or EV JSON errors.
+must exist on this server. Create, status, and control return JSON snapshots
+unless status confirms an unchanged revision. Errors use the EV JSON format.
 
 | Method and suffix | Request and effect |
 | --- | --- |
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
-| `GET /{room}` | Read the snapshot; does not renew the lease or resume audio. |
+| `GET /{room}` | Read the snapshot, or [confirm it is unchanged](http-api.md#conventions) with `?since=<revision>`; does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
 | `DELETE /` (no trailing slash) | Release the room admitted under `X-Ev-Voice-Attempt` for this session and attachment, even if still connecting or unattached. No body, room ID, or generation. `204` means no room is held for the attempt, whether or not one existed. Never admits a room. |
 | `DELETE /{room}?generation=1` | End or cancel this generation only. `204` means cleanup released the session's room lease; a new attempt need not wait or retry because of this room. An evicted room returns `404`. |
