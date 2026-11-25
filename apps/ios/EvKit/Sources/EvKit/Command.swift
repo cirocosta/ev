@@ -182,6 +182,14 @@ extension Command {
         }
     }
 
+    /// An approval decision or an answer: never followed by a claim.
+    var isDecision: Bool {
+        switch self {
+        case .decide, .answer: true
+        default: false
+        }
+    }
+
     /// Already sent to take control with itself: never followed by a claim.
     var takesControl: Bool {
         switch self {

@@ -147,19 +147,41 @@ struct InterruptControlTests {
         #expect(!Self.asked(client).contains { $0.contains("control.claim") })
     }
 
-    /// The interrupt's capability does not stand for the decision's.
-    @Test func aDecisionOnAServerThatGuardsOnlyStopsIsClaimed() async throws {
+    /// The interrupt's capability does not stand for the decision's, and a
+    /// server without the decision's gets no claim: the refusal is the
+    /// answer, and taking control is the person's to do.
+    @Test(arguments: [[EvClient.interruptTakesControl], []])
+    func aDecisionWithoutTheCapabilityIsNotClaimed(_ capabilities: [String]) async throws {
         let client = ServerStub.client { n, _ in
             switch n {
             case 0: Self.notController
-            case 1: Self.info([EvClient.interruptTakesControl])
+            case 1: Self.info(capabilities)
             default: ServerStub.Answer(body: Data(#"{"seq":0}"#.utf8))
             }
         }
-        try await client.commandClaiming("s", .decide(approval: "a1", approved: false))
+        await #expect(throws: EvError.self) {
+            try await client.commandClaiming("s", .decide(approval: "a1", approved: false))
+        }
         let asked = Self.asked(client)
-        #expect(asked.count == 4)
-        #expect(asked[2].contains("control.claim"))
-        #expect(!asked[3].contains("take_control"))
+        #expect(asked.count == 2, "the decision, then the server's capabilities: nothing more")
+        #expect(!asked.contains { $0.contains("control.claim") })
+    }
+
+    /// A guarded decision refused because a delegated approval needs control
+    /// taken first is not followed by a claim either.
+    @Test func aRefusedDelegatedDecisionIsNotClaimed() async throws {
+        let refusal = #"{"error":"take control explicitly before deciding a delegated approval","code":"conflict"}"#
+        let client = ServerStub.client { n, _ in
+            switch n {
+            case 0: Self.notController
+            case 1: Self.info([EvClient.decisionTakesControl])
+            default: ServerStub.Answer(status: 409, body: Data(refusal.utf8))
+            }
+        }
+        let error = await #expect(throws: EvError.self) {
+            try await client.commandClaiming("s", .decide(approval: "a1", approved: true))
+        }
+        #expect(error?.refusesControl == true, "said as control to take, for the person")
+        #expect(!Self.asked(client).contains { $0.contains("control.claim") })
     }
 }

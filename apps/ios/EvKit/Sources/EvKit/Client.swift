@@ -256,9 +256,11 @@ public final class EvClient: Sendable {
     /// A stop of a named turn, an approval decision and an answer take
     /// control only with themselves, on a server that can (#1567, #1500):
     /// one the server refuses, as stale, leaves the controller as it was,
-    /// and one already sent that way is never followed by a claim. An
-    /// older server, without the capability, gets the claim and then the
-    /// command, as before: there a stale one can still move control.
+    /// and one already sent that way is never followed by a claim. A
+    /// decision is never followed by a claim at all: on an older server
+    /// its refusal is the answer, and taking control is the person's own
+    /// act (`claimControl`). An older server still gets a stop after a
+    /// claim, as before: there a stale stop can still move control.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
         do {
@@ -270,6 +272,9 @@ public final class EvClient: Sendable {
             if let (guarded, capability) = command.takingControl,
                try await info().capabilities.contains(capability) {
                 return try await self.command(session, guarded)
+            }
+            if command.isDecision {
+                throw e
             }
             try await self.command(session, .claimControl)
             return try await self.command(session, command)
@@ -455,4 +460,12 @@ public struct Catalog: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case models, efforts, providers }
+}
+
+public extension EvError {
+    /// The server refused because another client controls the session, or
+    /// because a delegated approval needs control taken first.
+    var refusesControl: Bool {
+        status == 409 && (code == "not_controller" || message.contains("take control explicitly"))
+    }
 }
