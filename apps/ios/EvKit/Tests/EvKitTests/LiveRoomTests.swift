@@ -135,3 +135,17 @@ import Testing
     // what was read is still counted, at its own size.
     #expect(traffic.bytes == tight.utf8.count + loose.utf8.count)
 }
+
+/// A snapshot names its revision on a server that has one; only the short
+/// `{"unchanged":true}` reads as a brief answer, never a full snapshot
+/// (#1417).
+@Test func aBriefStatusIsReadOnlyWhenItIsOne() throws {
+    let full = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"revision":7,"transcripts":[]}"#
+    let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(full.utf8))
+    #expect(snapshot.revision == 7)
+    let legacy = #"{"room":"r","generation":1,"state":"listening","muted":false,"epoch":1,"transcripts":[]}"#
+    #expect(try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(legacy.utf8)).revision == nil)
+    #expect(LiveRoom.isUnchanged(Data(#"{"unchanged":true}"#.utf8)))
+    #expect(!LiveRoom.isUnchanged(Data(#"{"unchanged":false}"#.utf8)))
+    #expect(!LiveRoom.isUnchanged(Data(full.utf8)))
+}

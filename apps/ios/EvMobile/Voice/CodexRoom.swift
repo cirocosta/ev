@@ -291,9 +291,11 @@ final class CodexRoom {
     private func watch(_ key: RoomKey) async {
         var misses = 0
         var last: LiveRoom.State?
+        var kept: LiveRoom.Snapshot?
         while !Task.isCancelled, !over {
             do {
-                let snapshot = try await link.status(key)
+                let snapshot = try await link.status(key, kept: kept)
+                kept = snapshot
                 misses = 0
                 traffic?.note(snapshot)
                 if let traffic, traffic.polls % 14 == 1 {
@@ -439,7 +441,7 @@ extension CodexRoom {
         // answers: no reply about the old socket may open them again.
         media.lose()
         audio.captureEpoch = nil
-        if let snapshot = try? await link.status(key), snapshot.state.isOver, !snapshot.lostMedia {
+        if let snapshot = try? await link.status(key, kept: nil), snapshot.state.isOver, !snapshot.lostMedia {
             return finish(snapshot.error)
         }
         finish("The room's connection was lost.", interrupted: true)

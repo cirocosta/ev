@@ -137,8 +137,21 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         muted: false,
         epoch: UInt64(1),
         capture: UInt64(0),
-        cause: String?.none
+        cause: String?.none,
+        revision: UInt64(1)
     ))
+    /// A server that names its snapshot's revision and answers a status
+    /// asked with the current one briefly (`voice-room-revision-v1`).
+    var revises = false
+    private let sinces = OSAllocatedUnfairLock(initialState: [UInt64?]())
+
+    /// The revision each status was asked with, in order.
+    var askedSince: [UInt64?] {
+        sinces.withLock { $0 }
+    }
+
+    /// How many statuses were answered briefly.
+    private(set) var briefs = 0
     let reply = AsyncStream<Bool>.makeStream()
     var heldAction: String?
     /// While set, an end waits for the test's word, which says whether
@@ -177,12 +190,12 @@ final class FakeLink: RoomLink, @unchecked Sendable {
 
     /// The server ends the room: a status says so from now on.
     func endsRoom() {
-        state.withLock { $0.status = "ended" }
+        state.withLock { ($0.status, $0.revision) = ("ended", $0.revision + 1) }
     }
 
     /// The room's media socket dropped, and the server says so.
     func dropsMedia() {
-        state.withLock { ($0.status, $0.cause) = ("error", "media_lost") }
+        state.withLock { ($0.status, $0.cause, $0.revision) = ("error", "media_lost", $0.revision + 1) }
     }
 
     /// While set, a status waits for the test's word.
@@ -191,14 +204,17 @@ final class FakeLink: RoomLink, @unchecked Sendable {
 
     /// What the server will answer to a status from now on.
     func answers(muted: Bool, epoch: UInt64 = 1, capture: UInt64 = 0) {
-        state.withLock { ($0.muted, $0.epoch, $0.capture) = (muted, epoch, capture) }
+        state.withLock {
+            ($0.muted, $0.epoch, $0.capture, $0.revision) = (muted, epoch, capture, $0.revision + 1)
+        }
     }
 
     private func snapshot() throws -> LiveRoom.Snapshot {
         let now = state.withLock { $0 }
         let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
             + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture),"#
-            + (now.cause.map { #""cause":"\#($0)","# } ?? "") + #""transcripts":[]}"#
+            + (now.cause.map { #""cause":"\#($0)","# } ?? "")
+            + (revises ? #""revision":\#(now.revision),"# : "") + #""transcripts":[]}"#
         return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
     }
 
@@ -222,14 +238,19 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         polls.withLock { $0 }
     }
 
-    func status(_: RoomKey) async throws -> LiveRoom.Snapshot {
+    func status(_: RoomKey, kept: LiveRoom.Snapshot?) async throws -> LiveRoom.Snapshot {
         polls.withLock { $0 += 1 }
+        sinces.withLock { $0.append(kept?.revision) }
         if failsStatus {
             throw URLError(.notConnectedToInternet)
         }
         if holdsStatus {
             var go = heldStatus.stream.makeAsyncIterator()
             _ = await go.next()
+        }
+        if revises, let kept, kept.revision == state.withLock({ $0.revision }) {
+            briefs += 1
+            return kept
         }
         return try snapshot()
     }

@@ -8,7 +8,9 @@ import Foundation
 /// out of turn.
 protocol RoomLink: Sendable {
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot)
-    func status(_ key: RoomKey) async throws -> LiveRoom.Snapshot
+    /// The room's status; `kept`, the one last read, is answered again
+    /// when nothing changed, by a server that can say so briefly.
+    func status(_ key: RoomKey, kept: LiveRoom.Snapshot?) async throws -> LiveRoom.Snapshot
     func control(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot
     /// Ends the room; true once the server confirms it let the room go.
     func end(_ key: RoomKey) async -> Bool
@@ -66,8 +68,8 @@ struct ServerLink: RoomLink {
         try await client.openRoom(session: session, attempt: attempt)
     }
 
-    func status(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
-        try await client.room(key)
+    func status(_ key: RoomKey, kept: LiveRoom.Snapshot?) async throws -> LiveRoom.Snapshot {
+        try await client.room(key, kept: kept)
     }
 
     func control(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
