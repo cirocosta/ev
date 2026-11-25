@@ -44,10 +44,11 @@ func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) 
 
 /// Archived from its page, A's answer is held while the list moves on to
 /// replacement B under the same id. The page meant A when it asked, so
-/// the answer takes out A, not B (#1565). A confirmed stop of subagents
-/// means the incarnation it was confirmed for.
-@MainActor @Test
-func aHeldPageArchiveKeepsTheReplacementTheListMovedOnTo() async throws {
+/// the answer takes out A, not B (#1565); a page whose details had not
+/// arrived meant no incarnation, and its answer leaves a known B too. A
+/// confirmed stop of subagents means the incarnation it was confirmed for.
+@MainActor @Test(arguments: [true, false])
+func aHeldPageArchiveKeepsTheReplacementTheListMovedOnTo(pageKnew: Bool) async throws {
     let server = try #require(URL(string: "http://archive.test:7448"))
     let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
     let lists = Lists()
@@ -64,8 +65,8 @@ func aHeldPageArchiveKeepsTheReplacementTheListMovedOnTo() async throws {
     }
     try await show("first", request: 0)
 
-    let meant = SessionMenu.meant(model.session(ref), stopping: nil)
-    #expect(meant == "first")
+    let meant = SessionMenu.meant(pageKnew ? model.session(ref) : nil, stopping: nil)
+    #expect(meant == (pageKnew ? "first" : nil))
     var held: CheckedContinuation<Archived, Never>?
     let archive = Task {
         try await SessionMenu.archive(meaning: meant, at: ref, in: model) {
