@@ -19,23 +19,23 @@ final class GitHubTests: XCTestCase {
     func testFailedLintLeadsToTheAttemptsLog() throws {
         let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
         open(app, repository: "app")
-        attach(app, "fixture-1-repository")
+        keep("fixture-1-repository", of: app)
         app.buttons["github-pulls"].firstMatch.tap()
         let pull = app.buttons["item-42"].firstMatch
         XCTAssertTrue(pull.waitForExistence(timeout: 15))
-        attach(app, "fixture-2-pull-requests")
+        keep("fixture-2-pull-requests", of: app)
         pull.tap()
         let checks = app.buttons["checks-row"].firstMatch
         XCTAssertTrue(checks.waitForExistence(timeout: 15))
-        attach(app, "fixture-3-pull-request")
+        keep("fixture-3-pull-request", of: app)
         checks.tap()
         let summary = app.staticTexts["checks-summary"].firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 15))
         XCTAssertEqual(summary.label, "lint failed")
-        attach(app, "fixture-4-checks")
+        keep("fixture-4-checks", of: app)
         app.buttons["check-lint"].firstMatch.tap()
         XCTAssertTrue(logLine(app, "attempt 2:").waitForExistence(timeout: 15), "the latest attempt's log")
-        attach(app, "fixture-5-job-attempt-2")
+        keep("fixture-5-job-attempt-2", of: app)
         // attempt 1, whose answer is slow, then the rerun again at once.
         let picker = app.segmentedControls["attempt-picker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
@@ -47,12 +47,12 @@ final class GitHubTests: XCTestCase {
         XCTAssertTrue(logLine(app, "attempt 2:").exists, "the rerun's log stays")
         XCTAssertFalse(logLine(app, "attempt 1:").exists, "the old attempt's late log was shown")
         XCTAssertTrue(app.staticTexts["job-conclusion"].firstMatch.label.hasPrefix("Attempt 2"))
-        attach(app, "fixture-6-after-late-attempt-1")
+        keep("fixture-6-after-late-attempt-1", of: app)
         // choosing attempt 1 on purpose shows it, labeled as attempt 1.
         picker.buttons["Attempt 1"].tap()
         XCTAssertTrue(logLine(app, "attempt 1:").waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["job-conclusion"].firstMatch.label.hasPrefix("Attempt 1"))
-        attach(app, "fixture-7-job-attempt-1")
+        keep("fixture-7-job-attempt-1", of: app)
     }
 
     /// GitHub applies a comment and the reply is lost; its index lags, so
@@ -64,7 +64,7 @@ final class GitHubTests: XCTestCase {
         app.buttons["github-issues"].firstMatch.tap()
         let issue = app.buttons["item-7"].firstMatch
         XCTAssertTrue(issue.waitForExistence(timeout: 15))
-        attach(app, "fixture-8-issues")
+        keep("fixture-8-issues", of: app)
         issue.tap()
         let comment = app.buttons["comment-button"].firstMatch
         XCTAssertTrue(comment.waitForExistence(timeout: 15))
@@ -76,12 +76,12 @@ final class GitHubTests: XCTestCase {
         app.buttons["composer-send"].firstMatch.tap()
         let unknown = app.staticTexts["outcome-unknown"].firstMatch
         XCTAssertTrue(unknown.waitForExistence(timeout: 30), "the lost reply leaves the outcome unknown")
-        attach(app, "fixture-9-outcome-unknown")
+        keep("fixture-9-outcome-unknown", of: app)
         Thread.sleep(forTimeInterval: 9)
         app.buttons["check-again"].firstMatch.tap()
         let posted = app.staticTexts["Removing the import fixes it."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: 20), "found once listed, and shown once")
-        attach(app, "fixture-10-found")
+        keep("fixture-10-found", of: app)
     }
 
     /// Reads the real repository: issues, the evidence issue, pull requests
@@ -94,35 +94,35 @@ final class GitHubTests: XCTestCase {
         app.buttons["github-issues"].firstMatch.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'item-'")).firstMatch
             .waitForExistence(timeout: 20))
-        attach(app, "live-1-issues")
+        keep("live-1-issues", of: app)
         if let number = env["EV_GITHUB_ISSUE"] {
             let row = app.buttons["item-\(number)"].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10))
             row.tap()
             XCTAssertTrue(app.buttons["comment-button"].firstMatch.waitForExistence(timeout: 20))
-            attach(app, "live-2-evidence-issue")
+            keep("live-2-evidence-issue", of: app)
             // the comments below the description.
             app.swipeUp()
             app.swipeUp()
-            attach(app, "live-2b-evidence-comments")
+            keep("live-2b-evidence-comments", of: app)
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["github-pulls"].firstMatch.tap()
         let pull = app.buttons["item-\(env["EV_GITHUB_PULL"] ?? "1422")"].firstMatch
         XCTAssertTrue(pull.waitForExistence(timeout: 20))
-        attach(app, "live-3-pull-requests")
+        keep("live-3-pull-requests", of: app)
         pull.tap()
         let start = app.buttons["start-session"].firstMatch
         XCTAssertTrue(start.waitForExistence(timeout: 30))
-        attach(app, "live-4-pull-request")
+        keep("live-4-pull-request", of: app)
         start.tap()
         XCTAssertTrue(
             app.buttons.matching(NSPredicate(format: "label CONTAINS 'cirocosta/ev#'")).firstMatch
                 .waitForExistence(timeout: 10),
             "the pull request is the new session's input"
         )
-        attach(app, "live-5-new-session-from-pull")
+        keep("live-5-new-session-from-pull", of: app)
     }
 
     /// Comments on the evidence issue from the app, through the server's
@@ -146,7 +146,7 @@ final class GitHubTests: XCTestCase {
         text.tap()
         let words = "Live evidence from the iOS app in the simulator, sent with the server's credential."
         text.typeText(words)
-        attach(app, "live-6-composer")
+        keep("live-6-composer", of: app)
         app.buttons["composer-send"].firstMatch.tap()
         // the list is lazy: the new comment is below the fold.
         let posted = app.staticTexts[words].firstMatch
@@ -154,7 +154,7 @@ final class GitHubTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(posted.waitForExistence(timeout: 30), "the comment is shown")
-        attach(app, "live-7-commented")
+        keep("live-7-commented", of: app)
     }
 
     private func launch(_ key: String, name: String) throws -> XCUIApplication {
@@ -180,19 +180,12 @@ final class GitHubTests: XCTestCase {
             }
         }
         XCTAssertTrue(row.waitForExistence(timeout: 20), "the library lists the repository")
-        attach(app, "\(repository)-library")
+        keep("\(repository)-library", of: app)
         row.tap()
         XCTAssertTrue(app.buttons["github-pulls"].firstMatch.waitForExistence(timeout: 10))
     }
 
     private func logLine(_ app: XCUIApplication, _ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-    }
-
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
     }
 }

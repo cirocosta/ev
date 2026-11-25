@@ -139,9 +139,6 @@ final class RealWorkTests: XCTestCase {
 
     private func snap(_ name: String) {
         shots += 1
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = String(format: "%02d-%@", shots, name)
-        shot.lifetime = .keepAlways
-        add(shot)
+        keep(String(format: "%02d-%@", shots, name), of: app)
     }
 }
