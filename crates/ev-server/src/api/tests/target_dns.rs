@@ -53,7 +53,7 @@ async fn tailnet(
     case: u8,
     first_dns: &str,
     second_compatible: bool,
-    stall: bool,
+    second_status: Option<StatusCode>,
 ) -> (tempfile::TempDir, App, Arc<Status>, [Peer; 2]) {
     let (root, mut app) = fixture(true);
     let first = peer(case, 1, 0, true).await;
@@ -70,11 +70,15 @@ async fn tailnet(
     let router = Router::new().route(
         "/localapi/v0/status",
         get(move || async move {
-            if state.calls.fetch_add(1, Relaxed) == 0 && stall {
-                state.entered.notify_one();
-                state.release.notified().await;
+            match state.calls.fetch_add(1, Relaxed) {
+                0 if second_status.is_some() => {
+                    state.entered.notify_one();
+                    state.release.notified().await;
+                }
+                1 => return (second_status.unwrap_or(StatusCode::OK), Json(reply)),
+                _ => {}
             }
-            Json(reply)
+            (StatusCode::OK, Json(reply))
         }),
     );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -157,7 +161,7 @@ async fn cold_dns_resolution_and_fallback() {
             "machine \"absent.fixture\" is not reachable",
         ),
     ] {
-        let (_root, app, status, peers) = tailnet(case, first_dns, compatible, false).await;
+        let (_root, app, status, peers) = tailnet(case, first_dns, compatible, None).await;
         let error = pull(app.clone(), name).await;
         assert_eq!(probes(&peers), counts, "{name}");
         assert!(
@@ -171,7 +175,7 @@ async fn cold_dns_resolution_and_fallback() {
 
 #[tokio::test]
 async fn local_and_saved_profiles_take_precedence() {
-    let (_root, app, status, peers) = tailnet(6, "self.fixture", true, false).await;
+    let (_root, app, status, peers) = tailnet(6, "self.fixture", true, None).await;
     ev_client::remotes::Profiles {
         remotes: ["self.fixture", DNS]
             .into_iter()
@@ -206,7 +210,8 @@ async fn local_and_saved_profiles_take_precedence() {
 
 #[tokio::test]
 async fn scoped_dns_does_not_wait_for_or_publish_a_full_refresh() {
-    let (_root, app, status, peers) = tailnet(7, "same.first.fixture", true, true).await;
+    let (_root, app, status, peers) =
+        tailnet(7, "same.first.fixture", true, Some(StatusCode::OK)).await;
     let refresh = tokio::spawn(request(app.clone(), "GET", "/v1/machines?refresh=1", ""));
     tokio::time::timeout(WAIT, status.entered.notified())
         .await
@@ -237,5 +242,39 @@ async fn scoped_dns_does_not_wait_for_or_publish_a_full_refresh() {
     assert_eq!(pull(app.clone(), DNS).await, error);
     assert_eq!(status.calls.load(Relaxed), 2);
     assert_eq!(probes(&peers), [1, 2]);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn failed_scoped_status_can_use_in_flight_full_refresh() {
+    let (_root, app, status, peers) = tailnet(
+        8,
+        "same.first.fixture",
+        true,
+        Some(StatusCode::SERVICE_UNAVAILABLE),
+    )
+    .await;
+    let refresh = tokio::spawn(request(app.clone(), "GET", "/v1/machines?refresh=1", ""));
+    tokio::time::timeout(WAIT, status.entered.notified())
+        .await
+        .unwrap();
+    let mut scoped = tokio::spawn(pull(app.clone(), DNS));
+    // A result before release would be based on the failed scoped status alone.
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut scoped).await;
+    status.release.notify_one();
+    assert_eq!(refresh.await.unwrap().status(), StatusCode::OK);
+    let error = match early {
+        Ok(result) => result.unwrap(),
+        Err(_) => tokio::time::timeout(WAIT, scoped).await.unwrap().unwrap(),
+    };
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("volume missing on peer 2"),
+        "{error}"
+    );
+    assert_eq!(status.calls.load(Relaxed), 2);
+    assert_eq!(probes(&peers), [1, 1]);
     app.sessions.shutdown().unwrap();
 }
