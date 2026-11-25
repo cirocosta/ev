@@ -1709,7 +1709,7 @@ impl Session {
                 let live = frame(
                     "live",
                     "live",
-                    json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
+                    json!({"lineage":owner.journal.lineage,"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
                 );
                 self.broadcast(&mut owner, live);
                 self.summary_changed();
@@ -2506,6 +2506,10 @@ mod compaction_tests {
             .find(|e| e["type"] == "live")
             .unwrap();
         assert_eq!(reset["live"]["text"], "");
+        assert_eq!(
+            reset["live"]["lineage"],
+            subscription.live["live"]["lineage"]
+        );
         assert!(
             reset["live"]["status"]["activity"]
                 .as_str()

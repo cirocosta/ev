@@ -263,15 +263,22 @@ async fn live_lineage(app: &App, after: u64) -> Value {
         .await
         .unwrap()
         .into_body();
+    read_live(&mut body).await.1["live"]["lineage"].clone()
+}
+
+pub(crate) async fn read_live(body: &mut Body) -> (Vec<Value>, Value) {
     let mut received = Vec::new();
+    let mut replay = Vec::new();
     loop {
         let length = received.len() + 1;
-        read(&mut body, &mut received, length).await;
-        if let Some(lineage) = received.split(|byte| *byte == b'\n').find_map(|line| {
-            let frame = serde_json::from_slice::<Value>(line).ok()?;
-            (frame["type"] == "live").then(|| frame["live"]["lineage"].clone())
-        }) {
-            return lineage;
+        read(body, &mut received, length).await;
+        while let Some(end) = received.iter().position(|byte| *byte == b'\n') {
+            let frame: Value = serde_json::from_slice(&received[..end]).unwrap();
+            if frame["type"] == "live" {
+                return (replay, frame);
+            }
+            replay.push(frame);
+            received.drain(..=end);
         }
     }
 }

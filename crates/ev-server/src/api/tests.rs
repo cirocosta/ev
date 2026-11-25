@@ -4852,6 +4852,8 @@ async fn stale_goal_notification_cannot_change_goal_or_controller() {
 
 #[tokio::test]
 async fn notification_resume_retries_its_failed_sync_over_http() {
+    use http_body_util::BodyExt as _;
+
     let (root, app) = fixture(true);
     let id = "a".repeat(32);
     let session = app
@@ -4888,7 +4890,12 @@ async fn notification_resume_retries_its_failed_sync_over_http() {
     let route = format!("/v1/notifications/session%2F{id}/act");
     let key = "c".repeat(32);
     let body = json!({"state":notice.state,"action":"resume","key":key,"claim":true}).to_string();
-    let witness = session.subscribe(session.last_seq()).unwrap();
+    let after = session.last_seq();
+    let witness = session.subscribe(after).unwrap();
+    let stream = format!("/v1/sessions/{id}/events?after={after}");
+    let mut old = request(app.clone(), "GET", &stream, "").await.into_body();
+    let (initial, live) = crate::stream::tests::read_live(&mut old).await;
+    assert_eq!(initial, Vec::<Value>::new());
     session.fail_next_journal_sync();
     assert_eq!(
         request(app.clone(), "POST", &route, &body).await.status(),
@@ -4897,6 +4904,31 @@ async fn notification_resume_retries_its_failed_sync_over_http() {
     assert_eq!(
         request(app.clone(), "POST", &route, &body).await.status(),
         StatusCode::OK
+    );
+    let old_tail = tokio::time::timeout(Duration::from_secs(5), old.collect())
+        .await
+        .expect("the old HTTP response should end after repair")
+        .unwrap()
+        .to_bytes();
+    assert_eq!(
+        old_tail,
+        axum::body::Bytes::new(),
+        "the old response exposed repaired records"
+    );
+    let mut fresh = request(app.clone(), "GET", &stream, "").await.into_body();
+    let (replay, fresh_live) = crate::stream::tests::read_live(&mut fresh).await;
+    assert_ne!(live["live"]["lineage"], fresh_live["live"]["lineage"]);
+    let repaired = replay
+        .iter()
+        .filter(|record| matches!(record["seq"].as_u64(), Some(seq) if seq == after + 1 || seq == after + 2))
+        .map(|record| (&record["seq"], &record["type"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        repaired,
+        [
+            (&json!(after + 1), &json!("goal")),
+            (&json!(after + 2), &json!("input"))
+        ]
     );
     assert!(app.notifications.acted(&key).unwrap().unwrap().done);
     assert_eq!(session.info()["controller"], "peer");
