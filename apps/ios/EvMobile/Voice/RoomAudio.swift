@@ -182,7 +182,9 @@ final class RoomAudio: @unchecked Sendable {
         // the tap owns its converter and its output buffer: a restart makes
         // another of each.
         nonisolated(unsafe) let mine = converter
-        let scratch = Scratch(format: wire)
+        // made at the size of the tap's nominal callback, so even the first
+        // callback converts into a buffer that already exists.
+        let scratch = Scratch(format: wire, frames: Scratch.frames(for: 1024, from: format, to: wire))
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             self?.heard(buffer, with: mine, into: scratch)
         }
@@ -249,8 +251,7 @@ final class RoomAudio: @unchecked Sendable {
         }
         guard let epoch, !ended.withLock({ $0 }), isAvailable, let captured else { return }
         Loudness.shared.hear(buffer)
-        let ratio = wire.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+        let capacity = Scratch.frames(for: buffer.frameLength, from: buffer.format, to: wire)
         guard let out = scratch.buffer(holding: capacity) else { return }
         var given = false
         var failure: NSError?
@@ -284,16 +285,28 @@ final class RoomAudio: @unchecked Sendable {
         }
     }
 
-    /// The converted sound of one tap callback: one buffer, made once and
-    /// used again by every callback after, so the audio thread does not
-    /// allocate as it hears. Larger only if a callback ever needs more.
-    /// Only the tap's thread touches it.
+    /// The converted sound of one tap callback: one buffer, made with the
+    /// tap and used again by every callback after, so steady-state capture
+    /// does not allocate a PCM buffer per callback (each packet's Data still
+    /// does). It grows only if a callback is larger than any before. Only the
+    /// tap's thread touches it.
     final class Scratch: @unchecked Sendable {
         let format: AVAudioFormat
         private var reused: AVAudioPCMBuffer?
 
-        init(format: AVAudioFormat) {
+        init(format: AVAudioFormat, frames: AVAudioFrameCount = 0) {
             self.format = format
+            if frames > 0 {
+                reused = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+            }
+        }
+
+        /// The output frames a callback of `frames` input frames can need,
+        /// with headroom for the converter's resampling state.
+        static func frames(
+            for frames: AVAudioFrameCount, from input: AVAudioFormat, to wire: AVAudioFormat
+        ) -> AVAudioFrameCount {
+            AVAudioFrameCount(Double(frames) * wire.sampleRate / input.sampleRate) + 32
         }
 
         func buffer(holding frames: AVAudioFrameCount) -> AVAudioPCMBuffer? {
