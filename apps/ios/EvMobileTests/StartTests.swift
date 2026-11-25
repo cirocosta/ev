@@ -213,3 +213,24 @@ func lowerPermissionsAreConfirmedBeforeAResume() {
     let again = retry.confirms(router, projectID: nil, permissions: "read-only", prompt: nil)
     #expect(again && retry.permissions == "full-access", "the second Start resumes it as it was")
 }
+
+/// A warning answers only for what the page showed when it appeared: a
+/// permission change after it is warned of again, and once a warned
+/// resume was sent, a later change after another lost reply is too (#1499).
+@Test
+func aWarningCoversOnlyWhatItWasShownOver() {
+    var attempt = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    _ = attempt.confirms(router, projectID: nil, permissions: "full-access", prompt: Draft(text: "A", revision: 1))
+    // the model changed: warned.
+    let first = attempt.confirms(claude, projectID: nil, permissions: "full-access", prompt: nil)
+    #expect(!first)
+    // permissions lowered after the warning: warned again, not sent.
+    let afterEdit = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(!afterEdit, "a change after the warning")
+    // the same page again: sent, as first sent.
+    let sent = attempt.confirms(claude, projectID: nil, permissions: "read-only", prompt: nil)
+    #expect(sent && attempt.permissions == "full-access" && attempt.settings == router)
+    // that try's reply is lost too; a later edit is warned of afresh.
+    let later = attempt.confirms(claude, projectID: nil, permissions: "ask", prompt: nil)
+    #expect(!later, "a warning is spent once its resume was sent")
+}
