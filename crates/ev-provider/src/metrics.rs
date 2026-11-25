@@ -277,6 +277,9 @@ impl Provider for Measured {
     fn model(&self) -> &str {
         self.inner.model()
     }
+    fn supports_commentary_phase(&self) -> bool {
+        self.inner.supports_commentary_phase()
+    }
     fn history_effort(&self) -> Option<crate::ReasoningEffort> {
         self.inner.history_effort()
     }

@@ -50,6 +50,7 @@ pub(crate) struct Script {
     pub(crate) requests: Arc<Mutex<Vec<Request>>>,
     pub(crate) release: Arc<AtomicBool>,
     pub(crate) usage: Usage,
+    pub(crate) commentary_phase: bool,
     /// Cleared as a reply is about to return.
     pub(crate) disable: Option<Arc<AtomicBool>>,
     /// The error the next call returns in place of a reply, once.
@@ -62,6 +63,7 @@ impl Default for Script {
             requests: Arc::default(),
             release: Arc::new(AtomicBool::new(true)),
             usage: Usage::default(),
+            commentary_phase: false,
             disable: None,
             failure: Arc::default(),
         }
@@ -89,6 +91,9 @@ impl Script {
 impl Provider for Script {
     fn model(&self) -> &'static str {
         "test-model"
+    }
+    fn supports_commentary_phase(&self) -> bool {
+        self.commentary_phase
     }
     fn complete(
         &self,
@@ -3105,12 +3110,16 @@ fn goal_blocks_after_three_empty_continuations() {
 
 #[test]
 fn tool_preambles_are_opt_in_for_codex_only() {
-    for (provider, enabled, expected) in [
-        ("codex", false, false),
-        ("codex", true, true),
-        ("openrouter", true, false),
+    for (provider, enabled, commentary_phase, expected) in [
+        ("codex", false, true, false),
+        ("codex", true, true, true),
+        ("openrouter", true, false, false),
+        ("codex", true, false, false),
     ] {
-        let script = Arc::new(Script::default());
+        let script = Arc::new(Script {
+            commentary_phase,
+            ..Script::default()
+        });
         let settings = Settings {
             provider: provider.into(),
             ..settings_for_test()
@@ -3140,6 +3149,7 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
     )]);
     let script = Script {
         disable: Some(script.release.clone()),
+        commentary_phase: true,
         ..script
     };
     let settings = Settings {

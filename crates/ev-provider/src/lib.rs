@@ -280,6 +280,10 @@ impl From<reqwest::Error> for Error {
 }
 pub trait Provider: Send + Sync {
     fn model(&self) -> &str;
+    /// Whether this adapter preserves the commentary phase of an assistant response.
+    fn supports_commentary_phase(&self) -> bool {
+        false
+    }
     /// The effective effort when this provider supports typed history updates.
     fn history_effort(&self) -> Option<ReasoningEffort> {
         None
