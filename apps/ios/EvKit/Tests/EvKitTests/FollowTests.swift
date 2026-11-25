@@ -258,8 +258,12 @@ private struct Reopened {
 
 // MARK: lineage (#1562)
 
-private func live(_ lineage: String) -> String {
-    #"{"type":"live","live":{"lineage":"\#(lineage)"}}"#
+/// An answer of journal life `lineage`, named before its replay as a
+/// server with the `X-Ev-Lineage` header does; nil, as an older one.
+private func answer(_ lineage: String?, _ lines: [String]) -> ServerStub.Answer {
+    var answer = ServerStub.Answer.lines(lines + [live])
+    answer.headers = lineage.map { ["X-Ev-Lineage": $0] } ?? [:]
+    return answer
 }
 
 /// A record of another life of the journal, numbered as this one's.
@@ -268,14 +272,12 @@ private func other(_ seq: UInt64) -> String {
 }
 
 /// Follows `s` with a fresh client over the log in `dir`, the server
-/// answering the n-th connection with `answers[n]`, until `lives` lives
-/// came. What arrived, in order: "kept:<turns>", "<turn>", "live", "reset";
-/// and the cursors asked from.
-private func follow(
-    in dir: URL, lives: Int = 1, _ answers: [[String]]
-) async -> (seen: [String], asked: [String]) {
+/// answering the n-th connection with `answers[n]`, until a `live` came
+/// after any start over. What arrived, in order: "kept:<turns>",
+/// "<turn>", "live", "reset"; and the cursors asked from.
+private func follow(in dir: URL, _ answers: [ServerStub.Answer]) async -> (seen: [String], asked: [String]) {
     let client = ServerStub.client(log: EventLog(directory: dir)) { n, _ in
-        n < answers.count ? .lines(answers[n]) : ServerStub.Answer()
+        n < answers.count ? answers[n] : ServerStub.Answer()
     }
     func turn(_ e: Event) -> String {
         if case let .turnStart(start) = e.payload {
@@ -283,7 +285,7 @@ private func follow(
         }
         return "?"
     }
-    var (seen, count) = ([String](), 0)
+    var seen: [String] = []
     following: for await element in client.follow("s") {
         switch element {
         case let .events(kept): seen.append("kept:" + kept.map(turn).joined(separator: ","))
@@ -291,13 +293,9 @@ private func follow(
         case let .event(e):
             if case .live = e.payload {
                 seen.append("live")
-                count += 1
-                if count == lives {
-                    break following
-                }
-            } else {
-                seen.append(turn(e))
+                break following
             }
+            seen.append(turn(e))
         default: break
         }
     }
@@ -313,27 +311,27 @@ private func follow(
 /// record taken, with no start over.
 @Test func aResumeOfTheSameLifeGoesOnFromTheKeptLog() async {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
-    _ = await follow(in: dir, [[record(1), record(2), live("A")]])
-    let again = await follow(in: dir, [[record(3), live("A")]])
+    _ = await follow(in: dir, [answer("A", [record(1), record(2)])])
+    let again = await follow(in: dir, [answer("A", [record(3)])])
     #expect(again.seen == ["kept:t1,t2", "t3", "live"])
     #expect(again.asked == ["2"])
 }
 
 /// The journal was replaced by another life of the same length while the
-/// app was away, and has grown since. Its record 3 is never shown after
-/// the old 1 and 2: the replay is held until `live` names another life,
-/// then the view and the kept log start over from the new journal.
+/// app was away, and has grown since. The answer names the other life
+/// before its replay: none of its records is read after the old 1 and 2,
+/// and the view and the kept log start over from the new journal.
 @Test func aReplacedJournalIsNeverMixedWithTheOldOne() async {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
-    _ = await follow(in: dir, [[record(1), record(2), live("A")]])
+    _ = await follow(in: dir, [answer("A", [record(1), record(2)])])
     let again = await follow(in: dir, [
-        [other(3), live("B")],
-        [other(1), other(2), other(3), live("B")],
+        answer("B", [other(3)]),
+        answer("B", [other(1), other(2), other(3)]),
     ])
     #expect(again.seen == ["kept:t1,t2", "reset", "new1", "new2", "new3", "live"])
     #expect(again.asked == ["2", "0"])
     // the kept log is the new life's now, and resumes as such.
-    let third = await follow(in: dir, [[other(4), live("B")]])
+    let third = await follow(in: dir, [answer("B", [other(4)])])
     #expect(third.seen == ["kept:new1,new2,new3", "new4", "live"])
 }
 
@@ -342,13 +340,47 @@ private func follow(
 /// on from where it ends.
 @Test func aLogOfNoNamedLifeIsReadAgainOnce() async {
     let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
-    _ = await follow(in: dir, [[record(1), record(2), live]])
+    _ = await follow(in: dir, [answer(nil, [record(1), record(2)])])
     let again = await follow(in: dir, [
-        [record(3), live("A")],
-        [record(1), record(2), record(3), live("A")],
+        answer("A", [record(3)]),
+        answer("A", [record(1), record(2), record(3)]),
     ])
     #expect(again.seen == ["kept:t1,t2", "reset", "t1", "t2", "t3", "live"])
     #expect(again.asked == ["2", "0"])
-    let third = await follow(in: dir, [[live("A")]])
+    let third = await follow(in: dir, [answer("A", [])])
     #expect(third.seen == ["kept:t1,t2,t3", "live"] && third.asked == ["3"])
+}
+
+/// A log of a named life meets an answer that names none, as from a server
+/// downgraded or another one, with another life's record: nothing of it
+/// is read after the log. The view and log start over from that server's
+/// whole journal, and from then on follow it as an older server, with no
+/// further start over.
+@Test func anAnswerOfNoNamedLifeDoesNotContinueANamedOne() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    _ = await follow(in: dir, [answer("A", [record(1), record(2)])])
+    let again = await follow(in: dir, [
+        answer(nil, [other(3)]),
+        answer(nil, [other(1), other(2), other(3)]),
+    ])
+    #expect(again.seen == ["kept:t1,t2", "reset", "new1", "new2", "new3", "live"])
+    #expect(again.asked == ["2", "0"])
+    let third = await follow(in: dir, [answer(nil, [other(4)])])
+    #expect(third.seen == ["kept:new1,new2,new3", "new4", "live"] && third.asked == ["3"])
+}
+
+/// Two followers of one empty log: A keeps life A's records 1 and 2, then
+/// B, which replayed life B from the start, would add its 1 to 3. The log
+/// holds one life: B adds nothing, not even its 3, and a reopen reads A's.
+@Test func aSharedLogHoldsOneLife() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let (a, b) = (log.kept(key).generation, log.kept(key).generation)
+    #expect(a == b, "both read the same empty log")
+    log.keep(key, [1, 2].map { ($0, Data(record($0).utf8)) }, in: a, lineage: "A")
+    log.keep(key, [1, 2, 3].map { ($0, Data(other($0).utf8)) }, in: b, lineage: "B")
+    let reopened = EventLog(directory: dir).kept(key)
+    #expect(reopened.cursor == 2 && reopened.lineage == "A")
+    #expect(reopened.events.map(\.seq) == [1, 2])
 }

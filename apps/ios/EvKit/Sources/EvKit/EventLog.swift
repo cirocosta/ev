@@ -130,15 +130,13 @@ public final class EventLog: Sendable {
             if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
                 // opened now: the last to be deleted for room.
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-                return Kept(
-                    events: [], cursor: after, generation: state.generation, lineage: lineage(key, of: identity.file)
-                )
+                return Kept(events: [], cursor: after, generation: state.generation, lineage: state.lineage)
             }
             guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 if state.held?.file != nil || state.held == nil {
                     state.generation += 1
                 }
-                state.held = Held()
+                (state.held, state.lineage) = (Held(), nil)
                 return Kept(events: [], cursor: 0, generation: state.generation)
             }
             let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
@@ -160,9 +158,10 @@ public final class EventLog: Sendable {
                 state.generation += 1
             }
             state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
+            state.lineage = read.cursor > 0 ? lineage(key, of: identity.file) : nil
             return Kept(
                 events: read.events, cursor: read.cursor, generation: state.generation,
-                lineage: lineage(key, of: identity.file), decoded: read.decoded, passed: read.passed
+                lineage: state.lineage, decoded: read.decoded, passed: read.passed
             )
         }
     }
@@ -176,10 +175,19 @@ public final class EventLog: Sendable {
     /// end is not known, nor to one deleted since: the file would hold the
     /// later records without the ones before them. Such a follower keeps
     /// nothing more, and the next to open the session starts the log over.
-    public func keep(_ key: String, _ lines: [(seq: UInt64, line: Data)], in generation: UInt64) {
+    ///
+    /// `lineage` is the life of the journal the records are of, nil when
+    /// the server named none. A log holds one life: the first records
+    /// added name it, and a follower of another adds nothing, even
+    /// records the log seems to hold already by their seq (#1562).
+    public func keep(
+        _ key: String, _ lines: [(seq: UInt64, line: Data)], in generation: UInt64, lineage: String? = nil
+    ) {
         let url = file(key)
         let added = entry(key).state.withLock { state -> Int in
-            guard state.generation == generation, var held = state.held else { return 0 }
+            guard state.generation == generation, var held = state.held,
+                  held.cursor == 0 || state.lineage == lineage
+            else { return 0 }
             var data = Data()
             var cursor = held.cursor
             for (seq, line) in lines where seq > cursor {
@@ -193,7 +201,7 @@ public final class EventLog: Sendable {
                 // the start of the log: whatever is at the path is not it,
                 // nor any lineage noted beside it.
                 FileManager.default.createFile(atPath: url.path, contents: nil)
-                try? FileManager.default.removeItem(at: lineage(key))
+                try? FileManager.default.removeItem(at: self.lineage(key))
             }
             guard let handle = try? FileHandle(forWritingTo: url), let found = Self.identity(handle),
                   held.file == nil || (found.file == held.file && found.bytes == held.bytes),
@@ -204,6 +212,15 @@ public final class EventLog: Sendable {
                 return 0
             }
             try? handle.close()
+            if held.cursor == 0 {
+                // the first records name the log's life, beside its file.
+                if let lineage {
+                    try? Data("\(found.file)\n\(lineage)".utf8).write(to: self.lineage(key), options: .atomic)
+                } else {
+                    try? FileManager.default.removeItem(at: self.lineage(key))
+                }
+            }
+            state.lineage = lineage
             held = Held(cursor: cursor, bytes: found.bytes + UInt64(data.count), file: found.file)
             state.held = held
             return data.count
@@ -228,19 +245,8 @@ public final class EventLog: Sendable {
             try? FileManager.default.removeItem(at: file(key))
             try? FileManager.default.removeItem(at: lineage(key))
             state.generation += 1
-            state.held = Held()
+            (state.held, state.lineage) = (Held(), nil)
             return state.generation
-        }
-    }
-
-    /// Notes that the log read as `generation` is of the journal's life
-    /// `lineage`, as a replay the follower validated said. It is kept
-    /// beside the file and holds only for that file: another file at the
-    /// path, or none, has no lineage (#1562).
-    public func vouch(_ key: String, lineage: String, in generation: UInt64) {
-        entry(key).state.withLock { state in
-            guard state.generation == generation, let file = state.held?.file else { return }
-            try? Data("\(file)\n\(lineage)".utf8).write(to: self.lineage(key), options: .atomic)
         }
     }
 
@@ -299,12 +305,14 @@ private extension EventLog {
     struct State {
         var generation: UInt64 = 0
         var held: Held?
+        /// The life of the journal the file's records are of, if named.
+        var lineage: String?
 
         /// The file is gone or is not what it was: nothing is added to it
         /// until it is read again.
         mutating func retire() {
             generation += 1
-            held = nil
+            (held, lineage) = (nil, nil)
         }
     }
 
