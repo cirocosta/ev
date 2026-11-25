@@ -10,7 +10,7 @@
         /// Named as the gallery's sections are.
         enum Part: String {
             case inbox = "jira", ticket = "jira-ticket", retry = "jira-retry", stale = "jira-stale"
-            case denied = "jira-denied"
+            case denied = "jira-denied", tree = "jira-tree"
         }
 
         let part: Part
@@ -40,6 +40,17 @@
             case .denied:
                 frame("A refresh Jira refused") {
                     JiraMine(client: Self.client, model: Self.refreshed(failing: "jira_inaccessible", status: 403))
+                }
+            case .tree:
+                // the ticket links lead on: a story, up to its epic, and
+                // down again to a sibling story.
+                frame("A story, its epic, and a sibling") {
+                    JiraIssuePage(client: Self.client, key: "CHK-12") { try Self.tree($0) }
+                        .navigationDestination(for: JiraRoute.self) { route in
+                            if case let .issue(_, key) = route {
+                                JiraIssuePage(client: Self.client, key: key) { try Self.tree($0) }
+                            }
+                        }
                 }
             }
         }
@@ -110,6 +121,37 @@
                   let issue = try? Jira.decoder.decode(Jira.Issue.self, from: data)
             else { fatalError("a gallery ticket that does not decode") }
             return issue
+        }
+
+        /// The tree a story sits in: CHK-12 under epic CHK-9, whose
+        /// stories are CHK-12 and CHK-15.
+        nonisolated static func tree(_ key: String) throws -> Jira.Issue {
+            let epic: [String: Any] = ["key": "CHK-9", "summary": "Checkout reliability", "type": ["name": "Epic"]]
+            func row(_ key: String, _ summary: String) -> [String: Any] {
+                [
+                    "key": key, "summary": summary, "status": ["name": "To Do", "category": "new"],
+                    "type": ["name": "Story", "subtask": false, "hierarchy_level": 0], "priority": "Normal",
+                ]
+            }
+            let json: [String: Any]
+            switch key {
+            case "CHK-12":
+                json = row("CHK-12", "Retry a payment when the card network times out").merging(["parent": epic]) { $1 }
+            case "CHK-9":
+                json = epic.merging([
+                    "status": ["name": "Open", "category": "new"], "priority": "Normal",
+                    "type": ["name": "Epic", "subtask": false, "hierarchy_level": 1],
+                    "children": [
+                        row("CHK-12", "Retry a payment when the card network times out"),
+                        row("CHK-15", "Fall back to a second processor"),
+                    ],
+                ]) { $1 }
+            case "CHK-15":
+                json = row("CHK-15", "Fall back to a second processor").merging(["parent": epic]) { $1 }
+            default:
+                throw EvError(status: 404, code: "jira_not_found", message: "no such ticket")
+            }
+            return try Jira.decoder.decode(Jira.Issue.self, from: JSONSerialization.data(withJSONObject: json))
         }
 
         /// A model whose first page loads and whose next page fails.
