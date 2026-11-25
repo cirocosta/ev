@@ -9,7 +9,7 @@ extension SessionModel {
 
     func decide(_ approval: Approval, approved: Bool) async {
         do {
-            try await client.commandClaiming(id, .decide(approval: approval.id, approved: approved))
+            try await submit(.decide(approval: approval.id, approved: approved))
             error = nil
         } catch {
             self.error = Self.saying(error)
@@ -25,11 +25,17 @@ extension SessionModel {
     }
 
     /// Takes control of the session, as the person asked: the decision
-    /// they were refused is theirs to make again. Nil when it went through.
+    /// they were refused is theirs to make again, never sent again here.
+    /// One claim at a time: a second tap while one is out claims nothing,
+    /// so a control Desk takes meanwhile is not taken back unasked. Nil
+    /// when it went through.
     @discardableResult
     func takeControl() async -> String? {
+        guard !claiming else { return nil }
+        claiming = true
+        defer { claiming = false }
         do {
-            try await client.command(id, .claimControl)
+            try await submit(.claimControl)
             error = nil
             return nil
         } catch {

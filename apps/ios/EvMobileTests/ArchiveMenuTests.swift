@@ -52,3 +52,39 @@ import Testing
     let stale = EvError(status: 409, code: "conflict", message: "answer for a question that does not wait")
     #expect(SessionModel.saying(stale) != SessionModel.controlRefusal)
 }
+
+/// Take Control is one claim, however often it is tapped while the first
+/// is out, and the decision the person was refused is not sent again on
+/// their behalf: they decide again themselves (#1500).
+@MainActor @Test func takeControlClaimsOnceAndReplaysNoDecision() async {
+    let held = HeldCommands()
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
+    let first = Task { await model.takeControl() }
+    while held.sent.isEmpty {
+        await Task.yield()
+    }
+    #expect(model.claiming)
+    #expect(await model.takeControl() == nil, "a second tap while the first is out")
+    held.release()
+    #expect(await first.value == nil)
+    #expect(!model.claiming)
+    #expect(held.sent == ["control.claim"], "one claim, and no decision sent again")
+}
+
+@MainActor
+private final class HeldCommands {
+    private(set) var sent: [String] = []
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func submit(_ command: Command) async throws {
+        let body = (try? JSONEncoder().encode(command)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        sent.append(body.contains("control.claim") ? "control.claim" : body)
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}

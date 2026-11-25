@@ -32,6 +32,7 @@ struct QuestionSheet: View {
                         Button("Take Control") {
                             Task { self.failure = await model.takeControl() }
                         }
+                        .disabled(model.claiming)
                         .accessibilityIdentifier("take-control")
                     }
                 }
