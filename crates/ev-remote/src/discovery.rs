@@ -101,6 +101,14 @@ impl Discovery {
     /// Return both values under the same owner so concurrent refreshes cannot
     /// attach a newer generation to an older list.
     pub fn snapshot(&self, refresh: bool) -> Result<(u64, Vec<Server>), Error> {
+        self.snapshot_with_ports(refresh, &PORTS)
+    }
+
+    fn snapshot_with_ports(
+        &self,
+        refresh: bool,
+        ports: &[u16; PORTS.len()],
+    ) -> Result<(u64, Vec<Server>), Error> {
         let asked = Instant::now();
         // one owner covers a refresh so simultaneous clients share its probes.
         let mut cache = self
@@ -134,7 +142,7 @@ impl Discovery {
                                 break;
                             };
                             let hint = last.get(&machine.dns).map(String::as_str);
-                            let _ = slot.set(discover_machine(machine, hint));
+                            let _ = slot.set(discover_machine(machine, hint, ports));
                         }
                     })
                 })
@@ -167,7 +175,7 @@ impl Discovery {
     }
 }
 
-fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
+fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16; PORTS.len()]) -> Server {
     let mut server = Server {
         name: machine.name.clone(),
         dns: machine.dns.clone(),
@@ -202,7 +210,7 @@ fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
     }
     let until = started + Duration::from_millis(800);
     if Instant::now() < until
-        && let Some((url, info)) = scan_ports(ip, last, until)
+        && let Some((url, info)) = scan_ports(ip, last, until, ports)
     {
         server.url = url;
         server.answered(&info);
@@ -213,14 +221,20 @@ fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
 const INFO_PATH: &str = "/v1/info";
 const INFO_LIMIT: usize = 1 << 20;
 
-fn scan_ports(ip: IpAddr, last: Option<&str>, until: Instant) -> Option<(String, Value)> {
+fn scan_ports(
+    ip: IpAddr,
+    last: Option<&str>,
+    until: Instant,
+    ports: &[u16; PORTS.len()],
+) -> Option<(String, Value)> {
     let (cancelled, cancel) = UnixStream::pair().ok()?;
     // HTTP uses blocking I/O; keep a handle to shut it down. Taking the
     // array prevents a just-connected probe from starting HTTP after cancel.
     let active = Mutex::new(Some([const { None }; PORTS.len()]));
     std::thread::scope(|scope| {
-        let mut tasks = PORTS
-            .into_iter()
+        let mut tasks = ports
+            .iter()
+            .copied()
             .enumerate()
             .filter_map(|(rank, port)| {
                 let address = SocketAddr::new(ip, port);
@@ -544,29 +558,19 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::TcpStream;
 
-    static IPV6_PORT_LOCK: Mutex<()> = Mutex::new(());
-
-    // Reserve all candidate ports, including the ones a test doesn't answer.
-    // Use IPv6 loopback so this can run on hosts serving ev over IPv4.
-    fn cold_fixture(count: usize, test: impl FnOnce(&[TcpListener]) -> Option<u16>) {
-        let _guard = IPV6_PORT_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let listeners = PORTS.map(|port| {
-            let socket =
-                socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
-            socket.set_only_v6(true).unwrap();
-            socket.set_reuse_address(true).unwrap();
-            socket
-                .bind(&SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)).into())
-                .unwrap();
-            socket.listen(16).unwrap();
-            socket.set_nonblocking(true).unwrap();
-            TcpListener::from(socket)
+    // keep every candidate bound, including the ones a test doesn't answer.
+    fn cold_fixture(count: usize, test: impl FnOnce(&[TcpListener]) -> Option<usize>) {
+        let listeners = PORTS.map(|_| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
         });
+        let ports = listeners
+            .each_ref()
+            .map(|listener| listener.local_addr().unwrap().port());
         let peers: serde_json::Map<_, _> = (0..count)
             .map(|i| (i.to_string(), serde_json::json!({
-                "DNSName": format!("peer{i}.example."), "Online": true, "TailscaleIPs": ["::1"]
+                "DNSName": format!("peer{i}.example."), "Online": true, "TailscaleIPs": ["127.0.0.1"]
             })))
             .collect();
         let (_temporary, daemon, server) = fixture(vec![(
@@ -576,14 +580,21 @@ mod tests {
             }),
         )]);
         std::thread::scope(|scope| {
-            let snapshot = scope.spawn(move || Discovery::new(daemon).snapshot(true).unwrap());
-            let port = test(&listeners);
+            let snapshot = scope.spawn(move || {
+                Discovery::new(daemon)
+                    .snapshot_with_ports(true, &ports)
+                    .unwrap()
+            });
+            let winner = test(&listeners);
             let (_, servers) = snapshot.join().unwrap();
             assert_eq!(servers.len(), count + 1);
             for peer in servers.iter().filter(|server| !server.self_) {
                 assert_eq!(
                     peer.url,
-                    port.map_or_else(String::new, |p| format!("http://[::1]:{p}"))
+                    winner.map_or_else(String::new, |rank| format!(
+                        "http://127.0.0.1:{}",
+                        ports[rank]
+                    ))
                 );
             }
         });
@@ -629,6 +640,34 @@ mod tests {
     }
 
     #[test]
+    fn pending_connect_poll_observes_cancellation() {
+        // Fill the send buffer without reading the other end, so POLLOUT
+        // cannot win the poll even on hosts without a pending TCP connect.
+        let (mut blocked, _peer) = UnixStream::pair().unwrap();
+        blocked.set_nonblocking(true).unwrap();
+        let error = loop {
+            if let Err(error) = blocked.write_all(&[0; 4096]) {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let socket = socket2::Socket::from(std::os::fd::OwnedFd::from(blocked));
+        let mut fds = [PollFd::new(socket.as_fd(), PollFlags::POLLOUT)];
+        assert_eq!(poll(&mut fds, 0u16).unwrap(), 0);
+        let (cancelled, cancel) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                await_connect(&socket, &cancelled, Instant::now() + Duration::from_secs(2))
+            });
+            drop(cancel);
+            assert_eq!(
+                waiting.join().unwrap().unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+        });
+    }
+
+    #[test]
     fn cold_winner_closes_silent_lower_port_before_snapshot_returns() {
         cold_fixture(1, |listeners| {
             let winner = info_request(&listeners[0]);
@@ -645,7 +684,7 @@ mod tests {
                     .expect("winner must close the silent port"),
                 0
             );
-            Some(7448)
+            Some(0)
         });
     }
 
@@ -662,7 +701,7 @@ mod tests {
             );
             silent.set_nonblocking(false).unwrap();
             assert_eq!(silent.read(&mut [0]).unwrap(), 0);
-            Some(7449)
+            Some(1)
         });
     }
 
@@ -674,7 +713,7 @@ mod tests {
             reply(&second, 200, ev_protocol::API.into());
             assert_eq!(second.read(&mut [0]).unwrap(), 0);
             reply(&first, 200, ev_protocol::API.into());
-            Some(7448)
+            Some(0)
         });
     }
 
@@ -708,9 +747,17 @@ mod tests {
             }
             reply(&active[0][0], 200, ev_protocol::API.into());
             let next = info_request(&listeners[0]);
-            // Only one machine has a winner. At every lower rank, one of
-            // the four original sockets must already see its FIN.
+            // allow the winning machine's FIN to reach each lower rank.
             for rank in &active[1..] {
+                let mut fds: Vec<_> = rank
+                    .iter()
+                    .map(|stream| PollFd::new(stream.as_fd(), PollFlags::POLLIN))
+                    .collect();
+                assert_ne!(
+                    poll(&mut fds, 100u16).unwrap(),
+                    0,
+                    "missing losing socket EOF"
+                );
                 let closed = rank
                     .iter()
                     .filter(|stream| {
@@ -727,7 +774,7 @@ mod tests {
             for stream in active[0][1..].iter().chain([&next]) {
                 reply(stream, 200, ev_protocol::API.into());
             }
-            Some(7448)
+            Some(0)
         });
     }
 
@@ -814,9 +861,6 @@ mod tests {
 
     #[test]
     fn remembered_addresses_belong_to_one_peer_and_its_current_ips() {
-        let _guard = IPV6_PORT_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // tailscale shares peers under full names, so two can share a label.
         let node = |dns: &str, ip: &str| serde_json::json!({"DNSName":dns,"TailscaleIPs":[ip],"Online":true});
         let status = serde_json::json!({
