@@ -15,6 +15,10 @@ struct SessionMenu: View {
     @State private var archiving = false
     /// The turn the person is asked to let the archive stop.
     @State private var agreedTurn: String?
+    /// The life of the session the person chose to archive, kept through
+    /// every question that follows, so a confirmation never reaches a
+    /// session made since under the same id (#1564).
+    @State private var selectedLife: String?
     /// The turn changed after the person was asked: the question says so.
     @State private var movedOn = false
     /// Subagents still run: the person is asked to let the archive stop
@@ -38,6 +42,14 @@ struct SessionMenu: View {
             }
             // as in the list: archiving destroys nothing, so it is not red.
             Button("Archive", systemImage: "archivebox") {
+                // which session this is must be known before anything is
+                // asked or sent: not an archive of whatever has the id.
+                guard let info = model.info else {
+                    model.error = "This session is still loading. Try again in a moment."
+                    Task { await model.refreshInfo() }
+                    return
+                }
+                selectedLife = info.incarnation
                 // a turn already seen running is asked about at once; the
                 // server is asked again either way before anything stops.
                 if model.state.isRunning {
@@ -83,6 +95,9 @@ struct SessionMenu: View {
         blocked.turn.isEmpty ? (false, nil) : (true, blocked.turn)
     }
 
+    /// Why nothing was archived: the id now names another session.
+    static let replacedMessage = "Not archived: this is a new session under the same name."
+
     /// Why an older session's subagents cannot be stopped with its archive.
     nonisolated static func legacyMessage(_ n: Int) -> String {
         "\(count(max(n, 1))) still running. Stop them from the session first, then archive."
@@ -107,9 +122,9 @@ struct SessionMenu: View {
         let (client, id, guards) = (model.client, model.id, guards)
         let life = sessions?.guardsLife(for: client.endpoint.baseURL)
         let ref = SessionRef(server: client.endpoint.baseURL, id: id)
-        // the session meant now: by the answer, the page may show a
-        // replacement made under the same id (#1565).
-        let meant = Self.meant(model.info, stopping: children)
+        // the session chosen when Archive was tapped: by now the page may
+        // show a replacement made under the same id (#1564, #1565).
+        let meant = children?.incarnation ?? selectedLife
         Task {
             defer { archiving = false }
             do {
@@ -125,10 +140,14 @@ struct SessionMenu: View {
                     agreedTurn = turn
                     movedOn = false
                     confirming = true
+                case .replaced:
+                    agreedTurn = nil
+                    model.error = Self.replacedMessage
                 case .turnMoved:
-                    // nothing was archived: ask again about the turn there now.
+                    // nothing was archived: ask again about the turn there
+                    // now, only for the same life of the session.
                     await model.refreshInfo()
-                    if let info = model.info, info.hasActiveTurn {
+                    if let info = model.info, info.incarnation == selectedLife, info.hasActiveTurn {
                         agreedTurn = info.turn
                         movedOn = true
                         confirming = true
@@ -179,7 +198,7 @@ struct SessionMenu: View {
         switch outcome {
         case .done: sessions?.archived(ref, incarnation: meant)
         case let .doneWith(problem): sessions?.archived(ref, incarnation: meant, problem: problem)
-        case .wouldStopTurn, .turnMoved, .childrenRunning: break
+        case .wouldStopTurn, .turnMoved, .childrenRunning, .replaced: break
         }
         return outcome
     }

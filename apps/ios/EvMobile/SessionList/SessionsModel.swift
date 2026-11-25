@@ -377,7 +377,7 @@ final class SessionsModel {
                 failure = nil
             case let .doneWith(problem):
                 archived(ref, incarnation: children?.incarnation ?? s.incarnation, problem: problem)
-            case .wouldStopTurn, .turnMoved, .childrenRunning:
+            case .wouldStopTurn, .turnMoved, .childrenRunning, .replaced:
                 break
             }
             return outcome
