@@ -197,6 +197,7 @@ impl Room {
         };
         json!({"room":self.id,"attempt":self.attempt,"generation":self.generation,
             "state":status,"epoch":media.epoch,"capture_epoch":media.generation,"muted":media.muted,"error":state.error,
+            "cause":(state.stop_reason == Some(MEDIA_LOST)).then_some("media_lost"),
             "transcripts":state.transcripts})
     }
     fn transcript(&self, frame: Value) {
@@ -852,12 +853,17 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
     close_media(room, &mut writer, outcome).await
 }
 
+/// Why a room stops when its media socket drops without a Close: what a
+/// network change does. Snapshots name it as the cause `media_lost`, so a
+/// client can offer to join again rather than show an ordinary end.
+const MEDIA_LOST: &str = "voice media disconnected without Close";
+
 fn media_read_error(error: tungstenite::Error) -> &'static str {
     match error {
         tungstenite::Error::ConnectionClosed
         | tungstenite::Error::Protocol(
             tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
-        ) => "voice media disconnected without Close",
+        ) => MEDIA_LOST,
         tungstenite::Error::Io(error)
             if matches!(
                 error.kind(),
@@ -867,7 +873,7 @@ fn media_read_error(error: tungstenite::Error) -> &'static str {
                     | std::io::ErrorKind::BrokenPipe
             ) =>
         {
-            "voice media disconnected without Close"
+            MEDIA_LOST
         }
         tungstenite::Error::Capacity(_) => "voice media message exceeded limits",
         tungstenite::Error::Protocol(_) => "voice media WebSocket protocol error",

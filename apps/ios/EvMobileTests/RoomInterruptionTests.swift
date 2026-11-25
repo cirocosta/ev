@@ -364,3 +364,47 @@ import Testing
     await settle(400)
     #expect(room.interrupted)
 }
+
+/// A handoff breaks the media socket while the new network already
+/// answers: the server reports the room over because its media dropped.
+/// That is an interruption to rejoin, whichever notices first, the poll
+/// or the socket (#1405).
+@MainActor @Test(arguments: [true, false])
+func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(pollFirst ? 10 : 400)) { true }
+    await room.start()
+    await settle(40)
+    link.dropsMedia()
+    if pollFirst {
+        await settle(80)
+    } else {
+        link.socket.close()
+        await settle()
+    }
+    #expect(room.interrupted, pollFirst ? "poll first" : "socket first")
+}
+
+/// The socket drops while the server's answer is still on its way: the
+/// microphone and queued sends stop at once, and a status that still
+/// says joined does not open them again.
+@MainActor @Test func aLostSocketStopsCaptureBeforeTheServerAnswers() async {
+    let (link, sound) = (FakeLink(), FakeSound())
+    let room = CodexRoom(link: link, session: "s", sound: sound, every: .milliseconds(400)) { true }
+    await room.start()
+    await settle(40)
+    let epoch = sound.captureEpoch
+    #expect(epoch != nil)
+    link.holdsStatus = true
+    link.socket.close()
+    await settle(40)
+    // a capture from the old epoch arrives while the probe waits.
+    if let epoch {
+        sound.captured?(epoch, Data(count: LiveRoom.samples * 2))
+    }
+    await settle(40)
+    #expect(link.socket.sends == 0 && sound.captureEpoch == nil)
+    link.heldStatus.continuation.yield()
+    await settle()
+    #expect(room.interrupted)
+}

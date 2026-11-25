@@ -41,7 +41,9 @@ Snapshot fields: `room` (opaque server-generated string), `attempt` (echoed),
 `generation` (positive, increasing integer within a server process), `state`
 (string), `muted` (boolean), `epoch` (positive playback epoch), `capture_epoch`
 (nonnegative capture epoch), `error` (null or a
-specific error string) and `transcripts` (ordered array of ephemeral events).
+specific error string), `cause` (null, or `media_lost` when the room stopped
+because its media socket dropped without a Close, as a network change does) and
+`transcripts` (ordered array of ephemeral events).
 The media format is exactly the one requested, or admission fails. The client
 must serialize control requests and must not automatically retry an uncertain
 `interrupt`. It can read the snapshot to learn the latest epoch.
@@ -70,7 +72,8 @@ outside this authority; do not use it concurrently with a native room.
 - `muted`: joined with capture gated. The `muted` flag remains authoritative
   even when the assistant is speaking.
 - `ending`: shutdown started. Stop capture and discard playback immediately.
-- `ended` / `error`: terminal. A new room requires a fresh user action.
+- `ended` / `error`: terminal. A new room requires a fresh user action. With
+  `cause` `media_lost`, a client may offer that action as Rejoin.
 
 Attach the socket within 10 seconds of admission. A connected socket must
 remain responsive to WebSocket ping/pong; media loss or prolonged backpressure

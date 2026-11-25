@@ -542,6 +542,10 @@ async fn media_fault_sends_close_and_keeps_the_reason_in_status() {
     assert_eq!(frame.reason.as_str(), "invalid voice capture packet");
     let status = endpoint.until(&room, |s| s["state"] == "error").await;
     assert_eq!(status["error"], frame.reason.as_str());
+    assert!(
+        status["cause"].is_null(),
+        "a protocol error is no media loss"
+    );
     endpoint.close().await;
     provider.close().await;
 }
@@ -553,6 +557,8 @@ async fn media_eof_without_close_is_an_error() {
     drop(socket);
     let status = endpoint.until(&room, |s| s["state"] == "error").await;
     assert_eq!(status["error"], "voice media disconnected without Close");
+    // a dropped media socket is named as such, for a client to rejoin.
+    assert_eq!(status["cause"], "media_lost");
     endpoint.close().await;
     provider.close().await;
 }
