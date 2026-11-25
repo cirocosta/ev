@@ -207,16 +207,20 @@ and end, with `[N bytes omitted]` in the middle.
 
 ### Tool-run labels
 
-Start the server with `EV_TOOL_PREAMBLES=1` to ask for a short preamble in
-native turn requests that offer tools. Unset it and restart to stop asking.
-Providers may omit the preamble or its phase.
+Start the server with `EV_TOOL_PREAMBLES=1` to try a short preamble on
+Codex turn requests that offer tools. Unset it and restart to stop asking.
+A preamble alongside tool calls needs no extra request. A commentary-only
+response can trigger a separate provider request before any tool runs; an
+unphased text-only response can end the turn without running a tool.
 
 In either [event view](http-api.md), use nonblank `message.text` from an
 uninterrupted assistant message whose `phase` is `commentary`. It labels
 that message's `tool_calls`, or the next assistant message's `tool_calls`
 in the same turn if the preamble has no calls. Ignore intervening
-`reasoning` records. Do not carry a preamble into another run. Fall back to
-the usual tool tally when there is no label. Display it as model-written
+`reasoning` records. Do not carry a preamble into another run. Codex can
+combine text from multiple output items into one message and keep only the
+last phase. The phase is not item-level attribution; use the tool tally if
+the label is missing or ambiguous. Display the label as model-written
 intent, not as an approval effect or a result; keep the actual outcome badges.
 
 ## File and search tools

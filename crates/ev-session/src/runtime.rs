@@ -614,9 +614,6 @@ impl Session {
                     specs.extend(crate::goals::goal_specs());
                 }
                 let mut instructions = crate::prompts::compose(&session, &specs, lab);
-                if self.config.tool_preambles {
-                    instructions.push_str("\n\nBefore calling tools, write a short commentary preamble (8 to 12 words) saying what you intend to do.");
-                }
                 if working_goal {
                     instructions.push_str("\n\n");
                     instructions.push_str(crate::goals::GOAL_POLICY);
@@ -797,6 +794,7 @@ impl Session {
         // each call sends the whole conversation; decode a record once.
         let mut decoded = DecodedMessages::default();
         let effective_model = provider.model();
+        let tool_preambles = self.config.tool_preambles && adapter == "codex";
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
@@ -857,6 +855,8 @@ impl Session {
                 request.tools.clear();
                 request.max_output_tokens = Some(512);
                 request.instructions.push_str("\n\nThe goal token budget has been reached. Stop work now. Give a short summary of verified progress, what remains, and any unresolved effects. Do not call tools or claim unverified completion.");
+            } else if tool_preambles && !request.tools.is_empty() {
+                request.instructions.push_str("\n\nBefore calling tools, write a short commentary preamble (8 to 12 words) saying what you intend to do.");
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));

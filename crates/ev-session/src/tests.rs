@@ -148,10 +148,18 @@ fn fixture_as(
     runtime: Arc<dyn RuntimeFactory>,
     settings: Settings,
 ) -> (PathBuf, Manager, Arc<Session>) {
+    fixture_with_preambles(runtime, settings, false)
+}
+fn fixture_with_preambles(
+    runtime: Arc<dyn RuntimeFactory>,
+    settings: Settings,
+    enabled: bool,
+) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
     config.runtime = Some(runtime);
+    config.tool_preambles = enabled;
     config.user_home = root.clone();
     config.config_directory = root.join("home");
     let manager = Manager::open(config).unwrap();
@@ -3096,6 +3104,35 @@ fn goal_blocks_after_three_empty_continuations() {
 }
 
 #[test]
+fn tool_preambles_are_opt_in_for_codex_only() {
+    for (provider, enabled, expected) in [
+        ("codex", false, false),
+        ("codex", true, true),
+        ("openrouter", true, false),
+    ] {
+        let script = Arc::new(Script::default());
+        let settings = Settings {
+            provider: provider.into(),
+            ..settings_for_test()
+        };
+        let (root, manager, session) = fixture_with_preambles(script.clone(), settings, enabled);
+        session.submit("client", input("Test the prompt.")).unwrap();
+        done(&session);
+        let requests = script.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .instructions
+                .contains("write a short commentary preamble"),
+            expected,
+            "{provider}, enabled={enabled}"
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
     let script = Script::new(vec![goal_call(
         "shell",
@@ -3105,7 +3142,11 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
         disable: Some(script.release.clone()),
         ..script
     };
-    let (root, manager, session) = fixture(&script);
+    let settings = Settings {
+        provider: "codex".into(),
+        ..settings_for_test()
+    };
+    let (root, manager, session) = fixture_with_preambles(Arc::new(script.clone()), settings, true);
     session
         .goal(
             "client",
@@ -3121,6 +3162,16 @@ fn goal_token_budget_skips_effects_and_requests_a_wrap_up() {
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].tools.len(), 0);
+    assert!(
+        requests[0]
+            .instructions
+            .contains("write a short commentary preamble")
+    );
+    assert!(
+        !requests[1]
+            .instructions
+            .contains("write a short commentary preamble")
+    );
     assert!(
         requests[1]
             .instructions

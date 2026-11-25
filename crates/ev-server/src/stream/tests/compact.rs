@@ -97,6 +97,56 @@ async fn compact_replay_keeps_order_and_redacts_full_replay() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+async fn tool_preambles_and_turn_boundaries_survive_both_replay_views() {
+    let root = tempfile::tempdir().unwrap();
+    let app = test_app(&root);
+    let fixture = include_bytes!("tool-preambles.jsonl");
+    let session = records(fixture).next().unwrap();
+    let id = session["session"]["id"].as_str().unwrap();
+    let journals = app.config.state_dir.join("sessions");
+    std::fs::create_dir_all(&journals).unwrap();
+    std::fs::write(journals.join(format!("{id}.jsonl")), fixture).unwrap();
+
+    for query in ["", "?view=compact"] {
+        let bytes = replay(&app, id, query).await;
+        let mut pending = None;
+        let mut labels = Vec::new();
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let event: ev_protocol::Event = serde_json::from_slice(line).unwrap();
+            if event.turn_end.is_some() {
+                pending = None;
+            }
+            if let Some(message) = event.message.filter(|m| m.role == "assistant") {
+                let previous = pending.take();
+                let message = serde_json::to_value(message).unwrap();
+                let text = message["text"].as_str().unwrap().trim();
+                if message["phase"] == "commentary" && !text.is_empty() {
+                    pending = Some(text.to_owned());
+                }
+                if let Some(call) = message["tool_calls"].as_array().unwrap().first() {
+                    labels.push((
+                        call["id"].as_str().unwrap().to_owned(),
+                        pending.take().or(previous),
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            labels,
+            [
+                (
+                    "call-one".into(),
+                    Some("Check which files are present in the directory.".into())
+                ),
+                ("call-two".into(), None), // no label: use the tally
+            ],
+            "view {query:?}"
+        );
+    }
+    app.sessions.shutdown().unwrap();
+}
+
 const CIPHERTEXT: &str = "encrypted-reasoning-fixture-sentinel";
 
 #[derive(Clone)]
