@@ -102,6 +102,9 @@ public final class EventLog: Sendable {
         public var events: [Event]
         public var cursor: UInt64
         public var generation: UInt64
+        /// The life of the journal the records were read from, when the
+        /// server named it and the file is still the one it was named for.
+        public var lineage: String?
         /// How many lines were decoded to give this, and how many bytes
         /// were passed over undecoded, for tests.
         var decoded = 0
@@ -127,7 +130,9 @@ public final class EventLog: Sendable {
             if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
                 // opened now: the last to be deleted for room.
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-                return Kept(events: [], cursor: after, generation: state.generation)
+                return Kept(
+                    events: [], cursor: after, generation: state.generation, lineage: lineage(key, of: identity.file)
+                )
             }
             guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 if state.held?.file != nil || state.held == nil {
@@ -157,7 +162,7 @@ public final class EventLog: Sendable {
             state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
             return Kept(
                 events: read.events, cursor: read.cursor, generation: state.generation,
-                decoded: read.decoded, passed: read.passed
+                lineage: lineage(key, of: identity.file), decoded: read.decoded, passed: read.passed
             )
         }
     }
@@ -185,8 +190,10 @@ public final class EventLog: Sendable {
             }
             guard !data.isEmpty else { return 0 }
             if held.file == nil {
-                // the start of the log: whatever is at the path is not it.
+                // the start of the log: whatever is at the path is not it,
+                // nor any lineage noted beside it.
                 FileManager.default.createFile(atPath: url.path, contents: nil)
+                try? FileManager.default.removeItem(at: lineage(key))
             }
             guard let handle = try? FileHandle(forWritingTo: url), let found = Self.identity(handle),
                   held.file == nil || (found.file == held.file && found.bytes == held.bytes),
@@ -219,10 +226,34 @@ public final class EventLog: Sendable {
         entry(key).state.withLock { state in
             guard state.generation == generation else { return nil }
             try? FileManager.default.removeItem(at: file(key))
+            try? FileManager.default.removeItem(at: lineage(key))
             state.generation += 1
             state.held = Held()
             return state.generation
         }
+    }
+
+    /// Notes that the log read as `generation` is of the journal's life
+    /// `lineage`, as a replay the follower validated said. It is kept
+    /// beside the file and holds only for that file: another file at the
+    /// path, or none, has no lineage (#1562).
+    public func vouch(_ key: String, lineage: String, in generation: UInt64) {
+        entry(key).state.withLock { state in
+            guard state.generation == generation, let file = state.held?.file else { return }
+            try? Data("\(file)\n\(lineage)".utf8).write(to: self.lineage(key), options: .atomic)
+        }
+    }
+
+    private func lineage(_ key: String) -> URL {
+        directory.appending(path: key + ".lineage")
+    }
+
+    /// The lineage noted for `key`'s file, if it was noted for `file`.
+    private func lineage(_ key: String, of file: UInt64) -> String? {
+        guard let text = try? String(contentsOf: lineage(key), encoding: .utf8) else { return nil }
+        let parts = text.split(separator: "\n", maxSplits: 1).map(String.init)
+        guard parts.count == 2, parts[0] == String(file) else { return nil }
+        return parts[1]
     }
 
     /// Deletes every log of the server at `base`: the app forgot it. The
@@ -253,6 +284,7 @@ public final class EventLog: Sendable {
         entry(key).state.withLock { state in
             guard !spare() else { return }
             try? FileManager.default.removeItem(at: file(key))
+            try? FileManager.default.removeItem(at: lineage(key))
             state.retire()
         }
     }

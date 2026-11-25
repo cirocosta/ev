@@ -27,6 +27,7 @@ public extension EvClient {
                     position.cursor = kept.cursor
                     position.held = max(after, kept.cursor)
                     position.generation = kept.generation
+                    position.lineage = kept.lineage
                 }
                 var backoff = Backoff()
                 var attempt = 0
@@ -53,7 +54,7 @@ public extension EvClient {
                         continuation.yield(.failed(e))
                         break
                     } catch let e as EvError where e.code == "cursor" {
-                        (position.cursor, position.held) = (0, 0)
+                        (position.cursor, position.held, position.lineage) = (0, 0, nil)
                         // the log that starts now is this follower's to
                         // keep, unless another started it over first: then
                         // the view starts over, and the log is that one's.
@@ -86,23 +87,38 @@ public extension EvClient {
         var held: UInt64 = 0
         var undecodable = 0
         var generation: UInt64 = 0
+        /// The life of the journal the records held are of, once a replay
+        /// named it (#1562).
+        var lineage: String?
+
+        /// Takes a replay's `live`, the replay having reached seq
+        /// `reached`, or throws a cursor error: the view and the kept log
+        /// start over. `resumed`: the answer began after records held.
+        mutating func admit(_ live: Live, reached: UInt64, resumed: Bool) throws {
+            if reached < held {
+                // the replay ended before records the view holds: the
+                // journal started over since, as from a cursor past the end.
+                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
+            }
+            guard let named = live.lineage else { return }
+            // records held of another life, or of none named when this
+            // answer began after them, are not this journal's.
+            if lineage.map({ $0 != named }) ?? resumed {
+                throw EvError(status: 0, code: "cursor", message: "the session log is another life of it")
+            }
+            lineage = named
+        }
     }
 
-    /// Reads one connection of the event stream, yielding what arrives
-    /// and advancing `position`, until it ends or fails.
-    private func stream(
-        _ session: String,
-        key: String,
-        from position: inout Position,
-        yield: (StreamElement) -> Void
-    ) async throws {
+    /// Opens the event stream of `session` after seq `after`.
+    private func events(_ session: String, after: UInt64) async throws -> URLSession.AsyncBytes {
         var r = request(
             "/v1/sessions/\(session)/events",
             // compact: without the provider's replay items and the text
             // of edits, which this app does not read and which are half of
             // a long log. a server that does not know the view sends all.
             query: [
-                URLQueryItem(name: "after", value: String(position.cursor)),
+                URLQueryItem(name: "after", value: String(after)),
                 URLQueryItem(name: "view", value: "compact"),
             ]
         )
@@ -118,6 +134,18 @@ public extension EvClient {
             }
             try Self.check(response, data)
         }
+        return bytes
+    }
+
+    /// Reads one connection of the event stream, yielding what arrives
+    /// and advancing `position`, until it ends or fails.
+    private func stream(
+        _ session: String,
+        key: String,
+        from position: inout Position,
+        yield: (StreamElement) -> Void
+    ) async throws {
+        let bytes = try await events(session, after: position.cursor)
         yield(.connected)
         // records wait here to be kept: written a batch at a time, and
         // whenever the stream pauses at a line that is not a record.
@@ -125,25 +153,19 @@ public extension EvClient {
         var unkeptBytes = 0
         let generation = position.generation
         defer { log?.keep(key, unkept, in: generation) }
-        for try await line in bytes.lines where !line.isEmpty {
-            // an unreadable line may be a record: stop here rather than let
-            // the next record's seq skip it. unknown types decode as .other.
-            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
-                position.undecodable += 1
-                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
-            }
-            position.undecodable = 0
-            if case .live = event.payload, position.cursor < position.held {
-                // the replay ended before records the view holds: the
-                // journal started over since. the view starts over too,
-                // as from a cursor past the end, and so does the kept log.
-                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
-            }
+        // a replay after records already held is held back until its
+        // `live` says it is of the same life of the journal: a journal
+        // restored or replaced since may number its records the same, and
+        // its records after the old ones would make one history of two.
+        let resumed = position.cursor > 0
+        var staged: [(event: Event, line: Data)]? = resumed ? [] : nil
+        // what a record does once it is known to be this journal's.
+        func take(_ event: Event, _ line: Data) {
             if event.seq > 0 {
                 position.cursor = max(position.cursor, event.seq)
                 if log != nil {
-                    unkept.append((event.seq, Data(line.utf8)))
-                    unkeptBytes += line.utf8.count
+                    unkept.append((event.seq, line))
+                    unkeptBytes += line.count
                 }
             }
             if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
@@ -152,6 +174,33 @@ public extension EvClient {
                 unkeptBytes = 0
             }
             yield(.event(event))
+        }
+        for try await line in bytes.lines where !line.isEmpty {
+            // an unreadable line may be a record: stop here rather than let
+            // the next record's seq skip it. unknown types decode as .other.
+            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
+                position.undecodable += 1
+                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
+            }
+            position.undecodable = 0
+            guard case let .live(live) = event.payload else {
+                if staged != nil {
+                    staged?.append((event, Data(line.utf8)))
+                } else {
+                    take(event, Data(line.utf8))
+                }
+                continue
+            }
+            let reached = max(position.cursor, staged?.last { $0.event.seq > 0 }?.event.seq ?? 0)
+            try position.admit(live, reached: reached, resumed: resumed)
+            for (held, line) in staged ?? [] {
+                take(held, line)
+            }
+            staged = nil
+            take(event, Data(line.utf8))
+            if let lineage = position.lineage {
+                log?.vouch(key, lineage: lineage, in: generation)
+            }
         }
     }
 

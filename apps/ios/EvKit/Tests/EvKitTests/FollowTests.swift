@@ -255,3 +255,100 @@ private struct Reopened {
     // each open stream is still announced, for whoever shows the state.
     #expect(connected >= 9)
 }
+
+// MARK: lineage (#1562)
+
+private func live(_ lineage: String) -> String {
+    #"{"type":"live","live":{"lineage":"\#(lineage)"}}"#
+}
+
+/// A record of another life of the journal, numbered as this one's.
+private func other(_ seq: UInt64) -> String {
+    #"{"seq":\#(seq),"type":"turn.start","turn_start":{"id":"new\#(seq)"}}"#
+}
+
+/// Follows `s` with a fresh client over the log in `dir`, the server
+/// answering the n-th connection with `answers[n]`, until `lives` lives
+/// came. What arrived, in order: "kept:<turns>", "<turn>", "live", "reset";
+/// and the cursors asked from.
+private func follow(
+    in dir: URL, lives: Int = 1, _ answers: [[String]]
+) async -> (seen: [String], asked: [String]) {
+    let client = ServerStub.client(log: EventLog(directory: dir)) { n, _ in
+        n < answers.count ? .lines(answers[n]) : ServerStub.Answer()
+    }
+    func turn(_ e: Event) -> String {
+        if case let .turnStart(start) = e.payload {
+            return start.id
+        }
+        return "?"
+    }
+    var (seen, count) = ([String](), 0)
+    following: for await element in client.follow("s") {
+        switch element {
+        case let .events(kept): seen.append("kept:" + kept.map(turn).joined(separator: ","))
+        case .reset: seen.append("reset")
+        case let .event(e):
+            if case .live = e.payload {
+                seen.append("live")
+                count += 1
+                if count == lives {
+                    break following
+                }
+            } else {
+                seen.append(turn(e))
+            }
+        default: break
+        }
+    }
+    let asked = ServerStub.requests(of: client).compactMap { request in
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "after" }?.value
+    }
+    return (seen, asked)
+}
+
+/// The control: the journal's same life grew by a record while the app
+/// was away. The kept log is read, the server asked after it, and its
+/// record taken, with no start over.
+@Test func aResumeOfTheSameLifeGoesOnFromTheKeptLog() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    _ = await follow(in: dir, [[record(1), record(2), live("A")]])
+    let again = await follow(in: dir, [[record(3), live("A")]])
+    #expect(again.seen == ["kept:t1,t2", "t3", "live"])
+    #expect(again.asked == ["2"])
+}
+
+/// The journal was replaced by another life of the same length while the
+/// app was away, and has grown since. Its record 3 is never shown after
+/// the old 1 and 2: the replay is held until `live` names another life,
+/// then the view and the kept log start over from the new journal.
+@Test func aReplacedJournalIsNeverMixedWithTheOldOne() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    _ = await follow(in: dir, [[record(1), record(2), live("A")]])
+    let again = await follow(in: dir, [
+        [other(3), live("B")],
+        [other(1), other(2), other(3), live("B")],
+    ])
+    #expect(again.seen == ["kept:t1,t2", "reset", "new1", "new2", "new3", "live"])
+    #expect(again.asked == ["2", "0"])
+    // the kept log is the new life's now, and resumes as such.
+    let third = await follow(in: dir, [[other(4), live("B")]])
+    #expect(third.seen == ["kept:new1,new2,new3", "new4", "live"])
+}
+
+/// A log kept before the server named lives is of none: on a server that
+/// names them it is read again from the start, once; after that it goes
+/// on from where it ends.
+@Test func aLogOfNoNamedLifeIsReadAgainOnce() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    _ = await follow(in: dir, [[record(1), record(2), live]])
+    let again = await follow(in: dir, [
+        [record(3), live("A")],
+        [record(1), record(2), record(3), live("A")],
+    ])
+    #expect(again.seen == ["kept:t1,t2", "reset", "t1", "t2", "t3", "live"])
+    #expect(again.asked == ["2", "0"])
+    let third = await follow(in: dir, [[live("A")]])
+    #expect(third.seen == ["kept:t1,t2,t3", "live"] && third.asked == ["3"])
+}
