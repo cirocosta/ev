@@ -43,8 +43,8 @@ struct NewSessionView: View {
     @State private var attempt: Attempt?
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
-    /// The draft the waiting session took; nil for a voice start.
-    @State private var waitingDraft: String?
+    @State private var waitingDraft: Draft? // nil for a voice start.
+    @State private var revision = 0 // of the draft, at each edit.
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -89,7 +89,7 @@ struct NewSessionView: View {
                 // then would have covered whatever was on screen.
                 Button("Open the session that started") {
                     self.waiting = nil
-                    if Self.consumes(submitted: waitingDraft, now: text) {
+                    if Self.consumes(submitted: waitingDraft, revision: revision) {
                         text = ""
                     }
                     waitingDraft = nil
@@ -313,8 +313,7 @@ struct NewSessionView: View {
     private func start(live: Bool = false) async {
         guard let target, !starting else { return }
         // typing goes on while the session is made: only this draft is its.
-        let draft = live ? nil : text
-        let message = draft?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let draft = live ? nil : Draft(text: text, revision: revision)
         let asked = showing.current
         starting = true
         error = nil
@@ -323,8 +322,10 @@ struct NewSessionView: View {
             progress = nil
         }
         do {
-            let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
-            let (session, machine) = try await create(on: target, project: projectID)
+            // a resumed attempt sends its own words, not what is typed now.
+            let (session, done) = try await create(on: target, live: live, draft: draft)
+            let (machine, sent) = (done.machine, done.prompt)
+            let message = sent?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // the session sends its first message itself, shown at once and
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
@@ -336,11 +337,11 @@ struct NewSessionView: View {
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
                 waiting = Started(ref: ref, message: message)
-                waitingDraft = draft
+                waitingDraft = sent
                 return
             }
             started += 1
-            if Self.consumes(submitted: draft, now: text) {
+            if Self.consumes(submitted: sent, revision: revision) {
                 text = ""
             }
             open(Started(ref: ref, message: message, live: live))
@@ -377,6 +378,7 @@ private extension NewSessionView {
             }
         }
         .submitLabel(.send)
+        .onChange(of: text) { revision += 1 } // typed or dictated.
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
     }
@@ -405,18 +407,19 @@ private extension NewSessionView {
         return request == .starts && catalogOf != target?.id ? .waits : request
     }
 
-    /// Creates the session and says which machine it is on, under an
-    /// attempt that a lost reply leaves for the next try to resume (#1499).
-    func create(on target: Machine, project: String?) async throws -> (SessionInfo, URL) {
+    /// Creates the session under an attempt a lost reply leaves to resume.
+    func create(on target: Machine, live: Bool, draft: Draft?) async throws -> (SessionInfo, Attempt) {
         let now = StartSettings(selection, usual: usualName)
-        var attempt = Attempt.next(after: attempt, place: place, project: project, chosen: machine, target: target.id)
+        var attempt = Attempt.next(
+            after: attempt, place: place, project: project, live: live, chosen: machine, target: target.id
+        )
         if attempt.settings == nil {
             // a new request: its choice is checked where it goes.
             _ = try checked(on: target)
         }
-        guard attempt.confirms(now) else {
-            // the menu moved on since it was sent: said once, before it
-            // resumes as something other than what the menu shows.
+        let projectID = project.flatMap { name in model.projects(on: attempt.machine).first { $0.name == name }?.id }
+        guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
+            // the menu moved on since it was sent: said once.
             self.attempt = attempt
             throw StartRefusal(
                 "A start here may already be under way, on \(attempt.settings?.model ?? "its model"). "
@@ -426,25 +429,22 @@ private extension NewSessionView {
         guard let client = model.client(for: attempt.machine) else { throw URLError(.cannotFindHost) }
         self.attempt = attempt
         do {
-            let session = try await send(on: client, id: attempt.id, project: project, attempt.settings ?? now)
+            let session = try await send(on: client, attempt)
             self.attempt = nil
-            return (session, attempt.machine)
-        } catch let error as EvError where (400 ..< 500).contains(error.status) {
-            self.attempt = nil
+            return (session, attempt)
+        } catch {
+            self.attempt = attempt.settle(after: error) ? nil : attempt
             throw error
         }
     }
 
     /// One try of the start's request. From repositories the server tells
     /// each slow step, and the last frame is the session.
-    func send(
-        on client: EvClient,
-        id: String,
-        project: String?,
-        _ settings: StartSettings
-    ) async throws -> SessionInfo {
+    func send(on client: EvClient, _ attempt: Attempt) async throws -> SessionInfo {
+        let (id, project, permissions) = (attempt.id, attempt.projectID, attempt.permissions)
+        let settings = attempt.settings ?? StartSettings(selection, usual: usualName)
         let place: EvClient.Place
-        switch self.place {
+        switch attempt.place {
         case .ownFolder: place = .ownFolder
         case let .directory(path): place = .directory(path)
         case let .repositories(repositories):

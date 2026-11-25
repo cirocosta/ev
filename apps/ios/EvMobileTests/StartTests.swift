@@ -108,12 +108,60 @@ func aPlainStartKeepsOneIdentityAcrossALostReply() {
     #expect(Attempt.next(after: first, place: .repositories([ev]), project: nil, chosen: nil, target: a).id != first.id)
 }
 
-/// A started session takes only the draft it was started with: typing
-/// since then stays, and a voice start takes no draft at all (#1499).
+/// A started session takes only the revision of the draft it sent: an
+/// edit since, even one back to the same words, keeps the field, and a
+/// voice start takes nothing (#1499).
 @Test
 func aStartTakesOnlyTheDraftItSent() {
-    #expect(NewSessionView.consumes(submitted: "A", now: "A"), "unchanged: cleared")
-    #expect(!NewSessionView.consumes(submitted: "A", now: "A and B"), "typed since: kept")
-    #expect(!NewSessionView.consumes(submitted: "A", now: ""), "nothing to clear")
-    #expect(!NewSessionView.consumes(submitted: nil, now: "B"), "a voice start takes none")
+    let sent = Draft(text: "A", revision: 3)
+    #expect(NewSessionView.consumes(submitted: sent, revision: 3), "unedited: cleared")
+    #expect(!NewSessionView.consumes(submitted: sent, revision: 4), "edited since: kept")
+    // A, then B, then A again: the same words, another revision.
+    #expect(!NewSessionView.consumes(submitted: sent, revision: 5), "A to B to A: kept")
+    #expect(!NewSessionView.consumes(submitted: nil, revision: 3), "a voice start takes none")
+}
+
+/// The project is the person's intent, by name; the request pins the id
+/// the first machine gave it. A retry while another machine ranks first,
+/// whose project of that name has another id, resumes the same attempt
+/// with the first request, permissions and words included (#1499).
+@Test
+func aRetryResumesTheRequestItFirstSent() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: "App", chosen: nil, target: a)
+    let words = Draft(text: "A", revision: 1)
+    let sentFirst = first.confirms(router, projectID: "pA", permissions: "ask", prompt: words)
+    #expect(sentFirst)
+    var retry = Attempt.next(after: first, place: .ownFolder, project: "App", chosen: nil, target: b)
+    // the page now shows other words and permissions: the retry sends its own.
+    let sentRetry = retry.confirms(
+        router,
+        projectID: "pB",
+        permissions: "full-access",
+        prompt: Draft(text: "B", revision: 2)
+    )
+    #expect(sentRetry)
+    #expect(retry.id == first.id && retry.machine == a)
+    #expect(retry.projectID == "pA" && retry.permissions == "ask" && retry.prompt == words)
+    // a voice start is another intent, not this one again.
+    #expect(Attempt.next(after: first, place: .ownFolder, project: "App", live: true, chosen: nil, target: a)
+        .id != first.id)
+}
+
+/// A refusal ends an attempt only when no try of it had an unknown
+/// outcome: once a reply was lost, the server may hold the session, and a
+/// later refusal does not prove otherwise, so the same id is kept (#1499).
+@Test
+func aRefusalAfterALostReplyKeepsTheAttempt() {
+    let refused = EvError(status: 403, code: "forbidden", message: "no")
+    var fresh = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let freshOver = fresh.settle(after: refused)
+    #expect(freshOver, "refused at once: nothing was made")
+
+    var lost = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    let lostOver = lost.settle(after: URLError(.networkConnectionLost))
+    #expect(!lostOver && lost.uncertain)
+    let refusedOver = lost.settle(after: refused)
+    #expect(!refusedOver, "refused after a lost reply: kept")
+    let unavailableOver = lost.settle(after: EvError(status: 502, code: "unavailable", message: ""))
+    #expect(!unavailableOver)
 }
