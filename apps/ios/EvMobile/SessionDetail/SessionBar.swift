@@ -42,6 +42,7 @@ struct SessionBar: View {
                 SessionErrorLine(text: error) { model.error = nil }
                 if error == SessionModel.controlRefusal {
                     Button("Take Control") { Task { await model.takeControl() } }
+                        .disabled(model.claiming)
                         .font(.meta.weight(.semibold))
                         .padding(.horizontal, Space.block)
                         .accessibilityIdentifier("take-control")

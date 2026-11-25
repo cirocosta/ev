@@ -100,10 +100,10 @@ final class SessionModel {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
     @ObservationIgnored private var recorded: Set<String> = []
-    /// Inputs sent again under a new id, by the id they had.
-    @ObservationIgnored private var replaced: [String: String] = [:]
+    @ObservationIgnored private var replaced: [String: String] = [:] // inputs sent anew, by their first id.
     private var infoDirty = false
     var error: String?
+    var claiming = false // a Take Control on its way: one at a time (#1500).
 
     enum Connection: Equatable {
         case connecting
@@ -115,7 +115,7 @@ final class SessionModel {
     /// Sends one command to this session; production uses the client,
     /// tests hold receipts or fail them.
     typealias Submit = @MainActor (Command) async throws -> Void
-    private let submit: Submit
+    let submit: Submit
 
     /// A first message waits here until the view follows the session:
     /// SwiftUI may build models it then discards, which must send nothing.
