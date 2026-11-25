@@ -338,18 +338,19 @@ struct NewSessionView: View {
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
             let ref = SessionRef(server: machine, id: session.id)
+            let input = FirstInputs.shared.start(message, for: ref)
             guard showing.isOn(asked) else {
                 // this page no longer owns the screen, or left it and
                 // came back since the tap; it offers the session when it
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
-                waiting = Started(ref: ref, message: message)
+                waiting = Started(ref: ref, message: message, input: input)
                 waitingDraft = sent
                 return
             }
             started += 1
             _ = field.consume(sent)
-            open(Started(ref: ref, message: message, live: live))
+            open(Started(ref: ref, message: message, input: input, live: live))
         } catch {
             self.error = error.localizedDescription
         }

@@ -43,6 +43,8 @@ enum Route: Hashable {
 struct Started: Hashable {
     let ref: SessionRef
     let message: String
+    /// The id its message is kept under until the server has it.
+    var input = ""
     /// Started to talk to, with no message: its room starts as it opens.
     var live = false
 }
@@ -95,8 +97,8 @@ struct Board: View {
                 .navigationDestination(for: Started.self) { started in
                     if let client = model.client(for: started.ref.server) {
                         SessionView(
-                            client: client, id: started.ref.id,
-                            initial: model.session(started.ref), first: started.message, live: started.live
+                            client: client, id: started.ref.id, initial: model.session(started.ref),
+                            first: started.message, firstID: started.input, live: started.live
                         )
                         .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                         .onAppear { opened(started.ref) }
@@ -117,9 +119,14 @@ struct Board: View {
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
-                        SessionView(client: client, id: ref.id, initial: model.session(ref))
-                            .onAppear { opened(ref) }
-                            .onDisappear { closed(ref) }
+                        // a start the app ended before it sent: sent now (#1566).
+                        let first = FirstInputs.shared.pending(ref)
+                        SessionView(
+                            client: client, id: ref.id, initial: model.session(ref),
+                            first: first?.text, firstID: first?.id
+                        )
+                        .onAppear { opened(ref) }
+                        .onDisappear { closed(ref) }
                     }
                 }
         }
