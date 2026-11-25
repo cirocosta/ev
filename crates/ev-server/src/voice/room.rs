@@ -58,20 +58,68 @@ const ACTIVE_LEVEL: f64 = 0.003;
 #[derive(Default)]
 pub(super) struct Rooms {
     pub tasks: TaskTracker,
-    admissions: Mutex<VecDeque<Arc<Room>>>,
+    admissions: Mutex<Admissions>,
 }
+
+#[derive(Default)]
+struct Admissions {
+    rooms: VecDeque<Arc<Room>>,
+    cancelled: VecDeque<CancelledAttempt>,
+}
+
+struct CancelledAttempt {
+    session: String,
+    client: String,
+    attempt: String,
+    until: Instant,
+}
+
+impl Admissions {
+    fn cancel_attempt(&mut self, call: &Call, attempt: &str, now: Instant) -> Option<Instant> {
+        while self
+            .cancelled
+            .front()
+            .is_some_and(|entry| entry.until + JOIN <= now)
+        {
+            self.cancelled.pop_front();
+        }
+        let until = now + JOIN;
+        if let Some(at) = self.cancelled.iter().position(|entry| {
+            entry.session == call.param(0)
+                && entry.client == call.client
+                && entry.attempt == attempt
+        }) {
+            let mut entry = self.cancelled.remove(at).unwrap();
+            entry.until = until;
+            self.cancelled.push_back(entry);
+        } else if self.cancelled.len() == RECEIPTS {
+            // wait for space without forgetting a cancellation or blocking other starts.
+            return Some(self.cancelled[0].until + JOIN);
+        } else {
+            self.cancelled.push_back(CancelledAttempt {
+                session: call.param(0).to_owned(),
+                client: call.client.clone(),
+                attempt: attempt.to_owned(),
+                until,
+            });
+        }
+        None
+    }
+}
+
 impl Rooms {
     pub fn busy(&self, session: &str) -> bool {
         self.admissions
             .lock()
             .unwrap()
+            .rooms
             .iter()
             .any(|room| room.session == session && room.running())
     }
     fn seal(&self) {
         let admissions = self.admissions.lock().unwrap();
         self.tasks.close();
-        for room in &*admissions {
+        for room in &admissions.rooms {
             room.request_stop("server shutdown", None);
         }
     }
@@ -80,13 +128,11 @@ impl Rooms {
         self.tasks.wait().await;
     }
     fn find(&self, call: &Call) -> Result<Arc<Room>, ServerError> {
-        let secret = call
-            .headers
-            .get("X-Ev-Voice-Attempt")
-            .map_or(&[][..], |h| h.as_bytes());
+        let secret = attempt_header(call).as_bytes();
         self.admissions
             .lock()
             .unwrap()
+            .rooms
             .iter()
             .find(|room| {
                 room.id == call.param(1)
@@ -586,8 +632,10 @@ pub(crate) fn create(call: Call) -> Pending {
         tokio::task::spawn_blocking(move || sessions.get(&target)).await??;
         let service = super::service(&call.app);
         let legacy = service.current.lock().await;
-        let mut rooms = service.rooms.admissions.lock().unwrap();
-        if let Some(room) = rooms
+        let mut admissions = service.rooms.admissions.lock().unwrap();
+        let now = Instant::now();
+        if let Some(room) = admissions
+            .rooms
             .iter()
             .find(|r| r.session == session && r.client == call.client && r.attempt == start.attempt)
         {
@@ -596,6 +644,21 @@ pub(crate) fn create(call: Call) -> Pending {
         if *call.app.shutdown.borrow() || service.rooms.tasks.is_closed() {
             return Err(ServerError::conflict("server is stopping"));
         }
+        // a create stalled before admission cannot outlive its cancellation receipt.
+        let arrived = call.started;
+        if now.duration_since(arrived) >= JOIN
+            || admissions.cancelled.iter().any(|entry| {
+                arrived < entry.until
+                    && entry.session == session
+                    && entry.client == call.client
+                    && entry.attempt == start.attempt
+            })
+        {
+            return Err(ServerError::conflict(
+                "voice room attempt cancelled or expired",
+            ));
+        }
+        let rooms = &mut admissions.rooms;
         if rooms.iter().any(|r| r.session == session && r.running())
             || legacy.as_ref().is_some_and(|r| {
                 let state = r.owner.state();
@@ -640,6 +703,13 @@ pub(crate) fn create(call: Call) -> Pending {
     })
 }
 
+fn attempt_header(call: &Call) -> &str {
+    call.headers
+        .get("X-Ev-Voice-Attempt")
+        .and_then(|header| header.to_str().ok())
+        .unwrap_or_default()
+}
+
 fn valid_attempt(attempt: &str) -> bool {
     let bytes = attempt.as_bytes();
     bytes.len() == 36
@@ -668,6 +738,61 @@ pub(crate) fn end(call: Call) -> Pending {
         Ok(StatusCode::NO_CONTENT.into_response())
     })
 }
+pub(crate) fn release_attempt(call: Call) -> Pending {
+    Box::pin(async move {
+        let attempt = attempt_header(&call);
+        let session = call.param(0);
+        if !valid_attempt(attempt) || !ev_session::valid_id(session) {
+            return Err(ServerError::not_found("voice room not found"));
+        }
+        let service = super::service(&call.app);
+        let mut checked = false;
+        let room = loop {
+            let retry_at = {
+                let mut admissions = service.rooms.admissions.lock().unwrap();
+                let mut owners = admissions
+                    .rooms
+                    .iter()
+                    .filter(|room| bool::from(room.attempt.as_bytes().ct_eq(attempt.as_bytes())))
+                    .peekable();
+                let known = owners.peek().is_some();
+                let room = owners
+                    .find(|room| room.session == session && room.client == call.client)
+                    .cloned();
+                if let Some(room) = &room {
+                    room.request_stop("room ended by client", None);
+                } else if known {
+                    return Err(ServerError::not_found("voice room not found"));
+                }
+                if room.is_some() || checked {
+                    checked = true;
+                    // keep the fence even if the room's original receipt is evicted.
+                    match admissions.cancel_attempt(&call, attempt, Instant::now()) {
+                        None => break room,
+                        retry_at => retry_at,
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(retry_at) = retry_at {
+                tokio::time::sleep_until(retry_at.into()).await;
+                continue;
+            }
+            // an unknown attempt still requires an existing session. Check a cold
+            // session without loading it, then recheck admission under the lock.
+            let sessions = call.app.sessions.clone();
+            let session = session.to_owned();
+            tokio::task::spawn_blocking(move || sessions.describe(&session)).await??;
+            checked = true;
+        };
+        if let Some(room) = room {
+            room.released.cancelled().await;
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+}
+
 pub(crate) fn control(call: Call) -> Pending {
     Box::pin(async move {
         let room = super::service(&call.app).rooms.find(&call)?;

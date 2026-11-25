@@ -2446,6 +2446,12 @@ async fn info_advertises_route_capabilities() {
     assert!(
         capabilities
             .iter()
+            .any(|c| c == "voice-room-release-by-attempt-v1"),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
             .any(|c| c == "archive-turn-precondition-v1"),
         "{info}"
     );
@@ -2468,6 +2474,7 @@ async fn info_advertises_route_capabilities() {
                     | "goal-milestones-v1"
                     | "voice-room-v1"
                     | "voice-room-journal-identity-v1"
+                    | "voice-room-release-by-attempt-v1"
                     | "pod-image-hint-v1"
                     | "archive-turn-precondition-v1"
                     | "archive-incarnation-precondition-v1"
@@ -3987,6 +3994,7 @@ async fn info_keeps_the_provider_row_schema() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",
@@ -4046,6 +4054,7 @@ async fn info_reads_credentials_on_every_request() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",
@@ -4109,6 +4118,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "goal-milestones-v1",
             "voice-room-v1",
             "voice-room-journal-identity-v1",
+            "voice-room-release-by-attempt-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
             "archive-incarnation-precondition-v1",

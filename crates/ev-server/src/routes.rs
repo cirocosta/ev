@@ -83,6 +83,8 @@ pub(crate) struct Route {
 /// One request, as its handler sees it.
 pub(crate) struct Call {
     pub app: App,
+    /// When the request head arrived, before authentication and body reads.
+    pub started: std::time::Instant,
     /// Percent-decoded path parameters, in order.
     pub params: Vec<String>,
     pub query: HashMap<String, String>,
@@ -325,6 +327,7 @@ fn table() -> Vec<Route> {
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
         route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),
         route(M::POST, "/v1/sessions/{}/voice/rooms", CLIENT, Read(1024), Async(voice::room::create)),
+        route(M::DELETE, "/v1/sessions/{}/voice/rooms", CLIENT, Empty, Async(voice::room::release_attempt)),
         route(M::GET, "/v1/sessions/{}/voice/rooms/{}", CLIENT, Empty, Async(voice::room::status)),
         route(M::DELETE, "/v1/sessions/{}/voice/rooms/{}", CLIENT, Empty, Async(voice::room::end)),
         route(M::POST, "/v1/sessions/{}/voice/rooms/{}/control", CLIENT, Read(1024), Async(voice::room::control)),
