@@ -41,14 +41,13 @@ struct LogLines: Sendable {
         focused = AttributedString(whole[starts[start]...])
     }
 
-    /// Which segment of which log these were made from: the accepted
-    /// segment, not the request for it, so a page still loading leaves
-    /// the text on screen as it is.
+    /// Which answer of which log these were made from: the accepted
+    /// answer, not the request for it, so a page still loading leaves the
+    /// text on screen as it is, and two answers alike in their bounds are
+    /// told apart.
     struct Key: Hashable {
         var job: GitHub.JobKey?
-        var offset: Int
-        var end: Int
-        var total: Int
+        var accepted: Int
     }
 }
 
@@ -57,9 +56,8 @@ struct LogLines: Sendable {
 @MainActor @Observable
 final class LogPreparer {
     private var ready: (key: LogLines.Key, lines: LogLines)?
-    /// The segment being made ready now: an older one, done later, is not
-    /// kept.
-    @ObservationIgnored private var wanted: LogLines.Key?
+    /// The latest call of `prepare`: only it may publish.
+    @ObservationIgnored private var ticket = 0
     @ObservationIgnored private let make: @Sendable (String) async -> LogLines
 
     init(make: @escaping @Sendable (String) async -> LogLines = { text in
@@ -70,8 +68,8 @@ final class LogPreparer {
 
     /// The segment `log` shows, if it shows one.
     static func key(_ log: GitHub.LogModel) -> LogLines.Key? {
-        guard case let .readable(segment) = log.state else { return nil }
-        return LogLines.Key(job: log.selected, offset: segment.offset, end: segment.end, total: segment.total)
+        guard case .readable = log.state else { return nil }
+        return LogLines.Key(job: log.selected, accepted: log.accepted)
     }
 
     /// The lines of the segment `log` shows, once made ready.
@@ -80,15 +78,15 @@ final class LogPreparer {
         return ready.lines
     }
 
-    /// Makes the segment `log` shows ready, unless it is or is on its way.
+    /// Makes the segment `log` shows ready. Each call takes the slot: one
+    /// made ready for a segment no longer shown, done later, is dropped,
+    /// even when the one shown now was ready already.
     func prepare(_ log: GitHub.LogModel) async {
-        guard let key = Self.key(log), ready?.key != key, wanted != key,
-              case let .readable(segment) = log.state
-        else { return }
-        wanted = key
+        ticket += 1
+        let mine = ticket
+        guard let key = Self.key(log), ready?.key != key, case let .readable(segment) = log.state else { return }
         let made = await make(segment.text)
-        guard wanted == key else { return }
-        wanted = nil
+        guard ticket == mine else { return }
         ready = (key, made)
     }
 }
