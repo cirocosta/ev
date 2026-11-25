@@ -157,7 +157,8 @@ struct SessionMenu: View {
     }
 
     private func leave(problem: String?) {
-        sessions?.archived(SessionRef(server: model.client.endpoint.baseURL, id: model.id), problem: problem)
+        let ref = SessionRef(server: model.client.endpoint.baseURL, id: model.id)
+        sessions?.archived(ref, incarnation: model.info?.incarnation, problem: problem)
         dismiss()
     }
 }
