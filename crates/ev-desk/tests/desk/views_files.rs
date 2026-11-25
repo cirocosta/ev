@@ -962,7 +962,9 @@ fn opening_files_through_b_uses_b_even_with_a_listing_out() {
     let a = rig.desk().active_key().unwrap().clone();
     let tree_a = rig.desk().views().shown.unwrap();
     rig.desk().show_view(tree_a);
-    rig.settle("A's refresh is held", |_| bus.dir_calls().len() == 2);
+    rig.settle("A's refresh is held", |_| {
+        bus.dir_polled.lock().unwrap().len() == 2
+    });
     let b = ev_live::SessionKey::new(&a.machine, "second");
     rig.desk().open_session(&b);
     rig.settle("B's workspace is known", |desk| {
@@ -971,7 +973,9 @@ fn opening_files_through_b_uses_b_even_with_a_listing_out() {
             .any(|tab| tab.key == b && &*tab.data.facts().facts.cwd == "/w")
     });
     rig.desk().open_files_view();
-    rig.settle("B's listing is requested", |_| bus.dir_calls().len() == 3);
+    rig.settle("B's listing is requested", |_| {
+        bus.dir_polled.lock().unwrap().len() == 3
+    });
     assert_eq!(bus.dir_polled.lock().unwrap().last().unwrap().0, b);
     bus.answer_dir(2, Ok(&["new.txt"]));
     bus.answer_dir(1, Ok(&["old.txt"]));
