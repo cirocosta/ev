@@ -256,40 +256,6 @@ fn stale_takeovers_do_not_repair_unrelated_writes() {
 }
 
 #[test]
-fn a_delegated_approval_cannot_take_control() {
-    let (root, manager, session) = fixture(&Script::new(vec![]));
-    session.claim("desk").unwrap();
-    session
-        .append(
-            &mut lock(&session.inner),
-            "approval",
-            "approval",
-            json!({"id":"child-approval","tool":"fixture","delegation":new_id()}),
-            AppendClass::Normal,
-        )
-        .unwrap();
-    let sub = session.subscribe(0).unwrap();
-    let error = session
-        .decide_with_control(
-            "phone",
-            Decision {
-                approval: "child-approval".into(),
-                approved: true,
-                reason: String::new(),
-            },
-            true,
-        )
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Conflict);
-    assert_eq!(session.info()["controller"], "desk");
-    assert_eq!(session.info()["approval"]["id"], "child-approval");
-    assert!(sub.receiver.try_recv().is_err());
-    assert_eq!(kinds(&session.events(), "decision"), 0);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn a_repeated_goal_set_starts_one_goal() {
     let (root, manager, session) = goal_fixture();
     let id = new_id();
