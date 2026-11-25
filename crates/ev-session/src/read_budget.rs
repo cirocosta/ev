@@ -106,6 +106,9 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        if self.count == 0 {
+            return;
+        }
         let mut state = lock(&self.budget.state);
         state.outstanding -= self.count;
         state.generation = state.generation.wrapping_add(1);
@@ -142,9 +145,15 @@ mod tests {
         assert!(budget.try_start().is_some());
         assert!(budget.reserve(1).is_err());
         reserved.complete();
-        let another = budget.reserve(1).unwrap();
+        let mut another = budget.reserve(1).unwrap();
+        let generation = budget.generation();
         drop(reserved);
+        assert_eq!(lock(&budget.state).outstanding, 1);
+        assert_eq!(budget.generation(), generation + 1);
+        another.complete();
+        let generation = budget.generation();
         drop(another);
+        assert_eq!(budget.generation(), generation);
         assert_eq!(lock(&budget.state).outstanding, 0);
         assert_eq!(lock(&budget.state).active, 0);
     }
