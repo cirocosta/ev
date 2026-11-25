@@ -17,7 +17,7 @@
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
             case question, questionShort = "question-short"
-            case recovered
+            case recovered, missedSteer = "missed-steer"
             var id: String {
                 rawValue
             }
@@ -41,6 +41,7 @@
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
+                case .missedSteer: "Steer, Turn Ended"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 }
@@ -110,6 +111,7 @@
                 }
             case .recovered:
                 RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}
+            case .missedSteer: MissedSteerGallery()
             case .thinking: thinkingStates
             case .diff: diffStates
             case .voice:

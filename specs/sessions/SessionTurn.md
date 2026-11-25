@@ -10,7 +10,7 @@ alone cannot authorize another input ID.
 | `Post(1)`, `Post(2)` | The phone's [SessionModel](../../apps/ios/EvMobile/SessionDetail/SessionModel.swift) takes the turn ID captured by the displayed composer, creates the input ID and fixes the mode, text and attachments. Retry resends that request. |
 | `Admit`, `EndTurn` | [Session::submit](../../crates/ev-session/src/lib.rs) checks recorded IDs, validates the target turn and appends under the same owner lock that ends turns. A shell turn can refuse a steer while still running. |
 | `Timeout`, `Gateway`, `Deny`, `Receive`, `Observe` | HTTP completion and journal replay arrive independently. A proxy can forward an input and return an error with its own JSON code. The retry can be refused before looking up that ID. An observed input can settle the outgoing item. |
-| `TakeBack`, `Post(3)` | After a definitive refusal with no earlier unknown attempt, the person can take back the input and submit again under a fresh ID. Separately, after an explicit turn mismatch, the person can queue the input unbound under a fresh ID; the phone does not do so by itself, as the refusal speaks only for the journal that answered, and the model leaves journal replacement out. The [command contract](../../docs/http-api-commands.md#inputsubmit) specifies the optional reason on a 409 conflict. |
+| `TakeBack`, `Post(3)` | After a definitive refusal with no earlier unknown attempt, the person can take back the input and submit again under a fresh ID. A turn mismatch is such a refusal: the phone sends nothing by itself, as the refusal speaks only for the journal that answered, and the model leaves journal replacement out. Only the broken `conflict` variant queues automatically. The [command contract](../../docs/http-api-commands.md#inputsubmit) specifies the optional reason on a 409 conflict. |
 
 The bounded check starts with the composer showing a model or shell turn
 A. The server can advance from A through idle to B before the tap or the
@@ -45,13 +45,12 @@ an explicitly empty steering target. The Swift test
 | `.gateway.cfg` | A proxy returns a coded HTTP error for the original POST. Treating it as a refusal permits Take Back and another Send. Both inputs can reach the journal. |
 | `.forget.cfg` | The original is accepted and its receipt lost. Credentials expire before the retry. Taking that later refusal as proof of absence permits a second admission. |
 | `.fresh.cfg` | The server appends a steer. The reply is lost. Retrying it under a fresh ID records a second input. |
-| `.lateDedupe.cfg` | A steer is recorded and its receipt is lost. The turn ends before the retry reaches admission. Checking the turn before the recorded ID produces a false mismatch and a second journaled input. |
-| `.replacement.cfg` | Reachability witness with the correct guards. The target ends before admission and the phone successfully queues a replacement. |
+| `.replacement.cfg` | Reachability witness with the correct guards. The target ends before admission, the mismatch is a definitive refusal, and the person takes the input back and sends it anew. |
 
 The old iOS branch on every 409 conflict is the `conflict` variant.
 [OutgoingTests](../../apps/ios/EvMobileTests/OutgoingTests.swift) exercise
 a tap after A ends or B starts, first-attempt and post-timeout generic
-refusals, same-ID retry, and the typed mismatch that permits replacement.
+refusals, same-ID retry, and the typed mismatch that the person may answer with a new input.
 The
 [session tests](../../crates/ev-session/src/peers/tests/stops.rs) exercise
 an original arriving too late and an exact retry after an earlier

@@ -45,7 +45,9 @@ struct Composer: View {
     var body: some View {
         let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
-            if running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // words or images: an image handed back by Edit can wait for
+            // the turn's end as well as words can.
+            if running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
                 Picker("Send", selection: $mode) {
                     Text("Steer Now").tag(Command.InputMode.steer)
                     Text("After This Turn").tag(Command.InputMode.queue)
@@ -366,6 +368,12 @@ struct UnsentRow: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.inkDim)
                     .lineLimit(1)
+                // only what is known unsent is offered back to queue.
+                if missed {
+                    Text("Edit it to send After This Turn.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.inkDim)
+                }
             }
             Spacer(minLength: 8)
             // only what the server refused can become a new message; one
@@ -385,11 +393,17 @@ struct UnsentRow: View {
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(title): \(summary)")
+        .accessibilityLabel(missed ? "\(title): \(summary). Edit it to send After This Turn." : "\(title): \(summary)")
+    }
+
+    /// A steer refused because its turn ended, with no doubtful attempt
+    /// before it.
+    private var missed: Bool {
+        item.rejected && item.failure == SessionModel.missedTurn
     }
 
     private var title: String {
-        item.rejected ? "Not sent" : "Delivery unconfirmed"
+        missed ? "Its turn ended" : item.rejected ? "Not sent" : "Delivery unconfirmed"
     }
 
     /// The message's words, and its images when it has any: an image-only
