@@ -86,6 +86,11 @@ final class CodexRoom {
             var dropped = 0
         }
 
+        /// A cut is waiting for its answer: the speaker plays nothing.
+        var cutPending: Bool {
+            state.withLock { $0.cutPending }
+        }
+
         /// How the socket fared so far, for the record.
         var counted: String {
             state.withLock {
@@ -507,5 +512,13 @@ private final class Pacer: Sendable {
         guard let at else { return false }
         queue.asyncAfter(deadline: at, execute: send)
         return true
+    }
+}
+
+extension CodexRoom {
+    /// A cut the person made is still waiting for the server's answer;
+    /// once answered, the speaker plays the room's newer sound again.
+    var cutting: Bool {
+        media.cutPending
     }
 }

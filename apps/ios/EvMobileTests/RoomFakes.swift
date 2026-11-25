@@ -281,13 +281,18 @@ final class FakeLink: RoomLink, @unchecked Sendable {
     }
 }
 
-/// Waits until `done` holds, checking every millisecond for at most two
-/// seconds: a transition the test can see, not a guess at how long one
-/// takes. Fails the test when it never holds.
+/// Waits until `done` holds, for at most two seconds by the clock: a
+/// transition the test can see, not a guess at how long one takes. Fails
+/// the test when it never holds; stops at once when the test is cancelled.
 @MainActor
 func until(_ what: String, _ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-    for _ in 0 ..< 2000 where !done() {
-        try? await Task.sleep(for: .milliseconds(1))
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !done(), ContinuousClock.now < deadline {
+        do {
+            try await Task.sleep(for: .milliseconds(1))
+        } catch {
+            break
+        }
     }
     #expect(done(), "never: \(what)", sourceLocation: sourceLocation)
 }
