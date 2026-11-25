@@ -3,16 +3,17 @@ import EvKit
 import Foundation
 import Testing
 
-/// A start's first message outlives the app (#1566): kept from the start,
-/// found again by a store made after a relaunch, sent under its original
-/// id, and forgotten once the server has it.
+/// A start's first message outlives the app (#1566): on disk once the
+/// start returns, found by a store made after a relaunch, sent under its
+/// original id, and forgotten once the server has it, by its receipt or
+/// its journal record. Other sends touch nothing.
 @MainActor
 @Suite struct FirstInputTests {
-    let defaults: UserDefaults
+    let directory = FileManager.default.temporaryDirectory.appending(path: "first-inputs-\(UUID().uuidString)")
     let ref = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "s")
 
-    init() throws {
-        defaults = try #require(UserDefaults(suiteName: "first-inputs-\(UUID().uuidString)"))
+    func store() -> FirstInputs {
+        FirstInputs(directory: directory)
     }
 
     func model(_ first: FirstInput?, _ receipts: Receipts, _ firsts: FirstInputs) -> SessionModel {
@@ -35,30 +36,30 @@ import Testing
     func until(_ done: () -> Bool) async {
         for _ in 0 ..< 1000 where !done() {
             await Task.yield()
+            try? await Task.sleep(for: .milliseconds(1))
         }
     }
 
     @Test func theFirstMessageIsSentAgainAfterARelaunch() async {
-        let input = FirstInput(id: "i1", text: "fix the flaky test")
-        FirstInputs(defaults: defaults).keep(input, for: ref)
+        let (id, kept) = await store().start("fix the flaky test", for: ref)
+        #expect(kept)
         // the app ended before the session page sent it.
-        let relaunched = FirstInputs(defaults: defaults)
+        let relaunched = store()
         let found = relaunched.pending(ref)
-        #expect(found == input)
+        #expect(found == FirstInput(id: id, text: "fix the flaky test"))
         let receipts = Receipts()
-        let opened = model(found, receipts, relaunched)
-        await post(opened, receipts)
-        #expect(receipts.posted == ["i1"], "the original id, which the server knows if it has it")
+        await post(model(found, receipts, relaunched), receipts)
+        #expect(receipts.posted == [id], "the original id, which the server knows if it has it")
         #expect(relaunched.pending(ref) != nil, "kept while the receipt is out")
-        receipts.deliver("i1")
+        receipts.deliver(id)
         await until { relaunched.pending(ref) == nil }
-        #expect(FirstInputs(defaults: defaults).pending(ref) == nil)
+        #expect(store().pending(ref) == nil)
     }
 
-    @Test func aLostReceiptKeepsItAndARefusalForgetsIt() async {
-        let firsts = FirstInputs(defaults: defaults)
+    @Test func aLostReceiptKeepsItAndARefusalForgetsIt() async throws {
+        let firsts = store()
         let lost = FirstInput(id: "i1", text: "one")
-        firsts.keep(lost, for: ref)
+        try await firsts.keep(lost, for: ref)
         let receipts = Receipts()
         await post(model(lost, receipts, firsts), receipts)
         receipts.lose("i1")
@@ -67,21 +68,42 @@ import Testing
         }
         #expect(firsts.pending(ref) == lost, "delivery unknown: opening again sends it again")
 
-        let refused = FirstInput(id: "i2", text: "two")
-        firsts.keep(refused, for: ref)
         let again = Receipts()
-        await post(model(refused, again, firsts), again)
-        again.reject("i2")
-        await until { firsts.pending(ref) != refused }
-        #expect(firsts.pending(ref) == lost, "only the refused one goes")
+        await post(model(lost, again, firsts), again)
+        again.reject("i1")
+        await until { firsts.pending(ref) == nil }
+        #expect(firsts.pending(ref) == nil, "refused: never sent again")
     }
 
-    @Test func aDayOldStartIsNotSent() {
-        let firsts = FirstInputs(defaults: defaults)
+    /// The receipt is lost, but the journal records the input: that
+    /// settles it as surely as a receipt.
+    @Test func itsJournalRecordSettlesIt() async throws {
+        let firsts = store()
+        let input = FirstInput(id: String(format: "%032x", 7), text: "same text")
+        try await firsts.keep(input, for: ref)
+        let receipts = Receipts()
+        let opened = model(input, receipts, firsts)
+        opened.receive(liveFrame())
+        await post(opened, receipts)
+        receipts.lose(input.id)
+        try opened.receive(recordedInput(input.id, seq: 2))
+        await until { firsts.pending(ref) == nil }
+        #expect(firsts.pending(ref) == nil)
+    }
+
+    @Test func aStartWithNoMessageKeepsNothing() async {
+        let (_, kept) = await store().start("", for: ref)
+        #expect(kept)
+        #expect(store().pending(ref) == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.path()))
+    }
+
+    @Test func aDayOldStartIsNotSent() async throws {
+        let firsts = store()
         let then = Date(timeIntervalSince1970: 1_000_000)
-        firsts.keep(FirstInput(id: "i1", text: "late"), for: ref, now: then)
+        try await firsts.keep(FirstInput(id: "i1", text: "late"), for: ref, now: then)
         #expect(firsts.pending(ref, now: then.addingTimeInterval(60)) != nil)
-        #expect(firsts.pending(ref, now: then.addingTimeInterval(FirstInputs.lifetime)) == nil)
         #expect(firsts.pending(SessionRef(server: ref.server, id: "other"), now: then) == nil)
+        #expect(firsts.pending(ref, now: then.addingTimeInterval(FirstInputs.lifetime)) == nil)
     }
 }

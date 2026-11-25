@@ -124,7 +124,10 @@ final class SessionModel {
     /// Made a moment ago with no first message, as one begun by voice is.
     @ObservationIgnored private let fresh: Bool
     /// Where the first message waits on the phone until the server has it.
-    @ObservationIgnored private let firsts: FirstInputs
+    @ObservationIgnored let firsts: FirstInputs
+    /// The id of the first message `firsts` keeps for this session, while
+    /// it does (see SessionModel+First).
+    @ObservationIgnored var tracked: String?
 
     /// `first`, when given, shows at once as sent and goes out once the
     /// session is followed, with the same retry identity as any message.
@@ -140,6 +143,7 @@ final class SessionModel {
         self.info = info
         self.fresh = fresh
         self.firsts = firsts
+        tracked = firstID
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             let item = Outgoing(id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
@@ -214,6 +218,9 @@ final class SessionModel {
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
             handoff?.recorded(input.id)
+            if input.id == tracked {
+                Task { await settleFirst(input.id) }
+            }
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id }
             } else if outgoing.contains(where: { $0.id == input.id }) {
@@ -352,6 +359,7 @@ final class SessionModel {
     }
 
     private func deliver(_ item: Outgoing) async {
+        await holdFirst(item.id, at: "send")
         do {
             try await submit(.submit(
                 id: item.id,
@@ -360,7 +368,8 @@ final class SessionModel {
                 attachments: item.attachments,
                 turn: item.turn
             ))
-            firsts.settle(item.id)
+            await holdFirst(item.id, at: "receipt")
+            await settleFirst(item.id)
             // still here only if its record has not shown yet.
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].acknowledged = true
@@ -381,7 +390,7 @@ final class SessionModel {
                 outgoing[i].uncertain = outgoing[i].uncertain || !refused
                 outgoing[i].rejected = refused && !outgoing[i].uncertain
                 if outgoing[i].rejected {
-                    firsts.settle(item.id)
+                    await settleFirst(item.id)
                 }
             }
         }
