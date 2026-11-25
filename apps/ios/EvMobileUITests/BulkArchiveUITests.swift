@@ -28,10 +28,94 @@ final class BulkArchiveUITests: XCTestCase {
             ))
         }
 
+        /// Archives `id`, deletes it, and makes a new session under the same
+        /// id: another life of it, as another client might.
+        func replace(_ id: String, cwd: String) async throws {
+            _ = try await URLSession.shared.data(for: request("/v1/sessions/\(id)/archive", method: "PUT", body: "{}"))
+            _ = try await URLSession.shared.data(for: request("/v1/sessions/\(id)", method: "DELETE"))
+            try await create(id, cwd: cwd)
+        }
+
         func status(_ id: String) async throws -> String {
             let (data, _) = try await URLSession.shared.data(for: request("/v1/sessions/\(id)"))
             let entry = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             return entry["status"] as? String ?? ""
+        }
+    }
+
+    private func server(_ key: String) throws -> Server {
+        guard let spec = ProcessInfo.processInfo.environment[key] else {
+            throw XCTSkip("set TEST_RUNNER_\(key)=url,token of a throwaway server")
+        }
+        let parts = spec.split(separator: ",", maxSplits: 1).map(String.init)
+        return Server(url: parts[0], token: parts.count > 1 ? parts[1] : "")
+    }
+
+    /// Makes `count` idle sessions, opens the list, selects all; their ids.
+    private func selectAll(_ count: Int, on server: Server, app: XCUIApplication) async throws -> [String] {
+        let ids = (0 ..< count).map { _ in UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+        for id in ids {
+            try await server.create(id, cwd: Self.cwd(id))
+        }
+        app.launchEnvironment = ["EV_URL": "\(server.url)#throwaway", "EV_TOKEN": server.token]
+        app.launch()
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 20))
+        back.tap()
+        let select = app.buttons["bulk-select"].firstMatch
+        XCTAssertTrue(select.waitForExistence(timeout: 20), "no Select on the list")
+        for id in ids {
+            XCTAssertTrue(app.descendants(matching: .any)["session-\(id)"].firstMatch.waitForExistence(timeout: 10))
+        }
+        select.tap()
+        app.buttons["Select All"].firstMatch.tap()
+        return ids
+    }
+
+    private static func cwd(_ id: String) -> String {
+        let cwd = NSTemporaryDirectory() + "ev-bulk-\(id.prefix(8))"
+        try? FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        return cwd
+    }
+
+    private func confirm(_ app: XCUIApplication) {
+        app.buttons["bulk-archive"].firstMatch.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Archive '")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "one confirmation for all")
+        confirm.tap()
+    }
+
+    /// One picked life is replaced by another client before the archive:
+    /// the others are archived, the replacement is not, and one line says
+    /// so, with the list still selecting.
+    func testAMixedBatchSaysWhatHappened() async throws {
+        let server = try server("EV_BULK")
+        let app = XCUIApplication()
+        let ids = try await selectAll(3, on: server, app: app)
+        try await server.replace(ids[0], cwd: Self.cwd(ids[0]))
+        confirm(app)
+        let summary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'replaced'")).firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 20), "one line for the batch")
+        XCTAssertTrue(summary.label.contains("2 archived"), summary.label)
+        XCTAssertTrue(app.buttons["bulk-archive"].exists, "still selecting after a mixed batch")
+        keep("4-mixed", of: app)
+        let replaced = try await server.status(ids[0])
+        XCTAssertEqual(replaced, "idle", "the replacement is not archived")
+    }
+
+    /// A machine that cannot guard an archive by both turn and life gets
+    /// nothing sent: the rows are said to need archiving one at a time.
+    func testAnOlderServerArchivesNothingTogether() async throws {
+        let server = try server("EV_BULK_LEGACY")
+        let app = XCUIApplication()
+        let ids = try await selectAll(2, on: server, app: app)
+        confirm(app)
+        let summary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'one at a time'")).firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 20), "said, not sent")
+        keep("5-older-server", of: app)
+        for id in ids {
+            let status = try await server.status(id)
+            XCTAssertEqual(status, "idle", "nothing was archived")
         }
     }
 

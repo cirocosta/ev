@@ -39,9 +39,12 @@ struct BulkOutcome: Equatable {
     var replaced = 0
     /// Refused or not answered: its own reason was said for the last one.
     var failed = 0
+    /// On a machine that cannot guard an archive by both its turn and its
+    /// life: never sent, as one archived alone can be.
+    var unsupported = 0
 
     var settled: Bool {
-        changed + replaced + failed == 0
+        changed + replaced + failed + unsupported == 0
     }
 
     /// "16 archived · 1 became active · 1 could not be archived".
@@ -51,15 +54,25 @@ struct BulkOutcome: Equatable {
             changed > 0 ? "\(changed) became active" : nil,
             replaced > 0 ? "\(replaced) replaced" : nil,
             failed > 0 ? "\(failed) could not be archived" : nil,
+            unsupported > 0 ? "\(unsupported) need archiving one at a time on an older ev" : nil,
         ].compactMap(\.self).joined(separator: " · ")
     }
 }
 
 extension SessionsModel {
+    /// Whether the machine at `server` guards an archive by both the turn
+    /// and the life of the session, under its closing lock: only then are
+    /// several sent at once, as nothing a read missed can be closed.
+    func guardsBoth(_ server: URL) -> Bool {
+        guards(for: server) == true && guardsLife(for: server) == true
+    }
+
     /// Archives the sessions picked, each as the life picked and only if
     /// it is still idle, a few at a time, through the same rules as one
-    /// row's archive: nothing running is stopped. Rows that did not go
-    /// stay in the lists; `failure` says how all of it went.
+    /// row's archive. Only on machines that guard both the turn and the
+    /// life: elsewhere nothing is sent, and the rows are said to need
+    /// archiving one at a time. `failure` says how all of it went.
+    ///
     /// `one` archives a single row; the row's own archive unless a test
     /// stands in for the server.
     func archive(
@@ -69,11 +82,23 @@ extension SessionsModel {
             await self?.archive(row, stoppingTurn: false, turn: nil)
         }
         var outcome = BulkOutcome()
+        // one pass over the rows: each pick found by its key, not searched.
+        var byPick: [Picked: SessionInfo] = [:]
+        var lives: [SessionRef: String] = [:]
+        for row in sessions {
+            guard let pick = row.picked else { continue }
+            byPick[pick] = row
+            lives[pick.ref] = pick.incarnation
+        }
         var rows: [SessionInfo] = []
         for pick in picked {
-            if let row = sessions.first(where: { $0.picked == pick }), row.pickable {
-                rows.append(row)
-            } else if sessions.contains(where: { $0.ref == pick.ref && $0.incarnation != pick.incarnation }) {
+            if let row = byPick[pick], row.pickable {
+                if pick.incarnation.isEmpty || !guardsBoth(pick.ref.server) {
+                    outcome.unsupported += 1
+                } else {
+                    rows.append(row)
+                }
+            } else if let life = lives[pick.ref], life != pick.incarnation {
                 outcome.replaced += 1
             } else {
                 outcome.changed += 1
@@ -102,5 +127,62 @@ extension SessionsModel {
         }
         failure = outcome.settled ? nil : outcome.summary
         return outcome
+    }
+}
+
+/// The selection of the sessions list, while selecting (#1484). What a
+/// batch archives is what the confirmation named: the picks shown then,
+/// fixed when it is confirmed. While it runs nothing is picked or let go,
+/// and its result is applied only to the selection it came from.
+@MainActor @Observable
+final class BulkSelection {
+    var selecting = false
+    var picked: Set<Picked> = []
+    /// The picks a confirmation names, fixed when Archive is tapped.
+    private(set) var pending: Set<Picked> = []
+    private(set) var working = false
+    /// One for each time selecting begins: a batch's result is kept only
+    /// for the selection it began in.
+    private var round = 0
+
+    func begin() {
+        guard !working else { return }
+        (selecting, picked, round) = (true, [], round + 1)
+    }
+
+    func done() {
+        guard !working else { return }
+        (selecting, picked, pending) = (false, [], [])
+        round += 1
+    }
+
+    /// The picks among the rows shown: those hidden by search or scope
+    /// are not archived with them.
+    func shown(_ rows: [SessionInfo]) -> Set<Picked> {
+        picked.intersection(rows.compactMap(\.picked))
+    }
+
+    /// Fixes what Archive will send: the picks shown now.
+    func confirm(_ rows: [SessionInfo]) {
+        pending = shown(rows)
+    }
+
+    /// Archives what the confirmation named, through `run`, and applies
+    /// the outcome to this selection only if it is still the one it began
+    /// in.
+    func archive(_ run: (Set<Picked>) async -> BulkOutcome) async {
+        guard !working, !pending.isEmpty else { return }
+        let (batch, mine) = (pending, round)
+        working = true
+        let outcome = await run(batch)
+        working = false
+        pending = []
+        guard mine == round else { return }
+        // a full success leaves selecting; otherwise the picks stay, and
+        // those of rows that left the list are no longer shown.
+        if outcome.settled {
+            (selecting, picked) = (false, [])
+            round += 1
+        }
     }
 }
