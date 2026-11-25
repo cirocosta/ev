@@ -43,6 +43,8 @@ struct NewSessionView: View {
     @State private var attempt: Attempt?
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
+    /// The draft the waiting session took; nil for a voice start.
+    @State private var waitingDraft: String?
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -87,7 +89,10 @@ struct NewSessionView: View {
                 // then would have covered whatever was on screen.
                 Button("Open the session that started") {
                     self.waiting = nil
-                    text = ""
+                    if Self.consumes(submitted: waitingDraft, now: text) {
+                        text = ""
+                    }
+                    waitingDraft = nil
                     open(waiting)
                 }
                 .font(.footnote.weight(.semibold))
@@ -307,7 +312,9 @@ struct NewSessionView: View {
     /// `create`, with the choice checked where it goes.
     private func start(live: Bool = false) async {
         guard let target, !starting else { return }
-        let message = live ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // typing goes on while the session is made: only this draft is its.
+        let draft = live ? nil : text
+        let message = draft?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let asked = showing.current
         starting = true
         error = nil
@@ -329,13 +336,14 @@ struct NewSessionView: View {
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
                 waiting = Started(ref: ref, message: message)
+                waitingDraft = draft
                 return
             }
             started += 1
-            open(Started(ref: ref, message: message, live: live))
-            if !live {
+            if Self.consumes(submitted: draft, now: text) {
                 text = ""
             }
+            open(Started(ref: ref, message: message, live: live))
         } catch {
             self.error = error.localizedDescription
         }
@@ -397,70 +405,66 @@ private extension NewSessionView {
         return request == .starts && catalogOf != target?.id ? .waits : request
     }
 
-    /// Creates the session and says which machine it is on.
+    /// Creates the session and says which machine it is on, under an
+    /// attempt that a lost reply leaves for the next try to resume (#1499).
     func create(on target: Machine, project: String?) async throws -> (SessionInfo, URL) {
-        let place: EvClient.Place
-        switch self.place {
-        case .ownFolder: place = .ownFolder
-        case let .directory(path): place = .directory(path)
-        case let .repositories(repositories):
-            return try await create(from: repositories, on: target, project: project)
-        }
-        let settings = try checked(on: target)
-        let session = try await target.client.createSession(
-            place: place, project: project, permissions: permissions,
-            provider: settings.provider, model: settings.model, effort: settings.effort
-        )
-        return (session, target.id)
-    }
-
-    /// Starts from a repository. A stream that ends without its last frame
-    /// leaves the outcome unknown: the server may hold the session already.
-    /// So a try of the same request goes to the same machine under the same
-    /// id, which the server resumes, even if another machine is now the
-    /// least busy; only a different request starts another session. The
-    /// try goes with the model it first went with: the server resumes the
-    /// session as it made it, whatever the menu says by then.
-    func create(
-        from repositories: [EvClient.Repository], on target: Machine, project: String?
-    ) async throws -> (SessionInfo, URL) {
         let now = StartSettings(selection, usual: usualName)
-        var attempt = Attempt.next(
-            after: attempt, repositories: repositories, project: project, chosen: machine, target: target.id
-        )
+        var attempt = Attempt.next(after: attempt, place: place, project: project, chosen: machine, target: target.id)
         if attempt.settings == nil {
             // a new request: its choice is checked where it goes.
             _ = try checked(on: target)
         }
         guard attempt.confirms(now) else {
-            // the menu moved on since it was sent. said once, before it
+            // the menu moved on since it was sent: said once, before it
             // resumes as something other than what the menu shows.
             self.attempt = attempt
             throw StartRefusal(
-                "A start from this repository may already be under way, on \(attempt.settings?.model ?? "its model"). "
+                "A start here may already be under way, on \(attempt.settings?.model ?? "its model"). "
                     + "Start again to resume it as it was."
             )
         }
-        guard let client = model.client(for: attempt.machine) else {
-            throw URLError(.cannotFindHost)
-        }
+        guard let client = model.client(for: attempt.machine) else { throw URLError(.cannotFindHost) }
         self.attempt = attempt
-        let settings = attempt.settings ?? now
-        // the server tells each slow step; the last frame is the session.
-        let steps = client.createSession(
-            id: attempt.id, from: repositories, project: project, permissions: permissions,
+        do {
+            let session = try await send(on: client, id: attempt.id, project: project, attempt.settings ?? now)
+            self.attempt = nil
+            return (session, attempt.machine)
+        } catch let error as EvError where (400 ..< 500).contains(error.status) {
+            self.attempt = nil
+            throw error
+        }
+    }
+
+    /// One try of the start's request. From repositories the server tells
+    /// each slow step, and the last frame is the session.
+    func send(
+        on client: EvClient,
+        id: String,
+        project: String?,
+        _ settings: StartSettings
+    ) async throws -> SessionInfo {
+        let place: EvClient.Place
+        switch self.place {
+        case .ownFolder: place = .ownFolder
+        case let .directory(path): place = .directory(path)
+        case let .repositories(repositories):
+            let steps = client.createSession(
+                id: id, from: repositories, project: project, permissions: permissions,
+                provider: settings.provider, model: settings.model, effort: settings.effort
+            )
+            for try await step in steps {
+                switch step {
+                case let .progress(message): progress = message
+                case let .created(session): return session
+                }
+            }
+            // the stream throws when it ends without a session.
+            throw URLError(.badServerResponse)
+        }
+        return try await client.createSession(
+            id: id, place: place, project: project, permissions: permissions,
             provider: settings.provider, model: settings.model, effort: settings.effort
         )
-        for try await step in steps {
-            switch step {
-            case let .progress(message): progress = message
-            case let .created(session):
-                self.attempt = nil
-                return (session, attempt.machine)
-            }
-        }
-        // the stream throws when it ends without a session.
-        throw URLError(.badServerResponse)
     }
 }
 

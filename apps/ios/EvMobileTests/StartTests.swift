@@ -90,3 +90,30 @@ func anAnswerIsSpokenAsProse() {
     let answer = "## Done\n\nI fixed **two** tests in `store`.\n\n- one\n- two\n\n\(fence)sh\ncargo test\n\(fence)\n"
     #expect(LiveVoice.spoken(answer) == "Done\nI fixed two tests in store.\none\ntwo\nThere is code on screen.")
 }
+
+/// A plain start, into its own folder or a directory, keeps one identity
+/// across a lost reply, as a repository start does: the retry goes to the
+/// same machine under the same id, though another machine now ranks
+/// first. Another place or project is another start (#1499).
+@Test
+func aPlainStartKeepsOneIdentityAcrossALostReply() {
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    #expect(first.confirms(router) && first.settings == router)
+    let retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: b)
+    #expect(retry == first && retry.machine == a)
+    #expect(Attempt.next(after: first, place: .directory("/w"), project: nil, chosen: nil, target: a).id != first.id)
+    #expect(Attempt.next(after: first, place: .ownFolder, project: "p", chosen: nil, target: a).id != first.id)
+    // picking another machine by hand is a new start, not a failover.
+    #expect(Attempt.next(after: first, place: .ownFolder, project: nil, chosen: b, target: b).id != first.id)
+    #expect(Attempt.next(after: first, place: .repositories([ev]), project: nil, chosen: nil, target: a).id != first.id)
+}
+
+/// A started session takes only the draft it was started with: typing
+/// since then stays, and a voice start takes no draft at all (#1499).
+@Test
+func aStartTakesOnlyTheDraftItSent() {
+    #expect(NewSessionView.consumes(submitted: "A", now: "A"), "unchanged: cleared")
+    #expect(!NewSessionView.consumes(submitted: "A", now: "A and B"), "typed since: kept")
+    #expect(!NewSessionView.consumes(submitted: "A", now: ""), "nothing to clear")
+    #expect(!NewSessionView.consumes(submitted: nil, now: "B"), "a voice start takes none")
+}
