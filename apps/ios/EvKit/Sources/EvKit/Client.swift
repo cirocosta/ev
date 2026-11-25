@@ -249,17 +249,28 @@ public final class EvClient: Sendable {
     }
 
     /// Takes control first when another client holds it, then runs the
-    /// command: a phone acts for the same person as the desktop. A stop
-    /// of a named turn takes control only with the stop, on a server that
-    /// can (#1567): a stale stop then leaves the controller as it was.
+    /// command: a phone acts for the same person as the desktop. Only the
+    /// server's own refusal, a 409 `not_controller`, says nothing was done:
+    /// any other answer is passed on, never followed by a second command.
+    ///
+    /// A stop of a named turn takes control only with the stop, on a
+    /// server that can (#1567): a stale stop then leaves the controller as
+    /// it was. A stop already sent that way is never followed by a claim.
+    /// An older server, without `interrupt-take-control-v1`, gets the claim
+    /// and then the stop, as before: there a stale stop can still move
+    /// control.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
         do {
             return try await self.command(session, command)
-        } catch let e as EvError where e.code == "not_controller" {
-            if case let .interrupt(turn?, false) = command, !turn.isEmpty,
-               try await info().capabilities.contains(Self.interruptTakesControl) {
-                return try await self.command(session, .interrupt(turn: turn, takeControl: true))
+        } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
+            if case let .interrupt(turn, takeControl) = command {
+                if takeControl {
+                    throw e
+                }
+                if let turn, !turn.isEmpty, try await info().capabilities.contains(Self.interruptTakesControl) {
+                    return try await self.command(session, .interrupt(turn: turn, takeControl: true))
+                }
             }
             try await self.command(session, .claimControl)
             return try await self.command(session, command)

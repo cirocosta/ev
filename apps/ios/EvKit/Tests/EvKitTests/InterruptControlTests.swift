@@ -84,4 +84,27 @@ struct InterruptControlTests {
         #expect(asked[2].contains("control.claim"))
         #expect(!asked[3].contains("take_control"))
     }
+
+    /// A gateway's error that carries the same code says nothing about
+    /// whether the server ran the stop: nothing more is sent.
+    @Test func aGatewayErrorIsNotARefusal() async throws {
+        let client = ServerStub.client { _, _ in
+            ServerStub.Answer(
+                status: 502, body: Data(#"{"error":"bad gateway","code":"not_controller"}"#.utf8)
+            )
+        }
+        await #expect(throws: EvError.self) { try await client.commandClaiming("s", .interrupt(turn: "t1")) }
+        #expect(Self.asked(client).count == 1, "only the original request")
+    }
+
+    /// A stop sent with take_control and refused for control is not
+    /// followed by a claim of its own.
+    @Test func aRefusedGuardedStopIsNotFollowedByAClaim() async throws {
+        let client = ServerStub.client { _, _ in Self.notController }
+        await #expect(throws: EvError.self) {
+            try await client.commandClaiming("s", .interrupt(turn: "t1", takeControl: true))
+        }
+        #expect(Self.asked(client).count == 1)
+        #expect(!Self.asked(client).contains { $0.contains("control.claim") })
+    }
 }
