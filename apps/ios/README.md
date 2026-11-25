@@ -133,6 +133,39 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -only-testing:EvMobileUITests/RealWorkTests
 ```
 
+## Walk through a session
+
+`DriverTests` lets a person or an agent operate the app one step at a time,
+which replaces a scripted walkthrough. Start it against a server, then write
+each command to `in/<n>.cmd` in the drive directory and read the result from
+`out/<n>.txt`. `DriverTests.swift` lists every operation.
+
+```sh
+TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
+TEST_RUNNER_EV_DRIVE=/tmp/drive \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -only-testing:EvMobileUITests/DriverTests
+```
+
+To start a session with a model and follow it, send these commands in
+order:
+
+```text
+shot home
+at 0.5 0.09
+tap gpt-6.2-sol
+type Reply with the single word ok.
+button Start
+wait idle
+shot end
+```
+
+`at 0.5 0.09` opens the model menu under the title. To start in a
+repository, add `tap Repository`, then `tap` with the repository's label
+as the menu shows it, then `at 0.5 0.3` to close the menu, which stays
+open for more choices. This sends a real prompt and spends model tokens.
+
 ## When the app stops responding
 
 The app does not watch its own main thread: Instruments does, from

@@ -11,6 +11,8 @@ import XCTest
 ///     approve, deny  decide the waiting call
 ///     at X Y         tap that point of the screen, as fractions of it
 ///     tap LABEL      tap the first button whose label contains LABEL
+///     button NAME    tap the button named exactly NAME, such as Start
+///     id ID          tap the element with that accessibility identifier
 ///     press LABEL    long-press the first element whose label contains
 ///                    LABEL, as for a context menu
 ///     back           go back in the navigation stack
