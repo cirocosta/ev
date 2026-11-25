@@ -149,8 +149,14 @@ pub(crate) fn command(call: &Call) -> Reply {
                 )?;
             }
         }
-        Command::Decide(decision) => session.decide(client, decision.into())?,
-        Command::Answer(answer) => session.answer(client, answer.into())?,
+        Command::Decide(decision) => {
+            let take_control = decision.take_control;
+            session.decide_with_control(client, decision.into(), take_control)?;
+        }
+        Command::Answer(answer) => {
+            let take_control = answer.take_control;
+            session.answer_with_control(client, answer.into(), take_control)?;
+        }
         Command::Configure(change) => configure(call, &session, change)?,
         Command::Meta(meta) => {
             // the session names the client.

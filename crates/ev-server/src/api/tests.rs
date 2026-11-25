@@ -1513,6 +1513,246 @@ async fn identity_owner_device_uses_the_same_domain() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "both clients share one ordered command and receipt scenario"
+)]
+async fn decision_take_control_is_target_bound_and_receipts_do_not_claim() {
+    use ev_protocol::model::{Message, ToolCall};
+
+    #[derive(Clone)]
+    struct DecisionModel(ToolCall);
+    impl ev_session::RuntimeFactory for DecisionModel {
+        fn provider(
+            &self,
+            _: &ev_protocol::Settings,
+        ) -> Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+    impl ev_provider::Provider for DecisionModel {
+        fn model(&self) -> &'static str {
+            "decision-fixture"
+        }
+        fn complete(
+            &self,
+            request: &ev_provider::Request,
+            _: &std::sync::atomic::AtomicBool,
+            _: &mut dyn FnMut(ev_provider::Progress),
+        ) -> Result<ev_provider::Response, ev_provider::Error> {
+            let tool_calls = if request
+                .messages
+                .iter()
+                .rev()
+                .find(|m| matches!(m.role.as_str(), "user" | "tool"))
+                .is_some_and(|m| m.role == "tool")
+            {
+                vec![]
+            } else {
+                vec![self.0.clone()]
+            };
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "fixture".into(),
+                    tool_calls,
+                    ..Default::default()
+                },
+                usage: ev_protocol::model::Usage::default(),
+                stats: ev_provider::Stats::default(),
+            })
+        }
+    }
+
+    for target in ["question", "approval"] {
+        let (root, mut app) = fixture(true);
+        let (name, arguments) = if target == "question" {
+            (
+                "ask",
+                json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]}),
+            )
+        } else {
+            (
+                "write_file",
+                json!({"path":"fixture-output","content":"fixture"}),
+            )
+        };
+        let mut config = ev_session::Config::new(root.path().join("decision-sessions"));
+        config.user_home = root.path().to_owned();
+        config.config_directory = root.path().to_owned();
+        config.runtime = Some(std::sync::Arc::new(DecisionModel(ToolCall {
+            id: "decision-call".into(),
+            name: name.into(),
+            arguments,
+        })));
+        app.shared_mut().sessions = std::sync::Arc::new(ev_session::Manager::open(config).unwrap());
+        let id = "a".repeat(32);
+        let session = app
+            .sessions
+            .create(
+                &id,
+                root.path().to_str().unwrap(),
+                vec![],
+                ev_protocol::Settings {
+                    provider: "fixture".into(),
+                    model: "decision-fixture".into(),
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let route = crate::router(app.clone());
+        let command = |client: &str, body: Value| {
+            let request = Request::post(format!("/v1/sessions/{id}/commands"))
+                .header("X-Ev-Client", client)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            route.clone().oneshot(request)
+        };
+        let wait_for = |status| {
+            let session = session.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        let info = session.info();
+                        if info["status"] == status {
+                            return info;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let decision = |id: &Value, outcome, take_control| {
+            let mut body = if target == "question" {
+                if outcome {
+                    json!({"type":"question.answer","question":id,"answers":[{"text":"small"}]})
+                } else {
+                    json!({"type":"question.answer","question":id,"reason":"not now"})
+                }
+            } else {
+                json!({"type":"approval.decide","approval":id,"approved":outcome})
+            };
+            if take_control {
+                body["take_control"] = json!(true);
+            }
+            body
+        };
+
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let input =
+            |id| json!({"type":"input.submit","id":id,"text":"request a decision","mode":"steer"});
+        assert_eq!(
+            command("desk", input("b".repeat(32)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let first = wait_for(target).await[target]["id"].clone();
+        assert_eq!(
+            command("desk", decision(&first, false, false))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        wait_for("idle").await;
+        assert_eq!(
+            command("desk", input("c".repeat(32)))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let second = wait_for(target).await[target]["id"].clone();
+        assert_ne!(first, second);
+        let sub = session.subscribe(0).unwrap();
+        let control_frames = || {
+            sub.receiver
+                .try_iter()
+                .filter(|p| p.event["type"] == "control")
+                .count()
+        };
+        let stale = command("phone", decision(&first, true, true))
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(value(stale).await["code"], "conflict");
+        assert_eq!(session.info()[target]["id"], second);
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+
+        let accepted = decision(&second, true, true);
+        let mut malformed = accepted.clone();
+        malformed["take_control"] = json!("true");
+        assert_eq!(
+            command("phone", malformed).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let refused = command("phone", decision(&second, true, false))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(value(refused).await["code"], "not_controller");
+        if target == "question" {
+            let mut invalid = accepted.clone();
+            invalid["answers"] = json!([{"options":[99]}]);
+            assert_eq!(
+                command("phone", invalid).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(session.info()[target]["id"], second);
+        assert_eq!(control_frames(), 0);
+        assert_eq!(
+            command("phone", accepted.clone()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "phone");
+        assert_eq!(control_frames(), 1);
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(control_frames(), 1);
+        assert_eq!(
+            command("phone", accepted).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(control_frames(), 0);
+        let record = if target == "question" {
+            "answer"
+        } else {
+            "decision"
+        };
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|e| e["type"] == record)
+                .count(),
+            2
+        );
+        app.sessions.shutdown().unwrap();
+    }
+}
+
 async fn claim(app: &App, id: &str) -> Response {
     let path = format!("/v1/sessions/{id}/commands");
     request(app.clone(), "POST", &path, r#"{"type":"control.claim"}"#).await
@@ -2178,6 +2418,7 @@ async fn info_advertises_route_capabilities() {
                     | "archive-turn-precondition-v1"
                     | "interrupt-take-control-v1"
                     | "file-head-defer-v1"
+                    | "decision-take-control-v1"
             )
         )),
         "{info}"
@@ -3693,8 +3934,9 @@ async fn info_keeps_the_provider_row_schema() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
@@ -3750,8 +3992,9 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     let audit = provider_row(&signed_in, "audit");
@@ -3780,8 +4023,9 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
@@ -3802,8 +4046,9 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     let problem = provider_row(&mismatched, "audit")["problem"].clone();
@@ -3823,8 +4068,9 @@ async fn info_reads_credentials_on_every_request() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     app.sessions.shutdown().unwrap();
@@ -3847,8 +4093,9 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "voice-room-journal-identity-v1",
             "pod-image-hint-v1",
             "archive-turn-precondition-v1",
-            "interrupt-take-control-v1",
-            "file-head-defer-v1"
+            "file-head-defer-v1",
+            "interrupt-take-control-v1"
+            "decision-take-control-v1"
         ])
     );
     assert_eq!(info["defaults"]["effort"], "high");

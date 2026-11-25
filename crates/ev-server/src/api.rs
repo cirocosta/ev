@@ -191,8 +191,9 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::voice_room::JOURNAL_IDENTITY,
         ev_protocol::POD_IMAGE_HINT,
         ev_protocol::ARCHIVE_TURN_PRECONDITION,
-        ev_protocol::INTERRUPT_TAKE_CONTROL,
         "file-head-defer-v1",
+        ev_protocol::INTERRUPT_TAKE_CONTROL,
+        ev_protocol::DECISION_TAKE_CONTROL,
     ]);
     if app.jira.configured() {
         capabilities.push(ev_session::jira::CAPABILITY);

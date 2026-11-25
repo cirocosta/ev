@@ -2239,8 +2239,16 @@ impl Session {
         ev_provider::wake_cancelled();
     }
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
+        self.decide_with_control(client, decision, false)
+    }
+    pub fn decide_with_control(
+        &self,
+        client: &str,
+        decision: Decision,
+        take_control: bool,
+    ) -> Result<()> {
         let mut owner = lock(&self.inner);
-        self.action(&owner, client)?;
+        let transfer = self.admit_decision(&owner, client, take_control)?;
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
@@ -2263,6 +2271,11 @@ impl Session {
             .as_ref()
             .map(|a| text(a, "delegation").to_owned())
             .unwrap_or_default();
+        if transfer && !delegated.is_empty() {
+            return Err(SessionError::conflict(
+                "take control explicitly before deciding a delegated approval",
+            ));
+        }
         let machine = owner
             .state
             .view
@@ -2318,15 +2331,29 @@ impl Session {
         if delegated.is_empty() {
             owner.decision = Some(approved);
         }
+        if transfer {
+            self.claim_locked(&mut owner, client);
+        }
         self.changed.notify_all();
         Ok(())
     }
     pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
-        self.answer_raw(client, serde_json::to_value(answer)?)
+        self.answer_with_control(client, answer, false)
     }
-    pub(crate) fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
+    pub fn answer_with_control(
+        &self,
+        client: &str,
+        answer: ev_protocol::Answer,
+        take_control: bool,
+    ) -> Result<()> {
+        self.answer_raw(client, serde_json::to_value(answer)?, take_control)
+    }
+    fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
         let mut owner = lock(&self.inner);
-        self.action(&owner, client)?;
+        let transfer = self.admit_decision(&owner, client, take_control)?;
+        if take_control && owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
+        }
         let question = text(&answer, "question");
         if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
             // a retry of a recorded answer succeeds; question ids are random,
@@ -2362,8 +2389,24 @@ impl Session {
             AppendClass::Normal,
         )?;
         owner.answer = Some(answer);
+        if transfer {
+            self.claim_locked(&mut owner, client);
+        }
         self.changed.notify_all();
         Ok(())
+    }
+    /// Authorize a decision without changing control. Only a fresh durable
+    /// local decision may apply the returned transfer, under the same lock.
+    fn admit_decision(&self, owner: &Inner, client: &str, take_control: bool) -> Result<bool> {
+        if !take_control {
+            self.action(owner, client)?;
+            return Ok(false);
+        }
+        Self::admit_action(owner, client)?;
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        Ok(owner.controller != client)
     }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
         self.verify_workspace()?;

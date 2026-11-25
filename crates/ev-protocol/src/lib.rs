@@ -17,6 +17,9 @@ pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
 /// The server supports taking control with an interrupt of a named turn.
 pub const INTERRUPT_TAKE_CONTROL: &str = "interrupt-take-control-v1";
 
+/// The server supports taking control with a fresh local decision.
+pub const DECISION_TAKE_CONTROL: &str = "decision-take-control-v1";
+
 /// A directly owned delegation that prevents a lifecycle operation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChildBlocker {

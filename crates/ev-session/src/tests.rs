@@ -1564,6 +1564,7 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
         .answer_raw(
             "client",
             json!({"question":question["id"],"answers":[{"text":"small","options":[]}]}),
+            false,
         )
         .unwrap();
     done(&session);
