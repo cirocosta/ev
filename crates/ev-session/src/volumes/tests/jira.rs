@@ -219,6 +219,108 @@ fn refuses_to_reuse_a_capture_with_invalid_files() {
 }
 
 #[test]
+fn jira_retirement_replay_allows_creates_and_rechecks_capture_references() {
+    let mut fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let inputs = inputs(&http);
+    let input: VolumeInput = serde_json::from_value(inputs[0].clone()).unwrap();
+    let capture = fixture
+        .manager
+        .resolve_jira(
+            &input,
+            &fixture.manager.volume_store().unwrap(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let handle = &capture.volume;
+    let path = fixture.manager.get_volume(handle).unwrap().path;
+    let settings = || crate::Settings {
+        provider: "codex".into(),
+        model: "test-model".into(),
+        permissions: "ask".into(),
+        ..Default::default()
+    };
+    let worker = new_id();
+    let session = fixture
+        .manager
+        .create(
+            &worker,
+            path.to_str().unwrap(),
+            Vec::new(),
+            settings(),
+            None,
+        )
+        .unwrap();
+    fixture.close(&session);
+    drop(session);
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    fixture.manager.summaries().map.remove(&worker);
+    assert!(fixture.manager.with_links(&worker, |_, _| ()).is_none());
+
+    let manager = &fixture.manager;
+    let dependent = new_id();
+    std::thread::scope(|scope| {
+        let (entered, scanning) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let remove = scope.spawn(move || {
+            super::super::BEFORE_WORKING_REPLAY.set(Some(Box::new(move || {
+                entered.send(()).unwrap();
+                let _ = held.recv();
+            })));
+            manager.destroy_volume(handle)
+        });
+        scanning.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (finished, created) = std::sync::mpsc::channel();
+        let dependent = &dependent;
+        let fixture = &fixture;
+        let inputs = &inputs;
+        scope.spawn(move || {
+            let result = manager.create(
+                &new_id(),
+                fixture.source.to_str().unwrap(),
+                Vec::new(),
+                settings(),
+                None,
+            );
+            if finished.send(result.map(|_| ())).is_ok() {
+                let _ = finished.send(fixture.create(dependent, inputs).map(|_| ()));
+            }
+        });
+        // Keep the scan held until the unrelated create reports completion.
+        // Release even on a timeout, so the old implementation can unwind.
+        let result = created.recv_timeout(Duration::from_secs(5));
+        let admitted = if matches!(result, Ok(Ok(()))) {
+            Some(created.recv_timeout(Duration::from_secs(10)))
+        } else {
+            None
+        };
+        drop(release);
+        result
+            .expect("unrelated create blocked by journal replay")
+            .unwrap();
+        admitted
+            .unwrap()
+            .expect("Jira admission blocked by journal replay")
+            .unwrap();
+        let error = remove.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+        assert!(error.message.contains(dependent), "{error}");
+        assert!(
+            error.message.contains("retains this Jira capture"),
+            "{error}"
+        );
+    });
+    assert!(path.is_dir());
+    fixture.close(&manager.get(&dependent).unwrap());
+    manager.delete(&dependent).unwrap();
+    manager.destroy_volume(handle).unwrap();
+}
+
+#[test]
 fn jira_retirement_does_not_wait_for_a_store_reader() {
     let fixture = Fixture::new();
     let http = Http::start(route);
