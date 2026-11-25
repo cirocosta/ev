@@ -820,8 +820,8 @@ struct Item {
 }
 impl Item {
     fn into_replay(self, full: bool, overrides: &mut Vec<(String, String)>) -> Option<Value> {
-        let mut value = self.value.filter(|_| self.complete)?;
-        if full || value["type"] == "reasoning" {
+        let mut value = self.value?;
+        if self.complete && (full || value["type"] == "reasoning") {
             return Some(value);
         }
         if value["type"] == "function_call"
@@ -1229,11 +1229,9 @@ impl<'a> Stream<'a> {
                         name: name.into(),
                         arguments,
                     };
-                    if item.complete {
-                        // only store arguments that replay cannot reconstruct exactly.
-                        if serde_json::to_string(&call.arguments)? != item.arguments {
-                            value["arguments"] = Value::String(std::mem::take(&mut item.arguments));
-                        }
+                    // only store arguments that replay cannot reconstruct exactly.
+                    if serde_json::to_string(&call.arguments)? != item.arguments {
+                        value["arguments"] = Value::String(std::mem::take(&mut item.arguments));
                     }
                     message.tool_calls.push(call);
                 }
@@ -1946,10 +1944,20 @@ mod tests {
     }
     #[test]
     fn function_argument_fragments_are_reconstructed() {
-        let response=run(vec![json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"read"}}),json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}),json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"\"a\"}"}),json!({"type":"response.completed","response":{}})],false).unwrap();
+        let response=run(vec![json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"read"}}),json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{ \"path\" : "}),json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"\"a\" }"}),json!({"type":"response.completed","response":{}})],false).unwrap();
         assert_eq!(
             response.message.tool_calls[0].arguments,
             json!({"path":"a"})
+        );
+        let message: Message =
+            serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
+        let request = Request {
+            messages: vec![Arc::new(message)],
+            ..Request::default()
+        };
+        assert_eq!(
+            body("test-model", "high", false, &request).unwrap()["input"],
+            json!([{"type":"function_call","call_id":"c","name":"read","arguments":"{ \"path\" : \"a\" }"}])
         );
     }
     #[test]
