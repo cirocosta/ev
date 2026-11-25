@@ -645,6 +645,7 @@ impl<'a> Stream<'a> {
                 items: vec![
                     json!({"reasoning":self.reasoning,"reasoning_content":self.reasoning_content}),
                 ],
+                ..Replay::default()
             });
         }
         Ok(Response {
@@ -965,6 +966,7 @@ mod tests {
                             items: vec![
                                 json!({"reasoning":reasoning,"reasoning_content":reasoning_content})
                             ],
+                            ..Replay::default()
                         }),
                     ..Message::default()
                 }

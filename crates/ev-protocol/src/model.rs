@@ -81,6 +81,13 @@ pub struct Replay {
     pub model: String,
     #[serde(default, deserialize_with = "deserialize_default")]
     pub items: Vec<Value>,
+    /// Exact argument text keyed by call ID for partial replay.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub argument_overrides: Vec<(String, String)>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

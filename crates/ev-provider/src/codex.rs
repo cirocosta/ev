@@ -663,20 +663,10 @@ fn message_items(
         r.model == model && ["", "codex", "codex-output"].contains(&r.provider.as_str())
     });
     let full = replay.is_some_and(|r| r.provider == "codex-output" && message.role == "assistant");
-    let mut argument_overrides = Vec::new();
     if let Some(replay) = replay {
         for raw in &replay.items {
-            match raw["type"].as_str() {
-                Some("configuration_update") => continue,
-                Some("function_call_arguments") if replay.provider == "codex" => {
-                    if let (Some(id), Some(arguments)) =
-                        (raw["call_id"].as_str(), raw["arguments"].as_str())
-                    {
-                        argument_overrides.push((id, arguments));
-                    }
-                    continue;
-                }
-                _ => {}
+            if raw["type"] == "configuration_update" {
+                continue;
             }
             let mut raw = raw.clone();
             if full
@@ -707,13 +697,16 @@ fn message_items(
         }
         input.push(value);
     }
+    let argument_overrides = replay
+        .filter(|r| r.provider == "codex")
+        .map_or(&[][..], |r| r.argument_overrides.as_slice());
     for call in &message.tool_calls {
         let arguments = if let Some((_, arguments)) =
-            argument_overrides.iter().find(|(id, _)| *id == call.id)
+            argument_overrides.iter().find(|(id, _)| id == &call.id)
         {
-            (*arguments).into()
+            std::borrow::Cow::Borrowed(arguments.as_str())
         } else {
-            serde_json::to_string(&call.arguments)?
+            std::borrow::Cow::Owned(serde_json::to_string(&call.arguments)?)
         };
         input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":arguments}));
     }
@@ -826,20 +819,18 @@ struct Item {
     unindexed_part: Option<String>,
 }
 impl Item {
-    fn into_replay(self, full: bool) -> Option<Value> {
+    fn into_replay(self, full: bool, overrides: &mut Vec<(String, String)>) -> Option<Value> {
         let mut value = self.value.filter(|_| self.complete)?;
-        if !full && value["type"] != "reasoning" {
-            if value["type"] != "function_call" || value.get("arguments").is_none() {
-                return None;
-            }
-            // generic lowering owns call order; retain only the argument override.
-            value
-                .as_object_mut()
-                .expect("validated object")
-                .retain(|key, _| matches!(key.as_str(), "type" | "call_id" | "arguments"));
-            value["type"] = "function_call_arguments".into();
+        if full || value["type"] == "reasoning" {
+            return Some(value);
         }
-        Some(value)
+        if value["type"] == "function_call"
+            && let Some(Value::String(arguments)) = value.get_mut("arguments").map(Value::take)
+            && let Value::String(id) = value["call_id"].take()
+        {
+            overrides.push((id, arguments));
+        }
+        None
     }
     fn has_deltas(&self) -> bool {
         !self.parts.is_empty() || self.unindexed_part.is_some()
@@ -1174,6 +1165,7 @@ impl<'a> Stream<'a> {
                     provider: "codex".into(),
                     model: self.model.into(),
                     items: vec![checkpoint],
+                    ..Replay::default()
                 }),
                 ..Message::default()
             },
@@ -1256,16 +1248,18 @@ impl<'a> Stream<'a> {
             }
         }
         full &= completed_message || message.text.is_empty();
-        let replay: Vec<_> = self
+        let mut argument_overrides = Vec::new();
+        let items: Vec<_> = self
             .items
             .into_values()
-            .filter_map(|item| item.into_replay(full))
+            .filter_map(|item| item.into_replay(full, &mut argument_overrides))
             .collect();
-        if !replay.is_empty() {
+        if !items.is_empty() || !argument_overrides.is_empty() {
             message.replay = Some(Replay {
                 provider: if full { "codex-output" } else { "codex" }.into(),
                 model: self.model.into(),
-                items: replay,
+                items,
+                argument_overrides,
             });
         }
         Ok(Response {
@@ -1387,6 +1381,7 @@ mod tests {
                 provider: "codex-output".into(),
                 model: "gpt-test".into(),
                 items: vec![json!({"type":"function_call","call_id":"c1","name":"shell"})],
+                ..Replay::default()
             }),
             ..Message::default()
         };
@@ -1747,6 +1742,8 @@ mod tests {
         assert_eq!(response.message.tool_calls[0].arguments, json!({"x":1}));
         let message: Message =
             serde_json::from_slice(&serde_json::to_vec(&response.message).unwrap()).unwrap();
+        // older binaries forward partial replay items verbatim before generic lowering.
+        assert_eq!(message.replay.as_ref().unwrap().items, [] as [Value; 0]);
         let request = Request {
             messages: vec![Arc::new(message)],
             ..Request::default()
@@ -1805,6 +1802,7 @@ mod tests {
                 provider: "codex".into(),
                 model: "a".into(),
                 items: vec![json!({"type":"reasoning","encrypted_content":"opaque"})],
+                ..Replay::default()
             }),
             ..Message::default()
         };

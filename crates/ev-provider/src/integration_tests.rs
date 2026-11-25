@@ -775,6 +775,7 @@ fn claude_history_excludes_native_replay_and_quotes_original_roles() {
                 provider: "codex".into(),
                 model: "m".into(),
                 items: vec![json!({"encrypted":"secret"})],
+                ..Replay::default()
             }),
             ..Message::default()
         })],
