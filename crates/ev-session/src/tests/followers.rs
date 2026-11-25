@@ -791,6 +791,81 @@ fn a_child_approval_is_forwarded_then_withdrawn() {
 }
 
 #[test]
+fn a_delegated_approval_requires_an_explicit_claim() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 0);
+    let child = bound_child(&f, &parent);
+    let id = child.id();
+    // journal a pending approval without a worker racing the assertions.
+    {
+        let mut owner = lock(&child.inner);
+        child
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"task-turn"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        child
+            .append(
+                &mut owner,
+                "approval",
+                "approval",
+                json!({"id":"approve-1","tool":"write_file","arguments":{}}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    parent.reconcile_child_approval(&child, &id, Some("task-turn"));
+    parent.claim("desk").unwrap();
+    let sub = parent.subscribe(0).unwrap();
+    let decision = Decision {
+        approval: "approve-1".into(),
+        approved: true,
+        reason: String::new(),
+    };
+
+    let error = parent
+        .decide_with_control("phone", decision.clone(), true)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let error = parent.decide("phone", decision.clone()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotController);
+    assert_eq!(parent.info()["controller"], "desk");
+    assert_eq!(parent.info()["approval"]["delegation"], id);
+    assert_eq!(child.info()["approval"]["id"], decision.approval);
+    assert_eq!(kinds(&child.events(), "decision"), 0);
+    assert_eq!(kinds(&parent.events(), "decision"), 0);
+    assert!(sub.receiver.try_recv().is_err());
+
+    parent.claim("phone").unwrap();
+    let claim = sub.receiver.try_recv().unwrap().event;
+    assert_eq!(claim["type"], "control");
+    assert_eq!(claim["control"]["client"], "phone");
+    parent.decide("phone", decision.clone()).unwrap();
+
+    // a retry must succeed even when the child would refuse another forward.
+    child.claim("desk").unwrap();
+    parent.decide("phone", decision.clone()).unwrap();
+    assert_eq!(parent.info()["controller"], "phone");
+    assert!(
+        sub.receiver
+            .try_iter()
+            .all(|p| p.event["type"] != "control")
+    );
+    for session in [&child, &parent] {
+        assert!(session.info()["approval"].is_null());
+        let events = session.events();
+        assert_eq!(kinds(&events, "decision"), 1);
+        let recorded = events.iter().find(|e| e["type"] == "decision").unwrap();
+        assert_eq!(recorded["decision"], json!(decision));
+    }
+    f.close();
+}
+
+#[test]
 fn a_relaunch_after_a_restart_does_not_duplicate_the_child() {
     let f = Fixture::new();
     let parent = f.parent("gate:relaunch", 1);
