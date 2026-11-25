@@ -1,28 +1,30 @@
 import XCTest
 
 /// Selecting on a long Sessions list, on a physical iPhone (#1484): scroll
-/// hitches while browsing and while selecting, and how long a tap and
-/// Select All take to show. Point it at a throwaway server holding many
-/// idle sessions, as these tests select rows there but archive nothing:
+/// hitches while browsing and while every row is selected, as XCTest's
+/// presentation metric counts them, and that Select All and a tap pick
+/// exactly the rows they should. Point it at a throwaway server holding
+/// `count` idle sessions, as these tests select rows there but archive
+/// nothing:
 ///
-///     TEST_RUNNER_EV_LONG_LIST=url,token xcodebuild test ...
+///     TEST_RUNNER_EV_LONG_LIST=url,token,count xcodebuild test ...
 ///
-/// The times are measured through XCUITest, whose own round trips are in
-/// them: an upper bound, compared between runs of the same build.
+/// How long a selection takes to show is not measured here: XCUITest's
+/// probes of a long list cost more than the selection does. That needs a
+/// window the app scopes itself.
 @MainActor
 final class LongListTests: XCTestCase {
-    private func open(frames: Bool = false) throws -> XCUIApplication {
+    private var count = 0
+
+    private func open() throws -> XCUIApplication {
         guard let spec = ProcessInfo.processInfo.environment["EV_LONG_LIST"] else {
-            throw XCTSkip("set TEST_RUNNER_EV_LONG_LIST=url,token of a throwaway server")
+            throw XCTSkip("set TEST_RUNNER_EV_LONG_LIST=url,token,count of a throwaway server")
         }
-        let parts = spec.split(separator: ",", maxSplits: 1).map(String.init)
+        let parts = spec.split(separator: ",").map(String.init)
+        guard parts.count == 3, let count = Int(parts[2]) else { throw XCTSkip("EV_LONG_LIST is url,token,count") }
+        self.count = count
         let app = XCUIApplication()
-        app.launchEnvironment = [
-            "EV_URL": "\(parts[0])#throwaway", "EV_TOKEN": parts.count > 1 ? parts[1] : "", "EV_PHRASES": "off",
-        ]
-        if frames {
-            app.launchEnvironment["EV_FRAMES"] = "1"
-        }
+        app.launchEnvironment = ["EV_URL": "\(parts[0])#throwaway", "EV_TOKEN": parts[1], "EV_PHRASES": "off"]
         app.launch()
         // from the new session page, back to all sessions.
         let back = app.navigationBars.buttons.element(boundBy: 0)
@@ -41,6 +43,16 @@ final class LongListTests: XCTestCase {
         list.swipeUp(velocity: .fast)
         list.swipeDown(velocity: .fast)
         list.swipeDown(velocity: .fast)
+    }
+
+    /// Select All, until the count says every row of the fixture.
+    private func selectAll(_ app: XCUIApplication) {
+        app.buttons["Select All"].firstMatch.tap()
+        // as the phone's locale writes the number: "1,000" or "1.000".
+        let label = "\(count.formatted()) Selected"
+        let shown = app.staticTexts["bulk-count"].firstMatch
+        XCTAssertTrue(app.buttons["Deselect All"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(shown.label, label)
     }
 
     func testScrollingWhileBrowsing() throws {
@@ -62,77 +74,41 @@ final class LongListTests: XCTestCase {
         #else
             let app = try open()
             app.buttons["bulk-select"].firstMatch.tap()
-            app.buttons["Select All"].firstMatch.tap()
-            XCTAssertTrue(app.buttons["Deselect All"].firstMatch.waitForExistence(timeout: 10))
+            selectAll(app)
             let options = XCTMeasureOptions()
             options.iterationCount = 5
             measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
                 scroll(list(app))
             }
+            XCTAssertEqual(app.staticTexts["bulk-count"].firstMatch.label, "\(count.formatted()) Selected")
         #endif
     }
 
-    /// The app's frame meter (`EV_FRAMES`): frames, late frames, their
-    /// milliseconds, the milliseconds counted, and the longest gap so far.
-    private func meter(_ app: XCUIApplication) -> [Int] {
-        sleep(1) // published every 20 frames.
-        let value = app.descendants(matching: .any)["frame-meter"].value as? String ?? ""
-        return value.split(separator: " ").compactMap { Int($0) }
-    }
-
-    /// What the main thread lost while `work` ran, printed as LONGLIST.
-    private func measureMain(_ name: String, _ app: XCUIApplication, _ work: () -> Void) {
-        let before = meter(app)
-        let started = Date()
-        work()
-        let seconds = Date().timeIntervalSince(started)
-        let after = meter(app)
-        guard before.count >= 5, after.count >= 5 else { return XCTFail("no frame meter: \(after)") }
-        let late = after[1] - before[1], lateMs = after[2] - before[2]
-        let worst = after[4] > before[4] ? "\(after[4]) ms" : "under \(before[4]) ms (launch)"
-        print(String(
-            format: "LONGLIST %@: %.1f s, %d frames, %d late, %d ms late (%.1f ms/s), longest gap %@",
-            name, seconds, after[0] - before[0], late, lateMs, Double(lateMs) / seconds, worst
-        ))
-    }
-
-    /// Select All, then Deselect All, ten times, each until it shows.
-    func testSelectAllShowsTheCount() throws {
-        let app = try open(frames: true)
+    /// Select All picks every row of the fixture, Deselect All none, again
+    /// and again.
+    func testSelectAllPicksEveryRow() throws {
+        let app = try open()
         app.buttons["bulk-select"].firstMatch.tap()
-        let count = app.staticTexts["bulk-count"].firstMatch
-        measureMain("select-all", app) {
-            for _ in 0 ..< 10 {
-                app.buttons["Select All"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Deselect All"].firstMatch.waitForExistence(timeout: 10))
-                XCTAssertTrue(count.label.hasSuffix(" Selected"), count.label)
-                app.buttons["Deselect All"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Select All"].firstMatch.waitForExistence(timeout: 10))
-            }
+        for _ in 0 ..< 5 {
+            selectAll(app)
+            app.buttons["Deselect All"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["Select Sessions"].waitForExistence(timeout: 10))
         }
-        // the control: the same probes, with nothing tapped.
-        measureMain("probes-only", app) {
-            for _ in 0 ..< 20 {
-                XCTAssertTrue(app.buttons["Select All"].firstMatch.waitForExistence(timeout: 10))
-            }
-        }
-        app.buttons["Select All"].firstMatch.tap()
+        selectAll(app)
         keep("long-list-selecting", of: app)
     }
 
-    /// A tap on a row until its mark shows, and a tap that clears it.
-    func testATapSelectsARow() throws {
-        let app = try open(frames: true)
+    /// A tap picks one row, and a tap on it again lets it go.
+    func testATapPicksOneRow() throws {
+        let app = try open()
         app.buttons["bulk-select"].firstMatch.tap()
         let row = list(app).cells.element(boundBy: 2)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        measureMain("tap-row", app) {
-            for _ in 0 ..< 10 {
-                row.tap()
-                XCTAssertTrue(app.staticTexts["1 Selected"].waitForExistence(timeout: 5))
-                row.tap()
-                XCTAssertTrue(app.staticTexts["Select Sessions"].waitForExistence(timeout: 5))
-            }
+        for _ in 0 ..< 5 {
+            row.tap()
+            XCTAssertTrue(app.staticTexts["1 Selected"].waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.staticTexts["Select Sessions"].waitForExistence(timeout: 5))
         }
     }
 }
