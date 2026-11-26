@@ -27,8 +27,15 @@ private func reply(
 }
 
 private extension GitHub.ListModel {
-    /// The ticket `more()` must give.
+    /// The ticket reaching the last row must give.
     mutating func paged() throws -> GitHub.ListTicket {
+        let ticket = more(atEnd: true)
+        return try #require(ticket)
+    }
+
+    /// The ticket the view asks for on its own when `wantsMore`.
+    mutating func followed() throws -> GitHub.ListTicket {
+        #expect(wantsMore)
         let ticket = more()
         return try #require(ticket)
     }
@@ -37,6 +44,21 @@ private extension GitHub.ListModel {
         let ticket = refresh()
         return try #require(ticket)
     }
+}
+
+/// Follows `wantsMore` as the view does, answering each ask: the asks,
+/// and the phase shown after each answer, the last included.
+private func follow(
+    _ model: inout GitHub.ListModel, _ answer: (GitHub.ListTicket) -> GitHub.Page
+) -> ([GitHub.ListTicket], [GitHub.ListPhase]) {
+    var asked: [GitHub.ListTicket] = []
+    var phases = [model.phase]
+    while model.wantsMore, asked.count < 10, let ticket = model.more() {
+        asked.append(ticket)
+        model.apply(ticket, .success(answer(ticket)))
+        phases.append(model.phase)
+    }
+    return (asked, phases)
 }
 
 /// A model showing the live run `r1` of [a, b], then [c, d] from page 2.
@@ -146,7 +168,7 @@ struct WarmListTests {
         model.apply(model.open(pulls()), .success(reply([], "loading", revision: nil, checking: true)))
         #expect(model.phase == .loading)
         #expect(model.wantsMore, "the first page is asked for again")
-        let retry = try model.paged()
+        let retry = try model.followed()
         #expect(retry.cursor == 1)
         model.apply(retry, .success(reply([a, b], "live", next: 2, paging: "p1")))
         #expect(model.rows.map(\.id) == [a, b])
@@ -159,9 +181,125 @@ struct WarmListTests {
         model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
         #expect(model.rows.map(\.id) == [a, b])
         #expect(model.freshness?.stale == true)
-        #expect(model.wantsMore)
-        let check = try model.paged()
+        let check = try model.followed()
         #expect(check.refresh)
+    }
+
+    // MARK: tail demand (review P1)
+
+    /// A stale warm [A, B] is checked at once; B, the last row, appears
+    /// before or while that check runs. An unchanged live page 1 rebuilds
+    /// nothing, so B never appears again: the demand must be kept.
+    @Test(arguments: [false, true]) func tailDemandOutlivesTheAutomaticCheck(whileHeld: Bool) throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
+        let check: GitHub.ListTicket
+        if whileHeld {
+            check = try model.followed()
+            let none = model.more(atEnd: true)
+            #expect(none == nil, "the check in flight is not doubled")
+        } else {
+            check = try model.paged()
+            #expect(!model.wantsMore, "the check is in flight")
+        }
+        #expect(check.cursor == 1 && check.refresh)
+        let rebuilds = model.rebuilds
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")), visible: [a, b])
+        #expect(model.rebuilds == rebuilds && model.anchor == nil, "unchanged rows are not rebuilt")
+        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(tails.map(\.cursor) == [2])
+        #expect(tails.map(\.paging) == ["p1"], "page 2 continues the live run")
+        #expect(model.rows.map(\.id) == [a, b, c, d])
+    }
+
+    @Test func noTailDemandAsksNoPageTwo() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: true)))
+        let check = try model.followed()
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(tails.isEmpty, "a check made only because the rows were stale does not page")
+        #expect(model.rows.map(\.id) == [a, b])
+    }
+
+    // MARK: a pending cold read (review P2)
+
+    @Test func loadingTwiceThenLiveIsPaced() {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([], "loading", revision: nil, checking: true)))
+        var answers = [
+            reply([], "loading", revision: nil, checking: true),
+            reply([a, b], "live", next: 2, paging: "p1"),
+        ]
+        let (retries, phases) = follow(&model) { _ in answers.removeFirst() }
+        #expect(([first] + retries).count == 3, "three page 1 requests")
+        #expect(retries.map(\.delay) == [.seconds(1), .seconds(2)], "each retry waits longer")
+        #expect(retries.allSatisfy { $0.cursor == 1 && $0.refresh })
+        #expect(!phases.contains(.empty), "pending is never shown as empty")
+        #expect(model.rows.map(\.id) == [a, b] && model.phase == .ready)
+        #expect(!model.wantsMore)
+    }
+
+    @Test func aLoadingBudgetEndsInAnExplicitRetry() throws {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([], "loading", revision: nil, checking: true)))
+        let (retries, phases) = follow(&model) { _ in reply([], "loading", revision: nil, checking: true) }
+        #expect(([first] + retries).count == 4, "the first ask and three retries")
+        #expect(retries.map(\.delay) == [.seconds(1), .seconds(2), .seconds(4)])
+        #expect(!model.wantsMore, "no more automatic asks")
+        let none = model.more()
+        #expect(none == nil)
+        guard case .failed = model.phase else {
+            Issue.record("a spent budget offers Try Again, not \(model.phase)")
+            return
+        }
+        #expect(!phases.contains(.empty))
+        let retry = try model.revalidated()
+        #expect(retry.cursor == 1 && retry.delay == .zero, "Try Again asks at once, with a new budget")
+        model.apply(retry, .success(reply([], "loading", revision: nil, checking: true)))
+        #expect(model.phase == .loading && model.wantsMore)
+    }
+
+    @Test func leavingTheFilterDropsAPacedRetry() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([], "loading", revision: nil, checking: true)))
+        let paced = try model.followed()
+        #expect(paced.delay > .zero)
+        let closed = model.open(GitHub.ListQuery(server: server, repository: repo, kind: .pull, state: "closed"))
+        #expect(model.inFlight == closed, "the paced retry is no longer the one to send")
+        let late = model.apply(paced, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        #expect(!late)
+        #expect(!model.wantsMore)
+    }
+
+    // MARK: a failed check's badge (review P2)
+
+    /// The badge said checking, or fresh; the check fails in transport.
+    /// The rows and the last check time stay, the badge says stale, and
+    /// a successful retry of the same revision rebuilds nothing.
+    @Test(arguments: [true, false]) func aFailedCheckShowsStaleNotChecking(checking: Bool) throws {
+        var model = GitHub.ListModel()
+        let at = "2026-11-25T10:00:00Z"
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", checking: checking, at: at)))
+        #expect(model.freshness?.checking == checking && model.freshness?.stale == false)
+        let check = checking ? try model.followed() : try model.paged()
+        let rebuilds = model.rebuilds
+        model.apply(check, .failure(URLError(.timedOut)), visible: [b])
+        #expect(model.rows.map(\.id) == [a, b])
+        #expect(!model.revalidating)
+        #expect(model.freshness == GitHub.Freshness(fetchedAt: EvTime.parse(at), stale: true, checking: false))
+        #expect(model.pageError != nil, "a retry is offered")
+
+        let tapped = model.more()
+        let retry = try #require(tapped)
+        #expect(retry.cursor == 1 && retry.refresh)
+        let later = "2026-11-25T10:01:00Z"
+        model.apply(retry, .success(reply([a, b], "live", next: 2, paging: "p1", at: later)), visible: [b])
+        #expect(model.rebuilds == rebuilds, "no row rebuild")
+        #expect(model.anchor == nil, "no anchor change")
+        #expect(model.freshness == GitHub.Freshness(fetchedAt: EvTime.parse(later), stale: false, checking: false))
     }
 
     @Test func anUnavailableRevalidationKeepsThePrefixAndRetriesPageOne() throws {
@@ -292,5 +430,31 @@ extension GitHubClientTests {
         try await load(model.open(pulls(warm: false)))
         let legacy = await queries.seen.last
         #expect(legacy == "state=open&page=1", "no warm parameters for a server without the capability")
+    }
+
+    /// Leaving the list cancels its paced retry before it is sent.
+    @Test func leavingTheListSendsNoPacedRetry() async throws {
+        let queries = Queries()
+        StubProtocol.answer = { request in
+            await queries.note(request.url?.query ?? "")
+            let body = #"{"repository":"o/r","kind":"pull","state":"open","page":1,"items":[],"next":null,"#
+                + #""source":"loading","checking":true}"#
+            return (200, Data(body.utf8))
+        }
+        let client = stubClient()
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        let answer = await client.githubList(for: first)
+        try model.apply(first, #require(answer))
+        #expect(model.phase == .loading)
+        let asked = model.more()
+        let paced = try #require(asked)
+        #expect(paced.delay > .zero)
+        let left = Task { await client.githubList(for: paced) }
+        left.cancel()
+        let sent = await left.value
+        #expect(sent == nil, "a cancelled ask has no answer to apply")
+        let seen = await queries.seen
+        #expect(seen.count == 1, "only the first ask reached the server")
     }
 }

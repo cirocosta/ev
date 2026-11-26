@@ -34,3 +34,9 @@ func aServerClockAheadIsNotInTheFuture() {
     let caption = WarmFreshness.caption(ahead, checking: false, now: now)
     #expect(!caption.contains("in "), "\(caption)")
 }
+
+@Test
+func aFailedCheckWithNoTimeSaysItFailedNotThatItWasNeverTried() {
+    let failed = GitHub.Freshness(fetchedAt: nil, stale: true, checking: false)
+    #expect(WarmFreshness.caption(failed, checking: false, now: now) == "Could not check GitHub")
+}
