@@ -339,6 +339,8 @@ impl Desk {
                 tab.data.composer.attach.saved(),
             );
             self.drop_chips(&mut tab.data);
+            tab.data
+                .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
             tab.data.release(self.wiring.hub());
             self.tabs_changed();
             if focused {

@@ -137,6 +137,66 @@ fn busy_layout_cache_preserves_transformed_inline_overview() {
 }
 
 #[test]
+fn busy_layout_cache_first_pinch_refines_without_more_input() {
+    use std::time::Duration;
+    let mut rig = Rig::with_journal(&journal(&[("draw it", WIDE)]));
+    rig.resize(700.0, 700.0);
+    rig.settle("ready wide diagram", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.view().surface().shown_rows().any(|r| {
+                r.chunk
+                    .is_some_and(|c| c.hit_rect(Hit::Pan(true).id()).is_some())
+            })
+        })
+    });
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump();
+    let row = canvas(&mut rig);
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    let overview = images(&rig, row.1);
+    assert_ne!(overview, []);
+    let overview_keys: Vec<_> = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|shown| shown.id == row.0)
+        .unwrap()
+        .chunk
+        .unwrap()
+        .images()
+        .iter()
+        .flat_map(|image| [image.key, image.fallback])
+        .collect();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let hold = rig.desk().hold_diagram_layout_cache();
+    hold(&mut || {
+        let at = (row.1.x + 100.0, row.1.y + 30.0);
+        pinch(&mut rig, at, 1.0, Phase::Began);
+        pinch(&mut rig, at, 0.0, Phase::Ended);
+    });
+    let transformed = images(&rig, row.1);
+    gate.hold(false);
+    assert_ne!(transformed, overview, "the pinch transformed the overview");
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump(); // only real wakes, not another input or a forced frame
+    let ready = images(&rig, row.1);
+    assert!(
+        ready
+            .iter()
+            .any(|(image, _)| !overview_keys.contains(&image.key)),
+        "first pinch must draw sharp detail after loader wakes"
+    );
+    assert!(transformed.iter().all(|draw| ready.contains(draw)));
+    assert_eq!(canvas(&mut rig), row);
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert_rests(&mut rig, "first inline refinement");
+}
+
+#[test]
 fn busy_layout_cache_preserves_ready_inline_detail() {
     use std::time::Duration;
     let mut rig = Rig::with_journal(&journal(&[("draw it", WIDE)]));
@@ -600,13 +660,9 @@ fn held_inline_refinement_keeps_overview_and_late_tiles_cannot_undo_fit_or_sourc
         "bounded visible work"
     );
     assert_eq!(canvas(&mut rig), before);
-    let feed = rig.desk().feed().unwrap();
-    let index = feed.index_of(before.0).unwrap();
-    feed.pan(index, 100_000.0);
-    rig.send(Event::Visibility(true));
-    rig.pump();
-    let edge = images(&rig, before.1);
     wheel(&mut rig, before.1, (-100_000.0, 0.0), Phase::Began);
+    let edge = images(&rig, before.1);
+    wheel(&mut rig, before.1, (-100_000.0, 0.0), Phase::Changed);
     assert_eq!(
         images(&rig, before.1),
         edge,
@@ -658,6 +714,7 @@ fn held_inline_refinement_keeps_overview_and_late_tiles_cannot_undo_fit_or_sourc
     gate.hold(true);
     pinch(&mut rig, point, 3.0, Phase::Changed);
     let feed = rig.desk().feed().unwrap();
+    let index = feed.index_of(before.0).unwrap();
     feed.toggle_source(index);
     rig.send(Event::Visibility(true));
     rig.pump();

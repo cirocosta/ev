@@ -495,7 +495,11 @@ impl Desk {
                 {
                     self.refinement_work[1] += 1;
                 }
-                self.tabs.get_mut(index).unwrap().data.retire_refinement();
+                self.tabs
+                    .get_mut(index)
+                    .unwrap()
+                    .data
+                    .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
             }
         }
         if !covered {
@@ -1108,6 +1112,8 @@ impl Desk {
         while !self.tabs.is_empty() {
             if let Some(mut tab) = self.tabs.close(0) {
                 self.drop_chips(&mut tab.data);
+                tab.data
+                    .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
                 tab.data.release(self.wiring.hub());
             }
         }

@@ -386,13 +386,14 @@ impl Pictures {
         (key, state)
     }
 
-    // no source hashing, layout, or destruction under a UI lookup guard.
     #[cfg(feature = "probe")]
     pub(crate) fn with_layout_cache_held(&self, f: impl FnOnce()) {
         let _held = self.layouts.lock();
         f();
     }
 
+    // Harnesses use the cache as an oracle; input and paint use the prepared chunk.
+    #[cfg(any(test, feature = "perf"))]
     pub(crate) fn ready_layout(&self, key: ImageKey) -> Option<Arc<Diagram>> {
         let layouts = self.layouts.try_lock()?;
         layouts.get(&key)?.as_ref().ok().map(Arc::clone)

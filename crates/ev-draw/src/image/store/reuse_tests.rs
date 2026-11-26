@@ -546,7 +546,16 @@ fn retiring_ready_scoped_owners_skips_an_unrelated_backlog() {
         store.register(ImageKey(n), Some(SIZE), replacement);
         store.demand(ImageKey(n));
     }
-    drop(owners);
+    let retired: Vec<_> = owners
+        .into_iter()
+        .map(|owner| owner.detach().unwrap())
+        .collect();
+    assert_eq!(
+        retired.iter().map(RetiredImage::bytes).sum::<usize>(),
+        4 * 2 * BYTES
+    );
+    assert_eq!(store.stats().decoded_bytes, 0);
+    assert_eq!(store.stats().texture_bytes, 0);
     let queue = store.shared().queue.lock();
     assert_eq!(queue.jobs.len(), 64);
     assert_eq!(queue.scoped_retire_visits, 0);
@@ -560,10 +569,13 @@ fn retiring_scoped_owners_removes_queued_admissions() {
         let owner = store.register_scoped(key, Some(SIZE), replacement).unwrap();
         store.demand(key);
         assert_eq!(store.shared().queue.lock().jobs.len(), 1);
-        drop(owner);
-        assert!(store.shared().queue.lock().jobs.is_empty());
+        assert!(owner.detach().is_none());
+        let queue = store.shared().queue.lock();
+        assert!(queue.jobs.is_empty());
+        drop(queue);
         assert!(!store.contains(key));
     }
+    assert_eq!(store.shared().queue.lock().scoped_retire_visits, 1000);
 }
 
 #[test]

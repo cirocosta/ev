@@ -55,7 +55,7 @@ use adopt::{Built, Candidate, FileRevision, Request};
 use keys::DiagramKeys;
 #[cfg(feature = "probe")]
 pub use retire::CloseStats;
-pub(crate) use retire::Retirement;
+pub(crate) use retire::{RetiredTiles, Retirement, TileRetirement};
 
 /// The width of a front-matter key, before its value.
 pub const KEY_WIDTH: f32 = 120.0;

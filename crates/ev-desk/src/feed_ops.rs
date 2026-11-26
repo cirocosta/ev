@@ -123,11 +123,15 @@ impl Desk {
                     }
                 }
             }
-            Hit::Fit => tab.data.fit_diagram(index),
-            Hit::Source => tab.data.toggle_source(index),
-            Hit::Pan(right) => tab
+            Hit::Fit => tab
                 .data
-                .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
+                .fit_diagram(index, self.md_retirement.tiles(self.wiring.hub())),
+            Hit::Source => tab.data.toggle_source(index),
+            Hit::Pan(right) => tab.data.pan(
+                index,
+                if right { PAN_STEP } else { -PAN_STEP },
+                self.md_retirement.tiles(self.wiring.hub()),
+            ),
             Hit::OpenSettings => self.recover_credential_at(tab_index, click, &row),
             Hit::Decide(approved) => {
                 if click.hit.present

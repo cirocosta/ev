@@ -18,6 +18,7 @@
 //! Limits: chunk-local coordinates are `f32`; text placed in a chunk is
 //! left to right.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use crate::arena::{Arena, Lease, Range};
@@ -80,8 +81,7 @@ pub fn set_trace(on: bool) {
     TRACE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Identity and local size of a tiled image before clipping.
-#[derive(Clone, Copy)]
+/// Identity, local size and prepared layout of a tiled image before clipping.
 pub struct ImageContent {
     pub key: ImageKey,
     pub size: Size,
@@ -89,6 +89,14 @@ pub struct ImageContent {
     pub raster: [u32; 4],
     pub factor: f32,
     pub first: usize,
+    /// Application-owned layout shared by this drawing and its higher-resolution views.
+    pub layout: Arc<dyn Any + Send + Sync>,
+}
+
+impl ImageContent {
+    pub fn layout<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.layout).downcast().ok()
+    }
 }
 
 /// An immutable run of instances in local coordinates.
@@ -163,8 +171,8 @@ impl Chunk {
         &self.images
     }
 
-    pub fn image_content(&self) -> Option<ImageContent> {
-        self.image_content.as_deref().copied()
+    pub fn image_content(&self) -> Option<&ImageContent> {
+        self.image_content.as_deref()
     }
 
     /// The atlas epoch the chunk was built in, or `None` when it holds no
