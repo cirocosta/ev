@@ -328,23 +328,9 @@ extension Attempt {
         try await client.command(session, openingCommand)
     }
 
-    @MainActor
-    mutating func pin(
-        to client: EvClient, in model: SessionsModel, requiresIssueSupport: Bool, machineName: String
-    ) async throws {
+    mutating func pin(to client: EvClient) throws {
         pairing = client.endpoint
         try validateOpeningCommand()
-        // Keep the same credential across the capability read and start.
-        guard requiresIssueSupport else { return }
-        let capabilities: [String] = if let info = model.machines.first(where: { $0.id == machine })?.info {
-            info.capabilities
-        } else {
-            try await client.info().capabilities
-        }
-        guard capabilities.contains(GitHub.issueInputCapability) else {
-            throw StartRefusal("Update ev on \(machineName) to start with GitHub issue inputs.")
-        }
-        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
     }
 
     /// One try of the start's request; from repositories, step by step.

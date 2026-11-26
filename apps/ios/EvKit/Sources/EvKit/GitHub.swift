@@ -26,8 +26,6 @@ public enum GitHub {
         public var repositories: [Repository]
     }
 
-    public static let issueInputCapability = "github-issue-input-v1"
-
     public enum RepositoryView: String, Sendable {
         case viewer, counts
     }
