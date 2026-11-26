@@ -394,3 +394,39 @@ fn changing_checkouts_retires_the_old_cold_page_timer() {
     assert_eq!(server.seen_where("GET", &old).len(), 1);
     assert_eq!(server.seen_where("GET", &new).len(), 1);
 }
+
+#[test]
+fn retry_revalidates_after_a_paging_conflict() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "paging");
+    server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":1,"source":"live","paging":"old-run","next":2,"items":[{"number":42,"title":"Fix paging","state":"open","author":{"login":"maya"}}]}));
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix paging");
+    rig.click_label("#42 Fix paging");
+    wait_label(&mut rig, "Discussion on paging");
+    server.set_route(
+        "GET",
+        &pulls,
+        409,
+        json!({"code":"conflict","error":"Paging snapshot moved"}),
+    );
+    rig.click_label("Load More");
+    wait_label(&mut rig, "Retry list");
+    assert!(rig.center_of("Discussion on paging").is_some());
+    repo(&server, "paging");
+    rig.click_label("Retry list");
+    rig.settle("retry reached server", |_| {
+        server
+            .seen_where("GET", &pulls)
+            .iter()
+            .filter(|seen| !seen.path.starts_with(&format!("{pulls}/")))
+            .count()
+            == 3
+    });
+    let calls = server.seen_where("GET", &pulls);
+    assert_eq!(
+        calls.last().unwrap().path,
+        format!("{pulls}?page=1&warm=1&refresh=1")
+    );
+    assert!(rig.center_of("Discussion on paging").is_some());
+}
