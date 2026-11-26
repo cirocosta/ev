@@ -269,6 +269,7 @@ pub struct Host<A: Adapter> {
     /// stays editable while it is out: an answer that finds the buffer
     /// changed is offered, never applied over what was typed.
     reload_from: Option<SaveToken>,
+    staged_reload: Option<(u64, Loaded)>,
     /// The server's file after a conflict, for "Reload from disk".
     conflict: Option<Snapshot>,
     /// The installed load's pending baseline, independent of save tickets.
@@ -293,6 +294,7 @@ impl<A: Adapter> Host<A> {
             retry: None,
             save_closed: false,
             reload_from: None,
+            staged_reload: None,
             conflict: None,
             head: None,
             line: 1,
@@ -391,6 +393,34 @@ impl<A: Adapter> Host<A> {
             self.phase = Phase::Loading;
         }
         self.adapter.load(port);
+    }
+
+    /// Holds a replacement only if it could overtake input for this editor.
+    pub(crate) fn stage_reload(
+        &mut self,
+        ui: &Ui,
+        ticket: u64,
+        answer: Answer,
+    ) -> Result<(), Answer> {
+        let Answer::Loaded(Ok(file)) = answer else {
+            return Err(answer);
+        };
+        if self.reload_from.is_none()
+            || ticket <= self.route_generation
+            || ticket != self.load
+            || !ui.events().any(|event| {
+                event.target == Some(self.editor.node())
+                    && !event.consumed()
+                    && matches!(
+                        &event.event,
+                        ev_host::Event::Key(_) | ev_host::Event::Text(..)
+                    )
+            })
+        {
+            return Err(Answer::Loaded(Ok(file)));
+        }
+        self.staged_reload = Some((ticket, file));
+        Ok(())
     }
 
     /// Applies an answer to the request `ticket`.
@@ -658,7 +688,24 @@ impl<A: Adapter> Host<A> {
 
     /// Declares the editor in the frame and carries out what it asks.
     pub fn show(&mut self, ui: &mut Ui) -> Step {
-        self.editor.show(ui);
+        if let Some((ticket, file)) = self.staged_reload.take() {
+            let input = self.editor.begin_reload_frame(ui);
+            self.answer(ticket, Answer::Loaded(Ok(file)));
+            self.editor.finish_frame(ui, input);
+        } else {
+            self.editor.show(ui);
+        }
+        self.pump()
+    }
+
+    /// A pane can hide in the reply frame without declaring its editor.
+    pub(crate) fn settle_hidden_reload(&mut self, ui: &mut Ui) -> Step {
+        let Some((ticket, file)) = self.staged_reload.take() else {
+            return Step::Stay;
+        };
+        let input = self.editor.begin_reload_frame(ui);
+        self.answer(ticket, Answer::Loaded(Ok(file)));
+        self.editor.finish_hidden_frame(input);
         self.pump()
     }
 

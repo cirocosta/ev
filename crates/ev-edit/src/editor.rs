@@ -273,6 +273,15 @@ struct FindInput {
     through: Option<usize>,
 }
 
+/// Input already processed by an editor for this frame.
+#[must_use]
+pub struct FrameInput {
+    focused: bool,
+    rect: Option<Rect>,
+    find_inputs: Vec<FindInput>,
+    events: Vec<DocEvent>,
+}
+
 /// The editor of one open file.
 #[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct Editor {
@@ -757,6 +766,17 @@ impl Editor {
     /// Handles the frame's input, declares the chrome, and informs the input
     /// method. Call it while building; see the module documentation.
     pub fn show(&mut self, ui: &mut Ui) -> EditorResponse {
+        let input = self.begin_frame(ui, false);
+        self.finish_frame(ui, input)
+    }
+
+    /// Applies input routed to this buffer before the host settles a reload.
+    /// A later focus change does not retarget already routed input.
+    pub fn begin_reload_frame(&mut self, ui: &mut Ui) -> FrameInput {
+        self.begin_frame(ui, true)
+    }
+
+    fn begin_frame(&mut self, ui: &mut Ui, use_routed_focus: bool) -> FrameInput {
         self.presentation_visible = ui.presentation_visible();
         self.clock = ui.now();
         self.changed_now = false;
@@ -766,20 +786,12 @@ impl Editor {
             self.epoch = self.clock;
         }
         self.focused = focused;
-        let metrics = self.metrics.unwrap_or(Metrics { cw: 7.8, lh: 20.0 });
         let rect = self.node_rect.or(self.laid);
-
         self.sync();
         let pending_copy = self.doc.take_copy();
         let mut copy = None;
-        let find_inputs = self.input(ui, focused, &mut copy);
+        let find_inputs = self.input(ui, focused || use_routed_focus, &mut copy);
         self.sync();
-        self.view.top_inset = self.find_inset(ui);
-        if self.presentation_visible {
-            self.layout_and_reveal(rect, metrics);
-            self.workers();
-            self.footer_text_update();
-        }
         if let Some(text) = self.doc.take_copy() {
             ui.clipboard_set(&text);
         } else if let Some((order, text)) = copy {
@@ -787,10 +799,34 @@ impl Editor {
         } else if let Some(text) = pending_copy {
             ui.clipboard_set(&text);
         }
-        for e in self.doc.take_events() {
-            self.doc_event(e);
+        FrameInput {
+            focused,
+            rect,
+            find_inputs,
+            events: self.doc.take_events(),
         }
-        let response = self.declare(ui, focused, metrics, &find_inputs);
+    }
+
+    /// Finishes a frame without declaring the editor if its view was hidden.
+    pub fn finish_hidden_frame(&mut self, input: FrameInput) {
+        for event in input.events {
+            self.doc_event(event);
+        }
+    }
+
+    /// Lays out and declares the editor after the host has settled its replies.
+    pub fn finish_frame(&mut self, ui: &mut Ui, input: FrameInput) -> EditorResponse {
+        let metrics = self.metrics.unwrap_or(Metrics { cw: 7.8, lh: 20.0 });
+        self.view.top_inset = self.find_inset(ui);
+        if self.presentation_visible {
+            self.layout_and_reveal(input.rect, metrics);
+            self.workers();
+            self.footer_text_update();
+        }
+        for event in input.events {
+            self.doc_event(event);
+        }
+        let response = self.declare(ui, input.focused, metrics, &input.find_inputs);
         self.focused = ui.focused() == Some(self.full);
         EditorResponse {
             response,

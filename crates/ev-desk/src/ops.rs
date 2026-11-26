@@ -700,7 +700,8 @@ impl Desk {
     }
 
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
-    pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
+    pub(crate) fn handle_mail(&mut self, ui: &mut Ui) -> Vec<u64> {
+        let mut reloads = Vec::new();
         let mut sync_picker = false;
         let mut refill_picker = false;
         while self.labels_mail_remaining > 0 {
@@ -808,7 +809,9 @@ impl Desk {
                 }
                 Mail::Noticed(ask, answer) => self.noticed(&ask, &answer),
                 Mail::Document(serial, ticket, answer) => {
-                    self.document_answer(serial, ticket, answer);
+                    if self.document_answer(ui, serial, ticket, answer) {
+                        reloads.push(serial);
+                    }
                 }
                 Mail::Attach(asked, step) => self.attached(&asked, step),
                 Mail::HomeAttach(owner, ticket, step) => self.home_attached(owner, ticket, step),
@@ -830,6 +833,7 @@ impl Desk {
             self.cx.waker.wake();
         }
         self.arm_pending(ui);
+        reloads
     }
 
     fn found_sessions(&mut self, found: Vec<(u64, SessionKey)>, now: Time) {
