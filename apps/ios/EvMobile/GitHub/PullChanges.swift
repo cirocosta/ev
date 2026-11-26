@@ -322,7 +322,8 @@ struct DiffLineRow: View {
     private func number(_ value: Int?) -> some View {
         Text(value.map(String.init) ?? "")
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(Theme.faint)
+            // a line number is read to refer to the code: quiet, not faint.
+            .foregroundStyle(Theme.inkDim)
             .frame(width: gutter, alignment: .trailing)
             .padding(.trailing, Space.tight)
     }
