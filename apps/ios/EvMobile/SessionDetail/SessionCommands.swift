@@ -81,6 +81,14 @@ extension SessionModel {
 
     private func respond(_ draft: QuestionDraft, _ command: Command) {
         guard !draft.sending, !draft.taken else { return }
+        // only the session's own draft sends: one of an older history,
+        // as a sheet open across a reset holds, may share the replayed
+        // question's id but answers nothing of it. a reset always drops
+        // the draft, so this identity also pins the journal's lineage.
+        guard draft === questionDraft else {
+            draft.failure = "This question is no longer waiting."
+            return
+        }
         draft.sending = true
         draft.failure = nil
         Task {

@@ -132,6 +132,36 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons.containing(.staticText, identifier: "Answer").firstMatch.exists)
     }
 
+    /// An answer on its way is frozen: the options and words cannot change
+    /// while it is out, closed and opened again too, and Close still
+    /// works; the taken answer then closes the sheet.
+    func testAnAnswerOnItsWayCannotBeEdited() {
+        let app = launch("hold")
+        let banner = app.buttons.containing(.staticText, identifier: "Answer").firstMatch
+        banner.tap()
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        app.buttons["Blue"].firstMatch.tap()
+        let words = app.textViews["own-words-0"].exists ? app.textViews["own-words-0"] : app.textFields["own-words-0"]
+        words.tap()
+        words.typeText("kept words")
+        send.tap()
+        XCTAssertEqual(send.label, "Sending", "the send is not shown")
+        XCTAssertFalse(app.buttons["Red"].firstMatch.isEnabled, "an option could change while sending")
+        XCTAssertFalse(words.isEnabled, "the words could change while sending")
+        keep("frozen-1-sending", of: app)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5), "Close did not close while sending")
+        banner.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertEqual(send.label, "Sending", "a reopened sheet lost the send")
+        XCTAssertFalse(app.buttons["Red"].firstMatch.isEnabled, "an option could change after a reopen")
+        XCTAssertFalse(words.isEnabled, "the words could change after a reopen")
+        XCTAssertEqual(words.value as? String, "kept words")
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10), "the taken answer did not close the sheet")
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
+    }
+
     /// #1547: a refused answer keeps its edits and says why, closed and
     /// opened again, and is sent again from there.
     func testARefusedAnswerWaitsForARetry() {
@@ -142,8 +172,10 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         app.buttons["Red"].firstMatch.tap()
         send.tap()
+        XCTAssertFalse(app.buttons["Blue"].firstMatch.isEnabled, "an option could change while sending")
         let why = app.staticTexts["The server is busy."]
-        XCTAssertTrue(why.waitForExistence(timeout: 5), "the refusal is not said")
+        XCTAssertTrue(why.waitForExistence(timeout: 10), "the refusal is not said")
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isEnabled, "the refusal did not hand back the editor")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(send.waitForNonExistence(timeout: 5))
         banner.tap()
@@ -152,7 +184,7 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Red"].firstMatch.isSelected, "the choice was lost on Close")
         keep("1547-2-refused", of: app)
         send.tap()
-        XCTAssertTrue(send.waitForNonExistence(timeout: 5), "the retry was not taken")
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10), "the retry was not taken")
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
     }
 }

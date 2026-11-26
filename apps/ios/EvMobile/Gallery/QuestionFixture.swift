@@ -8,7 +8,8 @@
     /// does (#1547, #1569). A message sent meanwhile is recorded queued; an
     /// answer is recorded, then the queued message is delivered and the
     /// turn ends. `EV_QUESTION_FIXTURE=1` opens it in place of the app;
-    /// `refuse` refuses the first answer; `elsewhere` withdraws the
+    /// `refuse` refuses the first answer, and `hold` takes answers, each
+    /// after five seconds, long enough to close the sheet and open it again; `elsewhere` withdraws the
     /// question, as another client would, once a choice is made in the
     /// open sheet.
     struct QuestionFixture: View {
@@ -52,7 +53,8 @@
             }
             .task {
                 guard model == nil else { return }
-                let server = Server(refusals: Self.mode == "refuse" ? 1 : 0)
+                let held = Self.mode == "refuse" || Self.mode == "hold"
+                let server = Server(refusals: Self.mode == "refuse" ? 1 : 0, answerDelay: .seconds(held ? 5 : 0))
                 (self.server, model) = (server, server.session())
             }
         }
@@ -97,10 +99,12 @@
             private var seq: UInt64 = 0
             private var queued: [(id: String, text: String)] = []
             private var refusals: Int
+            private let answerDelay: Duration
             private weak var model: SessionModel?
 
-            init(refusals: Int) {
+            init(refusals: Int, answerDelay: Duration) {
                 self.refusals = refusals
+                self.answerDelay = answerDelay
             }
 
             func session() -> SessionModel {
@@ -132,6 +136,7 @@
                         #""type":"input","input":{"id":"\#(id)","text":"\#(text)","mode":"\#(mode.rawValue)"\#(steer)}"#
                     )
                 case let .answer(question, answers, _, _):
+                    try await Task.sleep(for: answerDelay)
                     if refusals > 0 {
                         refusals -= 1
                         throw EvError(status: 503, code: "unavailable", message: "The server is busy.")
