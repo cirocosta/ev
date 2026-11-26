@@ -195,6 +195,9 @@ pub(crate) fn pull(call: &Call) -> Reply {
                 .ok_or_else(|| {
                     ev_session::SessionError::invalid("the volume is already on this machine")
                 })?;
+            if cancel.is_cancelled() {
+                return Err(ev_store::Error::Cancelled.into());
+            }
             let source = client.volume(&request.volume).map_err(unavailable)?;
             let mut labels = source.labels;
             labels.insert("origin".into(), request.machine.clone());

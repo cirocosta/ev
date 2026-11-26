@@ -20,6 +20,7 @@ struct Status {
 
 struct Peer {
     probes: Arc<AtomicUsize>,
+    volumes: Arc<AtomicUsize>,
     addr: std::net::SocketAddr,
 }
 
@@ -31,6 +32,8 @@ async fn peer(case: u8, number: u8, port: u16, compatible: bool) -> Peer {
     let addr = listener.local_addr().unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
     let count = probes.clone();
+    let volumes = Arc::new(AtomicUsize::new(0));
+    let volume_count = volumes.clone();
     let router = Router::new()
         .route(
             "/v1/info",
@@ -40,13 +43,18 @@ async fn peer(case: u8, number: u8, port: u16, compatible: bool) -> Peer {
             }),
         )
         .fallback(move || async move {
+            volume_count.fetch_add(1, Relaxed);
             (
                 StatusCode::NOT_FOUND,
                 format!("volume missing on peer {number}"),
             )
         });
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Peer { probes, addr }
+    Peer {
+        probes,
+        volumes,
+        addr,
+    }
 }
 
 async fn tailnet(
@@ -287,6 +295,11 @@ async fn scoped_dns_returns_busy_until_capacity_frees() {
         .unwrap()
         .forget();
     let disconnected = pull_response(app.clone(), "a.fixture").await;
+    let cancelled = disconnected
+        .extensions()
+        .get::<tokio_util::sync::CancellationToken>()
+        .unwrap()
+        .clone();
     let discovery = &app.targets.discovery;
     tokio::time::timeout(WAIT, async {
         while discovery.fixture_waiters("a.fixture") != 1 {
@@ -296,12 +309,39 @@ async fn scoped_dns_returns_busy_until_capacity_frees() {
     .await
     .expect("request did not join the held route");
     drop(disconnected);
+    tokio::time::timeout(WAIT, cancelled.cancelled())
+        .await
+        .expect("disconnected pull was not cancelled");
     assert_eq!(discovery.fixture_waiters("a.fixture"), 1);
     let busy = tokio::time::timeout(WAIT, pull(app.clone(), "c.fixture")).await;
     assert_eq!(c.probes.load(Relaxed), 0);
     release.add_permits(3);
-    first.await.unwrap();
-    second.await.unwrap();
+    let first = first.await.unwrap();
+    let second = second.await.unwrap();
+    assert!(
+        first["message"]
+            .as_str()
+            .unwrap()
+            .contains("volume missing on peer 1")
+    );
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .contains("volume missing on peer 2")
+    );
+    let idle = tokio::time::timeout(
+        WAIT,
+        app.transfers
+            .acquire_many(crate::api::LONG_WORKERS.try_into().unwrap()),
+    )
+    .await
+    .expect("volume workers did not finish")
+    .unwrap();
+    drop(idle);
+    assert_eq!(a.volumes.load(Relaxed), 1);
+    assert_eq!(b.volumes.load(Relaxed), 1);
+    assert_eq!(c.volumes.load(Relaxed), 0);
     assert_eq!(discovery.fixture_waiters("a.fixture"), 0);
     assert_eq!(a.probes.load(Relaxed), 1);
     assert_eq!(c.probes.load(Relaxed), 0);
