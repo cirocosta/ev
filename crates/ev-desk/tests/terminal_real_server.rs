@@ -162,8 +162,8 @@ fn scenario(scratch: &std::path::Path) {
                 .shown_tab()
                 .is_some_and(|t| t.snapshot().status.is_live() && t.focused())
         });
-        // the shell, not the viewer, does the arithmetic
-        rig.type_text("echo retained-$((6*7))");
+        // start a fresh line even if the login prompt arrives after PTY echo
+        rig.type_text(r#"printf '\nretained-%s\n' "$((6*7))""#);
         rig.enter(false);
         rig.settle("the shell's answer", |desk| {
             desk.terms().shown_tab().is_some_and(|t| {

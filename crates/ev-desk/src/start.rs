@@ -397,7 +397,7 @@ impl Desk {
         Some((rows, picker.at))
     }
 
-    #[cfg(any(test, feature = "perf"))]
+    #[cfg(any(all(test, target_os = "macos"), feature = "perf"))]
     pub(crate) fn home_first_folder(&self) -> Option<&str> {
         let start = self.start.as_ref()?;
         let picker = start.picker.as_ref()?;
