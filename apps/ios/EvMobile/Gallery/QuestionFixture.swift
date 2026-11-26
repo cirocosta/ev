@@ -12,7 +12,8 @@
     /// after five seconds, long enough to close the sheet and open it again; `elsewhere` withdraws the
     /// question, as another client would, once a choice is made in the
     /// open sheet; `replay` starts the journal over in the same life once
-    /// a choice is made, and replays it, the question again (#1681).
+    /// a choice is made, and replays it, the question again (#1681);
+    /// `reconnect` does so too, the replay held for four seconds.
     struct QuestionFixture: View {
         @State private var model: SessionModel?
         @State private var server: Server?
@@ -51,8 +52,8 @@
                 guard chosen?.contains(where: { !$0.isEmpty }) == true else { return }
                 if Self.mode == "elsewhere" {
                     server?.withdrawElsewhere()
-                } else if Self.mode == "replay" {
-                    server?.replay()
+                } else if Self.mode == "replay" || Self.mode == "reconnect" {
+                    server?.replay(after: Self.mode == "reconnect" ? .seconds(4) : .zero)
                 }
             }
             .task {
@@ -135,11 +136,23 @@
                 return model
             }
 
-            /// The journal starts over, in the same life, and its replay
-            /// asks the same question again; once.
-            func replay() {
+            /// The journal starts over, in the same life, and its replay,
+            /// in after `delay`, asks the same question again; once.
+            func replay(after delay: Duration) {
                 guard replays == nil, let model else { return }
+                replays = 0
                 model.receive(.reset)
+                if delay == .zero {
+                    replayed(into: model)
+                } else {
+                    Task {
+                        try? await Task.sleep(for: delay)
+                        replayed(into: model)
+                    }
+                }
+            }
+
+            private func replayed(into model: SessionModel) {
                 model.receive(.connected)
                 model.receive(.named("fixture-life"))
                 log.forEach(receive)

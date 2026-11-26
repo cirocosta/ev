@@ -37,7 +37,7 @@ struct SessionBar: View {
                 ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
                     .transition(.rise(reduced: reduceMotion))
             }
-            if model.caughtUp, !yields, let q = model.state.pendingQuestion {
+            if !yields, let q = model.waitingQuestion {
                 AttentionBanner(
                     text: q.questions.first?.question ?? "The model has a question",
                     more: q.questions.count - 1
@@ -96,13 +96,13 @@ struct SessionBar: View {
                 pending: $uploads,
                 typing: $typing,
                 // the banner above stepped aside: its way in moves into the card.
-                answer: yields && model.caughtUp ? model.state.pendingQuestion.map { q in { answering = q } } : nil
+                answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
             )
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)
         .sensoryFeedback(.success, trigger: approvals)
-        .animation(Motion.arrive(reduceMotion), value: model.state.pendingQuestion?.id)
+        .animation(Motion.arrive(reduceMotion), value: model.waitingQuestion?.id)
         .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
         .animation(Motion.arrive(reduceMotion), value: model.state.proposal)
         .sheet(item: $reviewing) { PlanSheet(model: model, presented: $0.revision) }

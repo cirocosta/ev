@@ -76,6 +76,17 @@ extension SessionModel {
         respond(draft, .answer(question: draft.question, answers: draft.replies))
     }
 
+    /// The question that waits on the person, for its banner: while a
+    /// replay comes in, the one shown before it, so the banner does not
+    /// leave and come back on every reconnect. After a reset, only a
+    /// question whose draft waits for the replay, and only until the
+    /// replay names another life. Its sheet sends nothing until the feed
+    /// is caught up.
+    var waitingQuestion: Question? {
+        guard !caughtUp, let held = draftLineage else { return state.pendingQuestion }
+        return lineage == nil || lineage == held ? questionDraft?.asked : nil
+    }
+
     func decline(_ draft: QuestionDraft) {
         respond(draft, .answer(question: draft.question, answers: [], reason: "declined from ev mobile"))
     }

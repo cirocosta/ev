@@ -22,7 +22,7 @@ struct QuestionSheet: View {
         // a question the session no longer holds gets a draft of its own.
         let kept = model.questionDraft.flatMap { $0.question == question.id ? $0 : nil }
         _draft = State(initialValue: kept ?? QuestionDraft(question))
-        _waited = State(initialValue: model.state.pendingQuestion?.id == question.id)
+        _waited = State(initialValue: model.waitingQuestion?.id == question.id)
     }
 
     /// Answered or withdrawn by another client, or by the model's turn
@@ -122,7 +122,9 @@ struct QuestionSheet: View {
                 Button("Decline to Answer", role: .destructive) {
                     model.decline(draft)
                 }
-                .disabled(draft.sending)
+                // as Send: nothing goes until the feed is caught up.
+                .disabled(draft.sending || !model.caughtUp)
+                .accessibilityIdentifier("decline-answer")
             }
             .listRowBackground(Theme.raised)
         }
@@ -142,13 +144,15 @@ struct QuestionSheet: View {
             Button {
                 model.answer(draft)
             } label: {
-                Text(draft.sending ? "Sending" : "Send Answer")
+                // said, not refused on a tap: a replay is coming in, and
+                // the answer can go once it is.
+                Text(draft.sending ? "Sending" : model.caughtUp ? "Send Answer" : "Reconnecting…")
                     .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Space.tight)
             }
             .buttonStyle(.glassProminent)
-            .disabled(draft.sending || !draft.answeredAll)
+            .disabled(draft.sending || !draft.answeredAll || !model.caughtUp)
             .accessibilityIdentifier("send-answer")
             .padding(.horizontal, Space.card)
             .padding(.top, Space.close)
