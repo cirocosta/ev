@@ -12,6 +12,67 @@ fn loading_reports_unknown_continuation() {
     assert!(page.get("paging").is_none());
 }
 
+#[test]
+fn unusable_link_retries_without_a_validator_and_requires_a_full_page() {
+    let fixture = Fixture::start(|world, request, url| {
+        let replies = world.listed.get_or_insert(0);
+        *replies += 1;
+        world.extra = json!(request.etag);
+        match *replies {
+            2 => Reply::Headers(304, "Link: malformed\r\n".into(), Value::Null),
+            3 => Reply::Headers(304, String::new(), Value::Null),
+            _ => Reply::Headers(
+                200,
+                format!(
+                    "ETag: \"saved\"\r\nLink: <{url}/repos/o/r/pulls?page=2>; rel=\"next\"\r\n"
+                ),
+                json!([{"id": 1, "number": 1}]),
+            ),
+        }
+    });
+    let home = home();
+    let service = Arc::new(crate::github::tests::service(
+        &fixture,
+        home.path(),
+        "fixture",
+    ));
+    let advance_retry = || {
+        let mut warm = crate::lock(&service.warm);
+        warm.slots
+            .get_mut("o/r")
+            .unwrap()
+            .failed
+            .as_mut()
+            .unwrap()
+            .0 -= RETRY;
+    };
+    run(async {
+        let first = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(first["next"], 2);
+        assert!(first["paging"].is_string());
+        let stale = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(crate::lock(&fixture.world).extra, "\"saved\"");
+        assert_eq!(stale["stale"], true);
+        assert_eq!(stale["next"], Value::Null);
+        advance_retry();
+        let unchecked = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls"), 3);
+        assert_eq!(crate::lock(&fixture.world).extra, Value::Null);
+        assert_eq!(unchecked["stale"], true);
+        assert_eq!(unchecked["next"], Value::Null);
+        assert_eq!(unchecked["paging"], Value::Null);
+        assert_eq!(unchecked["items"], first["items"]);
+        assert_eq!(unchecked["fetched_at"], first["fetched_at"]);
+        advance_retry();
+        let fresh = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls"), 4);
+        assert_eq!(crate::lock(&fixture.world).extra, Value::Null);
+        assert_eq!(fresh["stale"], false);
+        assert_eq!(fresh["next"], 2);
+        assert!(fresh["paging"].is_string());
+    });
+}
+
 fn lists(_: &mut World, request: &Request, _: &str) -> Reply {
     let rows = if request.path == "/repos/o/maximal/pulls" {
         (1..=30)
