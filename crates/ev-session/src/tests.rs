@@ -965,6 +965,83 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn reconnect_during_fanout_has_contiguous_replay_and_live_delivery() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let path = manager.path(&session.id());
+    let departing = session.subscribe(0).unwrap();
+    let start = departing.next;
+    let remaining: Vec<_> = (0..256)
+        .map(|_| session.subscribe(start).unwrap())
+        .collect();
+    let append = |owner: &mut Inner, index| {
+        session
+            .append(
+                owner,
+                "future.contract",
+                "future",
+                json!({"index": index}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    };
+    append(&mut lock(&session.inner), 1);
+    let seen = departing.receiver.try_recv().unwrap();
+    let cursor = seen["seq"].as_u64().unwrap();
+    assert_eq!(cursor, start + 1);
+
+    let resumed = thread::scope(|scope| {
+        let mut owner = lock(&session.inner);
+        let (detached, wait) = flume::bounded(1);
+        let session = &session;
+        let reconnect = scope.spawn(move || {
+            drop(departing);
+            detached.send(()).unwrap();
+            session.subscribe(cursor).unwrap()
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        // the reconnect must replay this append, then races the next append.
+        append(&mut owner, 2);
+        drop(owner);
+        append(&mut lock(&session.inner), 3);
+        reconnect.join().unwrap()
+    });
+    append(&mut lock(&session.inner), 4);
+
+    let journal = fs::read(path).unwrap();
+    let suffix: Vec<_> = journal
+        .split_inclusive(|&byte| byte == b'\n')
+        .skip(usize::try_from(start).unwrap())
+        .collect();
+    assert_eq!(suffix.len(), 4);
+    assert_eq!(seen.line.as_ref(), suffix[0]);
+    assert!((cursor + 1..=cursor + 2).contains(&resumed.next));
+    let replay_count = usize::try_from(resumed.next - cursor).unwrap();
+    let (replay, live) = suffix[1..].split_at(replay_count);
+    assert_eq!(resumed.replay, replay);
+    let verify_live = |subscription: &Subscription, after: u64, expected: &[&[u8]]| {
+        for (index, &line) in expected.iter().enumerate() {
+            let received = subscription.receiver.try_recv().unwrap();
+            assert_eq!(received["seq"], after + 1 + index as u64);
+            assert_eq!(received.line.as_ref(), line);
+        }
+        assert!(matches!(
+            subscription.receiver.try_recv(),
+            Err(flume::TryRecvError::Empty)
+        ));
+    };
+    verify_live(&resumed, resumed.next, live);
+    for subscriber in &remaining {
+        verify_live(subscriber, start, &suffix);
+    }
+    assert_eq!(
+        lock(&session.subscribers).senders.len(),
+        remaining.len() + 1
+    );
+    drop((resumed, remaining));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let slow = session.subscribe(0).unwrap();

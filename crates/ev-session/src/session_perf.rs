@@ -6,6 +6,7 @@ use bytes::Bytes;
 use ev_protocol::authority::{Any, DecodedMessages};
 use ev_protocol::model::ToolCall;
 use std::hint::black_box;
+use std::sync::atomic::AtomicU8;
 use std::time::Duration;
 
 fn config(root: &Path) -> Config {
@@ -519,6 +520,160 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
         perf::report("fanout.total", &case, BATCH as u64, total, &samples);
         assert_eq!(lock(&session.subscribers).senders.len(), subscribers);
     }
+}
+
+/// Marks only the real sender walk, after acquiring the registry lock.
+#[derive(Default)]
+pub(super) struct SubscriberWalk(AtomicU8);
+
+impl SubscriberWalk {
+    const ARMED: u8 = 1;
+    const WALKING: u8 = 2;
+    const FINISHED: u8 = 3;
+
+    pub(super) fn start(&self) -> bool {
+        if self.0.load(Ordering::Acquire) != Self::ARMED {
+            return false;
+        }
+        self.0.store(Self::WALKING, Ordering::Release);
+        true
+    }
+
+    pub(super) fn finish(&self) {
+        self.0.store(Self::FINISHED, Ordering::Release);
+    }
+
+    fn arm_and_wait(&self) {
+        self.0.store(Self::ARMED, Ordering::Release);
+        while self.0.load(Ordering::Acquire) == Self::ARMED {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_subscriber_drop() {
+    println!("\n== Subscription drop latency, with an idle registry or during its sender walk");
+    println!("   watchers include the departing subscriber; timings are in nanoseconds");
+    perf::scratch_note();
+    let root = perf::scratch("subscriber-drop");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 1);
+    let event = frame(
+        "text",
+        "text",
+        json!({"turn": perf::id(9), "offset": 0, "delta": "x"}),
+    );
+    let line = journal::encode(&event).unwrap();
+    let cursor = lock(&session.inner).journal.len() as u64;
+    for watchers in [64, 512, 4096] {
+        subscriber_drop(&session, watchers, cursor, &event, &line);
+    }
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn subscriber_drop(
+    session: &Arc<Session>,
+    watchers: usize,
+    cursor: u64,
+    event: &Value,
+    line: &Bytes,
+) {
+    const WARMUP: usize = 16;
+    const SAMPLES: usize = 512;
+    const ATTEMPTS: usize = SAMPLES * 4;
+    let remaining: Vec<_> = (1..watchers)
+        .map(|_| session.subscribe(cursor).unwrap())
+        .collect();
+    let walk = &session.subscriber_walk;
+    let publish = || session.broadcast(&mut lock(&session.inner), event.clone());
+    let mut idle = Vec::with_capacity(SAMPLES);
+    let mut contended = Vec::with_capacity(SAMPLES);
+    std::thread::scope(|scope| {
+        let (send, pending) = flume::bounded::<(Subscription, bool)>(0);
+        let (complete, completed) = flume::bounded(0);
+        scope.spawn(move || {
+            for (subscription, contend) in pending {
+                if contend {
+                    walk.arm_and_wait();
+                }
+                let started = Instant::now();
+                // Read the phase after taking the timestamp. A publisher can
+                // finish before the timestamp, especially at small fanouts.
+                let overlaps = contend && walk.0.load(Ordering::Acquire) == SubscriberWalk::WALKING;
+                drop(subscription);
+                if complete.send((started.elapsed(), overlaps)).is_err() {
+                    break;
+                }
+            }
+        });
+        let trial = |contend: bool| {
+            let departing = session.subscribe(cursor).unwrap();
+            if !contend {
+                // Give the idle drop the same queued frame as the overlapping drop.
+                publish();
+            }
+            send.send((departing, contend)).unwrap();
+            if contend {
+                while walk.0.load(Ordering::Acquire) != SubscriberWalk::ARMED {
+                    std::hint::spin_loop();
+                }
+                publish();
+                // Release the dropper even if publication skipped the walk.
+                if walk.0.load(Ordering::Acquire) == SubscriberWalk::ARMED {
+                    walk.finish();
+                }
+            }
+            let result = completed.recv().unwrap();
+            for subscriber in &remaining {
+                assert_eq!(subscriber.receiver.try_recv().unwrap().line, *line);
+            }
+            assert_eq!(lock(&session.subscribers).senders.len(), remaining.len());
+            result
+        };
+        for attempt in 0..WARMUP + ATTEMPTS {
+            let ((control, _), (sample, overlaps)) = if attempt.is_multiple_of(2) {
+                (trial(false), trial(true))
+            } else {
+                let during_walk = trial(true);
+                (trial(false), during_walk)
+            };
+            if attempt < WARMUP {
+                continue;
+            }
+            idle.push(control);
+            if overlaps {
+                contended.push(sample);
+                if contended.len() == SAMPLES {
+                    break;
+                }
+            }
+        }
+    });
+    let attempts = idle.len();
+    report_subscriber_drop("idle", watchers, attempts, &mut idle);
+    report_subscriber_drop("during_walk", watchers, attempts, &mut contended);
+    assert_eq!(
+        contended.len(),
+        SAMPLES,
+        "too few overlapping samples at {watchers} watchers; run on at least two available cores"
+    );
+}
+
+fn report_subscriber_drop(mode: &str, watchers: usize, attempts: usize, times: &mut [Duration]) {
+    times.sort_unstable();
+    let at = |percent: usize| {
+        let rank = (times.len() * percent).div_ceil(100);
+        rank.checked_sub(1).map(|index| times[index].as_nanos())
+    };
+    let row = json!({"mode": mode, "watchers": watchers, "attempts": attempts,
+        "samples": times.len(), "misses": attempts - times.len(),
+        "p95_ns": at(95), "p99_ns": at(99)});
+    println!("EV_FANOUT_DROP {row}");
 }
 
 fn codex_config(root: &Path, settings: &Settings) -> ev_provider::codex::Config {

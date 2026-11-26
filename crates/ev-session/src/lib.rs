@@ -1444,6 +1444,8 @@ pub struct Session {
     /// Take `inner` first when both locks are needed. Never hold this across
     /// journal I/O: stream teardown takes only this lock.
     subscribers: Mutex<SubscriberRegistry>,
+    #[cfg(all(test, feature = "perf"))]
+    subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1692,6 +1694,8 @@ impl Session {
                 diagnostics: HashMap::new(),
                 active: std::time::Instant::now(),
             }),
+            #[cfg(all(test, feature = "perf"))]
+            subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -2745,6 +2749,8 @@ impl Session {
         let published = Published { event, line };
         let subscribers = registry.senders.len();
         let fanout = &*self.fanout;
+        #[cfg(all(test, feature = "perf"))]
+        let observed = self.subscriber_walk.start();
         registry.senders.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
@@ -2754,6 +2760,10 @@ impl Session {
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
+        #[cfg(all(test, feature = "perf"))]
+        if observed {
+            self.subscriber_walk.finish();
+        }
         if registry.senders.len() != subscribers {
             self.listing_changed();
         }
