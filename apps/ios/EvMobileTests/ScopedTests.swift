@@ -108,7 +108,7 @@ func anUnreachableMachineIsSaidOnItsOwnList() async throws {
         return
     }
     #expect(machine == b)
-    #expect(!why.isEmpty)
+    #expect(!why.summary.isEmpty)
     #expect(placeholder(model, .machine(a), "") == nil)
     #expect(model.error(for: .machine(a)) == nil)
 
@@ -141,7 +141,7 @@ func noMachineAnsweringIsNotNoSessions() async {
         Issue.record("an empty fleet with a machine answering is not empty")
         return
     }
-    #expect(aside?.contains("b.test") == true)
+    #expect(aside?.summary.contains("b.test") == true)
 }
 
 /// A search that finds nothing in the scope says no session matches, not

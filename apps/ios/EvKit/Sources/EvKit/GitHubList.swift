@@ -361,7 +361,7 @@ public extension GitHub {
         }
 
         private mutating func fail(_ ticket: ListTicket, _ error: Error) {
-            let message = error.localizedDescription
+            let message = ErrorText(error)?.summary ?? error.localizedDescription
             let status = (error as? EvError)?.status
             // a warm list's 404 is the server's known denial too.
             if ticket.query.warm, status == 503, (error as? EvError)?.reason == "github_warm_pulls_disabled" {

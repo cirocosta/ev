@@ -351,7 +351,7 @@ struct NewSessionView: View {
             }
             open(Started(ref: ref, message: message, input: input, live: live))
         } catch {
-            self.error = error.localizedDescription
+            self.error = ErrorText(error)?.summary ?? error.localizedDescription
         }
     }
 }

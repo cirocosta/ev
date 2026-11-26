@@ -190,7 +190,7 @@ struct JiraIssuePage: View {
             ContentUnavailableView {
                 Label(JiraMine.title(error), systemImage: "exclamationmark.triangle")
             } description: {
-                Text(JiraMine.explanation(error))
+                Text(JiraMine.explanation(error)).errorDetail(ErrorText(error))
             } actions: {
                 Button("Try Again") { Task { await load() } }
             }
@@ -219,7 +219,7 @@ struct JiraIssuePage: View {
             error = nil
         } catch {
             guard mine == loads else { return }
-            let error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            let error = error as? EvError ?? EvError(transport: error)
             self.error = error
             // a ticket that is gone, or a Jira that is denied, is not
             // shown as current, nor shared; a busy one keeps the last read.

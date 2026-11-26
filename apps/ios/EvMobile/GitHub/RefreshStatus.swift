@@ -5,7 +5,7 @@ import SwiftUI
 /// below, and this row says when that was and offers to try again.
 struct GitHubStaleStatus: View {
     let checked: Date
-    let reason: String
+    let reason: ErrorText
     let retry: () async -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -25,12 +25,13 @@ struct GitHubStaleStatus: View {
                     Text("Couldn't refresh · Last checked \(checked.formatted(date: .omitted, time: .shortened))")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.ink)
-                    Text(reason)
+                    Text(reason.summary)
                         .font(.footnote)
                         .foregroundStyle(Theme.inkDim)
                 }
             }
             .accessibilityElement(children: .combine)
+            .errorDetail(reason)
             if !typeSize.isAccessibilitySize {
                 Spacer(minLength: Space.close)
             }
@@ -48,14 +49,14 @@ struct GitHubStaleStatus: View {
 /// The item or its checks are no longer there for the server's account:
 /// nothing read before is shown, and nothing it allowed is offered.
 struct GitHubGone: View {
-    let reason: String
+    let reason: ErrorText
     let retry: () async -> Void
 
     var body: some View {
         ContentUnavailableView {
             Label("Not Available", systemImage: "lock")
         } description: {
-            Text(reason)
+            Text(reason.summary).errorDetail(reason)
         } actions: {
             Button("Try Again") { Task { await retry() } }
         }

@@ -76,7 +76,7 @@ struct ChecksPage: View {
                 ContentUnavailableView {
                     Label("Could Not Load Checks", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(error)
+                    Text(error.summary).errorDetail(error)
                 } actions: {
                     Button("Try Again") { Task { await load() } }
                 }

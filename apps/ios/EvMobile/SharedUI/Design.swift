@@ -1,3 +1,4 @@
+import EvKit
 import SwiftUI
 
 // The app's design system: the few numbers and roles every screen draws
@@ -186,6 +187,20 @@ struct CopyButton: View {
 }
 
 extension View {
+    /// The raw text behind an error, for whoever needs it: VoiceOver reads
+    /// it as a hint, before `hint`, and a long press copies it with the
+    /// sentence. The page shows only the sentence, which says what to do.
+    func errorDetail(_ text: ErrorText?, hint: String? = nil) -> some View {
+        accessibilityHint([text?.detail, hint].compactMap(\.self).joined(separator: ". "))
+            .contextMenu {
+                if let text, let detail = text.detail {
+                    Button("Copy Details", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = "\(text.summary)\n\(detail)"
+                    }
+                }
+            }
+    }
+
     /// The app's paper under a list or a form, in place of the system's
     /// grouped gray: every page and sheet sits on the same ground.
     func paper() -> some View {

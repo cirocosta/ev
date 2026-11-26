@@ -10,12 +10,12 @@ public extension GitHub {
         case fresh(Date)
         /// The last refresh failed for a reason that may pass; the read of
         /// `checked` stays in view, marked as not current.
-        case stale(checked: Date, reason: String)
+        case stale(checked: Date, reason: ErrorText)
         /// The first read failed for a reason that may pass.
-        case failed(String)
+        case failed(ErrorText)
         /// The server's account may no longer see it, or it is gone:
         /// what was read is not shown, nor anything it allowed.
-        case gone(String)
+        case gone(ErrorText)
     }
 
     /// The last good read of a page, across refreshes that fail. Each read
@@ -42,7 +42,8 @@ public extension GitHub {
                 value = fresh
                 phase = .fresh(now)
             case let .failure(error):
-                let reason = error.localizedDescription
+                // a read given up on is not a failure to show.
+                guard let reason = ErrorText(error) else { return false }
                 if Self.loses(error) {
                     value = nil
                     phase = .gone(reason)

@@ -102,7 +102,7 @@ final class SessionModel {
     /// Sends a replay has recorded, which leave when its rows are published.
     @ObservationIgnored private var recorded: Set<String> = []
     private var infoDirty = false
-    var error: String?
+    var error: ErrorText?
     /// What the person chose and wrote for the waiting question, kept
     /// while it waits (#1547).
     private(set) var questionDraft: QuestionDraft?
@@ -112,7 +112,7 @@ final class SessionModel {
         case connecting
         case live
         case reconnecting
-        case failed(String)
+        case failed(ErrorText)
     }
 
     /// Sends one command to this session; production uses the client,
@@ -398,7 +398,7 @@ final class SessionModel {
                 // speaks for the journal that answered, which may not be the
                 // one steered. the person queues it, from Edit when refused.
                 let missed = (error as? EvError)?.missedSteerTurn == true
-                outgoing[i].failure = missed ? Self.missedTurn : error.localizedDescription
+                outgoing[i].failure = missed ? Self.missedTurn : ErrorText(error)?.summary ?? error.localizedDescription
                 // only the server's own refusal, with no doubtful attempt
                 // before it, says nothing was recorded. a gateway's error
                 // or a lost connection leaves delivery unknown.
@@ -471,7 +471,7 @@ extension SessionModel {
             kept.forEach(apply)
         case let .failed(e):
             // nothing follows the session any more.
-            connection = .failed(e.localizedDescription)
+            connection = .failed(ErrorText(e) ?? "The session's stream ended.")
             caughtUp = false
         }
     }
@@ -563,7 +563,7 @@ extension SessionModel {
             // that fails keeps the entry the page already has.
             await refreshInfo()
         } catch {
-            self.error = "Could not change the model: \(error.localizedDescription)"
+            self.error = ErrorText(error)?.of("Could not change the model")
         }
     }
 

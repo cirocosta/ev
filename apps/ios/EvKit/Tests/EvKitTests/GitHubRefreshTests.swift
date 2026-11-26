@@ -11,7 +11,7 @@ private let denied = EvError(status: 403, code: "forbidden", message: "the crede
 private let at = Date(timeIntervalSince1970: 1_800_000_000)
 
 struct RetainedTests {
-    @Test func greenThenHeldRefreshThen503ThenRetryThenAccessLossThenReopen() {
+    @Test func greenThenHeldRefreshThen503ThenRetryThenAccessLossThenReopen() throws {
         var checks = GitHub.Retained<String>()
         let first = checks.begin()
         let applied = checks.apply(first, .success(green), at: at)
@@ -25,7 +25,7 @@ struct RetainedTests {
         checks.apply(refresh, .failure(busy), at: at + 60)
         #expect(checks.value == green, "the last read stays in view")
         #expect(!checks.isCurrent, "a failed refresh is not shown as current")
-        #expect(checks.phase == .stale(checked: at, reason: busy.message))
+        #expect(try checks.phase == .stale(checked: at, reason: #require(ErrorText(busy))))
 
         // the held answer arrives late: it is not the one waited for.
         let late = checks.apply(held, .success("failed"), at: at + 61)
@@ -36,7 +36,7 @@ struct RetainedTests {
         let retry = checks.begin()
         checks.apply(retry, .failure(denied), at: at + 120)
         #expect(checks.value == nil)
-        #expect(checks.phase == .gone(denied.message))
+        #expect(try checks.phase == .gone(#require(ErrorText(denied))))
         #expect(!checks.isCurrent)
 
         // a successful reopen shows the read as current again.
@@ -69,11 +69,11 @@ struct RetainedTests {
         #expect(checked == at, "the time of the last good read, not of the last try")
     }
 
-    @Test func aFirstReadThatFailsHasNothingToKeep() {
+    @Test func aFirstReadThatFailsHasNothingToKeep() throws {
         var checks = GitHub.Retained<String>()
         checks.apply(checks.begin(), .failure(busy), at: at)
         #expect(checks.value == nil)
-        #expect(checks.phase == .failed(busy.message))
+        #expect(try checks.phase == .failed(#require(ErrorText(busy))))
     }
 
     @Test(arguments: [

@@ -18,7 +18,7 @@ struct ConnectView: View {
     /// typed and failed is not worth keeping.
     @State private var form = ConnectForm()
     @State private var connecting = false
-    @State private var error: String?
+    @State private var error: ErrorText?
     @State private var more = false
     @State private var scanning = false
     /// Looks for machines by itself while the page is open.
@@ -94,9 +94,10 @@ struct ConnectView: View {
                 .listRowBackground(Theme.raised)
                 if let error {
                     Section {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                        Label(error.summary, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.failed)
                             .listRowBackground(Color.clear)
+                            .errorDetail(error)
                     }
                 }
             }
@@ -164,7 +165,7 @@ struct ConnectView: View {
                     begin()
                 }, failed: { reason in
                     scanning = false
-                    error = reason
+                    error = ErrorText(summary: reason)
                 })
                 .ignoresSafeArea()
                 // a way out that is not a swipe: the camera fills the sheet.
@@ -270,7 +271,7 @@ extension ConnectView {
                 try await model.keep(Endpoint(baseURL: url, token: ""))
                 added?()
             } catch {
-                self.error = error.localizedDescription
+                self.error = ErrorText(error)
             }
         case let .needsToken(url):
             // the address stays in the field, so the token typed next
@@ -283,7 +284,7 @@ extension ConnectView {
             focus = .token
         case let .unusable(url, reason):
             form.address = url.absoluteString
-            error = reason
+            error = ErrorText(summary: reason)
         case .noMatch:
             error = "No ev server answered at \(name)."
         case .deadline:
@@ -306,7 +307,7 @@ extension ConnectView {
         } catch {
             // the page closed while it was asked: there is no one to tell.
             guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = ErrorText(error)
         }
     }
 }

@@ -22,7 +22,7 @@
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.faint)
                 if part == .legacy {
-                    SessionErrorLine(text: SessionMenu.legacyMessage(2)) {}
+                    SessionErrorLine(text: ErrorText(summary: SessionMenu.legacyMessage(2))) {}
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 320, alignment: .topLeading)

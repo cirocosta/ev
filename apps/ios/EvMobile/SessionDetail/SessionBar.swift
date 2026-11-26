@@ -48,7 +48,7 @@ struct SessionBar: View {
             }
             if !yields, let error = model.error {
                 SessionErrorLine(text: error) { model.error = nil }
-                if error == SessionModel.controlRefusal {
+                if error.summary == SessionModel.controlRefusal {
                     Button("Take Control") { Task { await model.takeControl() } }
                         .disabled(model.claiming)
                         .font(.meta.weight(.semibold))
@@ -177,7 +177,7 @@ struct Reviewed: Identifiable {
 /// whole message, and Dismiss is a button of its own, so reading it does
 /// not throw it away (#1542).
 struct SessionErrorLine: View {
-    let text: String
+    let text: ErrorText
     let dismiss: () -> Void
     @State private var reading = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -187,7 +187,7 @@ struct SessionErrorLine: View {
             Button {
                 reading = true
             } label: {
-                Label(text, systemImage: "exclamationmark.triangle.fill")
+                Label(text.summary, systemImage: "exclamationmark.triangle.fill")
                     .font(.meta)
                     .foregroundStyle(Theme.failed)
                     // a few lines at most, and not past the first
@@ -201,7 +201,7 @@ struct SessionErrorLine: View {
                     .hitTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows the whole message")
+            .errorDetail(text, hint: "Shows the whole message")
             Button("Dismiss", systemImage: "xmark", action: dismiss)
                 .labelStyle(.iconOnly)
                 .font(.meta.weight(.semibold))
@@ -214,7 +214,8 @@ struct SessionErrorLine: View {
             Button("Dismiss", action: dismiss)
             Button("Keep", role: .cancel) {}
         } message: {
-            Text(text)
+            // the whole message, and the raw error under it.
+            Text([text.summary, text.detail].compactMap(\.self).joined(separator: "\n\n"))
         }
     }
 }

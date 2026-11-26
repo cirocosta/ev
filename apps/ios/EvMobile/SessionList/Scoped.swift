@@ -32,9 +32,9 @@ enum Placeholder: Equatable {
     case loading
     /// No machine answered; or, for a machine's own list, that machine
     /// did not, and it has nothing kept to show.
-    case unreachable(machine: URL?, why: String)
+    case unreachable(machine: URL?, why: ErrorText)
     /// The scope has no session; `aside` names machines that did not answer.
-    case empty(aside: String?)
+    case empty(aside: ErrorText?)
     case noMatches
 }
 
@@ -65,7 +65,7 @@ extension SessionsModel {
 
     /// Why what `scope` shows may be missing sessions: its machine's error
     /// for a machine's list, every failing machine's otherwise.
-    func error(for scope: Scope) -> String? {
+    func error(for scope: Scope) -> ErrorText? {
         guard case let .machine(url) = scope else { return error }
         return machines.first { $0.id == url }?.error
     }
@@ -89,7 +89,7 @@ extension SessionsModel {
         }
         switch reach {
         case .waiting: return .loading
-        case .none: return .unreachable(machine: nil, why: error ?? "")
+        case .none: return .unreachable(machine: nil, why: error ?? ErrorText(summary: ""))
         case .some: return .empty(aside: error)
         }
     }
@@ -131,7 +131,7 @@ struct ScopePlaceholder: View {
                     systemImage: "wifi.exclamationmark"
                 )
             } description: {
-                Text(why).foregroundStyle(Theme.inkDim)
+                Text(why.summary).foregroundStyle(Theme.inkDim).errorDetail(why)
             } actions: {
                 // plain: filled is for what creates something.
                 Button("Try Again") { Task { await model.refresh(only: machine) } }
@@ -146,7 +146,7 @@ struct ScopePlaceholder: View {
                 // that did: it is named, and a session can start elsewhere.
                 if let aside {
                     // an aside to the page, not its message.
-                    Text(aside).font(.footnote).foregroundStyle(Theme.failed)
+                    Text(aside.summary).font(.footnote).foregroundStyle(Theme.failed).errorDetail(aside)
                 }
             } actions: {
                 Button("New Session", action: new)
@@ -187,7 +187,7 @@ struct ScopePlaceholder: View {
 struct Unanswered: View {
     let model: SessionsModel
     let scope: Scope
-    let error: String
+    let error: ErrorText
 
     var body: some View {
         if case let .machine(url) = scope {
@@ -205,11 +205,12 @@ struct Unanswered: View {
             }
             .listRowBackground(Color.clear)
         } else {
-            Label(error, systemImage: "wifi.exclamationmark")
+            Label(error.summary, systemImage: "wifi.exclamationmark")
                 .font(.footnote)
                 // an error is not a session that needs you.
                 .foregroundStyle(Theme.failed)
                 .listRowBackground(Color.clear)
+                .errorDetail(error)
         }
     }
 

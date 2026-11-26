@@ -102,8 +102,10 @@
             let start = #"{"seq":1,"time":"2026-11-25T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
             let live = #"{"type":"live","live":{"text":"","controller":""}}"#
             deliver(asked ? [start, Self.asked(seq: 2), live] : [start, live], to: model)
-            model.error = "Could not send the message: the machine closed the connection before it answered. "
-                + "Your words are kept in the draft; send them again when the machine is back."
+            model.error = ErrorText(
+                summary: "Could not send the message: the machine closed the connection before it answered. "
+                    + "Your words are kept in the draft; send them again when the machine is back."
+            )
             return model
         }
     }

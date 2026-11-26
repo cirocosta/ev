@@ -25,6 +25,8 @@ public struct EvError: Error, LocalizedError, Sendable {
     public var message: String
     /// The refusal's body, for codes that carry more than a message.
     public var body: Data?
+    /// What failed underneath, for a failure that never reached the server.
+    public var cause: (any Error)?
 
     public init(status: Int, code: String, message: String, reason: String? = nil, body: Data? = nil) {
         self.status = status

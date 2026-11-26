@@ -75,7 +75,7 @@ struct JiraMine: View {
             ContentUnavailableView {
                 Label(Self.title(error), systemImage: "exclamationmark.triangle")
             } description: {
-                Text(Self.explanation(error))
+                Text(Self.explanation(error)).errorDetail(ErrorText(error))
             } actions: {
                 Button("Try Again") { Task { await model.load() } }
             }
@@ -107,7 +107,7 @@ struct JiraMine: View {
         case "jira_inaccessible": "The machine's Jira credential was refused."
         case "jira_busy", "jira_rate_limited": "Try again in a moment."
         case "jira_upstream": "Jira did not answer in time."
-        default: error.message
+        default: ErrorText(error)?.summary ?? error.message
         }
     }
 }
@@ -138,6 +138,8 @@ struct JiraStaleWarning: View {
                         .foregroundStyle(Theme.inkDim)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .errorDetail(ErrorText(error))
             if !typeSize.isAccessibilitySize {
                 Spacer(minLength: Space.close)
             }

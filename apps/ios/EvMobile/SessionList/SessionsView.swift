@@ -63,14 +63,14 @@ struct SessionsView: View {
                 Button {
                     withAnimation { model.failure = nil }
                 } label: {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    Label(failure.summary, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(Theme.failed)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Color.clear)
-                .accessibilityHint("Dismisses this message")
+                .errorDetail(failure, hint: "Dismisses this message")
             }
             // live sessions get the weight Mail gives unread mail, without a dot.
             section("Needs you", needs, prominent: true)
@@ -195,11 +195,11 @@ struct SessionsView: View {
                 model.failure = "Not archived: the session changed. Try again."
             }
         case .replaced?:
-            model.failure = SessionMenu.replacedMessage
+            model.failure = ErrorText(summary: SessionMenu.replacedMessage)
             await model.refresh()
         case let .childrenRunning(running, incarnation, agreed)?:
             if incarnation.isEmpty || running.isEmpty {
-                model.failure = SessionMenu.legacyMessage(running.count)
+                model.failure = ErrorText(summary: SessionMenu.legacyMessage(running.count))
             } else {
                 blocked = Blocked(
                     session: s,

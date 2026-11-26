@@ -34,6 +34,7 @@
             case githubWarmLoading = "github-warm-loading", githubWarmEmpty = "github-warm-empty"
             case githubWarmSpent = "github-warm-spent", githubWarmScroll = "github-warm-scroll"
             case githubWarmMore = "github-warm-more"
+            case errors
             var id: String {
                 rawValue
             }
@@ -70,6 +71,7 @@
                 case .githubWarmSpent: "Pull Requests, Still Loading"
                 case .githubWarmScroll: "Pull Requests, Checked While Scrolled"
                 case .githubWarmMore: "Pull Requests, Load More"
+                case .errors: "Errors in Plain Words"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 case .sessions: "Sessions"
@@ -171,6 +173,7 @@
                 page(section).map { $0.frame(height: 480) }
             case .githubWarm, .githubWarmFailed, .githubWarmLoading, .githubWarmEmpty, .githubWarmSpent,
                  .githubWarmScroll, .githubWarmMore: WarmPullsGallery(section: section.rawValue)
+            case .errors: errorStates
             case .thinking: thinkingStates
             case .diff: diffStates
             case .changes: PullChangesGallery()
@@ -255,6 +258,23 @@
             state("No diff to show") {
                 DiffFileBody(file: Fixture.binary, rows: nil, threads: [:])
                     .padding(.horizontal, -(Space.block + 4))
+            }
+        }
+
+        /// How failures read (#1679): a sentence that says what to do, the
+        /// raw code kept for VoiceOver's hint and Copy Details.
+        @ViewBuilder private var errorStates: some View {
+            let failures: [(String, Error)] = [
+                ("Cannot connect", URLError(.cannotConnectToHost)),
+                ("Timed out", URLError(.timedOut)),
+                ("Offline", URLError(.notConnectedToInternet)),
+                ("Certificate", URLError(.serverCertificateUntrusted)),
+                ("Server text", EvError(status: 409, code: "conflict", message: "the session is busy")),
+            ]
+            ForEach(failures, id: \.0) { name, error in
+                if let text = ErrorText(error) {
+                    state(name) { SessionErrorLine(text: text) {} }
+                }
             }
         }
 

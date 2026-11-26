@@ -16,8 +16,9 @@ extension SessionModel {
     /// sheet: the page offers Take Control beside it (#1500).
     static let controlRefusal = "Another client controls this session. Take control, then decide again."
 
-    static func saying(_ error: Error) -> String {
-        (error as? EvError)?.refusesControl == true ? controlRefusal : error.localizedDescription
+    /// Nil for a cancellation, which has nothing to say.
+    static func saying(_ error: Error) -> ErrorText? {
+        (error as? EvError)?.refusesControl == true ? ErrorText(summary: controlRefusal) : ErrorText(error)
     }
 
     /// Takes control of the session, as the person asked: the decision
@@ -35,8 +36,8 @@ extension SessionModel {
             error = nil
             return nil
         } catch {
-            self.error = error.localizedDescription
-            return error.localizedDescription
+            self.error = ErrorText(error)
+            return self.error?.summary
         }
     }
 
@@ -54,7 +55,7 @@ extension SessionModel {
         do {
             return try await client.fork(self.id, id: id, at: seq)
         } catch {
-            self.error = "Could not fork: \(error.localizedDescription)"
+            self.error = ErrorText(error)?.of("Could not fork")
             return nil
         }
     }
@@ -115,7 +116,7 @@ extension SessionModel {
             try await submit(command)
             return nil
         } catch {
-            return Self.saying(error)
+            return Self.saying(error)?.summary
         }
     }
 
@@ -127,7 +128,7 @@ extension SessionModel {
         do {
             return try await client.uploadBlob(id, data: data, mime: mime, name: name)
         } catch {
-            self.error = error.localizedDescription
+            self.error = ErrorText(error)
             return nil
         }
     }
@@ -139,7 +140,7 @@ extension SessionModel {
             error = nil
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = ErrorText(error)
             return false
         }
     }
