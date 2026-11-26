@@ -8,9 +8,12 @@
     /// does (#1547, #1569). A message sent meanwhile is recorded queued; an
     /// answer is recorded, then the queued message is delivered and the
     /// turn ends. `EV_QUESTION_FIXTURE=1` opens it in place of the app;
-    /// `refuse` refuses the first answer.
+    /// `refuse` refuses the first answer; `elsewhere` withdraws the
+    /// question, as another client would, once a choice is made in the
+    /// open sheet.
     struct QuestionFixture: View {
         @State private var model: SessionModel?
+        @State private var server: Server?
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
         @State private var answering: Question?
@@ -42,12 +45,19 @@
                 .navigationTitle("Question Fixture")
                 .navigationBarTitleDisplayMode(.inline)
             }
+            .onChange(of: model?.questionDraft?.chosen) { _, chosen in
+                if Self.mode == "elsewhere", chosen?.contains(where: { !$0.isEmpty }) == true {
+                    server?.withdrawElsewhere()
+                }
+            }
             .task {
                 guard model == nil else { return }
-                let refuse = ProcessInfo.processInfo.environment["EV_QUESTION_FIXTURE"] == "refuse"
-                model = Server(refusals: refuse ? 1 : 0).session()
+                let server = Server(refusals: Self.mode == "refuse" ? 1 : 0)
+                (self.server, model) = (server, server.session())
             }
         }
+
+        private static let mode = ProcessInfo.processInfo.environment["EV_QUESTION_FIXTURE"]
 
         /// What the journal holds, by stage and id, for a test to read.
         private struct Stages: View {
@@ -104,6 +114,11 @@
                 )
                 receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
                 return model
+            }
+
+            /// Another client withdraws the question.
+            func withdrawElsewhere() {
+                record(#""type":"answer","answer":{"question":"q1","answers":[],"reason":"declined from ev"}"#)
             }
 
             private func take(_ command: Command) async throws {

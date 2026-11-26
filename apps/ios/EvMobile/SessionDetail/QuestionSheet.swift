@@ -8,6 +8,10 @@ struct QuestionSheet: View {
     /// The session's draft for this question: closing the sheet keeps it.
     @State private var draft: QuestionDraft
     @State private var detent: PresentationDetent
+    /// The question waited when the sheet opened: one that stops waiting
+    /// meanwhile was settled elsewhere. State, so it keeps the value of
+    /// the opening: the parent builds the sheet again on every change.
+    @State private var waited: Bool
 
     init(question: Question, model: SessionModel) {
         self.question = question
@@ -18,94 +22,45 @@ struct QuestionSheet: View {
         // a question the session no longer holds gets a draft of its own.
         let kept = model.questionDraft.flatMap { $0.question == question.id ? $0 : nil }
         _draft = State(initialValue: kept ?? QuestionDraft(question))
+        _waited = State(initialValue: model.state.pendingQuestion?.id == question.id)
+    }
+
+    /// Answered or withdrawn by another client, or by the model's turn
+    /// ending, while the sheet was open. Not while this sheet's own send
+    /// is out: its answer closes the sheet, its refusal shows this.
+    private var settled: Bool {
+        waited && model.state.pendingQuestion?.id != question.id && !draft.sending && !draft.taken
     }
 
     var body: some View {
-        @Bindable var draft = draft
-        return NavigationStack {
-            Form {
-                if let failure = draft.failure {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Theme.failed)
-                    // control is the person's to take: then they answer again.
-                    if failure == SessionModel.controlRefusal {
-                        Button("Take Control") {
-                            Task { draft.failure = await model.takeControl() }
-                        }
-                        .disabled(model.claiming)
-                        .accessibilityIdentifier("take-control")
-                    }
+        NavigationStack {
+            Group {
+                // said in place, not closed under the person: they may
+                // be mid-sentence, and a sheet that vanishes says nothing.
+                if settled {
+                    ContentUnavailableView(
+                        "No Longer Waiting", systemImage: "checkmark.bubble",
+                        description: Text("This question was answered or withdrawn elsewhere.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.background)
+                } else {
+                    form
                 }
-                ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
-                    Section {
-                        ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
-                            Button {
-                                toggle(i, j, multiple: q.multiple)
-                            } label: {
-                                OptionLabel(option: option, multiple: q.multiple, selected: draft.chosen[i].contains(j))
-                            }
-                            .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
-                        }
-                        TextField("Your own words", text: $draft.notes[i], axis: .vertical)
-                            .accessibilityIdentifier("own-words-\(i)")
-                    } header: {
-                        Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
-                    } footer: {
-                        if !q.hint.isEmpty {
-                            // models write `code` in hints as in questions.
-                            Text(inlineMarkdown(q.hint))
-                        }
-                    }
-                    .listRowBackground(Theme.raised)
-                }
-                // declining ends the question, so it sits apart from the
-                // close button, which costs nothing.
-                Section {
-                    Button("Decline to Answer", role: .destructive) {
-                        model.decline(draft)
-                    }
-                    .disabled(draft.sending)
-                }
-                .listRowBackground(Theme.raised)
             }
-            // the keyboard follows a drag down and goes, as in Messages.
-            .scrollDismissesKeyboard(.interactively)
-            // the app's own paper, as every other page and sheet: the
-            // system's cool gray, or glass with the feed showing through,
-            // reads as another app.
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            // once per change, not once per option that watches it.
-            .sensoryFeedback(.selection, trigger: draft.chosen)
             .navigationTitle("Question")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // closing answers nothing: the question keeps waiting.
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .close) { dismiss() }
+                if settled {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                } else {
+                    // closing answers nothing: the question keeps waiting.
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(role: .close) { dismiss() }
+                    }
                 }
-            }
-            // the answer is sent from the bottom of the sheet, full width,
-            // under the thumb and in view at either height: where the
-            // system's own sheets put their one action.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button {
-                    model.answer(draft)
-                } label: {
-                    Text(draft.sending ? "Sending" : "Send Answer")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Space.tight)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(draft.sending || !draft.answeredAll)
-                .accessibilityIdentifier("send-answer")
-                .padding(.horizontal, Space.card)
-                .padding(.top, Space.close)
-                .padding(.bottom, Space.close)
-                // on the sheet's paper, so options scrolled under it do
-                // not show through the button.
-                .background(Theme.background)
             }
         }
         .presentationDetents([.medium, .large], selection: $detent)
@@ -115,6 +70,86 @@ struct QuestionSheet: View {
             if taken {
                 dismiss()
             }
+        }
+    }
+
+    private var form: some View {
+        @Bindable var draft = draft
+        return Form {
+            if let failure = draft.failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.failed)
+                // control is the person's to take: then they answer again.
+                if failure == SessionModel.controlRefusal {
+                    Button("Take Control") {
+                        Task { draft.failure = await model.takeControl() }
+                    }
+                    .disabled(model.claiming)
+                    .accessibilityIdentifier("take-control")
+                }
+            }
+            ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
+                Section {
+                    ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
+                        Button {
+                            toggle(i, j, multiple: q.multiple)
+                        } label: {
+                            OptionLabel(option: option, multiple: q.multiple, selected: draft.chosen[i].contains(j))
+                        }
+                        .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
+                    }
+                    TextField("Your own words", text: $draft.notes[i], axis: .vertical)
+                        .accessibilityIdentifier("own-words-\(i)")
+                } header: {
+                    Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
+                } footer: {
+                    if !q.hint.isEmpty {
+                        // models write `code` in hints as in questions.
+                        Text(inlineMarkdown(q.hint))
+                    }
+                }
+                .listRowBackground(Theme.raised)
+            }
+            // declining ends the question, so it sits apart from the
+            // close button, which costs nothing.
+            Section {
+                Button("Decline to Answer", role: .destructive) {
+                    model.decline(draft)
+                }
+                .disabled(draft.sending)
+            }
+            .listRowBackground(Theme.raised)
+        }
+        // the keyboard follows a drag down and goes, as in Messages.
+        .scrollDismissesKeyboard(.interactively)
+        // the app's own paper, as every other page and sheet: the
+        // system's cool gray, or glass with the feed showing through,
+        // reads as another app.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        // once per change, not once per option that watches it.
+        .sensoryFeedback(.selection, trigger: draft.chosen)
+        // the answer is sent from the bottom of the sheet, full width,
+        // under the thumb and in view at either height: where the
+        // system's own sheets put their one action.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                model.answer(draft)
+            } label: {
+                Text(draft.sending ? "Sending" : "Send Answer")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Space.tight)
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(draft.sending || !draft.answeredAll)
+            .accessibilityIdentifier("send-answer")
+            .padding(.horizontal, Space.card)
+            .padding(.top, Space.close)
+            .padding(.bottom, Space.close)
+            // on the sheet's paper, so options scrolled under it do
+            // not show through the button.
+            .background(Theme.background)
         }
     }
 
