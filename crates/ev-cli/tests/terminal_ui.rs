@@ -340,9 +340,14 @@ fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 200, 0, 0))
 raw = bytearray()
 def pump(timeout):
     ready, _, _ = select.select([master], [], [], timeout)
-    if ready:
-        try: raw.extend(os.read(master, 65536))
-        except OSError: pass
+    if not ready:
+        return False
+    try:
+        chunk = os.read(master, 65536)
+    except OSError:
+        return False
+    raw.extend(chunk)
+    return bool(chunk)
 def text(start=0):
     return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw[start:])).decode(errors='replace')
 def client(*args):
@@ -354,7 +359,10 @@ def session(id):
 def ended(process, label):
     wait(lambda: process.poll() is not None, label + ' exits')
     assert process.returncode == 0, (label, process.returncode)
-    pump(0.1)
+    # the parent keeps the slave open for the next client, so drain without waiting for EOF.
+    deadline = time.monotonic() + 5
+    while pump(0.05):
+        assert time.monotonic() < deadline, (label + ' output did not drain', text())
 
 def enter(line, expected):
     # enter waits for session replay and keeps the draft until then.
@@ -375,9 +383,11 @@ def detach():
     os.write(master, b'/help\r')
     wait(lambda: 'Commands:' in text(start), 'help')
     assert 'Ctrl-C clears the draft' in text(start) and 'keeps running' in text(start), text(start)
+    wait(lambda: '[waiting for fixture-model]' in text(start), 'terminal sees the active turn')
+    mark = len(raw)
     os.write(master, b'\x03')
     ended(process, 'ctrl-c')
-    assert re.search(r'ev: detached; session %s keeps running; ev resume %s returns' % (id, id), text(start)), text(start)
+    assert 'ev: detached; session %s keeps running; ev resume %s returns' % (id, id) in text(mark), (text(mark), bytes(raw[mark:]))
     assert session(id)['status'] == 'running', 'detaching must not stop the turn'
     # an idle session has nothing running to warn of.
     start = len(raw)
@@ -385,18 +395,23 @@ def detach():
     wait(lambda: 'fixture-answer' in text(start), 'answer')
     id = session_id(start)
     wait(lambda: session(id)['status'] == 'idle', 'idle')
+    # a later journal record confirms the terminal has seen the turn end.
+    os.write(master, b'/plan on\r')
+    wait(lambda: 'ev: plan mode on' in text(start), 'terminal sees the completed turn')
+    mark = len(raw)
     os.write(master, b'\x04')
     ended(process, 'ctrl-d')
-    assert 'ev: detached; ev resume %s returns' % id in text(start), text(start)
-    assert 'keeps running' not in text(start), text(start)
+    assert 'ev: detached; ev resume %s returns' % id in text(mark), (text(mark), bytes(raw[mark:]))
+    assert 'keeps running' not in text(mark), (text(mark), bytes(raw[mark:]))
     # a closed session cannot be returned to.
     start = len(raw)
     process = client()
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'idle', 'new session')
     enter(b'/effort', 'ev: effort:')
+    mark = len(raw)
     os.write(master, b'/close\r')
     ended(process, 'close')
-    assert 'detached' not in text(start) and 'ev resume' not in text(start), text(start)
+    assert 'detached' not in text(mark) and 'ev resume' not in text(mark), (text(mark), bytes(raw[mark:]))
 
 def interrupt():
     start = len(raw)
