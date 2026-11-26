@@ -173,7 +173,10 @@ struct WarmFreshness: View {
         // a server clock ahead of this one is not news from the future.
         let words = RelativeDateTimeFormatter()
         words.dateTimeStyle = .named
-        let ago = freshness.fetchedAt.map { words.localizedString(for: min($0, now), relativeTo: now) }
+        let ago = freshness.fetchedAt.map { at in
+            // "now" alone reads as a verb: "Checked now".
+            now.timeIntervalSince(at) < 60 ? "just now" : words.localizedString(for: at, relativeTo: now)
+        }
         switch (freshness.checking || checking, ago) {
         case (true, nil): return "Loading from GitHub"
         case let (true, ago?): return "Checking GitHub, last checked \(ago)"

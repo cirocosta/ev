@@ -40,3 +40,9 @@ func aFailedCheckWithNoTimeSaysItFailedNotThatItWasNeverTried() {
     let failed = GitHub.Freshness(fetchedAt: nil, stale: true, checking: false)
     #expect(WarmFreshness.caption(failed, checking: false, now: now) == "Could not check GitHub")
 }
+
+@Test
+func aCheckThisMinuteSaysJustNow() {
+    let fresh = GitHub.Freshness(fetchedAt: now.addingTimeInterval(-5), stale: false, checking: false)
+    #expect(WarmFreshness.caption(fresh, checking: false, now: now) == "Checked just now")
+}
