@@ -280,8 +280,8 @@ struct SessionView: View {
             .modifier(DrawAside())
             .coordinateSpace(.named(AnchorMark.space))
             .frame(minHeight: floor, alignment: .top)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, Space.card)
+            .padding(.vertical, Space.close)
             .readingWidth()
             // a new row fades in where it lands.
             .animation(arrival, value: model.lines.count)

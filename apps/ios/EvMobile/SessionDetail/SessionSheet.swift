@@ -54,9 +54,7 @@ struct SessionSheet: View {
                     }
                     identity
                 }
-                .frame(maxWidth: Measure.reading, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, Space.card)
+                .readingSheetColumn()
                 .padding(.vertical, Space.block)
             }
             .background(Theme.background)

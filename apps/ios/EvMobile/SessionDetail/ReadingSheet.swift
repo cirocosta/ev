@@ -23,7 +23,8 @@ struct ReadingSheet: View {
                     }
                 }
                 .textSelection(.enabled)
-                .padding()
+                .readingSheetColumn()
+                .padding(.vertical, Space.block)
             }
             .background(Theme.background)
             .navigationTitle(reading.title)

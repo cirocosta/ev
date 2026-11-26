@@ -260,7 +260,7 @@ struct ItemPage: View {
                     Section {
                         MarkdownText(source: body)
                     }
-                    .listRowBackground(Theme.raised)
+                    .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
                     Section("Reviews") {
@@ -394,7 +394,7 @@ struct ItemPage: View {
                 Text(detail.item.title).font(.title3.weight(.semibold))
                 HStack(spacing: 8) {
                     StateChip(state: detail.item.state)
-                    Text("#\(String(detail.item.number)) by \(detail.item.author?.login ?? "someone")")
+                    Text("by \(detail.item.author?.login ?? "someone")")
                         .font(.footnote)
                         .foregroundStyle(Theme.inkDim)
                 }

@@ -75,8 +75,8 @@ struct PlanSheet: View {
                     ScrollView {
                         MarkdownText(source: file.content, comment: { passage = Passage(text: $0) })
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
+                            .readingSheetColumn()
+                            .padding(.vertical, Space.block)
                     }
                 }
             }
@@ -157,9 +157,10 @@ struct PlanSheet: View {
                 .disabled(phase == .sending || !(current || unconfirmed))
                 Text("It works turn after turn until the plan is done.")
                     .font(.meta)
-                    .foregroundStyle(Theme.faint)
+                    .foregroundStyle(Theme.inkDim)
             }
-            .padding(.horizontal, Space.card)
+            .readingSheetColumn()
+            .padding(.top, Space.close)
             .padding(.bottom, Space.close)
         }
     }
@@ -218,7 +219,9 @@ private struct PlanComment: View {
                             .foregroundStyle(Theme.failed)
                     }
                 }
+                .listRowBackground(Theme.raised)
             }
+            .paper()
             .navigationTitle("Comment")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
