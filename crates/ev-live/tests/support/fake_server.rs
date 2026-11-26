@@ -454,6 +454,10 @@ impl FakeServer {
     }
 
     /// What `method` `path` (no query) answers: a status and a JSON body.
+    pub fn set_git_hub_repository(&self, body: Value) {
+        self.set_route("POST", "/v1/git/review#github", 200, body);
+    }
+
     pub fn set_route(&self, method: &str, path: &str, status: u16, body: Value) {
         self.with(|s| {
             s.routes
@@ -919,6 +923,14 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
     }
     let scripted = {
         let path = request.path.split('?').next().unwrap_or_default();
+        let path = if path == "/v1/git/review"
+            && serde_json::from_slice::<Value>(&request.body)
+                .is_ok_and(|body| body["operation"]["kind"] == "git_hub_repository")
+        {
+            "/v1/git/review#github"
+        } else {
+            path
+        };
         shared
             .state
             .lock()

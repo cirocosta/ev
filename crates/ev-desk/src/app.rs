@@ -603,7 +603,7 @@ impl Notice {
 /// out of reach of a click: `ev_ui` hands `App::event` no pointer events,
 /// and a click is handled while the frame is built, where there is no
 /// host. `open` and `xdg-open` take any URL or path.
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {

@@ -285,6 +285,21 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             machine,
             create,
+            None,
+        ))
+    }
+
+    fn create_routed_volume_session(
+        &self,
+        machine: Arc<str>,
+        route: crate::DirectoryRoute,
+        create: ev_client::VolumeSessionCreate,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        Box::pin(requests::create_volume_session(
+            Arc::clone(&self.inner),
+            machine,
+            create,
+            Some(route),
         ))
     }
 
@@ -404,6 +419,18 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             machine,
             query,
+        ))
+    }
+
+    fn github_pulls(
+        &self,
+        machine: Arc<str>,
+        request: crate::github_pulls::Request,
+    ) -> BoxFuture<'static, Result<crate::github_pulls::Reply, RequestError>> {
+        Box::pin(requests::github_pulls(
+            Arc::clone(&self.inner),
+            machine,
+            request,
         ))
     }
 

@@ -22,6 +22,14 @@ pub(crate) fn review(call: &Call) -> Reply {
     let answer = match query.operation {
         Operation::Checkouts => Answer::Checkouts(checkouts(Path::new(&query.root))?),
         Operation::Discover => Answer::Repository(repository(&query.root)?),
+        Operation::GitHubRepository => {
+            let remote = git
+                .read(&["config", "--get", "remote.origin.url"])
+                .map_err(|_| {
+                    ServerError::invalid("This worktree has no GitHub origin configured")
+                })?;
+            Answer::GitHubRepository(call.app.github.worktree_repository(remote.trim())?)
+        }
         Operation::History { scope, offset } => Answer::History(git.history(scope, offset)?),
         Operation::Commit { id } => Answer::Commit(
             git.commits(&[&id])?

@@ -10,6 +10,7 @@ pub mod directory;
 mod facts;
 pub mod file;
 pub mod firehose;
+pub mod github_pulls;
 pub mod hub;
 pub mod machine;
 pub mod memory;

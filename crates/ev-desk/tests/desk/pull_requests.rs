@@ -1,0 +1,229 @@
+use ev_host::{Key, Modifiers, code};
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_client::Endpoint;
+use ev_desk::app::Setup;
+use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source, Status};
+use serde_json::json;
+
+use crate::common::{Rig, calm, journal};
+use crate::fake_server::{FakeServer, machine, session};
+
+const ID: &str = "0123456789abcdef0123456789abcdef";
+const CREATE: &str = "/v1/volume-sessions";
+
+fn repo(server: &FakeServer, name: &str) -> String {
+    let path = format!("/v1/github/repos/example/{name}/pulls");
+    server.set_route(
+        "POST",
+        "/v1/git/review",
+        200,
+        json!({"kind":"repository","value":{"root":format!("/{name}"),"refs":[]}}),
+    );
+    // the fixture routes the two git-review operations by their request body
+    server.set_git_hub_repository(json!({"kind":"git_hub_repository","value":{"web_url":"https://github.com","owner":"example","name":name}}));
+    let item =
+        json!({"number":42,"title":format!("Fix {name}"),"state":"open","author":{"login":"maya"}});
+    server.set_route(
+        "GET",
+        &path,
+        200,
+        json!({"repository":format!("example/{name}"),"items":[item],"next":null}),
+    );
+    let mut detail = item;
+    detail["body"] = json!(format!("Discussion on {name}"));
+    server.set_route("GET", &format!("{path}/42"), 200, json!({"repository":format!("example/{name}"),"item":detail,"comments":[],"reviews":[],"threads":[],"complete":true}));
+    server.set_route(
+        "POST",
+        CREATE,
+        403,
+        json!({"code":"forbidden","error":"Fixture records the create without creating a volume"}),
+    );
+    server.set_sessions(&[session(ID, name, "idle", "2026-10-18T10:00:03Z")]);
+    server.set_journal(
+        ID,
+        journal(&[("hello", "hi")])
+            .replace("\"/w\"", &format!("\"/{name}\""))
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    );
+    path
+}
+
+fn wait_label(rig: &mut Rig, label: &str) {
+    for _ in 0..250 {
+        rig.nudge();
+        if rig.center_of(label).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("missing {label}");
+}
+
+#[test]
+fn late_same_number_detail_does_not_cross_worktrees() {
+    let a = FakeServer::start("alpha");
+    let b = FakeServer::start("ssh:beta");
+    a.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(b.path())),
+    ]);
+    let pulls_a = repo(&a, "alpha-only");
+    let pulls_b = repo(&b, "beta-only");
+    let detail_a = format!("{pulls_a}/42");
+    let detail_b = format!("{pulls_b}/42");
+    let held = a.hold_route("GET", &detail_a);
+    let local = SessionKey::new("alpha", ID);
+    let remote = SessionKey::new("ssh:beta", ID);
+    let mut config = ClientConfig::new("pull-requests-fixture");
+    config.local = Endpoint::Socket(a.path().to_path_buf());
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.open = vec![local.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1280.0, 720.0);
+    for (key, server, title, detail) in [
+        (&local, &a, "#42 Fix alpha-only", &detail_a),
+        (&remote, &b, "#42 Fix beta-only", &detail_b),
+    ] {
+        rig.desk().open_session(key);
+        rig.settle("selected session is live", |desk| {
+            desk.active_key() == Some(key)
+                && desk.feed().is_some_and(|feed| {
+                    feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+                })
+        });
+        rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+        rig.click_label("Pull Requests");
+        wait_label(&mut rig, title);
+        assert!(server.seen_where("GET", detail).is_empty());
+        rig.click_label(title);
+        if key == &local {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while a.seen_where("GET", &detail_a).is_empty() {
+                assert!(std::time::Instant::now() < deadline);
+                rig.nudge();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    wait_label(&mut rig, "Start session");
+    a.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), held.entered)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    let inbox = Arc::clone(rig.desk().inbox());
+    let waker = ev_host::Waker::new(
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(|| {}),
+    );
+    held.release.send(()).unwrap();
+    let mut mail = a.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let mut mail = Vec::new();
+            loop {
+                inbox.wait_for_mail().await;
+                while let Some(reply) = inbox.pop() {
+                    let late = matches!(&reply, ev_desk::wiring::Mail::Pulls(_, _, Ok(answer))
+                        if matches!(answer.as_ref(), ev_live::github_pulls::Reply::Conversation(detail) if detail.repository == "example/alpha-only"));
+                    mail.push(reply);
+                    if late {
+                        return mail;
+                    }
+                }
+            }
+        }).await.expect("A's late conversation arrived")
+    });
+    for reply in mail.drain(..) {
+        inbox.push(reply, &waker);
+    }
+    wait_label(&mut rig, "Discussion on beta-only");
+    assert!(rig.center_of("Discussion on alpha-only").is_none());
+    assert_eq!(a.seen_where("GET", &detail_a).len(), 1);
+    assert_eq!(b.seen_where("GET", &detail_b).len(), 1);
+    assert!(a.seen_where("POST", CREATE).is_empty());
+    assert!(b.seen_where("POST", CREATE).is_empty());
+    rig.click_label("Start session");
+    assert!(b.seen_where("POST", CREATE).is_empty());
+    rig.type_text("Address the review");
+    rig.enter(false);
+    rig.settle("preparation reached B", |_| {
+        !b.seen_where("POST", CREATE).is_empty()
+    });
+    assert!(a.seen_where("POST", CREATE).is_empty());
+    let attempts = b.seen_where("POST", CREATE);
+    assert_eq!(attempts.len(), 1);
+    assert!(
+        attempts[0]
+            .body
+            .to_string()
+            .contains("https://github.com/example/beta-only/pull/42")
+    );
+}
+
+#[test]
+fn staged_start_cannot_cross_a_replaced_endpoint() {
+    let local = FakeServer::start("alpha");
+    let old = FakeServer::start("ssh:beta");
+    let replacement = FakeServer::start("ssh:beta");
+    let advertise = |endpoint: &FakeServer| {
+        local.set_machines(vec![
+            machine("alpha", true, None),
+            machine("ssh:beta", false, Some(endpoint.path())),
+        ]);
+    };
+    advertise(&old);
+    let pulls = repo(&old, "old-endpoint");
+    repo(&replacement, "replacement");
+    let key = SessionKey::new("ssh:beta", ID);
+    let mut config = ClientConfig::new("pull-replacement-fixture").socket(local.path());
+    config.discover_interval = Duration::from_millis(50);
+    let source = Arc::new(ClientSource::new(config));
+    let mut setup = Setup::new(source.clone());
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1280.0, 720.0);
+    rig.settle("old endpoint is live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    rig.click_label("Pull Requests");
+    wait_label(&mut rig, "#42 Fix old-endpoint");
+    assert_eq!(
+        old.seen_where("GET", &pulls)[0].path,
+        format!("{pulls}?page=1&warm=1")
+    );
+    rig.click_label("#42 Fix old-endpoint");
+    wait_label(&mut rig, "Start session");
+    rig.click_label("Start session");
+    let route = source.directory_route("ssh:beta").unwrap();
+    assert!(route.is_current());
+    advertise(&replacement);
+    rig.settle("old route retired and replacement listed", |_| {
+        !route.is_current() && !replacement.seen_where("GET", "/v1/sessions").is_empty()
+    });
+    rig.type_text("Address the review");
+    rig.enter(false);
+    wait_label(
+        &mut rig,
+        "The pull request target changed. Open it again in Changes.",
+    );
+    assert!(old.seen_where("POST", CREATE).is_empty());
+    assert!(replacement.seen_where("POST", CREATE).is_empty());
+}
+
+#[test]
+fn changes_has_a_pull_requests_mode() {
+    let (mut rig, _) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1100.0, 720.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    assert!(rig.center_of("Pull Requests").is_some());
+}

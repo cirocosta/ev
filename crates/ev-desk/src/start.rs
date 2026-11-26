@@ -97,6 +97,7 @@ pub(crate) struct Start {
     /// The Home box, and the first-message box while a session starts.
     pub message: TextFieldState,
     sources: sources::Draft,
+    pull: Option<(ev_live::github_pulls::Scope, String)>,
     pub path: TextFieldState,
     /// The machine chosen on the directory page, by name.
     pub machine: Option<String>,
@@ -220,6 +221,7 @@ impl Start {
             kind,
             message: TextFieldState::new(),
             sources: sources::Draft::default(),
+            pull: None,
             path: TextFieldState::new(),
             machine: None,
             error: None,
@@ -355,6 +357,28 @@ impl Desk {
     /// Shows Home (Cmd-N, New, Go > Home). Creates nothing.
     pub fn open_home(&mut self) {
         self.show_start(Kind::Home);
+    }
+
+    pub(crate) fn stage_pull_session(&mut self, scope: ev_live::github_pulls::Scope, number: u64) {
+        let repository = &scope.repository;
+        let url = format!(
+            "{}/{}/{}/pull/{number}",
+            repository.web_url, repository.owner, repository.name
+        );
+        if !scope.route.is_current() || ev_protocol::github_pull_url(&url).is_none() {
+            self.notify("This pull request is no longer available on the selected machine.".into());
+            return;
+        }
+        self.drop_start();
+        self.open_home();
+        if let Some(start) = &mut self.start {
+            start.mentions.clear();
+            start.rev += 1;
+            start.pinned = Some(scope.machine.to_string());
+            let source = format!("pr=github-pr:{url}");
+            start.sources.restore(&source);
+            start.pull = Some((scope, source));
+        }
     }
 
     /// Shows the directory page (Cmd-Shift-N, More > New in directory).
@@ -573,12 +597,14 @@ impl Desk {
         match start.kind {
             Kind::Home => {
                 start.message.text().clone_into(&mut self.start_kept.0);
-                start
-                    .sources
-                    .field
-                    .text()
-                    .clone_into(&mut self.home_sources_kept);
-                self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
+                if start.pull.is_none() {
+                    start
+                        .sources
+                        .field
+                        .text()
+                        .clone_into(&mut self.home_sources_kept);
+                    self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
+                }
             }
             Kind::Directory => start.path.text().clone_into(&mut self.start_kept.1),
         }
@@ -623,7 +649,9 @@ impl Desk {
                 Mention::Repository(_) => {}
             }
         }
-        if context.machine.is_none() {
+        if let Some((scope, _)) = &start.pull {
+            context.machine = Some(scope.machine.to_string());
+        } else if context.machine.is_none() {
             context.machine = start.pinned.clone().or_else(|| self.default_machine());
         }
         if context.project.is_none() {
@@ -651,6 +679,12 @@ impl Desk {
                 return;
             }
         };
+        if let Some((scope, source)) = &start.pull
+            && (!scope.route.is_current() || start.sources.field.text() != source)
+        {
+            self.notify("The pull request target changed. Open it again in Changes.".into());
+            return;
+        }
         let context = self.context(start);
         let Some(machine) = context.machine else {
             self.notify(NO_SERVER.to_owned());
@@ -1350,7 +1384,14 @@ impl Desk {
         let hub = self.wiring.hub();
         match create {
             StartRequest::Plain(create) => hub.create_session(&machine, create, done),
-            StartRequest::Volume(create) => hub.create_volume_session(&machine, create, done),
+            StartRequest::Volume(create) => {
+                if let Some((scope, _)) = self.start.as_ref().and_then(|start| start.pull.as_ref())
+                {
+                    hub.create_routed_volume_session(scope, create, done);
+                } else {
+                    hub.create_volume_session(&machine, create, done);
+                }
+            }
         }
         self.again = true;
     }

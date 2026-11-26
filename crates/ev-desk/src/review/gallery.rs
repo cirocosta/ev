@@ -56,7 +56,13 @@ impl Gallery {
                     ui,
                     styles,
                     Id::new("repository-state"),
-                    &["Ready", "Loading", "Empty", "Unavailable"],
+                    &[
+                        "Ready",
+                        "Loading",
+                        "Empty",
+                        "Unavailable",
+                        "PR access denied",
+                    ],
                     self.state,
                 ) && state != self.state
                 {
@@ -103,13 +109,15 @@ impl Gallery {
             |ui| {
                 view.sync_patch();
                 open = page::show(ui, cx, styles, marks, view, width, &mut clipboard);
-                if matches!(self.state, 0 | 2)
+                if matches!(self.state, 0 | 2 | 4)
                     && let Some((ticket, query)) = view.next(ui)
                 {
                     let reply = answer(query, self.state == 2);
                     view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
                     ui.request_frame();
                 }
+                #[cfg(feature = "probe")]
+                answer_pulls(ui, view, self.state);
             },
         );
         if let Some((order, FeedCopy::Text(text))) = clipboard.latest() {
@@ -240,6 +248,13 @@ fn commits() -> Vec<Commit> {
 fn answer(query: Query, empty: bool) -> Answer {
     let docs = query.root == "/work/docs";
     match query.operation {
+        Operation::GitHubRepository => {
+            Answer::GitHubRepository(ev_protocol::git_review::GitHubRepository {
+                web_url: "https://github.com".into(),
+                owner: "example".into(),
+                name: "ev".into(),
+            })
+        }
         Operation::Checkouts => Answer::Checkouts(Checkouts {
             directories: vec!["/work/docs".to_owned(), "/work/ev".to_owned()],
             ..Checkouts::default()
@@ -358,4 +373,52 @@ fn answer(query: Query, empty: bool) -> Answer {
             })
         }
     }
+}
+
+#[cfg(feature = "probe")]
+fn answer_pulls(ui: &mut Ui, view: &mut Review, state: usize) {
+    let ticket = view.ticket + 1;
+    if view.mode == super::Mode::Pulls
+        && view.repo.is_some()
+        && let Some(request) = view.pulls.request(&view.root, ticket)
+    {
+        view.ticket = ticket;
+        view.pulls.answer(ticket, pull_answer(&request, state));
+        ui.request_frame();
+    }
+}
+
+#[cfg(feature = "probe")]
+fn pull_answer(
+    request: &ev_live::github_pulls::Request,
+    state: usize,
+) -> Result<Arc<ev_live::github_pulls::Reply>, ev_live::RequestError> {
+    use ev_live::github_pulls::{Reply, Request, Scope};
+    use serde_json::json;
+    const REPO: &str = "example/ev";
+    let item = json!({"number":42,"title":"Keep the selected repository on refresh","state":"open","author":{"login":"maya"}});
+    Ok(Arc::new(match request {
+        Request::Resolve(_) => Reply::Resolved(Scope {
+            repository: ev_protocol::git_review::GitHubRepository {
+                web_url: "https://github.com".into(), owner: "example".into(), name: "ev".into(),
+            },
+            machine: Arc::from("Local"),
+            route: ev_live::DirectoryRoute::staged().0,
+        }),
+        Request::Page(..) if state == 4 => return Err(ev_live::RequestError::new("GitHub access is not configured for this repository on this server")),
+        Request::Page(..) => Reply::Page(serde_json::from_value(json!({
+            "repository":REPO,"source":"warm","has_more":false,
+            "items": if state == 2 { vec![] } else { vec![item, json!({"number":41,"title":"Document checkout selection","state":"draft","author":{"login":"eli"}})] },
+        })).expect("synthetic pull page")),
+        Request::Conversation(..) => {
+            let mut item = item;
+            item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");
+            Reply::Conversation(serde_json::from_value(json!({
+                "repository":REPO,"item":item,"complete":true,
+                "comments":[{"author":{"login":"eli"},"body":"Verified the same PR number on both machines."}],
+                "reviews":[{"author":{"login":"riley"},"state":"CHANGES_REQUESTED","body":"Please cover the narrow layout."}],
+                "threads":[{"path":"src/review.rs","line":42,"resolved":false,"outdated":false,"html_url":"https://github.com/example/ev/pull/42#discussion_r123","comments":[{"author":{"login":"riley"},"body":"Keep this check tied to the selected route."}]}]
+            })).expect("synthetic pull conversation"))
+        }
+    }))
 }

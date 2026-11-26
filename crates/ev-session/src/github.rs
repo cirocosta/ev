@@ -317,6 +317,65 @@ impl Service {
         ))
     }
 
+    /// Resolve a worktree remote against this server's configured GitHub host.
+    pub fn worktree_repository(
+        &self,
+        remote: &str,
+    ) -> Result<ev_protocol::git_review::GitHubRepository> {
+        let unavailable = || {
+            SessionError::new(
+                ErrorCode::Forbidden,
+                "GitHub access is not configured for this repository on this server",
+            )
+        };
+        let settings = self.settings()?;
+        let web = reqwest::Url::parse(&settings.web_url).map_err(|_| unavailable())?;
+        let (host, port, path) = if let Ok(url) = reqwest::Url::parse(remote) {
+            if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") {
+                return Err(unavailable());
+            }
+            let port = if matches!(url.scheme(), "http" | "https") {
+                url.port_or_known_default()
+            } else {
+                web.port_or_known_default()
+            };
+            (
+                url.host_str().unwrap_or_default().to_owned(),
+                port,
+                url.path().trim_start_matches('/').to_owned(),
+            )
+        } else {
+            let (host, path) = remote.split_once(':').ok_or_else(unavailable)?;
+            let host = host.rsplit('@').next().unwrap_or_default();
+            (
+                host.to_owned(),
+                web.port_or_known_default(),
+                path.to_owned(),
+            )
+        };
+        if !web
+            .host_str()
+            .is_some_and(|expected| expected.eq_ignore_ascii_case(&host))
+            || port != web.port_or_known_default()
+        {
+            return Err(unavailable());
+        }
+        let path = path.trim_end_matches('/');
+        let full = path.strip_suffix(".git").unwrap_or(path);
+        let configured = settings
+            .repositories
+            .iter()
+            .find(|repo| repo.eq_ignore_ascii_case(full));
+        let (owner, name) = configured
+            .and_then(|repo| split_repository(repo))
+            .ok_or_else(unavailable)?;
+        Ok(ev_protocol::git_review::GitHubRepository {
+            web_url: settings.web_url.trim_end_matches('/').to_owned(),
+            owner,
+            name,
+        })
+    }
+
     /// The scope of a request on `owner/name`: the repository must be one
     /// the operator listed, and the credential must answer as an account.
     pub(crate) async fn access(&self, owner: &str, name: &str) -> Result<Access> {

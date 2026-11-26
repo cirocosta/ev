@@ -75,6 +75,7 @@ pub mod authority;
 pub mod command;
 pub mod coordination;
 pub mod git_review;
+pub mod github_pulls;
 mod jitter;
 pub use jitter::Jitter;
 pub mod machine;

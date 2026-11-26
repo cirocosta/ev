@@ -22,6 +22,7 @@ pub(crate) mod gallery;
 mod graph;
 mod page;
 mod pinned;
+mod pulls;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
@@ -34,6 +35,7 @@ enum Mode {
     Compare,
     History,
     Walk,
+    Pulls,
 }
 
 #[derive(Default)]
@@ -144,6 +146,7 @@ pub struct Review {
     mode: Mode,
     history: History,
     walk: History,
+    pulls: pulls::Pulls,
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
@@ -216,6 +219,7 @@ impl Review {
             mode: Mode::Compare,
             history: History::default(),
             walk: History::default(),
+            pulls: pulls::Pulls::default(),
             search: TextFieldState::new(),
             search_after: None,
             history_reset_scroll: false,
@@ -268,7 +272,7 @@ impl Review {
             return self.pinned.as_ref().map(|commit| &commit.meta);
         }
         match self.mode {
-            Mode::Compare => None,
+            Mode::Compare | Mode::Pulls => None,
             Mode::History => self
                 .history
                 .commits
@@ -350,6 +354,7 @@ impl Review {
             }
         } else if let Some(repo) = &self.repo {
             match self.mode {
+                Mode::Pulls => None,
                 Mode::History if !self.history.loaded || self.more => {
                     let mut commits: Vec<_> = repo
                         .refs
@@ -571,6 +576,7 @@ impl Review {
     fn mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
+            self.pulls = pulls::Pulls::default();
             self.reset_reader();
             self.ref_picker = None;
             // a stack and a single-file diff use separate prepared state
@@ -610,6 +616,11 @@ impl Review {
     }
 
     fn refresh(&mut self) {
+        if self.mode == Mode::Pulls {
+            self.pulls.refresh();
+        } else {
+            self.pulls = pulls::Pulls::default();
+        }
         self.invalidate();
         self.picker.auto_prompt = !self.initialized && !self.picker.open;
         self.repo = None;
@@ -766,12 +777,54 @@ impl Desk {
                     });
             }
         }
+        if review.mode == Mode::Pulls
+            && ui.presentation_visible()
+            && review.repo.is_some()
+            && review.picker.requested.is_none()
+        {
+            let ticket = review.ticket + 1;
+            if let Some(request) = review.pulls.request(&review.root, ticket) {
+                review.ticket = ticket;
+                let inbox = Arc::clone(&self.inbox);
+                let waker = self.cx.waker.clone();
+                self.wiring.hub().github_pulls(
+                    Arc::clone(&review.machine),
+                    request,
+                    move |answer| {
+                        inbox.push(Mail::Pulls(serial, ticket, answer), &waker);
+                    },
+                );
+            }
+        }
+        if let Some((scope, number)) = review.pulls.start.take() {
+            self.stage_pull_session(scope, number);
+            return;
+        }
         if let Some(open) = open
             && let Some(origin) = self.panes.placement(Resource::View(serial))
         {
             let machine = Arc::clone(&review.machine);
             let root = review.root.clone();
             self.open_review(origin, machine, root, Some(open));
+        }
+    }
+
+    pub(crate) fn pulls_answer(
+        &mut self,
+        ui: &mut Ui,
+        serial: u64,
+        ticket: u64,
+        answer: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
+    ) {
+        if let Some(view) = self
+            .views
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)
+            && let Body::Review(review) = &mut view.body
+        {
+            review.pulls.answer(ticket, answer);
+            ui.request_frame();
         }
     }
 

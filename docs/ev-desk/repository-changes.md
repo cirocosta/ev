@@ -30,6 +30,14 @@ to navigate the stack. Choose a closer Base for ranges above 4,096
 commits. In **Split**, text selection stays on the side where the drag
 started. Use **Unified** when a pane is too narrow for both sides.
 
+**Pull Requests** lists open and draft GitHub pull requests for the selected
+worktree. The server that owns the worktree resolves its GitHub `origin` and
+uses its configured repository access. Select a row to read the conversation
+and inline review threads. **Start session** stages the selected pull request
+in the composer on that server. Submitting the composer prepares the session;
+opening the list or reading the conversation does not create a checkout or
+volume. Checks and logs are not part of this view.
+
 Open the [component gallery](component-gallery.md) with
 `ev-view showcase --gallery changes` to try the same controls against a
 synthetic repository.

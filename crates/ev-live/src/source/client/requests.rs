@@ -416,21 +416,38 @@ pub(super) async fn create_volume_session(
     inner: Arc<Inner>,
     machine: Arc<str>,
     create: ev_client::VolumeSessionCreate,
+    route: Option<crate::DirectoryRoute>,
 ) -> Result<SessionKey, RequestError> {
-    let client = client_of(&inner, &machine).await?;
+    let moved =
+        || RequestError::new("The machine connection changed. Open the pull request again.");
+    let client = if route.is_none() {
+        Some(client_of(&inner, &machine).await?)
+    } else {
+        None
+    };
+    let target = Arc::clone(&machine);
+    let registry_owner = Arc::clone(&inner);
     let answer = tokio::task::spawn_blocking(move || {
-        client.create_volume_session(&create, |_| std::ops::ControlFlow::Continue(()))
+        let client = if let Some(route) = &route {
+            let registry = &registry_owner.registry;
+            let client = registry.client(&target).ok_or_else(moved)?;
+            if !route.is_current() || &registry.directory_route(&target) != route {
+                return Err(moved());
+            }
+            client
+        } else {
+            client.expect("unbound start has a client")
+        };
+        client
+            .create_volume_session(&create, |_| std::ops::ControlFlow::Continue(()))
+            .map_err(|error| failure(&error, true, true))
     })
     .await;
     // a missing result can still leave a ready session on the server.
     inner.wake_listings();
-    let info = answer
-        .map_err(|_| {
-            RequestError::Uncertain("the preparation worker did not return a result".into())
-        })?
-        // a volume start's generic `unavailable` might follow admission.
-        // `source_unavailable` only comes from a source read before admission.
-        .map_err(|error| failure(&error, true, true))?;
+    let info = answer.map_err(|_| {
+        RequestError::Uncertain("the preparation worker did not return a result".into())
+    })??;
     Ok(SessionKey {
         machine,
         id: info.id.into(),
@@ -853,6 +870,78 @@ pub(super) async fn git_review(
             answer
         })
         .map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
+pub(super) async fn github_pulls(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    request: crate::github_pulls::Request,
+) -> Result<crate::github_pulls::Reply, RequestError> {
+    use crate::github_pulls::{PageRequest, Reply, Request, Scope};
+    use ev_protocol::git_review::{Answer, Operation, Query};
+
+    let moved = || RequestError::new("The machine connection changed. Refresh the repository.");
+    let client_error = |err| RequestError::new(&client_error_text(&err));
+    transport_of(&inner, &machine).await?;
+    let route = inner.registry.routed(&machine).ok_or_else(moved)?;
+    let current = inner.registry.directory_route(&machine);
+    if !inner.registry.holds_route(&machine, &route) {
+        return Err(moved());
+    }
+    let reply = match request {
+        Request::Resolve(root) => {
+            let query = Query {
+                root,
+                operation: Operation::GitHubRepository,
+            };
+            match route
+                .transport
+                .git_review(&query)
+                .await
+                .map_err(client_error)?
+            {
+                Answer::GitHubRepository(repository) => Reply::Resolved(Scope {
+                    repository,
+                    machine: Arc::clone(&machine),
+                    route: current,
+                }),
+                _ => {
+                    return Err(RequestError::new(
+                        "The server did not resolve a GitHub repository",
+                    ));
+                }
+            }
+        }
+        Request::Page(scope, page) if scope.machine == machine && scope.route == current => {
+            let (page, revalidate, paging) = match page {
+                PageRequest::First { revalidate } => (1, revalidate, None),
+                PageRequest::More { page, paging } => (page, false, paging),
+            };
+            Reply::Page(
+                route
+                    .transport
+                    .github_pull_page(&scope.repository, page, revalidate, paging.as_deref())
+                    .await
+                    .map_err(client_error)?,
+            )
+        }
+        Request::Conversation(scope, number)
+            if scope.machine == machine && scope.route == current =>
+        {
+            Reply::Conversation(
+                route
+                    .transport
+                    .github_pull_conversation(&scope.repository, number)
+                    .await
+                    .map_err(client_error)?,
+            )
+        }
+        _ => return Err(moved()),
+    };
+    if !inner.registry.holds_route(&machine, &route) {
+        return Err(moved());
+    }
+    Ok(reply)
 }
 
 /// The text of one file of the session's workspace.

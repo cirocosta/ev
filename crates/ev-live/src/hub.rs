@@ -1072,6 +1072,25 @@ impl Hub {
         create: ev_client::VolumeSessionCreate,
         done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
     ) {
+        self.start_volume(machine, None, create, done);
+    }
+
+    pub fn create_routed_volume_session(
+        &self,
+        scope: &crate::github_pulls::Scope,
+        create: ev_client::VolumeSessionCreate,
+        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+    ) {
+        self.start_volume(&scope.machine, Some(scope.route.clone()), create, done);
+    }
+
+    fn start_volume(
+        &self,
+        machine: &str,
+        route: Option<crate::DirectoryRoute>,
+        create: ev_client::VolumeSessionCreate,
+        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+    ) {
         let Ok(permit) = Arc::clone(&self.inner.volume_starts).try_acquire_owned() else {
             self.inner.handle.spawn(async move {
                 done(Err(RequestError::new("too many volume preparations")));
@@ -1081,7 +1100,15 @@ impl Hub {
         let inner = Arc::clone(&self.inner);
         let machine: Arc<str> = machine.into();
         self.inner.handle.spawn(async move {
-            let answer = inner.source.create_volume_session(machine, create).await;
+            let answer = match route {
+                Some(route) => {
+                    inner
+                        .source
+                        .create_routed_volume_session(machine, route, create)
+                        .await
+                }
+                None => inner.source.create_volume_session(machine, create).await,
+            };
             drop(permit);
             done(answer);
         });
@@ -1692,6 +1719,15 @@ impl Hub {
     ) {
         let future = self.inner.source.git_review(machine, query);
         self.files(future, done);
+    }
+
+    pub fn github_pulls(
+        &self,
+        machine: Arc<str>,
+        request: crate::github_pulls::Request,
+        done: impl FnOnce(Result<Arc<crate::github_pulls::Reply>, RequestError>) + Send + 'static,
+    ) {
+        self.files(self.inner.source.github_pulls(machine, request), done);
     }
 
     /// Names-only work has its own admission bound and never queues behind Files.

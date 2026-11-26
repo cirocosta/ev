@@ -20,7 +20,7 @@ use crate::{
 pub(super) const RAIL: f32 = 252.0;
 pub(super) const WIDE: f32 = 820.0;
 pub(super) const SPLIT: f32 = 540.0;
-const COMPACT_HEADING: f32 = 560.0;
+const COMPACT_HEADING: f32 = 680.0;
 const HISTORY_ROW: f32 = 44.0;
 
 #[derive(Default)]
@@ -113,6 +113,13 @@ pub(super) fn show(
                 );
             }
         }
+        Mode::Pulls => {
+            if repository_intro(ui, keys, styles, marks, review, width, false, clipboard)
+                && review.picker.requested.is_none()
+            {
+                review.pulls.show(ui, styles, width);
+            }
+        }
         Mode::Compare => {
             with_reader(cx, keys, review, |reader, review| {
                 compare(ui, styles, marks, review, width, clipboard, reader);
@@ -176,7 +183,7 @@ pub(super) fn repository_intro(
             }
             return;
         }
-        if review.mode != Mode::History {
+        if matches!(review.mode, Mode::Compare | Mode::Walk) {
             refs(ui, styles, marks, review, width, copy_command, clipboard);
             if generation != review.reader_generation {
                 ui.request_frame();
@@ -359,7 +366,7 @@ pub(super) fn heading(
 }
 
 fn modes(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, review: &mut Review) {
-    let options = [Mode::Compare, Mode::History, Mode::Walk];
+    let options = [Mode::Compare, Mode::History, Mode::Walk, Mode::Pulls];
     let selected = options
         .iter()
         .position(|mode| *mode == review.mode)
@@ -368,7 +375,7 @@ fn modes(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, review: &mut Revie
         ui,
         styles,
         Id::new("view-mode"),
-        &["Compare", "History", "Commit walk"],
+        &["Compare", "History", "Commit walk", "Pull Requests"],
         selected,
     ) {
         review.mode(options[next]);

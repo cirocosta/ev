@@ -165,6 +165,7 @@ mod popup_metrics;
 mod project_page;
 mod projects;
 mod prompt;
+mod pull_requests;
 mod real_server;
 mod ref_card;
 mod reopen_draft;
