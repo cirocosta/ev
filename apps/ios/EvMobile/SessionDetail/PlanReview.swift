@@ -12,20 +12,14 @@ struct PlanBar: View {
             HStack(spacing: Space.close) {
                 Image(systemName: "list.bullet.clipboard")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(Theme.planMode)
                     // once, as it becomes ready.
                     .symbolEffect(.bounce, value: reduceMotion ? 0 : 1)
                     .frame(width: 20)
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text("Plan ready")
-                        .font(.subheadline.weight(.medium))
-                    Text("Read it, then implement it or ask for changes")
-                        .font(.meta)
-                        .foregroundStyle(Theme.inkDim)
-                        .lineLimit(1)
-                }
+                Text("Plan ready")
+                    .font(.subheadline.weight(.medium))
                 Spacer(minLength: Space.close)
-                Text("Review").font(.subheadline.weight(.semibold))
+                Text("Review").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.planMode)
             }
             .padding(.horizontal, Space.card)
             .padding(.vertical, Space.block)
@@ -49,6 +43,8 @@ struct PlanSheet: View {
     let presented: String
     @Environment(\.dismiss) private var dismiss
     @State private var draft: Draft = .loading
+    @State private var passage: Passage?
+    @State private var sentComment = false
     /// This sheet asked: a refusal an earlier one got is not shown again.
     @State private var asked = false
 
@@ -56,6 +52,11 @@ struct PlanSheet: View {
         case loading
         case loaded(FileContent)
         case failed(ErrorText)
+    }
+
+    private struct Passage: Identifiable {
+        let id = UUID()
+        let text: String
     }
 
     var body: some View {
@@ -72,7 +73,7 @@ struct PlanSheet: View {
                     .errorDetail(reason)
                 case let .loaded(file):
                     ScrollView {
-                        MarkdownText(source: file.content)
+                        MarkdownText(source: file.content, comment: { passage = Passage(text: $0) })
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
@@ -94,15 +95,38 @@ struct PlanSheet: View {
             }
             .safeAreaBar(edge: .bottom) { footer }
         }
+        .tint(Theme.planMode)
         .presentationDetents([.large])
         .task { await load() }
         .interactiveDismissDisabled(model.handoff?.phase == .sending)
+        .sheet(item: $passage, onDismiss: closeAfterComment, content: commentSheet)
         // taken, by the server's answer or by the journal's record,
         // whichever comes first: the sheet closes once.
         .onChange(of: model.handoff?.phase) { _, phase in
             if phase == .settled {
                 dismiss()
             }
+        }
+    }
+
+    private func closeAfterComment() {
+        if sentComment {
+            dismiss()
+        }
+    }
+
+    private func commentSheet(_ selected: Passage) -> some View {
+        PlanComment(passage: selected.text) { note in
+            guard model.caughtUp, model.state.planning, !model.state.isRunning,
+                  model.state.proposal == presented, case let .loaded(file) = draft, file.version == presented,
+                  model.handoff?.phase != .sending, model.handoff?.phase != .unconfirmed
+            else { return false }
+            let quote = selected.text.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n")
+            let message = "Revise the plan using this feedback.\n\n\(quote)\n\n\(note)"
+            guard model.send(message, mode: .queue) != nil else { return false }
+            sentComment = true
+            passage = nil
+            return true
         }
     }
 
@@ -161,6 +185,55 @@ struct PlanSheet: View {
                 await load()
             }
         }
+    }
+}
+
+private struct PlanComment: View {
+    let passage: String
+    let send: (String) -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var note = ""
+    @State private var refused = false
+
+    private var trimmed: String {
+        note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(passage)
+                        .foregroundStyle(Theme.inkDim)
+                        .lineLimit(5)
+                        .accessibilityIdentifier("plan-comment-quote")
+                    TextField("What should change?", text: $note, axis: .vertical)
+                        .lineLimit(3 ... 8)
+                        .focused($focused)
+                        .accessibilityIdentifier("plan-comment-note")
+                    if refused {
+                        Text("Review the latest plan before sending this comment.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.failed)
+                    }
+                }
+            }
+            .navigationTitle("Comment")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") { refused = !send(trimmed) }
+                        .disabled(trimmed.isEmpty)
+                }
+            }
+        }
+        .tint(Theme.planMode)
+        .interactiveDismissDisabled(!trimmed.isEmpty)
+        .onAppear { focused = true }
     }
 }
 

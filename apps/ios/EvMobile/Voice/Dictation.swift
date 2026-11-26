@@ -380,6 +380,7 @@ struct DictationButton: View {
     @Binding var text: String
     /// Starts a capture when set, as a tap would, and is cleared.
     var begin: Binding<Bool> = .constant(false)
+    var color = Theme.inkDim
     /// Says why dictation failed, in the composer's own error line.
     let report: (String) -> Void
 
@@ -405,7 +406,7 @@ struct DictationButton: View {
             Image(systemName: listening ? "mic.fill" : "mic")
                 .font(.system(size: 17, weight: .medium))
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(listening ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.inkDim))
+                .foregroundStyle(listening ? AnyShapeStyle(.tint) : AnyShapeStyle(color))
                 // the voice shows behind it, as in the live room: a disc
                 // that swells with each word, drawn only while it listens.
                 .background {

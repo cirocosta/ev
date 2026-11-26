@@ -66,6 +66,7 @@ struct GoalSheet: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { actions }
         }
+        .tint(Theme.goalMode)
         .presentationDetents([.medium, .large])
     }
 

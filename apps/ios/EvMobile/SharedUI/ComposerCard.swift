@@ -14,6 +14,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     /// them. It opens into the field over a row of controls when it is
     /// tapped or holds something. False keeps it open always.
     var compact = false
+    var glow: Color?
     @ViewBuilder let leading: Leading
     /// Dictation, which stays beside typed text: a message can be typed,
     /// then spoken, then typed some more. And whatever a page adds to it.
@@ -22,6 +23,10 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
+
+    private var shape: RoundedRectangle {
+        .rect(cornerRadius: compact ? ComposerLayout.row / 2 + Space.item : Radius.panel)
+    }
 
     var body: some View {
         ComposerLayout(compact: compact) {
@@ -38,7 +43,22 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         // a tap anywhere on the card is a tap on the field.
         .contentShape(.rect)
         .onTapGesture { focused.wrappedValue = true }
-        .glassEffect(.regular, in: .rect(cornerRadius: compact ? ComposerLayout.row / 2 + Space.item : Radius.panel))
+        .glassEffect(.regular, in: shape)
+        .overlay {
+            if let glow {
+                let edge = LinearGradient(
+                    colors: [glow.opacity(0.85), glow.opacity(0.40), glow.opacity(0.68)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                ZStack {
+                    shape.strokeBorder(glow.opacity(0.28), lineWidth: 2).blur(radius: 5)
+                    shape.strokeBorder(edge, lineWidth: 0.75)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+            }
+        }
         .animation(Motion.toggle(reduceMotion), value: text.isEmpty)
         // one spring for the whole card: the field rises, the controls
         // part, and the corners follow, as one movement.
@@ -145,18 +165,21 @@ struct ComposerAction: View {
     let title: String
     let symbol: String
     let look: Look
+    var accent: Color?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle().fill(fill).frame(width: 34, height: 34)
+                if look != .idle || accent == nil {
+                    Circle().fill(fill).frame(width: 34, height: 34)
+                }
                 if look == .busy {
                     ProgressView().tint(Theme.onAccent)
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(look == .idle ? Theme.faint : Theme.onAccent)
+                        .foregroundStyle(look == .idle ? accent?.opacity(0.48) ?? Theme.faint : Theme.onAccent)
                 }
             }
             .frame(width: 44, height: 44)
@@ -170,7 +193,7 @@ struct ComposerAction: View {
     private var fill: Color {
         switch look {
         case .idle: Theme.fill
-        case .ready, .busy: .accentColor
+        case .ready, .busy: accent ?? .accentColor
         case .stop: Theme.failed
         }
     }

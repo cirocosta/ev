@@ -10,6 +10,7 @@ import XCTest
 ///     type TEXT      type into the composer without sending
 ///     approve, deny  decide the waiting call
 ///     at X Y         tap that point of the screen, as fractions of it
+///     pressat X Y    hold that point of the screen, as fractions of it
 ///     tap LABEL      tap the first button whose label contains LABEL
 ///     button NAME    tap the button named exactly NAME, such as Start
 ///     id ID          tap the element with that accessibility identifier
@@ -105,6 +106,7 @@ final class DriverTests: XCTestCase {
         // `at X Y`: a tap at that point of the screen, as fractions of its
         // width and height: a finger, which knows nothing of elements.
         case "at": at(app, arg)
+        case "pressat": at(app, arg, hold: true)
         // the accessibility value of the element with this identifier, such
         // as the frame meter's totals.
         case "value": (app.descendants(matching: .any)[arg].firstMatch.value as? String ?? "") + "\n"
@@ -175,10 +177,15 @@ final class DriverTests: XCTestCase {
         return "typed\n"
     }
 
-    private func at(_ app: XCUIApplication, _ arg: String) -> String {
+    private func at(_ app: XCUIApplication, _ arg: String, hold: Bool = false) -> String {
         let parts = arg.split(separator: " ").compactMap { Double($0) }
         guard parts.count == 2 else { return "error: at X Y\n" }
-        app.coordinate(withNormalizedOffset: CGVector(dx: parts[0], dy: parts[1])).tap()
+        let point = app.coordinate(withNormalizedOffset: CGVector(dx: parts[0], dy: parts[1]))
+        if hold {
+            point.press(forDuration: 1)
+            return "pressed\n"
+        }
+        point.tap()
         return "tapped\n"
     }
 

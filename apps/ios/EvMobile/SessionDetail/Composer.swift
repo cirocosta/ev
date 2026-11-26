@@ -13,7 +13,6 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var heightClass
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
     /// What the words being written are for, when not a message.
@@ -80,15 +79,12 @@ struct Composer: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            if aim == .goal || model.state.planning {
-                purpose
-                    .transition(.rise(reduced: reduceMotion))
-            }
             card(state: model.state)
         }
         .onChange(of: focused) { _, now in typing = now }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
+        .animation(Motion.toggle(reduceMotion), value: model.state.goal?.status)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
         .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
@@ -170,66 +166,51 @@ struct Composer: View {
                 set: { on in Task { await model.plan(on) } }
             ))
         } label: {
-            Image(systemName: "plus")
+            let planning = model.state.planning
+            let symbol = planning ? "list.bullet.clipboard" : workingGoal ? "flag" : "plus"
+            Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(planning ? Theme.planMode : workingGoal ? Theme.goalMode : Theme.inkDim)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
+        .accessibilityValue(model.state.planning ? "Plan mode" : workingGoal ? "Goal in progress" : "")
         .photosPicker(
             isPresented: $picking, selection: $photos,
             maxSelectionCount: max(1, room), matching: .images
         )
     }
 
-    /// What the next words are for, when not an ordinary message: said in a
-    /// line above the field, with the way back.
-    private var purpose: some View {
-        let goal = aim == .goal
-        // at accessibility sizes the words take their lines and the way
-        // back goes under them, rather than shrink the words to a few
-        // letters beside it.
-        let large = typeSize.isAccessibilitySize && heightClass != .compact
-        let line = large
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: Space.item))
-        return line {
-            HStack(alignment: .firstTextBaseline, spacing: Space.item) {
-                Image(systemName: goal ? "flag" : "list.bullet.clipboard")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
-                Text(goal ? "Goal: it keeps working until this is done" :
-                    "Plan mode: it drafts a plan and changes nothing")
-                    .font(.meta)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(1)
-                    .minimumScaleFactor(large ? 1 : 0.85)
-            }
-            if !large {
-                Spacer(minLength: 0)
-            }
-            Button {
-                if goal {
-                    aim = nil
-                } else {
-                    Task { await model.plan(false) }
-                }
-            } label: {
-                Text(goal ? "Cancel" : "Turn Off")
-            }
-            .font(.meta.weight(.semibold))
-            .buttonStyle(.borderless)
-            // small words, a full finger's target: it reaches past the
-            // line without moving what is around it.
-            .padding(.vertical, 15)
-            .padding(.leading, large ? 0 : Space.item)
-            .contentShape(.rect)
-            // under the words, it takes some room of its own.
-            .padding(.vertical, large ? -4 : -15)
+    private var cancelGoal: some View {
+        Button {
+            aim = nil
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.inkDim)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
-        .padding(.horizontal, Space.card)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Cancel")
+    }
+
+    private var workingGoal: Bool {
+        model.state.goal?.status == .working
+    }
+
+    private var glow: Color? {
+        if aim == .goal {
+            return Theme.goalMode
+        }
+        if model.state.planning {
+            return Theme.planMode
+        }
+        return workingGoal ? Theme.goalMode : nil
     }
 
     /// At rest, one line: nothing typed, nothing attached, and the field
@@ -249,9 +230,13 @@ struct Composer: View {
         let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
         return ComposerCard(
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
-            compact: compact
+            compact: compact, glow: glow
         ) {
-            adding
+            if aim == .goal {
+                cancelGoal
+            } else {
+                adding
+            }
             if let answer {
                 answerButton(answer)
                     .transition(.opacity)
@@ -263,7 +248,7 @@ struct Composer: View {
                 VoiceRoom(live: live)
                     .transition(.opacity)
             } else {
-                DictationButton(text: $draft) { model.error = ErrorText(summary: $0) }
+                DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
             }
         } action: {
             if let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
@@ -277,7 +262,7 @@ struct Composer: View {
                 // images still uploading would miss this message.
                 ComposerAction(
                     title: aim == .goal ? "Set Goal" : "Send", symbol: aim == .goal ? "flag.fill" : "arrow.up",
-                    look: empty || uploading ? .idle : .ready
+                    look: empty || uploading ? .idle : .ready, accent: glow
                 ) {
                     if aim == .goal {
                         setGoal()
@@ -287,6 +272,7 @@ struct Composer: View {
                 }
             }
         }
+        .tint(glow ?? .accentColor)
         .modifier(PasteImages { images in
             Task { await add(images.map { image in { image } }) }
         })
@@ -311,7 +297,7 @@ struct Composer: View {
             return "What should it work toward?"
         }
         if model.state.planning {
-            return "What should it plan?"
+            return model.state.proposal != nil && !running ? "Ask for changes" : "What should it plan?"
         }
         return running ? "Steer or queue a message" : "Message"
     }
