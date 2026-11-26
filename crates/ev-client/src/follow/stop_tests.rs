@@ -224,24 +224,25 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
     assert_eq!(next(&seen), "ended Ok(())");
 }
 
-/// Threads of this process waiting for a full listener to take their
-/// connect, as Linux's procfs shows them.
 #[cfg(target_os = "linux")]
-fn waiting_connects() -> usize {
-    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
-    tasks
-        .filter_map(Result::ok)
-        .filter(|task| {
-            let read = |name| std::fs::read_to_string(task.path().join(name)).unwrap_or_default();
-            read("comm").trim() == "ev-follow-conne" && read("wchan") == "unix_wait_for_peer"
-        })
-        .count()
+fn wait_for_connect_waiters(path: &std::path::Path, expected: usize) {
+    let until = std::time::Instant::now() + WITHIN;
+    loop {
+        let count = crate::stop::connect_waiters(path);
+        if count == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "expected {expected} waiters, got {count}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
-/// A stop ends a connect that a listener with a full backlog holds, the
-/// attempts after it wait for the same connect rather than start more,
-/// and the next attempt once the listener has room takes it. Only Linux
-/// holds a connect to a full listener; other systems refuse it at once.
+/// A stop ends one wait for a connect without ending the other wait for
+/// that same connect. Only Linux holds a connect to a full listener;
+/// other systems refuse it at once.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
@@ -259,26 +260,25 @@ fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
     });
     let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let stop = Stop::new();
-    let seen = following(
-        Client::new(Endpoint::Socket(socket.clone()), "follower"),
-        stop.clone(),
-    );
-    // most likely the follow now waits in its connect; a stop before it
-    // must end it all the same.
-    assert!(seen.recv_timeout(Duration::from_millis(100)).is_err());
+    let (ended, stopped) = mpsc::channel();
+    std::thread::spawn({
+        let (socket, stop) = (socket.clone(), stop.clone());
+        move || ended.send(stop.connect(&socket, 2 * WITHIN)).unwrap()
+    });
+    wait_for_connect_waiters(&socket, 1);
+    let connecting = std::thread::spawn({
+        let socket = socket.clone();
+        move || Stop::new().connect(&socket, 2 * WITHIN)
+    });
+    wait_for_connect_waiters(&socket, 2);
     stop.stop();
-    assert_eq!(next(&seen), "ended Ok(())");
+    let error = stopped.recv_timeout(WITHIN).unwrap().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
 
-    for _ in 0..3 {
-        let waited = Stop::new().connect(&socket, Duration::from_millis(50));
-        assert!(waited.is_err(), "{waited:?}");
-    }
-    let waiting = waiting_connects();
-    assert!(waiting <= 1, "{waiting} threads wait to connect");
-
+    // Free the slot only with a waiter still registered to take the answer.
+    // Otherwise an abandoned connect can fill it before the next caller joins.
     listener.set_nonblocking(false).unwrap();
     drop(listener.accept().unwrap());
-    let connected = Stop::new().connect(&socket, WITHIN);
+    let connected = connecting.join().unwrap();
     assert!(connected.is_ok(), "{connected:?}");
-    assert_eq!(waiting_connects(), 0);
 }

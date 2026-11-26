@@ -206,6 +206,16 @@ struct PendingState {
 /// The connects in progress, at most one per socket.
 static CONNECTS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn connect_waiters(path: &Path) -> usize {
+    CONNECTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|pending| pending.path == path)
+        .map_or(0, |pending| pending.lock().waiters.len())
+}
+
 impl Pending {
     /// The connect in progress to `path`, or a new one, which `stop`
     /// waits for.
