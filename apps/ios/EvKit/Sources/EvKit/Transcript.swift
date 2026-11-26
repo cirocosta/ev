@@ -428,7 +428,7 @@ public struct Transcript: Sendable {
         case "assistant":
             let label = prose(e, m)
             if plan.enabled {
-                plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
+                plan.calls.formUnion(m.toolCalls.lazy.filter { $0.name == "present_plan" }.map(\.id))
             }
             if let written = m.toolCalls.last(where: { $0.name == "plan" }).flatMap({ Checklist($0.arguments) }) {
                 checklist = written
