@@ -5,7 +5,10 @@ import SwiftUI
 /// flight, so a relaunch observes that write instead of sending another.
 /// A save after Send that fails keeps the change in memory and says so;
 /// the next save that succeeds writes it, or a relaunch before that finds
-/// only what was last saved.
+/// only what was last saved. Typing is written once it rests: a save
+/// writes every draft, too much for each keystroke on the main actor.
+/// Every write happens here, on the main actor, of all that is in memory,
+/// so a later write never loses to an earlier one.
 @MainActor @Observable
 final class Drafts {
     static let shared = Drafts()
@@ -21,8 +24,15 @@ final class Drafts {
     /// draft whose removal failed was never sent.
     private(set) var posted: Set<GitHub.DraftTarget> = []
 
-    init(shelf: GitHub.DraftShelf = .standard) {
+    /// Drafts typed since the last write, waiting for typing to rest. Not
+    /// saved, and not failed either: `unsaved` changes only on a write.
+    @ObservationIgnored private var typed: Set<GitHub.DraftTarget> = []
+    @ObservationIgnored private let rest: Duration
+    @ObservationIgnored private var resting: Task<Void, Never>?
+
+    init(shelf: GitHub.DraftShelf = .standard, rest: Duration = .milliseconds(400)) {
         self.shelf = shelf
+        self.rest = rest
         for draft in shelf.load() {
             all[draft.target] = draft
         }
@@ -44,10 +54,36 @@ final class Drafts {
         keep(draft.target)
     }
 
+    /// What a person types: in memory at once, on disk once typing rests,
+    /// the sheet closes or the app leaves the screen.
+    func type(_ draft: GitHub.Draft) {
+        all[draft.target] = draft
+        if posted.contains(draft.target) {
+            posted.remove(draft.target)
+        }
+        typed.insert(draft.target)
+        resting?.cancel()
+        resting = Task { [weak self, rest] in
+            guard await (try? Task.sleep(for: rest)) != nil else { return }
+            self?.flush()
+        }
+    }
+
+    /// Whether typing is waiting to be written.
+    var pending: Bool {
+        !typed.isEmpty
+    }
+
+    /// Writes typing now rather than when it rests.
+    func flush() {
+        guard let target = typed.first else { return }
+        keep(target)
+    }
+
     /// Writes what is in memory again; true when it is now on disk.
     @discardableResult
     func saveAgain() -> Bool {
-        guard let target = unsaved.first else { return true }
+        guard let target = unsaved.first ?? typed.first else { return true }
         keep(target)
         return unsaved.isEmpty
     }
@@ -58,12 +94,19 @@ final class Drafts {
             saved()
         } catch {
             unsaved.insert(target)
+            unsaved.formUnion(typed)
+            typed = []
+            resting?.cancel()
             saveError = error.localizedDescription
         }
     }
 
     private func saved() {
-        // assigned only on a change: each keystroke saves.
+        // all that was typed is in this write.
+        typed = []
+        resting?.cancel()
+        // assigned only on a change: saves are frequent, and each
+        // assignment would draw every sheet again.
         if !unsaved.isEmpty {
             unsaved = []
         }
@@ -149,6 +192,7 @@ struct WriteSheet: View {
     @State private var notSent: String?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The draft as kept. Every sheet of a target shows and changes the
     /// same one, so a sheet never acts on a copy another has outdated.
@@ -156,10 +200,14 @@ struct WriteSheet: View {
         drafts.all[target]
     }
 
-    private func change(_ edit: (inout GitHub.Draft) -> Void) {
+    private func change(typing: Bool = false, _ edit: (inout GitHub.Draft) -> Void) {
         var kept = drafts.draft(target, base: base)
         edit(&kept)
-        drafts.put(kept)
+        if typing {
+            drafts.type(kept)
+        } else {
+            drafts.put(kept)
+        }
     }
 
     var body: some View {
@@ -237,6 +285,14 @@ struct WriteSheet: View {
             // nothing typed and nothing sent: nothing to keep.
             if let draft, draft.submission == nil, draft.revision == 0 {
                 drafts.remove(target)
+            } else {
+                drafts.flush()
+            }
+        }
+        .onChange(of: scenePhase) {
+            // the app may be ended in the background: typing is written first.
+            if scenePhase != .active {
+                drafts.flush()
             }
         }
     }
@@ -356,7 +412,7 @@ struct WriteSheet: View {
         Binding {
             draft?[keyPath: path] ?? ""
         } set: { value in
-            change { kept in
+            change(typing: true) { kept in
                 if path == \.title {
                     kept.edit(title: value)
                 } else {
