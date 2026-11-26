@@ -13,7 +13,7 @@ mod voice_handoff;
 mod wire;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -44,6 +44,7 @@ pub struct AuthoritativeState {
     /// These are restoration evidence, never additional model messages.
     pub mcp_selections: Vec<McpSelection>,
     pending_mcp: BTreeMap<String, Arc<model::ToolCall>>,
+    session_update_noops: HashMap<String, String>,
     pub approval: Option<Value>,
     pub question: Option<Value>,
     pub closed: bool,
@@ -372,6 +373,11 @@ impl AuthoritativeState {
     ) -> std::result::Result<(), AuthorityError> {
         let prepared = self.prepare_line(raw, line)?;
         self.apply_prepared(prepared)
+    }
+
+    /// Proposal digest for a request that changed neither metadata field.
+    pub fn session_update_noop(&self, request: &str) -> Option<&str> {
+        self.session_update_noops.get(request).map(String::as_str)
     }
 
     /// The last change to the current goal, including a goal set by Plan input.
@@ -1400,9 +1406,23 @@ impl AuthoritativeState {
         e: &Event,
         message: &MessageFields<'_>,
     ) {
-        // null for a message folded from its line, which holds no
-        // mail or memory facts: only those are read from it.
+        // null for a message folded from its line. no-op receipts, like
+        // mail and memory facts, use the Value path.
         let record = &raw["message"];
+        if message.role == "tool"
+            && !message.failed
+            && let Some(receipt) = record.get("session_update_noop")
+        {
+            let request = text(receipt, "request");
+            let proposal = text(receipt, "proposal");
+            if hex(request, 32)
+                && hex(proposal, 64)
+                && !self.session_update_noops.contains_key(request)
+            {
+                self.session_update_noops
+                    .insert(request.into(), proposal.into());
+            }
+        }
         if message.human_shell {
             self.track_calls(message);
             self.human_shell_open = message.tool_calls.iter().next().map(|(id, _)| id.into());

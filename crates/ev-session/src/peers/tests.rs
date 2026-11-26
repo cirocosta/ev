@@ -369,6 +369,19 @@ fn session_update_ignores_unrelated_edits_and_replays_the_original_write() {
     assert_eq!(kinds(&session, "meta"), before);
     assert_eq!(kinds(&session, "approval"), [] as [Value; 0]);
 
+    let id = session.id();
+    drop(session);
+    wait(|| fixture.manager.unload_idle(Duration::ZERO).contains(&id));
+    let session = fixture.manager.get(&id).unwrap();
+    {
+        let filler = json!({"padding":"x".repeat(4096)});
+        let batch = (0..256)
+            .map(|_| ("test.future", "fixture", filler.clone()))
+            .collect();
+        session
+            .append_group(&mut lock(&session.inner), batch, AppendClass::Normal)
+            .unwrap();
+    }
     script.reply(call(
         "mixed",
         "session_update",
