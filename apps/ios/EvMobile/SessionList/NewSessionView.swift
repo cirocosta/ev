@@ -52,6 +52,7 @@ struct NewSessionView: View {
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         // one screen while it fits; past that, at large text or over a
@@ -184,7 +185,18 @@ struct NewSessionView: View {
     /// Centered under the question; a second line when they do not fit
     /// on one, so every choice is in view. Nothing is chosen for the
     /// person: each starts at its neutral answer.
-    private var chips: some View {
+    @ViewBuilder private var chips: some View {
+        if typeSize.isAccessibilitySize {
+            WhereMenu(
+                model: model, machine: $machine, project: $project, place: $place, shortcuts: shortcuts,
+                repositories: repositories, machineName: name(of: machine), addingRepository: $addingRepository
+            )
+        } else {
+            pills
+        }
+    }
+
+    private var pills: some View {
         // each pill's touch region stands 6pt past its capsule: the lines
         // are drawn 8pt apart, close to what separates two pills in a line.
         Flow(spacing: 6, lineSpacing: -4) {
@@ -219,14 +231,14 @@ struct NewSessionView: View {
                         }
                     }
                 } label: {
-                    chip(placeName, symbol: "folder")
+                    chip(place.folderName, symbol: "folder")
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
             Menu {
                 // several can be chosen: each is a checkout of its own.
                 ForEach(repositories, id: \.self) { r in
-                    Toggle(r.label, isOn: picked(r))
+                    Toggle(r.label, isOn: $place.picks(r))
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
@@ -575,26 +587,9 @@ private extension NewSessionView {
     }
 }
 
-/// How the place a session starts in is named and chosen.
+/// The repositories chosen as where the session starts (see `WhereMenu`).
 private extension NewSessionView {
-    var placeName: String {
-        switch place {
-        case .ownFolder, .repositories: "Own folder"
-        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
-        }
-    }
-
     var chosen: [EvClient.Repository] {
         place.chosen
-    }
-
-    /// Whether `repository` is one of them: a session can start from several.
-    func picked(_ repository: EvClient.Repository) -> Binding<Bool> {
-        Binding {
-            chosen.contains(repository)
-        } set: { on in
-            let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
-            withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
-        }
     }
 }
