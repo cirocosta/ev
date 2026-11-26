@@ -10,6 +10,7 @@ import XCTest
 final class LineActionsTests: XCTestCase {
     private func launch() -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": "changes"]
         app.launch()
@@ -49,6 +50,11 @@ final class LineActionsTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5), "Copy Line did not say it copied")
         XCTAssertTrue(UIPasteboard.general.hasStrings, "Copy Line put nothing on the pasteboard")
         keep("2-chosen-copied", of: app)
+        XCUIDevice.shared.appearance = .dark
+        // the change of look animates: the shot waits until it is drawn.
+        Thread.sleep(forTimeInterval: 2)
+        keep("2-chosen-copied-dark", of: app)
+        XCUIDevice.shared.appearance = .light
 
         // a removed line, by its old number, opens its comment.
         let removed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Removed line 174'")).firstMatch
