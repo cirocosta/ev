@@ -18,7 +18,7 @@
         }
 
         enum Section: String, CaseIterable, Identifiable {
-            case tokens, tools, plan, agents, voice, thinking, diff
+            case tokens, tools, plan, agents, voice, thinking, diff, changes
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
@@ -68,6 +68,7 @@
                 case .newSession: "New Session, Start Fails"
                 case .composer: "Composer, During a Turn"
                 case .composerArriving: "Composer, Question Arrives While Typing"
+                case .changes: "Changes, Comment on a Line"
                 }
             }
         }
@@ -162,14 +163,19 @@
                 page(section).map { $0.frame(height: 480) }
             case .thinking: thinkingStates
             case .diff: diffStates
-            case .voice:
-                state("The voice") { SpokenRow(line: SpokenItem(
-                    mine: false,
-                    text: "Sure, checking with the coding session now."
-                )) }
-                state("The person, as they speak") {
-                    SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
-                }
+            case .changes: PullChangesGallery()
+            case .voice: voiceStates
+            }
+        }
+
+        /// The voice's line and the person's, as they speak.
+        @ViewBuilder private var voiceStates: some View {
+            state("The voice") { SpokenRow(line: SpokenItem(
+                mine: false,
+                text: "Sure, checking with the coding session now."
+            )) }
+            state("The person, as they speak") {
+                SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
             }
         }
 
