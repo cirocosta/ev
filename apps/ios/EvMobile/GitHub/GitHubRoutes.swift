@@ -46,10 +46,7 @@ struct GitHubDestination: View {
             if let client = model.client(for: server) {
                 RepositoryPage(
                     client: client, server: server, repository: repository, warmPulls: warmPulls(on: server),
-                    supportsImages: supportsImages(on: server),
-                    splitRepositoryRead: model.machines.first { $0.id == server }?.info?.capabilities
-                        .contains(GitHub.repositoryViewsCapability) == true,
-                    open: open
+                    supportsImages: supportsImages(on: server), open: open
                 )
             }
         case let .list(server, repository, kind, branch):
@@ -195,7 +192,6 @@ struct RepositoryPage: View {
     let repository: GitHub.Repository
     let warmPulls: Bool
     let supportsImages: Bool
-    let splitRepositoryRead: Bool
     let open: (GitHubRoute) -> Void
     @State private var creating: NewItem?
     @State private var created: GitHubRoute?
@@ -203,7 +199,7 @@ struct RepositoryPage: View {
     @State private var metadata = GitHub.Retained<GitHub.RepositoryInfo>()
 
     private var defaultBranch: String? {
-        (splitRepositoryRead ? metadata : details).value?.viewer?.defaultBranch
+        metadata.value?.viewer?.defaultBranch
     }
 
     private enum NewItem: String, Identifiable {
@@ -254,7 +250,7 @@ struct RepositoryPage: View {
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: splitRepositoryRead) { await reloadRepository() }
+        .task { await reloadRepository() }
         .task(id: issues) { await client.prefetchGitHubOpen(issues) }
         .task(id: pulls) { await client.prefetchGitHubOpen(pulls) }
         .refreshable { await reloadRepository() }
@@ -312,24 +308,22 @@ struct RepositoryPage: View {
 
     private func loadCounts() async {
         let generation = details.begin()
-        let result = await read(splitRepositoryRead ? .counts : nil)
+        let result = await read(.counts)
         guard !Task.isCancelled else { return }
         details.apply(generation, result)
     }
 
     private func reloadRepository() async {
         async let counts: Void = loadCounts()
-        if splitRepositoryRead {
-            let generation = metadata.begin()
-            let result = await read(.viewer)
-            if !Task.isCancelled {
-                metadata.apply(generation, result)
-            }
+        let generation = metadata.begin()
+        let result = await read(.viewer)
+        if !Task.isCancelled {
+            metadata.apply(generation, result)
         }
         await counts
     }
 
-    private func read(_ view: GitHub.RepositoryView?) async -> Result<GitHub.RepositoryInfo, Error> {
+    private func read(_ view: GitHub.RepositoryView) async -> Result<GitHub.RepositoryInfo, Error> {
         do {
             return try await .success(client.githubRepository(repository, view: view))
         } catch {
