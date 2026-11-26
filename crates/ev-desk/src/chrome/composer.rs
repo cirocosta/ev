@@ -341,6 +341,7 @@ pub struct Composer {
     slash: Slash,
     /// A line the box shows for what a command said (not an error).
     notice: Option<String>,
+    pub(crate) draft_unavailable: bool,
     /// A command that waits for a request.
     slash_sent: Option<SlashSent>,
     /// Esc cleared the box: the same press, seen again in the frame that
@@ -463,9 +464,10 @@ impl Composer {
 
     /// A composer holding `draft` and the images that were above the box
     /// when the viewer last ran.
-    pub fn restored(draft: &str, chips: &[SavedChip]) -> Self {
+    pub(crate) fn restored(draft: &str, chips: &[SavedChip], draft_unavailable: bool) -> Self {
         let mut composer = Self::new(draft);
         composer.restore_chips(chips);
+        composer.draft_unavailable = draft_unavailable;
         composer
     }
 
@@ -529,7 +531,12 @@ impl Composer {
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {
         let revision = self.field.revision();
-        (revision != std::mem::replace(&mut self.saved, revision)).then(|| self.field.text())
+        if revision == std::mem::replace(&mut self.saved, revision) {
+            None
+        } else {
+            self.draft_unavailable = false;
+            Some(self.field.text())
+        }
     }
 
     /// The chips the box offers now: `None` when its text is not a slash
@@ -1784,6 +1791,16 @@ pub fn show(
                     let prompt = composer.takeover_prompt();
                     ui.container(Id::new("confirm-box"), &line, |ui| {
                         ui.label(Id::new("confirm"), &prompt, &waiting, true);
+                    });
+                }
+                if composer.draft_unavailable {
+                    ui.container(Id::new("draft-recovery-box"), &line, |ui| {
+                        ui.label(
+                            Id::new("draft-recovery"),
+                            "Saved draft could not be restored",
+                            &failed,
+                            true,
+                        );
                     });
                 }
                 if let Some(text) = &composer.notice {

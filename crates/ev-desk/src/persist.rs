@@ -107,9 +107,16 @@ impl Restored {
     /// Keeps what the reader left in the box of `key` when its tab closed,
     /// so that a reopen in this run starts from it and not from what the
     /// records held at launch.
-    pub fn leave(&mut self, key: &SessionKey, draft: &str, chips: Vec<SavedChip>) {
+    pub(crate) fn leave(
+        &mut self,
+        key: &SessionKey,
+        draft: &str,
+        unavailable: bool,
+        chips: Vec<SavedChip>,
+    ) {
         let entry = self.sessions.entry(key.clone()).or_default();
         draft.clone_into(&mut entry.draft);
+        entry.draft_unavailable = unavailable;
         entry.attachments = chips;
     }
 
@@ -1118,8 +1125,16 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
     let sessions = tabs
         .iter()
         .map(|key| {
-            let state = state.sessions.get(&record_key(key));
+            let record_key = record_key(key);
+            let state = state.sessions.get(&record_key);
+            let name = record_key.name();
+            let draft = file.content.drafts.get(&name).map_or_else(
+                || Ok(String::new()),
+                |draft| draft_payload::load(records, &name, draft),
+            );
             let restore = Restore {
+                draft_unavailable: draft.is_err(),
+                draft: draft.unwrap_or_default(),
                 anchor: state
                     .filter(|s| !s.tail)
                     .and_then(|s| s.anchor.as_ref())
@@ -1132,18 +1147,6 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
                     .unwrap_or_default(),
                 compact: state.is_some_and(|s| s.compact),
                 attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
-                draft: {
-                    let name = record_key(key).name();
-                    file.content
-                        .drafts
-                        .get(&name)
-                        .map_or_else(String::new, |draft| {
-                            draft_payload::load(records, &name, draft).unwrap_or_else(|error| {
-                                eprintln!("ev-view: cannot restore draft {name}: {error}");
-                                String::new()
-                            })
-                        })
-                },
             };
             (key.clone(), restore)
         })
