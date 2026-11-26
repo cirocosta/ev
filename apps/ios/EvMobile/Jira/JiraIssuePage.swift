@@ -28,47 +28,23 @@ struct JiraIssuePage: View {
                 JiraStaleWarning(error: error) { await load() }
             }
             if let issue {
-                Section { header(issue.item) }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: Space.block, bottom: 0, trailing: Space.block))
-                if let description = issue.description, !description.isEmpty {
-                    Section("Description") { describe(description) }
-                }
-                if let parent = issue.item.parent {
-                    Section("Parent") {
-                        NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, parent.key)) {
-                            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
-                                JiraTypeIcon(kind: parent.type)
-                                VStack(alignment: .leading, spacing: Space.tight) {
-                                    Text(parent.summary).foregroundStyle(Theme.ink).lineLimit(2)
-                                    Text(parent.key).font(.caption.monospaced()).foregroundStyle(Theme.inkDim)
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                        .listRowBackground(Theme.raised)
+                Section {
+                    header(issue.item)
+                        .readingWidth()
+                        .workItemInsets(top: Space.block, bottom: Space.close)
+                        .listRowSeparator(.hidden)
+                    if let description = issue.description, !description.isEmpty {
+                        describe()
                     }
                 }
-                if !issue.children.isEmpty {
-                    Section {
-                        ForEach(issue.children) { child in
-                            NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, child.key)) {
-                                JiraRow(item: child, showsStatus: true)
-                            }
-                            .listRowBackground(Theme.raised)
-                        }
-                    } header: {
-                        HStack {
-                            Text(Self.childrenTitle(issue.item.type))
-                            Spacer()
-                            Text(issue.childrenTruncated ? "\(issue.children.count)+" : "\(issue.children.count)")
-                                .monospacedDigit()
-                        }
-                    }
-                }
+                .listRowBackground(Color.clear)
+                related(issue)
                 details(issue)
             }
         }
+        .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 0)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay { placeholder }
@@ -77,7 +53,11 @@ struct JiraIssuePage: View {
         .toolbar {
             if let url = issue?.item.url {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Menu("Actions", systemImage: "ellipsis.circle") {
+                        Link(destination: url) { Label("Open in Jira", systemImage: "safari") }
+                        ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                    }
+                    .accessibilityIdentifier("jira-ticket-actions")
                 }
             }
         }
@@ -91,50 +71,90 @@ struct JiraIssuePage: View {
 
     private func header(_ item: Jira.Item) -> some View {
         VStack(alignment: .leading, spacing: Space.close) {
-            HStack(spacing: Space.tight) {
-                JiraTypeIcon(kind: item.type)
-                Text("\(item.type.name) · \(item.key)")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.inkDim)
-            }
             Text(item.summary)
-                .font(.title2.weight(.bold))
+                .font(.detailTitle)
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: Space.close) {
-                JiraStatusChip(status: item.status)
-                if let priority = item.priority {
-                    Text(priority).font(.caption).foregroundStyle(Theme.inkDim)
-                }
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("jira-ticket-title")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.close) { headerMetadata(item) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: Space.tight) { headerMetadata(item) }
             }
         }
-        .padding(.vertical, Space.close)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func headerMetadata(_ item: Jira.Item) -> some View {
+        JiraStatusChip(status: item.status)
+        Text([item.type.name, item.displayPriority].compactMap(\.self).joined(separator: " · "))
+            .font(.footnote)
+            .foregroundStyle(Theme.inkDim)
+    }
+
+    @ViewBuilder private func related(_ issue: Jira.Issue) -> some View {
+        if let parent = issue.item.parent {
+            Section("Parent") {
+                NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, parent.key)) {
+                    WorkItemRow(
+                        title: parent.summary,
+                        metadata: [parent.key, parent.type?.name].compactMap(\.self).joined(separator: " · ")
+                    ) {}
+                }
+                .accessibilityIdentifier("jira-related-\(parent.key)")
+                .workItemInsets(top: Space.close, bottom: Space.close)
+            }
+            .listRowBackground(Color.clear)
+        }
+        if !issue.children.isEmpty {
+            Section(Self.childrenTitle(issue.item.type)) {
+                ForEach(issue.children) { child in
+                    NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, child.key)) {
+                        JiraRow(item: child, showsStatus: true)
+                    }
+                    .accessibilityIdentifier("jira-related-\(child.key)")
+                    .workItemInsets(top: Space.close, bottom: Space.close)
+                }
+                if issue.childrenTruncated {
+                    Text("More related tickets are available in Jira.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.inkDim)
+                        .workItemInsets()
+                }
+            }
+            .listRowBackground(Color.clear)
+        }
     }
 
     /// The description as rows of its blocks, so the list lays out only
     /// those in view. A long one shows its first blocks, within about a
     /// screenful, then a way to read the rest: the parent and children
     /// stay a short scroll away, and only what is shown is read aloud.
-    @ViewBuilder private func describe(_: String) -> some View {
+    @ViewBuilder private func describe() -> some View {
         if let blocks {
             let shown = whole ? blocks : preview.blocks
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(shown.enumerated()), id: \.offset) { index, block in
                 MarkdownText.row(block)
-                    .listRowBackground(Theme.raised)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .readingWidth()
+                    .workItemInsets(top: index == 0 ? Space.close : Space.block, bottom: 0)
                     .listRowSeparator(.hidden)
             }
             // a preview that holds the whole description needs no button.
             if preview.truncated {
-                Button(whole ? "Show Less" : "Show More") {
+                Button {
                     withAnimation(Motion.toggle(reduceMotion)) { whole.toggle() }
+                } label: {
+                    Text(whole ? "Show Less" : "Show More")
+                        .frame(minHeight: 44)
                 }
                 .font(.subheadline.weight(.semibold))
-                .listRowBackground(Theme.raised)
+                .workItemInsets(top: 0, bottom: 0)
                 .listRowSeparator(.hidden)
             }
         } else {
-            ProgressView().listRowBackground(Theme.raised)
+            ProgressView()
         }
     }
 
@@ -179,9 +199,11 @@ struct JiraIssuePage: View {
             Section("Details") {
                 ForEach(rows, id: \.0) { label, value in
                     LabeledContent(label, value: value)
-                        .listRowBackground(Theme.raised)
+                        .font(.subheadline)
+                        .workItemInsets()
                 }
             }
+            .listRowBackground(Color.clear)
         }
     }
 
