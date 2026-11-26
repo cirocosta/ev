@@ -9,6 +9,7 @@ import Testing
 //   TEST_RUNNER_EV_PHRASES_EVAL=1  on a device or a Mac with Apple
 //                                  Intelligence: a simulator has no model.
 //   TEST_RUNNER_EV_ROWS_COST=1     anywhere.
+//   TEST_RUNNER_EV_DRAFT_COST=1    anywhere.
 //
 // with `make test-app`, or `xcodebuild test ... -only-testing:EvMobileTests`.
 
@@ -101,4 +102,49 @@ func whatProjectingALongHistoryCosts(records: Int) throws {
         appends += clock.measure { kept.update(now, touched: t.touched) }
     }
     print("ROWS \(seq) kept lines: \(appends / 10) per append")
+}
+
+/// What a keystroke in a long GitHub draft costs the main actor, printed
+/// for #1680: a save per keystroke (`put`) against typing written once it
+/// rests (`type`, then one `flush`). A 20 KB draft beside 20 others of
+/// 2 KB, 200 keystrokes each. Run by name; it measures, it asserts nothing.
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["EV_DRAFT_COST"] != nil))
+func whatAKeystrokeInALongDraftCosts() {
+    func target(_ number: Int) -> GitHub.DraftTarget {
+        GitHub.DraftTarget(
+            server: URL(string: "http://127.0.0.1:7448")!, repository: GitHub.Repository(owner: "o", name: "r"),
+            purpose: "comment", kind: .issue, number: number
+        )
+    }
+    let line = "A review comment that goes on about one line of the diff, and then another. "
+    func measure(_ keystroke: (Drafts, GitHub.Draft) -> Void, finish: (Drafts) -> Void) -> [Duration] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cost-\(UUID().uuidString).json")
+        let drafts = Drafts(shelf: GitHub.DraftShelf(url: url), rest: .seconds(60))
+        for n in 1 ... 20 {
+            var other = drafts.draft(target(n), base: nil)
+            other.edit(body: String(repeating: line, count: 26))
+            drafts.put(other)
+        }
+        var draft = drafts.draft(target(0), base: nil)
+        draft.edit(body: String(repeating: line, count: 260))
+        drafts.put(draft)
+        let clock = ContinuousClock()
+        var took: [Duration] = []
+        for n in 0 ..< 200 {
+            draft.edit(body: draft.body + String(n % 10))
+            took.append(clock.measure { keystroke(drafts, draft) })
+        }
+        took.append(clock.measure { finish(drafts) })
+        return took
+    }
+    func say(_ name: String, _ took: [Duration]) {
+        let sorted = took.sorted()
+        let total = took.reduce(Duration.zero, +)
+        print("DRAFT_COST \(name): total \(total) mean \(total / took.count) median \(sorted[sorted.count / 2]) " +
+            "p95 \(sorted[sorted.count * 95 / 100]) max \(sorted.last ?? .zero)")
+    }
+    let put: (Drafts, GitHub.Draft) -> Void = { drafts, draft in drafts.put(draft) }
+    let type: (Drafts, GitHub.Draft) -> Void = { drafts, draft in drafts.type(draft) }
+    say("before (put per keystroke)", measure(put, finish: { _ in }))
+    say("after (type, one flush)", measure(type, finish: { drafts in drafts.flush() }))
 }
