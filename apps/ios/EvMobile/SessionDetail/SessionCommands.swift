@@ -81,18 +81,14 @@ extension SessionModel {
 
     private func respond(_ draft: QuestionDraft, _ command: Command) {
         guard !draft.sending, !draft.taken else { return }
-        // only the session's own draft sends: one of an older history,
-        // as a sheet open across a reset holds, may share the replayed
-        // question's id but answers nothing of it. a reset always drops
-        // the draft, so this identity also pins the journal's lineage.
         guard draft === questionDraft else {
-            draft.failure = "This question is no longer waiting."
+            draft.failure = Self.notWaiting
             return
         }
         draft.sending = true
         draft.failure = nil
         Task {
-            if let why = await respond(to: draft.question, command) {
+            if let why = await respond(draft, sending: command) {
                 draft.failure = why
                 draft.sending = false
             } else {
@@ -103,12 +99,18 @@ extension SessionModel {
         }
     }
 
-    /// A sheet opened earlier may outlive its question: another client
-    /// answered it or the stream dropped. Checked before anything is
-    /// sent, the control claim included.
-    private func respond(to question: String, _ command: Command) async -> String? {
+    private static let notWaiting = "This question is no longer waiting."
+
+    /// Checked as the send starts, not only when it was asked for: the
+    /// task may run after a reset whose replay asked the same question
+    /// again. Only the session's own draft sends, by identity: one of an
+    /// older history may share the question's id and the caught-up state
+    /// but answers nothing of the new one. A reset always drops the
+    /// draft, so identity also pins the journal's lineage. Nothing
+    /// suspends between these checks and the send.
+    private func respond(_ draft: QuestionDraft, sending command: Command) async -> String? {
         guard caughtUp else { return "Reconnecting; try again in a moment." }
-        guard transcript.pendingQuestion?.id == question else { return "This question is no longer waiting." }
+        guard draft === questionDraft, transcript.pendingQuestion?.id == draft.question else { return Self.notWaiting }
         do {
             try await submit(command)
             return nil

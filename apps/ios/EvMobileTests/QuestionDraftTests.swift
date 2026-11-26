@@ -228,3 +228,34 @@ func anAnswerOnItsWayIsTheOneSent() async throws {
     await idle()
     #expect(answers.payloads.last == [Reply(options: [1], text: "see /tmp/b2/log")])
 }
+
+/// Send is tapped, and before its task runs the journal starts over and
+/// the replay asks the same question again: the old answer is not sent
+/// as the new question's. The new draft sends on its own.
+@MainActor
+@Test
+func aSendThatStartsAfterAResetSendsNothing() async throws {
+    let answers = Answers()
+    let model = try waiting(answers)
+    let old = try #require(model.questionDraft)
+    old.chosen[0] = [0]
+    model.answer(old)
+    // no suspension yet: the send's task has not run.
+    model.receive(.reset)
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(asked("q1", seq: 2))
+    model.receive(liveFrame())
+    await idle()
+    #expect(answers.sent.isEmpty)
+    #expect(!old.sending && !old.taken && old.failure == "This question is no longer waiting.")
+
+    let current = try #require(model.questionDraft)
+    #expect(current !== old)
+    current.chosen[0] = [1]
+    model.answer(current)
+    await idle()
+    #expect(answers.payloads == [[Reply(options: [1])]])
+    answers.accept()
+    await idle()
+    #expect(current.taken)
+}
