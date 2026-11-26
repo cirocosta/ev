@@ -888,6 +888,9 @@ pub(super) async fn open_file(
         .file_working(&session.id, &path)
         .await
         .map_err(|error| crate::file::read_error(&error))?;
+    if !inner.registry.holds_route(&session.machine, &route) {
+        return Err(RequestError::new("The machine connection changed").into());
+    }
     let head = working.head_version.map(|version| {
         let path = working.file.path.clone();
         let fetch: crate::DeferredHead = Box::pin(async move {
