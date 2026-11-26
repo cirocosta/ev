@@ -672,6 +672,13 @@ fn message_items(
                 continue;
             }
             let mut raw = raw.clone();
+            if let Some(metadata) = raw
+                .get_mut("internal_chat_message_metadata_passthrough")
+                .and_then(Value::as_object_mut)
+            {
+                // keep the producer's token count in the capture only.
+                metadata.remove("content_token_count");
+            }
             if full
                 && raw["type"] == "function_call"
                 && raw.get("arguments").is_none()
