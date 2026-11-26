@@ -41,7 +41,26 @@ struct Roster {
     later: Arc<Mutex<Vec<DirectoryUpdate>>>,
 }
 
+pub(super) fn projects() -> Vec<ev_protocol::WorkProject> {
+    [("p1", "Atlas"), ("p2", "Cedar")]
+        .map(|(id, name)| ev_protocol::WorkProject {
+            archived: false,
+            id: id.into(),
+            name: name.into(),
+            description: None,
+        })
+        .into()
+}
+
 impl Source for Roster {
+    fn work_projects(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, ev_live::RequestError>>
+    {
+        Box::pin(async { Ok(projects()) })
+    }
+
     fn follow(
         &self,
         _session: SessionKey,
@@ -126,11 +145,9 @@ fn a_project_word_in_the_search_matches_the_sessions_of_that_project() {
         summary("b", None, None),
         summary("c", None, Some("p2")),
     ]);
-    rig.desk().set_projects(vec![
-        ("p1".into(), "Atlas".into()),
-        ("p2".into(), "Borealis".into()),
-    ]);
-    rig.settle("all three", |desk| desk.sidebar().len() == 3);
+    rig.settle("all three and their project catalog", |desk| {
+        desk.sidebar().len() == 3 && !desk.project_choices().is_empty()
+    });
     search(&mut rig, "atlas");
     rig.settle("the search keeps one", |desk| desk.sidebar().len() == 1);
     assert_eq!(ids(&mut rig), ["a"]);
@@ -143,11 +160,7 @@ fn a_search_result_shows_the_project_of_its_hidden_parent() {
         summary("parent", None, Some("p1")),
         summary("worker", Some("parent"), None),
     ]);
-    rig.desk().set_projects(vec![
-        ("p1".into(), "Atlas".into()),
-        ("p2".into(), "Cedar".into()),
-    ]);
-    rig.nudge();
+    rig.settle("the project catalog", |desk| !desk.project_choices().is_empty());
     search(&mut rig, "worker");
 
     let worker = ev_desk::sidebar::row_id(&SessionKey::new("alpha", "worker"));

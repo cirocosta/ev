@@ -81,6 +81,8 @@ pub struct SyntheticTerminals {
     world: Arc<Mutex<World>>,
     /// Closes wait while this is false.
     close_gate: tokio::sync::watch::Sender<bool>,
+    #[cfg(feature = "probe")]
+    start_gate: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for SyntheticTerminals {
@@ -88,6 +90,8 @@ impl Default for SyntheticTerminals {
         Self {
             world: Arc::default(),
             close_gate: tokio::sync::watch::Sender::new(true),
+            #[cfg(feature = "probe")]
+            start_gate: tokio::sync::watch::Sender::new(true),
         }
     }
 }
@@ -101,6 +105,12 @@ impl SyntheticTerminals {
     /// is slow to answer does; the call is not counted until it answers.
     pub fn hold_closes(&self, hold: bool) {
         self.close_gate.send_replace(!hold);
+    }
+
+    /// Holds the synthetic start reply so the reader can observe Connecting.
+    #[cfg(feature = "probe")]
+    pub fn hold_starts(&self, hold: bool) {
+        self.start_gate.send_replace(!hold);
     }
 
     pub fn stats(&self) -> Stats {
@@ -214,7 +224,11 @@ impl TerminalSource for SyntheticTerminals {
     ) -> BoxFuture<'static, Result<Info, TerminalError>> {
         let world = Arc::clone(&self.world);
         let (session, id) = (session.clone(), id.to_owned());
+        #[cfg(feature = "probe")]
+        let mut start = self.start_gate.subscribe();
         Box::pin(async move {
+            #[cfg(feature = "probe")]
+            let _ = start.wait_for(|ready| *ready).await;
             let mut w = world.lock();
             w.stats.starts += 1;
             if let Some(error) = w.start_failures.pop_front() {

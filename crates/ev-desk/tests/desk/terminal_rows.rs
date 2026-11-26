@@ -111,18 +111,11 @@ fn open_terminal_by(rig: &mut Rig, new: bool) {
 
 #[test]
 fn the_status_line_says_connecting_until_the_server_answers_then_where_the_shell_runs() {
-    let (mut rig, _bus, _source) = window();
-    // before the first frame has read what the data plane published
-    rig.desk().open_terminal();
-    let first = rig
-        .desk()
-        .terms()
-        .shown_tab()
-        .expect("the tab")
-        .snapshot()
-        .detail
-        .to_string();
-    assert_eq!(first, "alpha · connecting");
+    let (mut rig, _bus, source) = window();
+    source.hold_starts(true);
+    open_terminal(&mut rig);
+    assert!(has(&rig, None, "alpha · connecting"));
+    source.hold_starts(false);
     live(&mut rig);
     let detail = rig
         .desk()

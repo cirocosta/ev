@@ -290,19 +290,37 @@ async fn dropping_the_watch_still_joins_a_held_result_before_its_future_ends() {
 
 #[tokio::test]
 async fn coalesced_hide_show_retires_the_old_ownership_epoch_before_resume() {
-    let (hub, key, _root, watch, _out) = study("graph-epoch").await;
+    let (hub, key, root, watch, _out) = study("graph-epoch").await;
     let probe = watch.graph_probe();
     let gate = probe.hold_next(GraphPhase::Sort);
     watch.set_graph(Some(query(1)));
     watch.set_active(true);
     done("old epoch sorting", gate.entered()).await;
+    // hold the only runtime worker so the watch reads one demand change.
+    let (entered, entering) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    hub.ask(
+        &key,
+        move |_| {
+            let _ = entered.send(());
+            let _ = held.recv_timeout(std::time::Duration::from_secs(10));
+            Ok(())
+        },
+        |_| {},
+    );
+    done("runtime held for both visibility updates", entering)
+        .await
+        .expect("owner entered");
     watch.set_active(false);
     watch.set_active(true);
+    release.send(()).expect("release owner");
     done(
         "coalesced transition consumed",
         probe.observed(watch.demand_revision()),
     )
     .await;
+    // observing demand does not acknowledge the session owner's release.
+    snapshot(&root, |s| !s.timeline.watched).await;
     assert_eq!((probe.work().active, probe.work().jobs), (1, 1));
     assert!(!owner(&hub, &key).await.watching);
     gate.release();
