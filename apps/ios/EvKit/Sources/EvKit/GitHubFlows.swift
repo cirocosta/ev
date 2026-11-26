@@ -79,12 +79,23 @@ public extension GitHub {
         fileprivate var retried: Bool?
     }
 
+    struct DraftPhoto: Codable, Equatable, Identifiable, Sendable {
+        public let id: String
+        public let url: URL
+
+        fileprivate var markdown: String {
+            "![Photo](<\(url.absoluteString)>)"
+        }
+    }
+
     /// A draft that outlives the sheet, the connection and the app: its
     /// text, its revision, and the write in flight with its id.
     struct Draft: Codable, Sendable, Equatable {
         public var target: DraftTarget
         public var title: String
         public var body: String
+        // Older clients can still display and send the full Markdown body.
+        private var attachedPhotos: [DraftPhoto]?
         public var pullHead: String?
         public var pullBase: String?
         public var pullIsDraft: Bool?
@@ -107,8 +118,45 @@ public extension GitHub {
             }
             if let body, body != self.body {
                 self.body = body
+                attachedPhotos = nil
                 revision += 1
             }
+        }
+
+        /// The editor can hide only the suffix that these rows still own.
+        public var photoContent: (text: String, photos: [DraftPhoto]) {
+            guard let attachedPhotos, !attachedPhotos.isEmpty else { return (body, []) }
+            let markdown = attachedPhotos.map(\.markdown).joined(separator: "\n\n")
+            if body.utf8.elementsEqual(markdown.utf8) {
+                return ("", attachedPhotos)
+            }
+            let suffix = "\n\n" + markdown
+            let bytes = body.utf8
+            let count = suffix.utf8.count
+            guard bytes.suffix(count).elementsEqual(suffix.utf8),
+                  let text = String(bytes: bytes.dropLast(count), encoding: .utf8)
+            else { return (body, []) }
+            return (text, attachedPhotos)
+        }
+
+        public mutating func editText(_ text: String) {
+            replacePhotoContent(text, photoContent.photos)
+        }
+
+        public mutating func attachPhoto(_ url: URL) {
+            let (text, photos) = photoContent
+            replacePhotoContent(text, photos + [DraftPhoto(id: EvID.make(), url: url)])
+        }
+
+        public mutating func removePhoto(id: String) {
+            let (text, photos) = photoContent
+            replacePhotoContent(text, photos.filter { $0.id != id })
+        }
+
+        private mutating func replacePhotoContent(_ text: String, _ photos: [DraftPhoto]) {
+            let parts = photos.map(\.markdown)
+            edit(body: ((text.isEmpty ? [] : [text]) + parts).joined(separator: "\n\n"))
+            attachedPhotos = photos.isEmpty ? nil : photos
         }
 
         public mutating func editPull(head: String? = nil, base: String? = nil, isDraft: Bool? = nil) {
