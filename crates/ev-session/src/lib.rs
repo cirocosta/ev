@@ -1964,6 +1964,7 @@ impl Session {
     }
     pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
         validate_id(&input.id)?;
+        input.check_plan_revision().map_err(SessionError::invalid)?;
         input
             .check_implementation()
             .map_err(SessionError::invalid)?;
@@ -1998,6 +1999,9 @@ impl Session {
         }
         if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
+        }
+        if let Some(revision) = input.plan_revision.as_deref() {
+            return self.submit_plan_feedback(client, &input, revision);
         }
         self.resolve_attachments(&mut input)?;
         if input.compact {
@@ -3089,8 +3093,8 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         .unwrap_or_default();
     let recorded = &recorded["input"];
     if text(recorded, "id") != input.id {
-        // a generated input cannot be an exact retry of a saved-plan handoff.
-        if input.implementation.is_some() {
+        // generated input cannot be an exact retry of saved-plan work.
+        if input.implementation.is_some() || input.plan_revision.is_some() {
             return Err(SessionError::conflict(
                 "this input id already names a different request",
             ));

@@ -105,6 +105,7 @@ been copied back can be claimed so that a client can close it again.
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
+| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. |
 | `voice` | No | Marks input that a voice conversation delegated. |
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
@@ -122,6 +123,11 @@ recorded. A `mode` other than `steer` or `queue` answers `400` with
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
+
+A new input with `plan_revision` answers `409` if Plan mode is off, the
+session is busy or saving, or the presented revision or saved text has changed. An
+exact retry of an accepted comment still answers `200` after the
+proposal clears. Older servers reject the field with `400`.
 
 An input with `turn` never starts a turn. An exact retry of an admitted
 input still answers `200` after that turn ends. For a new input whose

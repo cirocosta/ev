@@ -97,6 +97,8 @@ pub struct InputCommand {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_revision: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
@@ -116,6 +118,7 @@ impl From<InputCommand> for crate::Input {
             resume: value.resume,
             turn: value.turn,
             implementation: value.implementation,
+            plan_revision: value.plan_revision,
             review: value.review,
             attachments: value.attachments,
             voice: value.voice,
@@ -134,6 +137,7 @@ impl From<&crate::Input> for InputCommand {
             resume: value.resume.clone(),
             turn: value.turn.clone(),
             implementation: value.implementation.clone(),
+            plan_revision: value.plan_revision.clone(),
             review: value.review.clone(),
             attachments: value.attachments.clone(),
             voice: value.voice.clone(),

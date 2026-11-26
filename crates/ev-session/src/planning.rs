@@ -256,6 +256,100 @@ impl Session {
         }
         Ok(())
     }
+
+    pub(crate) fn submit_plan_feedback(
+        self: &Arc<Self>,
+        client: &str,
+        input: &Input,
+        revision: &str,
+    ) -> Result<()> {
+        let outcome = (|| {
+            let (cwd, path) = {
+                let mut owner = lock(&self.inner);
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    return crate::resubmitted(&owner, seq, input);
+                }
+                self.action(&owner, client)?;
+                if owner.broken.is_some() {
+                    self.repair_storage(&mut owner)?;
+                }
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    return crate::resubmitted(&owner, seq, input);
+                }
+                let path = feedback_path(&owner, revision)?;
+                (
+                    text(&owner.state.session, "cwd").to_owned(),
+                    path.to_owned(),
+                )
+            };
+            self.with_plan_file(&cwd, &path, |file| {
+                let mut owner = lock(&self.inner);
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    return crate::resubmitted(&owner, seq, input);
+                }
+                self.action(&owner, client)?;
+                if feedback_path(&owner, revision)? != path || file.version != revision {
+                    return Err(stale_feedback());
+                }
+                self.append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(input),
+                    AppendClass::Normal,
+                )?;
+                self.changed.notify_all();
+                Ok(())
+            })?;
+            self.start_turn();
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            let owner = lock(&self.inner);
+            if let Some(seq) = owner.state.view.input_source(&input.id) {
+                return crate::resubmitted(&owner, seq, input);
+            }
+            if owner.broken.is_some() || owner.journal.pending() {
+                return Err(SessionError::unavailable(format!(
+                    "plan feedback outcome is unresolved; retry the exact input after storage settles: {error}"
+                )));
+            }
+            if error.code == crate::ErrorCode::NotFound {
+                return Err(stale_feedback());
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+fn feedback_path<'a>(owner: &'a Inner, revision: &str) -> Result<&'a str> {
+    if owner.saving
+        || owner.state.has_pod()
+        || owner.state.turn.is_some()
+        || !owner.state.queue().is_empty()
+    {
+        return Err(stale_feedback());
+    }
+    owner
+        .state
+        .view
+        .planning
+        .as_ref()
+        .filter(|p| {
+            p.enabled
+                && p.proposal
+                    .as_ref()
+                    .is_some_and(|saved| saved.version == revision)
+        })
+        .map(|p| p.path.as_str())
+        .ok_or_else(stale_feedback)
+}
+
+fn stale_feedback() -> SessionError {
+    SessionError::conflict(
+        "the reviewed plan changed or is no longer ready; review the current plan before commenting",
+    )
 }
 
 #[cfg(test)]
@@ -382,6 +476,71 @@ mod tests {
             self.manager.shutdown().unwrap();
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn plan_feedback_retries_exactly_but_cannot_follow_a_replaced_proposal() {
+        let f = Fixture::new();
+        f.present();
+        f.hold_dispatch();
+        let revision = f.input().implementation.unwrap().version;
+        let feedback = Input {
+            id: new_id(),
+            text: "Revise the final section".into(),
+            mode: "queue".into(),
+            plan_revision: Some(revision.into()),
+            ..Default::default()
+        };
+        let wrong = Input {
+            plan_revision: Some("not-presented".into()),
+            ..feedback.clone()
+        };
+        let before = lock(&f.session.inner).journal.len();
+        assert!(f.session.submit("ios", wrong).is_err());
+
+        assert_eq!(lock(&f.session.inner).journal.len(), before);
+
+        lock(&f.session.inner).saving = true;
+        assert!(f.session.submit("ios", feedback.clone()).is_err());
+        lock(&f.session.inner).saving = false;
+        f.session.submit("ios", feedback.clone()).unwrap();
+        let after = lock(&f.session.inner).journal.len();
+        f.session.submit("ios", feedback.clone()).unwrap();
+        let stale = Input {
+            id: new_id(),
+            ..feedback.clone()
+        };
+        assert!(f.session.submit("ios", stale).is_err());
+        let changed = Input {
+            plan_revision: Some("different".into()),
+            ..feedback
+        };
+        assert!(f.session.submit("ios", changed).is_err());
+        assert_eq!(lock(&f.session.inner).journal.len(), after);
+    }
+
+    #[test]
+    fn plan_feedback_refuses_a_direct_file_edit_before_admission() {
+        let f = Fixture::new();
+        f.present();
+        let revision = f.input().implementation.unwrap().version;
+        std::fs::write(f.root.join(&f.path), "# Replaced by another editor").unwrap();
+        let before = lock(&f.session.inner).journal.len();
+        let err = f
+            .session
+            .submit(
+                "ios",
+                Input {
+                    id: new_id(),
+                    text: "Revise the final section".into(),
+                    mode: "queue".into(),
+                    plan_revision: Some(revision.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, crate::ErrorCode::Conflict);
+        assert_eq!(lock(&f.session.inner).journal.len(), before);
     }
 
     #[test]

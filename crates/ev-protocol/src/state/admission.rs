@@ -162,6 +162,7 @@ impl State {
             .filter(|input| !input.id.is_empty())
             .ok_or("missing input")?;
         input.check_implementation()?;
+        input.check_plan_revision()?;
         input.check_compact()?;
         input.check_turn()?;
         if self.seen.contains_key(&input.id) {

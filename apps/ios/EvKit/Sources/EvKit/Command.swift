@@ -26,6 +26,8 @@ public enum Command: Encodable, Sendable {
     /// Accepts the plan as presented and starts its implementation as a
     /// goal: the exact revision and text that were reviewed.
     case implementPlan(id: String, version: String, content: String)
+    /// Queues feedback only if the same saved proposal still stands.
+    case revisePlan(id: String, revision: String, text: String)
     /// Sets the session's title; empty resets it to the automatic one.
     /// `revision` is the title revision this client last saw, which the
     /// server checks so one rename does not overwrite another. `request`
@@ -45,6 +47,7 @@ public enum Command: Encodable, Sendable {
         case provider, model, effort, enabled, objective, implementation, version, content, goal
         case title
         case request = "request_id"
+        case planRevision = "plan_revision"
         case takeControl = "take_control"
     }
 
@@ -98,7 +101,7 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
-        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .changeTitle:
+        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .revisePlan, .changeTitle:
             try encodeWork(into: &c)
         }
     }
@@ -126,6 +129,12 @@ extension Command {
             try plan.encode(version, forKey: .version)
             try plan.encode(content, forKey: .content)
             try plan.encode(true, forKey: .goal)
+        case let .revisePlan(id, revision, text):
+            try c.encode("input.submit", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode("queue", forKey: .mode)
+            try c.encode(text, forKey: .text)
+            try c.encode(revision, forKey: .planRevision)
         case let .changeTitle(title, revision, request):
             try c.encode("meta.change", forKey: .type)
             // an empty title is sent: it is how the title is reset.
@@ -173,11 +182,15 @@ extension Command {
         case let .interrupt(turn?, false) where !turn.isEmpty:
             (.interrupt(turn: turn, takeControl: true), EvClient.interruptTakesControl)
         case let .decide(approval, approved, reason, false):
-            (.decide(approval: approval, approved: approved, reason: reason, takeControl: true),
-             EvClient.decisionTakesControl)
+            (
+                .decide(approval: approval, approved: approved, reason: reason, takeControl: true),
+                EvClient.decisionTakesControl
+            )
         case let .answer(question, answers, reason, false):
-            (.answer(question: question, answers: answers, reason: reason, takeControl: true),
-             EvClient.decisionTakesControl)
+            (
+                .answer(question: question, answers: answers, reason: reason, takeControl: true),
+                EvClient.decisionTakesControl
+            )
         default: nil
         }
     }
