@@ -247,13 +247,30 @@ fn file(path: &str, content: &str) -> FileContent {
 fn interactive_requests_progress_while_background_is_full() {
     let source = Gated::new();
     let open = Arc::clone(&source.open);
-    let running = Arc::clone(&source.running);
     let foreground = Arc::clone(&source.foreground);
     let entered = Arc::clone(&source.entered);
     let hub = Hub::new(Arc::new(source), Wakes::new(|| {}), Config::default());
     let key = SessionKey::new("m", "s");
+    let files = hub.file_requests();
+    let (started, admitted) = mpsc::channel();
+    for _ in 0..FILE_REQUESTS - 2 {
+        let started = started.clone();
+        let open = Arc::clone(&open);
+        files.file_head(
+            Box::pin(async move {
+                started.send(()).unwrap();
+                open.acquire().await.unwrap().forget();
+                Some("HEAD".into())
+            }),
+            CancellationToken::new(),
+            |_| {},
+        );
+    }
+    for _ in 0..FILE_REQUESTS - 2 {
+        admitted.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
     let (rejected, full) = mpsc::channel();
-    for n in 0..=FILE_REQUESTS - 2 + FILE_WAITING {
+    for n in 0..=FILE_WAITING {
         let rejected = rejected.clone();
         hub.list_dir(&key, &format!("d{n}"), move |answer| {
             if let Err(error) = answer {
@@ -267,12 +284,11 @@ fn interactive_requests_progress_while_background_is_full() {
             .to_string(),
         "too many file requests"
     );
-    wait_for("all six background jobs enter", || {
-        running.load(Ordering::SeqCst) == FILE_REQUESTS - 2
-    });
     let (read, opened) = mpsc::channel();
     let (save, saved) = mpsc::channel();
-    hub.read_file(&key, "read", move |answer| read.send(answer).unwrap());
+    files.open_file(&key, "read", move |answer| {
+        read.send(answer.map(|(file, _)| file)).unwrap();
+    });
     hub.file_requests()
         .save_file(&key, file("save", "draft"), move |answer| {
             save.send(answer).unwrap();

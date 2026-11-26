@@ -610,6 +610,126 @@ async fn a_settled_session_is_followed_without_loading_it_and_across_loads() {
     server.stop().await;
 }
 
+#[test]
+fn working_text_is_editable_before_git_head_returns() {
+    use crate::common::{Rig, calm, views};
+    use ev_desk::app::Setup;
+    use ev_host::{Event, Key, KeyEvent, KeyState};
+    use ev_live::Firehose;
+
+    let scratch = Scratch::new();
+    let background = Background(Some(tokio::runtime::Runtime::new().expect("runtime")));
+    let runtime = background.0.as_ref().unwrap();
+    let mut server = runtime.block_on(Server::start(&scratch, false));
+    let work = server.work();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init"]);
+    std::fs::write(work.join("notes.txt"), "from Git\n").unwrap();
+    git(&["add", "notes.txt"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-m",
+        "baseline",
+    ]);
+    std::fs::write(work.join("notes.txt"), "working text\n").unwrap();
+    let client = server.client("viewer");
+    let id = create(&client, &work, 1);
+    let key = SessionKey::new(&runtime.block_on(machine(&server)), &id);
+    let proxy =
+        runtime.block_on(async { Proxy::start(scratch.path("files.sock"), server.socket.clone()) });
+    let (entered, at_head) = std::sync::mpsc::channel();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *proxy.file_head.lock().unwrap() = Some((entered, gate));
+
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
+        Endpoint::Socket(proxy.path.clone()),
+        "viewer",
+    ))));
+    setup.config.client = "viewer".into();
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.settle("the machine is known", |desk| !desk.sidebar().is_empty());
+    rig.desk().open_session(&key);
+    rig.desk().show_files(&[]);
+    rig.settle("the listing is shown", |desk| desk.listings_consumed() > 0);
+    let node = views::tree_node(&rig, "notes.txt").expect("the file in Files");
+    let clicked = Instant::now();
+    rig.click(node.x + node.w / 2., node.y + node.h / 2.);
+    let benchmark = std::env::var_os("EV_TEST_OPEN_TIMING").is_some();
+    let (release, timer) = if benchmark {
+        let timer = std::thread::spawn(move || {
+            at_head.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            release.send(()).unwrap();
+        });
+        (None, Some(timer))
+    } else {
+        rig.settle("Git baseline request reached the gate", |_| {
+            at_head.try_recv().is_ok()
+        });
+        (Some(release), None)
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (version, editable) = loop {
+        rig.pump();
+        if let Some(tab) = rig.desk().file_tabs().shown_tab() {
+            let editor = tab.host.editor();
+            if editor.stats().chunks_drawn >= 2 && editor.visible_lines().contains(&0) {
+                assert_eq!(editor.text(), "working text\n");
+                break (editor.files.version.clone().unwrap(), clicked.elapsed());
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no editable frame while HEAD was held"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i"),
+    ));
+    rig.type_text("X");
+    rig.pump();
+    let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+    assert_eq!(editor.text(), "Xworking text\n");
+    let cursor = editor.document().cursor();
+    let before = rig.desk().documents_consumed();
+    if let Some(release) = release {
+        release.send(()).unwrap();
+        rig.settle("the baseline reply is applied", |desk| {
+            desk.documents_consumed() > before
+        });
+    }
+    let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+    assert_eq!(editor.text(), "Xworking text\n");
+    assert_eq!(editor.document().cursor(), cursor);
+    assert_eq!(editor.files.version.as_deref(), Some(version.as_str()));
+    assert!(editor.dirty());
+    eprintln!("click-to-editable: {:.3} ms", editable.as_secs_f64() * 1e3);
+    if let Some(timer) = timer {
+        timer.join().unwrap();
+    }
+    drop(rig);
+    runtime.block_on(server.stop());
+}
+
+type FileGate = (
+    std::sync::mpsc::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 /// A relay between the viewer and the server's socket that can cut one
 /// event stream after a given number of bytes, and keeps the bytes of
 /// the streams it relays.
@@ -619,6 +739,7 @@ struct Proxy {
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: Arc<std::sync::atomic::AtomicBool>,
+    file_head: Arc<Mutex<Option<FileGate>>>,
 }
 
 impl Proxy {
@@ -629,6 +750,8 @@ impl Proxy {
         let cuts = Arc::new(AtomicUsize::new(0));
         let drop_volume_result = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let lost_result = Arc::clone(&drop_volume_result);
+        let file_head = Arc::new(Mutex::new(None));
+        let gated = Arc::clone(&file_head);
         let shared = (Arc::clone(&cut), Arc::clone(&streams), Arc::clone(&cuts));
         tokio::spawn(async move {
             loop {
@@ -637,8 +760,10 @@ impl Proxy {
                 };
                 let (upstream, (cut, streams, cuts)) = (upstream.clone(), shared.clone());
                 let lost_result = Arc::clone(&lost_result);
+                let gated = Arc::clone(&gated);
                 tokio::spawn(async move {
-                    let _ = relay(client, &upstream, cut, streams, cuts, &lost_result).await;
+                    let _ =
+                        relay(client, &upstream, cut, streams, cuts, &lost_result, &gated).await;
                 });
             }
         });
@@ -648,6 +773,7 @@ impl Proxy {
             streams,
             cuts,
             drop_volume_result,
+            file_head,
         }
     }
 }
@@ -659,6 +785,7 @@ async fn relay(
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: &std::sync::atomic::AtomicBool,
+    file_head: &Mutex<Option<FileGate>>,
 ) -> std::io::Result<()> {
     let mut server = UnixStream::connect(upstream).await?;
     // the first request tells whether this connection is an event stream.
@@ -673,6 +800,20 @@ async fn relay(
     let events = head.starts_with(b"GET ") && head.windows(8).any(|w| w == b"/events?");
     let discard = head.starts_with(b"POST /v1/volume-sessions ")
         && drop_volume_result.swap(false, Ordering::SeqCst);
+    if let Some(target) = head.split(|&byte| byte == b' ').nth(1)
+        && (target
+            .windows(b"/file/head?".len())
+            .any(|w| w == b"/file/head?")
+            || (target.windows(6).any(|w| w == b"/file?") && !target.ends_with(b"&git_head=defer")))
+    {
+        let gate = file_head.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            if release.await.is_err() {
+                return Ok(());
+            }
+        }
+    }
     server.write_all(&head).await?;
     let limit = if events {
         cut.lock().expect("cut").take()

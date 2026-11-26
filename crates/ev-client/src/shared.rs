@@ -588,8 +588,23 @@ impl Transport {
         session: &str,
         working: &crate::WorkingFile,
     ) -> Result<Option<String>, Error> {
+        let Some(version) = &working.head_version else {
+            return Ok(working.file.git_head.clone());
+        };
+        self.file_head_for(session, &working.file.path, version)
+            .await
+    }
+
+    /// Fetch HEAD using the original path and `head_version` without keeping
+    /// the working text alive for the follow-up.
+    pub async fn file_head_for(
+        &self,
+        session: &str,
+        path: &str,
+        version: &str,
+    ) -> Result<Option<String>, Error> {
         let reply: crate::file::FileHead = self
-            .get_json(&crate::file::file_head_path(session, working))
+            .get_json(&crate::file::file_head_path(session, path, version))
             .await?;
         Ok(reply.git_head)
     }
