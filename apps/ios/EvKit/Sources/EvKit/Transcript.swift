@@ -238,9 +238,9 @@ public struct Transcript: Sendable {
             turnStartedAt = e.date
             editedPaths = []
         case let .reasoning(r):
-            // a request that started answering at once has nothing to show.
-            if r.durationMs >= 1000 || r.text?.isEmpty == false {
-                let summary = r.text.flatMap { $0.isEmpty ? nil : $0 }
+            let summary = r.feedSummary
+            // timing alone is useful when the wait was noticeable.
+            if r.durationMs >= 3000 || summary != nil {
                 append(
                     e,
                     id: "reasoning-\(e.seq)",

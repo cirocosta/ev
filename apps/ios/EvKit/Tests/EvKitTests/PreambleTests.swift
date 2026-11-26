@@ -49,8 +49,8 @@ struct PreambleTests {
 
         var runs: [[ToolItem]] {
             transcript.blocks.compactMap {
-                if case let .tools(_, tools) = $0 {
-                    tools
+                if case let .work(_, run) = $0 {
+                    run.tools
                 } else {
                     nil
                 }
@@ -102,14 +102,11 @@ struct PreambleTests {
         #expect(log.runs.map { $0.map(\.preamble) } == [["Check which files are present."]])
         #expect(log.runs.map { $0.map(\.intent) } == [["Check which files are present."]])
         #expect(log.prose.isEmpty)
-        // the thinking row between them stays where it was.
-        #expect(log.transcript.blocks.contains {
-            if case let .item(item) = $0, case .thinking = item.kind {
-                true
-            } else {
-                false
-            }
-        })
+        guard case let .work(_, run)? = log.transcript.blocks.last else {
+            Issue.record("expected a work group")
+            return
+        }
+        #expect(run.items.map(\.id) == ["reasoning-3", "call-c1"])
     }
 
     @Test func aPreambleIsNotCarriedIntoAnotherTurn() throws {
@@ -247,8 +244,8 @@ struct PreambleTests {
             try t.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
         }
         let labels = t.blocks.flatMap { block -> [String?] in
-            if case let .tools(_, tools) = block {
-                tools.map(\.preamble)
+            if case let .work(_, run) = block {
+                run.tools.map(\.preamble)
             } else {
                 []
             }

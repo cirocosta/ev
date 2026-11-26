@@ -45,7 +45,7 @@ struct PreambleLineTests {
         func intents(_ text: String) -> Int {
             lines.count {
                 switch $0.content {
-                case let .tools(tools, _, _): tools.first?.intent == text
+                case let .work(run, _, _): run.tools.first?.intent == text
                 case let .item(item):
                     if case let .tool(t) = item.kind {
                         t.intent == text
@@ -82,8 +82,8 @@ struct PreambleLineTests {
 
         var runs: [Run] {
             lines.compactMap {
-                if case let .tools(tools, after, record) = $0.content {
-                    Run(tools: tools, after: after, record: record)
+                if case let .work(run, after, record) = $0.content {
+                    Run(tools: run.tools, after: after, record: record)
                 } else {
                     nil
                 }

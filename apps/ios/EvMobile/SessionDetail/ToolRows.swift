@@ -1,9 +1,10 @@
 import EvKit
 import SwiftUI
 
-/// A run of tool calls as one quiet line; tap to see each call.
+/// A run of calls and reasoning as one line that opens onto the work.
 struct ToolGroupRow: View {
     let tools: [ToolItem]
+    var items: [FeedItem]?
     /// What the agent said right after the run; see `FeedLine.Content`.
     var after: String?
     /// The journal record of those words; 0 without them.
@@ -34,7 +35,8 @@ struct ToolGroupRow: View {
         // device. otherwise the tally, until this very run has a phrase.
         let phrase = tools.first?.intent ?? fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
             ?? known?.text(of: key)
-        let tally = ToolSummary.describe(tools)
+        let tally = tools.isEmpty ? "Reasoning" : ToolSummary.describe(tools)
+        let hasReasoning = (items?.count ?? tools.count) > tools.count
         VStack(alignment: .leading, spacing: Space.item) {
             Button {
                 withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
@@ -82,14 +84,25 @@ struct ToolGroupRow: View {
             .accessibilityLabel(([phrase.map { "\($0). \(tally)" } ?? tally] as [String?] + [
                 failed > 0 ? "\(failed) failed" : nil,
                 running != nil ? "still running" : nil,
+                hasReasoning && !tools.isEmpty ? "includes reasoning" : nil,
             ]).compactMap(\.self).joined(separator: ", "))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(expanded ? "Hides the calls" : "Shows each call")
+            .accessibilityHint(expanded ? "Hides the work" : "Shows the work")
             .task(id: key) { await put(intoWords: key) }
 
             if expanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
+                    if let items {
+                        ForEach(items) { item in
+                            switch item.kind {
+                            case let .tool(tool): ToolLine(tool: tool)
+                            case let .thinking(thought): ThinkingRow(item: thought)
+                            default: EmptyView()
+                            }
+                        }
+                    } else {
+                        ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
+                    }
                 }
                 .environment(\.subagentPlaces, SubagentCall.places(in: tools))
                 .padding(.leading, Space.block)

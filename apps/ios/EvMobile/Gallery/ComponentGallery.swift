@@ -223,22 +223,13 @@
             }
         }
 
-        /// The thinking row with a summary, which opens, and without one.
+        /// The reasoning detail inside an opened work group.
         @ViewBuilder private var thinkingStates: some View {
             state("Thought, with a summary") {
                 ThinkingRow(item: ThinkingItem(
                     seconds: 5.2,
                     summary: "Image optimization reruns because its cache key includes the commit."
                 ))
-            }
-            state("Opened") {
-                ThinkingRow(
-                    item: ThinkingItem(
-                        seconds: 5.2,
-                        summary: "Image optimization reruns because its cache key includes the commit."
-                    ),
-                    open: true
-                )
             }
             state("Thought, without one") { ThinkingRow(item: ThinkingItem(seconds: 74, summary: nil)) }
         }
