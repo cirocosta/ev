@@ -702,6 +702,7 @@ impl Desk {
     #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
         let mut sync_picker = false;
+        let mut refill_picker = false;
         while self.labels_mail_remaining > 0 {
             let Some(mail) = self.inbox.pop() else { break };
             match mail {
@@ -780,7 +781,7 @@ impl Desk {
                 Mail::Listing(key, path, answer) => {
                     #[cfg(test)]
                     let start = crate::palette_ops::refresh_test::start();
-                    self.listing(&key, &path, answer);
+                    refill_picker |= self.listing(&key, &path, answer, ui.frame_time().now);
                     #[cfg(test)]
                     crate::palette_ops::refresh_test::record(
                         start,
@@ -822,8 +823,8 @@ impl Desk {
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
         }
-        if sync_picker {
-            self.palette_sync_files();
+        if sync_picker || refill_picker {
+            self.palette_sync_files(refill_picker);
         }
         if self.labels_mail_remaining == 0 && self.inbox.waiting() {
             self.cx.waker.wake();

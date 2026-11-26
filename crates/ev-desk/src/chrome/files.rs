@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ev_live::DirectoryListing;
+use ev_live::{DirectoryListing, FolderRoute};
 use ev_protocol::FileEntry;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -75,6 +75,7 @@ pub struct Tree {
     asked: FxHashMap<String, FolderRequest>,
     /// The ticket of the listing each folder shows.
     listed_from: FxHashMap<String, u64>,
+    status_due: FxHashMap<String, Option<FolderRoute>>,
     /// Last accepted change to names, reachability or listing completeness.
     pub(crate) names_ticket: Option<u64>,
     revision: u64,
@@ -82,6 +83,7 @@ pub struct Tree {
 
 struct FolderRequest {
     ticket: u64,
+    picker_only: bool,
     state: FolderState,
 }
 
@@ -441,6 +443,7 @@ pub struct Out {
     pub load: Vec<String>,
     /// A file was chosen: its path from the workspace.
     pub file: Option<String>,
+    pub(crate) status: Vec<(String, u64, Option<FolderRoute>)>,
     /// The first palette mark and the node that clips them.
     pub marks: Option<(usize, Id)>,
 }
@@ -469,15 +472,42 @@ impl Tree {
     /// Joins a read already in flight. A refresh schedules one follow-up
     /// unless the GET starts late enough to cover it.
     pub(crate) fn ask(&mut self, path: &str, refresh: bool) -> Option<(u64, Arc<AtomicU64>)> {
+        self.ask_dir(path, refresh, false)
+    }
+
+    pub(crate) fn ask_picker(&mut self, path: &str) -> Option<(u64, Arc<AtomicU64>)> {
+        if !self.can_ask_picker(path) {
+            return None;
+        }
+        self.ask_dir(path, false, true)
+    }
+
+    pub(crate) fn can_ask_picker(&self, path: &str) -> bool {
+        !self.asked.contains_key(path) && !matches!(self.dirs.get(path), Some(Dir::Loaded { .. }))
+    }
+
+    pub(crate) fn forget_refused(&mut self, path: &str) {
+        // The Files error remains clickable, but a future picker can try too.
+        self.asked.remove(path);
+    }
+
+    fn ask_dir(
+        &mut self,
+        path: &str,
+        refresh: bool,
+        picker_only: bool,
+    ) -> Option<(u64, Arc<AtomicU64>)> {
         // A completion left over from a discarded tree cannot match the
         // first request of its replacement, even on the same host/path.
         static TICKETS: AtomicU64 = AtomicU64::new(1);
 
         if let Some(FolderRequest {
             state: FolderState::Waiting(generation),
+            picker_only: pending_picker_only,
             ..
-        }) = self.asked.get(path)
+        }) = self.asked.get_mut(path)
         {
+            *pending_picker_only &= picker_only;
             if refresh {
                 generation.fetch_add(1, Ordering::Relaxed);
             }
@@ -489,6 +519,7 @@ impl Tree {
             path.to_owned(),
             FolderRequest {
                 ticket,
+                picker_only,
                 state: FolderState::Waiting(Arc::clone(&generation)),
             },
         );
@@ -525,6 +556,19 @@ impl Tree {
         }
         self.listed_from.insert(path.to_owned(), ticket);
         Listed::Applied
+    }
+
+    /// A refused picker-only read has not explored this folder.
+    pub(crate) fn forget_picker(&mut self, path: &str, ticket: u64) -> bool {
+        let matching = self.asked.get(path).is_some_and(|request| {
+            request.ticket == ticket
+                && request.picker_only
+                && matches!(request.state, FolderState::Waiting(_))
+        });
+        if matching {
+            self.asked.remove(path);
+        }
+        matching
     }
 
     /// An obsolete route must not update the visible folder. Retire its
@@ -567,6 +611,7 @@ impl Tree {
         path: &str,
         answer: Result<Arc<DirectoryListing>, String>,
     ) -> bool {
+        self.status_due.remove(path);
         let previous = self.dirs.get(path);
         let changed = match (previous, &answer) {
             (Some(Dir::Loaded { entries, .. }), Ok(next)) => {
@@ -629,6 +674,7 @@ impl Tree {
         self.dirs.retain(|path, _| keep(path));
         self.asked.retain(|path, _| keep(path));
         self.listed_from.retain(|path, _| keep(path));
+        self.status_due.retain(|path, _| keep(path));
         self.open.retain(|path| keep(path));
     }
 
@@ -651,6 +697,26 @@ impl Tree {
         matches!(self.dirs.get(path), Some(Dir::Loaded { entries, .. }) if entries.git_deferred)
     }
 
+    pub(crate) fn defer_status(&mut self, path: &str, route: Option<FolderRoute>) {
+        if self.wants_status(path) {
+            self.status_due.insert(path.to_owned(), route);
+        }
+    }
+
+    fn take_status(&mut self, out: &mut Out) {
+        if self.status_due.is_empty() {
+            return;
+        }
+        for path in std::iter::once("").chain(self.rows.iter().filter_map(|row| {
+            matches!(row.kind, Kind::Folder { open: true }).then_some(row.path.as_str())
+        })) {
+            if let Some(route) = self.status_due.remove(path) {
+                out.status
+                    .push((path.to_owned(), self.listed_from[path], route));
+            }
+        }
+    }
+
     /// The picker paths, unasked folders, and truncation from the current
     /// root-reachable listings, independent of which folders are expanded.
     pub(crate) fn picker_paths(&self) -> (Vec<String>, Vec<String>, bool) {
@@ -670,6 +736,8 @@ impl Tree {
                         files.push(child);
                     }
                 }
+            } else if matches!(self.dirs.get(&path), Some(Dir::Failed(_))) {
+                partial = true;
             }
         }
         files.sort_unstable();
@@ -858,12 +926,15 @@ impl Tree {
 fn begin(tree: &mut Tree, out: &mut Out) {
     if !tree.started {
         tree.started = true;
-        tree.dirs.insert(String::new(), Dir::Loading);
-        out.load.push(String::new());
+        if !matches!(tree.dirs.get(""), Some(Dir::Loaded { .. })) {
+            tree.dirs.insert(String::new(), Dir::Loading);
+            out.load.push(String::new());
+        }
         tree.dirty = true;
     }
     if tree.dirty {
         tree.build();
+        tree.take_status(out);
     }
 }
 

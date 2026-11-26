@@ -352,7 +352,7 @@ pub enum Files {
     Loading,
     /// The listing is in.
     Ready,
-    /// At least one reachable listing was truncated.
+    /// Some reachable folders could not be fully listed.
     Partial,
     /// The listing failed.
     Failed(String),
@@ -974,7 +974,7 @@ impl Palette {
     /// count moves.
     pub(crate) fn count_line(&mut self) -> &str {
         if self.effective_scope == Scope::Files && self.files == Files::Partial {
-            return "Partial results: a folder listing was truncated.";
+            return "Partial results: some folders were not fully listed.";
         }
         let key = (self.selected, self.len());
         if self.count.0 != Some(key) {

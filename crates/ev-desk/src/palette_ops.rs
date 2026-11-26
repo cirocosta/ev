@@ -10,6 +10,9 @@
 //! answer for an older request of a folder is refused there.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use ev_host::Time;
 
 use ev_ui::{Id, Ui};
 use rustc_hash::FxHashMap;
@@ -22,6 +25,48 @@ pub(crate) mod refresh_test;
 
 /// The most folders the palette lists for its Files scope.
 const FOLDERS: usize = 400;
+const PICKER_READS: usize = 4;
+const RETRY_DELAY: Duration = Duration::from_millis(250);
+const RETRIES: usize = 4;
+
+#[derive(Default)]
+pub(crate) struct Crawl {
+    // Carry outstanding tickets across palette lifetimes to keep the global bound.
+    reads: Vec<(u64, bool)>,
+    next: Vec<String>,
+    folders: usize,
+    retry_at: Option<Time>,
+    retries: usize,
+}
+
+impl Crawl {
+    fn restart(&mut self) {
+        for (_, budgeted) in &mut self.reads {
+            *budgeted = false;
+        }
+        self.next.clear();
+        self.folders = 0;
+        self.retry_at = None;
+        self.retries = 0;
+    }
+
+    pub(crate) fn finish(&mut self, ticket: u64, retry: bool, now: Time) -> bool {
+        let Some(i) = self.reads.iter().position(|&(t, _)| t == ticket) else {
+            return false;
+        };
+        let (_, budgeted) = self.reads.swap_remove(i);
+        if budgeted && retry {
+            self.folders -= 1;
+            if self.retry_at.is_none() && self.retries <= RETRIES {
+                self.retries += 1;
+                if self.retries <= RETRIES {
+                    self.retry_at = Some(now + RETRY_DELAY);
+                }
+            }
+        }
+        true
+    }
+}
 
 /// The nodes the keyboard can be on, as the last frame declared them.
 #[derive(Copy, Clone, Debug, Default)]
@@ -88,7 +133,7 @@ impl Desk {
         {
             palette.switch_to(wanted);
             palette.focus = true;
-            self.palette_files();
+            self.palette_sync_files(true);
             return;
         }
         if self.palette.is_some() {
@@ -117,9 +162,9 @@ impl Desk {
         // the sessions come from the directory: the palette builds
         // their items for the scopes that search them
         palette.sync_sessions(&snap);
-        self.palette_folders = 0;
+        self.picker_crawl.restart();
         self.palette = Some(palette);
-        self.palette_files();
+        self.palette_sync_files(true);
     }
 
     /// Closes the palette and returns the keyboard to where it was.
@@ -186,59 +231,81 @@ impl Desk {
         items
     }
 
-    /// Asks for the workspace's files when the scope needs them, and
-    /// shows what the Files tab's tree already knows.
-    pub(crate) fn palette_files(&mut self) {
-        let Some(palette) = &mut self.palette else {
+    /// Adopt changed names and refill admission after completions or a retry wake.
+    pub(crate) fn palette_sync_files(&mut self, refill: bool) {
+        let Some(palette) = &self.palette else {
             return;
         };
-        if palette.wants_files()
-            && let Some(key) = palette.context.clone()
-            && self.files.get(&key).is_none_or(|t| t.root().is_none())
-        {
-            self.list_folder(&key, "");
-        }
-        self.palette_sync_files();
-    }
-
-    /// Takes the files the tree knows into the palette, and asks for the
-    /// folders found in them that nobody listed (the data plane has no
-    /// recursive listing), up to a bound.
-    pub(crate) fn palette_sync_files(&mut self) {
-        let Some(palette) = &mut self.palette else {
-            return;
-        };
-        if palette.scope() != Scope::Files || palette.files == Files::Unavailable {
+        if palette.scope() != Scope::Files {
             return;
         }
         let Some(key) = palette.context.clone() else {
+            self.palette.as_mut().expect("open palette").wants_files();
             return;
         };
-        let Some(tree) = self.files.get(&key) else {
-            return;
-        };
-        if palette.names_ticket == tree.names_ticket {
+        let palette = self.palette.as_mut().expect("open palette");
+        palette.wants_files();
+        let tree = self.files.entry(key.clone()).or_default();
+        let changed = palette.names_ticket != tree.names_ticket;
+        if !changed && !refill {
             return;
         }
         palette.names_ticket = tree.names_ticket;
-        match tree.root() {
-            Some(Ok(())) => {}
-            Some(Err(why)) => return palette.set_file_paths(Err(why.to_owned())),
-            None => return,
+        self.picker_crawl.next.clear();
+        let left = FOLDERS - self.picker_crawl.folders;
+        let room = PICKER_READS - self.picker_crawl.reads.len();
+        let paused = self.picker_crawl.retry_at.is_some() || self.picker_crawl.retries > RETRIES;
+        let more = match tree.root() {
+            Some(Ok(())) => {
+                let (files, more, partial) = tree.picker_paths();
+                if changed {
+                    palette.set_file_paths(Ok(files));
+                }
+                palette.files = if partial || (paused || more.len() > left) && !more.is_empty() {
+                    Files::Partial
+                } else {
+                    Files::Ready
+                };
+                more
+            }
+            Some(Err(_)) if tree.can_ask_picker("") => {
+                palette.files = if paused {
+                    Files::Partial
+                } else {
+                    Files::Loading
+                };
+                vec![String::new()]
+            }
+            Some(Err(why)) => {
+                if changed {
+                    palette.set_file_paths(Err(why.to_owned()));
+                }
+                return;
+            }
+            None => {
+                if paused {
+                    palette.files = Files::Partial;
+                }
+                vec![String::new()]
+            }
+        };
+        if !paused {
+            self.picker_crawl
+                .next
+                .extend(more.into_iter().take(left.min(room)));
         }
-        #[cfg(test)]
-        let start = refresh_test::start();
-        let (files, more, partial) = tree.picker_paths();
-        #[cfg(test)]
-        refresh_test::record(start, refresh_test::Stage::Paths);
-        palette.set_file_paths(Ok(files));
-        if partial {
-            palette.files = Files::Partial;
-        }
-        let left = FOLDERS.saturating_sub(self.palette_folders);
-        for folder in more.into_iter().take(left) {
-            self.palette_folders += 1;
-            self.list_folder(&key, &folder);
+    }
+
+    fn palette_submit_files(&mut self) {
+        let Some(key) = self.palette.as_ref().and_then(|p| p.context.clone()) else {
+            return;
+        };
+        // Mail can prepare a batch before the frame handles Escape or a scope change.
+        for folder in std::mem::take(&mut self.picker_crawl.next) {
+            if let Some(ticket) = self.list_picker_folder(&key, &folder) {
+                self.picker_crawl.folders += 1;
+                self.picker_crawl.reads.push((ticket, true));
+            }
         }
     }
 
@@ -292,13 +359,28 @@ impl Desk {
                         .and_then(|key| self.files.get(key))
                         .and_then(|tree| tree.names_ticket)
         });
-        if out.changed {
-            self.palette_files();
-        }
         if out.close {
             self.close_palette();
         } else if let Some(target) = run {
             self.run_target(target);
+        } else if self
+            .palette
+            .as_ref()
+            .is_some_and(|p| p.scope() == Scope::Files)
+        {
+            let mut refill = out.changed;
+            if let Some(at) = self.picker_crawl.retry_at {
+                if ui.frame_time().now >= at {
+                    self.picker_crawl.retry_at = None;
+                    refill = true;
+                } else {
+                    ui.request_frame_at(at);
+                }
+            }
+            if refill {
+                self.palette_sync_files(true);
+            }
+            self.palette_submit_files();
         }
     }
 
