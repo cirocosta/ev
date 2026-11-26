@@ -154,7 +154,8 @@ extension Command {
 public enum EvID {
     public static func make() -> String {
         var g = SystemRandomNumberGenerator()
-        return (0 ..< 16).map { _ in String(format: "%02x", UInt8.random(in: 0 ... 255, using: &g)) }.joined()
+        let bytes = (0 ..< 16).map { _ in UInt8.random(in: 0 ... 255, using: &g) }
+        return bytes.withUnsafeBytes(Hex.encode)
     }
 }
 

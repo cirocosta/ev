@@ -76,7 +76,9 @@ public final class EventLog: Sendable {
     }
 
     private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(text.utf8)).withUnsafeBytes {
+            Hex.encode(UnsafeRawBufferPointer(rebasing: $0.prefix(12)))
+        }
     }
 
     private static let suffix = ".ndjson"

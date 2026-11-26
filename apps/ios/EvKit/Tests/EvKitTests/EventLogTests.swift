@@ -348,6 +348,7 @@ private final class Looks: Sendable {
 @Test func twoServersSessionsDoNotShareALog() throws {
     let a = try EventLog.key(base: #require(URL(string: "http://a:7448")), session: "s")
     let b = try EventLog.key(base: #require(URL(string: "http://b:7448")), session: "s")
+    #expect(a == "d6cd01c941b32a9d7afd5788.043a718774c572bd8a25adbe")
     #expect(a != b)
 }
 
