@@ -379,6 +379,66 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
 }
 
 #[test]
+fn prefetched_git_version_reuses_only_the_current_upstream_tip() {
+    let peer = Fixture::new();
+    let receiver = Fixture::new();
+    let inputs = json!([{"name":"api","repository":peer.source,"branch":"main"}]);
+    let original = peer.create(&new_id(), &inputs).unwrap();
+    // Git can also return refs whose tail matches the fully qualified pattern.
+    git(&peer.source, &["branch", "other/refs/heads/main"]);
+    let commit = &header(&original).inputs[0].commit;
+    let version = peer
+        .manager
+        .list_volumes()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.labels.get("commit") == Some(commit))
+        .unwrap();
+    let mut archive = Vec::new();
+    peer.manager
+        .export_volume(&version.handle, &mut archive)
+        .unwrap();
+    let mut labels = version.labels;
+    labels.insert("origin".into(), "peer".into());
+    receiver
+        .manager
+        .import_volume(&version.handle, labels, archive.as_slice())
+        .unwrap();
+
+    let id = new_id();
+    let session = receiver.create(&id, &inputs).unwrap();
+    let checkout = cwd(&session).join("api");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), *commit);
+    assert_eq!(
+        git(&checkout, &["branch", "--show-current"]),
+        format!("ev/task/{id}")
+    );
+    let definition = Definition {
+        repository: peer.source.to_str().unwrap().into(),
+        base_branch: "main".into(),
+    };
+    let cache = receiver
+        .root
+        .join("managed/repositories")
+        .join(format!("{}.git", definition.endpoint_hash()));
+    assert!(
+        !cache.exists(),
+        "reusing a prefetched version must not fetch"
+    );
+
+    fs::write(peer.source.join("README"), "two\n").unwrap();
+    git(&peer.source, &["commit", "-qam", "two"]);
+    let new_tip = git(&peer.source, &["rev-parse", "HEAD"]);
+    let session = receiver.create(&new_id(), &inputs).unwrap();
+    assert_eq!(header(&session).inputs[0].commit, new_tip);
+    assert_eq!(
+        git(&cwd(&session).join("api"), &["rev-parse", "HEAD^"]),
+        *commit
+    );
+    assert!(cache.exists(), "a tip miss must fetch full history");
+}
+
+#[test]
 fn outputs_become_inputs_once_their_session_closes() {
     let fixture = Fixture::new();
     let producer = fixture

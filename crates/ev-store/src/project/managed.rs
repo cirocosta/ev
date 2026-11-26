@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::{self as stdfs, File},
     io,
-    os::unix::process::CommandExt,
+    os::unix::{fs::symlink, process::CommandExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -233,6 +233,128 @@ impl Provisioner {
             cancellation,
         )
         .await
+    }
+
+    /// Record one live imported version as a hint that an endpoint is primed.
+    pub async fn remember_prefetch(&self, volume: &Volume) -> Result<()> {
+        let (Some(branch), Some(commit)) =
+            (volume.labels.get("branch"), volume.labels.get("commit"))
+        else {
+            return Ok(());
+        };
+        let admin = volume.path.join(".git");
+        plain_directory(&admin)?;
+        let config = admin.join("config");
+        let metadata = stdfs::symlink_metadata(&config)?;
+        if !metadata.is_file() || metadata.len() > 32 * 1024 {
+            return Ok(());
+        }
+        let output = run_git(
+            &self.root,
+            &[
+                "config",
+                "--no-includes",
+                "--file",
+                path_str(&config)?,
+                "--null",
+                "--get-all",
+                "remote.origin.url",
+            ],
+            true,
+            &CancellationToken::new(),
+        )
+        .await?;
+        let Some(repository) = output.strip_suffix('\0') else {
+            return Ok(());
+        };
+        let definition = Definition {
+            repository: repository.into(),
+            base_branch: branch.clone(),
+        };
+        definition.validate_source()?;
+        if !matches_version(volume, &version_spec(&definition, commit)?) {
+            return Ok(());
+        }
+        let hint = self
+            .cache(&definition.endpoint_hash())
+            .with_extension("prefetched");
+        let pending = hint.with_extension(format!("prefetched-{}", random_id(8)?));
+        // following the link makes deletion of its representative volume a miss.
+        symlink(&volume.path, &pending)?;
+        if let Err(error) = stdfs::rename(&pending, &hint) {
+            let _ = stdfs::remove_file(&pending);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Probe only a cold, locally primed endpoint. The hint never selects a commit.
+    pub async fn prefetched_tip(
+        &self,
+        volumes: &Volumes,
+        definition: &Definition,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let cache = self.cache(&definition.endpoint_hash());
+        let absent = || matches!(stdfs::symlink_metadata(&cache), Err(error) if error.kind() == io::ErrorKind::NotFound);
+        if !absent() || !cache.with_extension("prefetched").is_dir() {
+            return Ok(None);
+        }
+        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        if !absent() || !cache.with_extension("prefetched").is_dir() {
+            return Ok(None);
+        }
+        // Git can apply gitdir and remote URL includes before the cache exists.
+        let git_dir = format!("--git-dir={}", path_str(&cache)?);
+        let origin = format!("remote.origin.url={}", definition.repository);
+        let context = [git_dir.as_str(), "-c", origin.as_str()];
+        let config = [
+            context.as_slice(),
+            &["config", "--list", "--name-only", "--null"],
+        ]
+        .concat();
+        let result = run_git(&self.root, &config, false, cancellation).await;
+        cancellation_check(cancellation)?;
+        // onbranch includes need the initialized cache's symbolic HEAD.
+        if !result.is_ok_and(|keys| {
+            !keys
+                .split('\0')
+                .any(|key| key.starts_with("includeif.onbranch:"))
+        }) {
+            return Ok(None);
+        }
+        let head = format!("refs/heads/{}", definition.base_branch);
+        let args = [
+            git_dir.as_str(),
+            "-c",
+            origin.as_str(),
+            "ls-remote",
+            "--exit-code",
+            "--refs",
+            "--",
+            &definition.repository,
+            &head,
+        ];
+        let output = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_git(&self.root, &args, false, cancellation),
+        )
+        .await;
+        cancellation_check(cancellation)?;
+        let Ok(Ok(output)) = output else {
+            return Ok(None);
+        };
+        let Some(tip) = output.lines().find_map(|line| {
+            let (tip, reference) = line.split_once('\t')?;
+            (reference == head && valid_hex(tip, 40)).then_some(tip)
+        }) else {
+            return Ok(None);
+        };
+        let spec = version_spec(definition, tip)?;
+        Ok(volumes
+            .get(&spec.handle)?
+            .filter(|volume| matches_version(volume, &spec))
+            .map(|_| tip.to_owned()))
     }
 
     /// Fetch a pull request's head from its base repository, which serves
@@ -670,6 +792,14 @@ fn version_spec(definition: &Definition, commit: &str) -> Result<Spec> {
             ("commit".into(), commit.into()),
         ]),
     })
+}
+
+fn matches_version(volume: &Volume, spec: &Spec) -> bool {
+    volume.handle == spec.handle
+        && spec
+            .labels
+            .iter()
+            .all(|(key, value)| volume.labels.get(key) == Some(value))
 }
 
 /// The version volume of a commit if it already exists, without a fetch.

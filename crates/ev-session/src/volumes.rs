@@ -392,17 +392,35 @@ impl Manager {
                 && cached_version(&volumes, &definition, &request.commit)
                     .map_err(dirty_as_conflict)?
                     .is_some();
-            let commit = if cached {
-                request.commit.clone()
+            let (commit, reused) = if cached {
+                (request.commit.clone(), false)
             } else {
-                let tip = run_project(provisioner.resolve(&definition, cancellation))?;
-                if request.commit.is_empty() {
-                    tip
-                } else {
-                    request.commit.clone()
-                }
+                run_project(async {
+                    if request.commit.is_empty()
+                        && !request.branch.is_empty()
+                        && let Some(tip) = provisioner
+                            .prefetched_tip(&volumes, &definition, cancellation)
+                            .await?
+                    {
+                        return Ok((tip, true));
+                    }
+                    let tip = provisioner.resolve(&definition, cancellation).await?;
+                    let commit = if request.commit.is_empty() {
+                        tip
+                    } else {
+                        request.commit.clone()
+                    };
+                    Ok((commit, false))
+                })?
             };
-            run_project(provisioner.version_volume(&volumes, &definition, &commit, cancellation))?;
+            if !reused {
+                run_project(provisioner.version_volume(
+                    &volumes,
+                    &definition,
+                    &commit,
+                    cancellation,
+                ))?;
+            }
             inputs.push(VolumeInput {
                 name: request.name.clone(),
                 repository: definition.repository,
@@ -846,9 +864,20 @@ impl Manager {
             handle: handle.to_owned(),
             labels,
         };
-        self.volume_store()?
+        let volume = self
+            .volume_store()?
             .import(&spec, archive)
-            .map_err(dirty_as_conflict)
+            .map_err(dirty_as_conflict)?;
+        if volume
+            .labels
+            .get("resource")
+            .is_some_and(|value| value == "git")
+            && let Ok(provisioner) = self.provisioner()
+        {
+            // a missing hint costs only the optimization, not the import.
+            let _ = run_project(provisioner.remember_prefetch(&volume));
+        }
+        Ok(volume)
     }
 
     /// Take a deleted session's volume out of use. Its data is removed by
