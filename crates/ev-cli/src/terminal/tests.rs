@@ -1812,7 +1812,12 @@ fn settings_acknowledgement_waits_for_the_journal() {
 fn a_late_settings_receipt_reports_supersession() {
     const CHILD: &str = "EV_SETTINGS_RECEIPT_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        // keep using the loaded test image if a concurrent build replaces its path.
+        #[cfg(target_os = "linux")]
+        let executable = std::path::PathBuf::from("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let executable = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(&executable)
             .args([
                 "--exact",
                 "terminal::tests::a_late_settings_receipt_reports_supersession",
@@ -1820,7 +1825,7 @@ fn a_late_settings_receipt_reports_supersession() {
             ])
             .env(CHILD, "1")
             .output()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("could not run {}: {error}", executable.display()));
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}\n{:?}", output.stderr);
         assert!(!stdout.contains("model chosen applies"), "{stdout}");
