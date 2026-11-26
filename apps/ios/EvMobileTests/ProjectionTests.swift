@@ -59,6 +59,14 @@ private struct Told {
     mutating func say(_ text: String) throws {
         try apply(#""type":"message","message":{"role":"assistant","text":"\#(text)"}"#)
     }
+
+    /// A `commentary` message, with the calls `ids` or none.
+    mutating func preamble(_ text: String, calls ids: [String] = []) throws {
+        let calls = ids.map { #"{"id":"\#($0)","name":"read_file","arguments":{"path":"/a/\#($0).swift"}}"# }
+        let list = calls.joined(separator: ",")
+        let body = #""role":"assistant","phase":"commentary","text":"\#(text)","tool_calls":[\#(list)]"#
+        try apply(#""type":"message","message":{\#(body)}"#)
+    }
 }
 
 /// The lines kept from event to event are the lines made anew, after
@@ -138,4 +146,39 @@ func thePartsOfATableShareOnePlan() throws {
     var kept = FeedProjection(keeps: true)
     kept.update(blocks, touched: nil)
     #expect(!kept.bounds.isEmpty, "the control: a kept projection does record them")
+}
+
+/// A preamble that labels its run after the fact, once calls follow it,
+/// leaves the kept lines as the lines made anew: hiding it is a change of
+/// the current turn, which the remake reaches.
+@Test
+func keptLinesFollowPreamblesThatBecomeLabels() throws {
+    var told = Told()
+    for turn in 0 ..< 6 {
+        try told.input(turn)
+        try told.apply(#""type":"turn.start","turn_start":{"id":"t\#(turn)"}"#)
+        try told.preamble("Read the first file \(turn).")
+        try told.apply(#""type":"reasoning","reasoning":{"turn":"t\#(turn)","duration_ms":2000}"#)
+        try told.call("c\(turn)a")
+        try told.result("c\(turn)a")
+        try told.preamble("Read two more \(turn).", calls: ["c\(turn)b", "c\(turn)c"])
+        try told.result("c\(turn)b")
+        try told.result("c\(turn)c")
+        // a preamble no call follows: it stays a message.
+        if turn % 2 == 0 {
+            try told.preamble("Nothing more to read \(turn).")
+        }
+        try told.apply(#""type":"turn.end","turn_end":{"id":"t\#(turn)","status":"done"}"#)
+    }
+    #expect(told.checked > 50)
+    let lines = FeedLine.lines(of: told.transcript.blocks)
+    let runs = lines.compactMap { line -> [String?]? in
+        if case let .tools(tools, _, _) = line.content {
+            tools.map(\.preamble)
+        } else {
+            nil
+        }
+    }
+    #expect(runs.count == 12)
+    #expect(runs.allSatisfy { $0.allSatisfy { $0 != nil } })
 }
