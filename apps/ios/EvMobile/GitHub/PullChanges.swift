@@ -14,6 +14,20 @@ struct PullChangesPage: View {
     @State private var folded: Set<String> = []
     /// A comment on a line, being written.
     @State private var writing: GitHub.DraftTarget?
+    /// Choosing a line to act on with an ordinary tap or the keyboard,
+    /// the way in that needs no long-press (#1543).
+    @State private var choosing = false
+    /// The line chosen, and where a comment on it would go when it was
+    /// chosen: nil there for a line that takes none.
+    @State private var chosen: Chosen?
+    /// The chosen line was just copied.
+    @State private var copied = false
+
+    struct Chosen: Equatable {
+        let file: String
+        let row: Diff.Row
+        let anchor: GitHub.Anchor?
+    }
 
     init(client: EvClient, repository: GitHub.Repository, number: Int, model: PullChangesModel? = nil) {
         self.client = client
@@ -41,7 +55,9 @@ struct PullChangesPage: View {
                             if !folded.contains(file.id) {
                                 DiffFileBody(
                                     file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
-                                    comment: commenting.map { pinned in { row in comment(on: row, in: file, pinned) } }
+                                    comment: model.stale ? nil : { row in comment(on: row, in: file) },
+                                    chosen: chosen?.file == file.id ? chosen?.row.id : nil,
+                                    choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
                             }
                         } header: {
@@ -72,6 +88,19 @@ struct PullChangesPage: View {
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await model.load() }
             .toolbar {
+                if choosing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { stopChoosing() }
+                            .keyboardShortcut(.escape, modifiers: [])
+                            .accessibilityIdentifier("line-done")
+                    }
+                    lineActions
+                } else if !model.files.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Comment on a Line", systemImage: "text.bubble") { choosing = true }
+                            .accessibilityIdentifier("line-choose")
+                    }
+                }
                 if model.files.count > 1 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -92,17 +121,15 @@ struct PullChangesPage: View {
                 await model.load()
             }
         }
+        // a line chosen at the old pair is of another revision now.
+        .onChange(of: model.first.map { "\($0.headSha) \($0.baseSha)" }) { chosen = nil }
+        .onChange(of: chosen) { copied = false }
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .sheet(item: $writing) { target in
             WriteSheet(client: client, repository: repository, target: target) { _ in
                 Task { await model.reloadThreads() }
             }
         }
-    }
-
-    /// The pair the diff was read at, while a comment can be anchored to
-    /// it: not once the pull request moved on.
-    private var commenting: GitHub.PullFiles? {
-        model.stale ? nil : model.first
     }
 
     private var summary: some View {
@@ -160,23 +187,75 @@ struct PullChangesPage: View {
         }
     }
 
-    /// Starts a review comment on `row`: an added or unchanged line by its
-    /// new number on the right, a removed one by its old number on the left,
-    /// on the head and base the diff was read at.
-    private func comment(on row: Diff.Row, in file: GitHub.PullFile, _ pinned: GitHub.PullFiles) {
-        let at = { (side: String, line: Int) in
-            GitHub.Anchor(path: file.path, side: side, line: line, commit: pinned.headSha, base: pinned.baseSha)
-        }
-        let anchor: GitHub.Anchor? = switch row.kind {
-        case .removed: row.old.map { at("LEFT", $0) }
-        case .added, .context: row.new.map { at("RIGHT", $0) }
-        default: nil
-        }
-        guard let anchor else { return }
+    /// Starts a review comment on `row`, from its menu or once chosen:
+    /// the model says where it goes, at the pair on screen.
+    private func comment(on row: Diff.Row, in file: GitHub.PullFile) {
+        guard let anchor = model.anchor(for: row, path: file.path) else { return }
+        write(at: anchor)
+    }
+
+    private func write(at anchor: GitHub.Anchor) {
+        // the same guard for every way in: a line of a pair no longer on
+        // screen is not written about.
+        guard model.holds(anchor) else { return }
         writing = GitHub.DraftTarget(
             server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
             number: number, anchor: anchor
         )
+    }
+
+    private func choose(_ row: Diff.Row, in file: GitHub.PullFile) {
+        let next = Chosen(file: file.id, row: row, anchor: model.anchor(for: row, path: file.path))
+        chosen = chosen == next ? nil : next
+    }
+
+    private func stopChoosing() {
+        choosing = false
+        chosen = nil
+    }
+
+    /// What can be done with the chosen line, along the bottom as a
+    /// selection's actions are: the line, Copy, and Comment where the
+    /// line takes one. Unchosen, it says what to do.
+    @ToolbarContentBuilder private var lineActions: some ToolbarContent {
+        ToolbarItem(placement: .bottomBar) {
+            Text(lineStatus)
+                .font(.subheadline)
+                .lineLimit(1)
+                .accessibilityIdentifier("line-status")
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+            Button(copied ? "Copied" : "Copy Line", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                guard let chosen else { return }
+                UIPasteboard.general.string = chosen.row.text
+                copied = true
+            }
+            .disabled(chosen == nil)
+            .keyboardShortcut("c", modifiers: .command)
+            .accessibilityIdentifier("line-copy")
+        }
+        ToolbarItem(placement: .bottomBar) {
+            Button("Comment", systemImage: "text.bubble") {
+                if let anchor = chosen?.anchor {
+                    write(at: anchor)
+                }
+            }
+            .disabled(chosen?.anchor.map(model.holds) != true)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("line-comment")
+        }
+    }
+
+    /// What the bar says: which line is chosen, or how to choose one, or
+    /// why the chosen one takes no comment.
+    private var lineStatus: String {
+        guard let chosen else { return "Tap a line" }
+        let line = (chosen.row.new ?? chosen.row.old).map { "Line \($0)" } ?? "Line"
+        if chosen.anchor.map(model.holds) != true {
+            return "\(line) · Reload to comment"
+        }
+        return line
     }
 }
 
@@ -237,6 +316,10 @@ struct DiffFileBody: View {
     let threads: [PullChangesModel.Place: [GitHub.Thread]]
     /// Starts a comment on a line; nil where none can be written.
     var comment: ((Diff.Row) -> Void)?
+    /// The id of the row chosen in this file, if one is.
+    var chosen: Int?
+    /// Chooses a line by tap; nil while lines are not being chosen.
+    var choose: ((Diff.Row) -> Void)?
 
     var body: some View {
         if file.patch == nil {
@@ -249,7 +332,10 @@ struct DiffFileBody: View {
                 .padding(.vertical, Space.block)
         } else if let rows {
             ForEach(rows) { row in
-                DiffLineRow(row: row, comment: comment.map { start in { start(row) } })
+                DiffLineRow(
+                    row: row, comment: comment.map { start in { start(row) } },
+                    chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
+                )
                 ForEach(threads(at: row)) { thread in
                     DiffThread(thread: thread)
                 }
@@ -277,6 +363,11 @@ struct DiffLineRow: View {
     let row: Diff.Row
     /// Starts a review comment on this line; nil where none can be written.
     var comment: (() -> Void)?
+    /// This line is the one chosen to act on.
+    var chosen = false
+    /// Chooses this line; nil while lines are not being chosen, when the
+    /// row stays plain text, as quiet as without the mode.
+    var choose: (() -> Void)?
     @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 30
 
     var body: some View {
@@ -289,34 +380,70 @@ struct DiffLineRow: View {
                 .padding(.vertical, Space.tight + 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.accentColor.opacity(0.07))
+        } else if let choose, line != nil {
+            // a button while choosing: a tap, Full Keyboard Access and
+            // VoiceOver all reach it, and a drag still scrolls.
+            Button(action: choose) { content.contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+                .accessibilityActions { actions }
         } else {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                number(row.old)
-                number(row.new)
-                Text(sign)
-                    .foregroundStyle(tint ?? Theme.inkDim)
-                    .frame(width: 14)
-                Text(row.text.isEmpty ? " " : row.text)
-                    .foregroundStyle(row.kind == .note ? Theme.inkDim : Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .font(.footnote.monospaced())
-            // code is no language: typeset as English, a wrapped line
-            // was hyphenated, as `error.-` then `code`.
-            .typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
-            .padding(.vertical, 1)
-            .padding(.trailing, Space.block)
-            .background(tint.map { $0.opacity(0.12) } ?? .clear)
-            .contextMenu {
-                if let comment, let line = row.new ?? row.old {
-                    Button("Comment on Line \(line)", systemImage: "text.bubble", action: comment)
-                }
-                Button("Copy Line", systemImage: "doc.on.doc") { UIPasteboard.general.string = row.text }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibility)
+            content
         }
+    }
+
+    /// Its number, by which it is spoken of: the new side's, else the old.
+    private var line: Int? {
+        row.kind == .note ? nil : row.new ?? row.old
+    }
+
+    private var content: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            number(row.old)
+            number(row.new)
+            Text(sign)
+                .foregroundStyle(tint ?? Theme.inkDim)
+                .frame(width: 14)
+            Text(row.text.isEmpty ? " " : row.text)
+                .foregroundStyle(row.kind == .note ? Theme.inkDim : Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.footnote.monospaced())
+        // code is no language: typeset as English, a wrapped line
+        // was hyphenated, as `error.-` then `code`.
+        .typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
+        .padding(.vertical, 1)
+        .padding(.trailing, Space.block)
+        .background(tint.map { $0.opacity(0.12) } ?? .clear)
+        .overlay {
+            if chosen {
+                Rectangle().fill(Color.accentColor.opacity(0.14))
+                    .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 3) }
+            }
+        }
+        .contextMenu {
+            if let comment, let line {
+                Button("Comment on Line \(line)", systemImage: "text.bubble", action: comment)
+            }
+            Button("Copy Line", systemImage: "doc.on.doc", action: copy)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibility)
+        .accessibilityActions { actions }
+    }
+
+    /// The menu's actions, named, for VoiceOver's actions rotor: none of
+    /// them needs a long-press to find.
+    @ViewBuilder private var actions: some View {
+        if let comment, let line {
+            Button("Comment on Line \(line)", action: comment)
+        }
+        Button("Copy Line", action: copy)
+    }
+
+    private func copy() {
+        UIPasteboard.general.string = row.text
     }
 
     private func number(_ value: Int?) -> some View {
@@ -350,8 +477,7 @@ struct DiffLineRow: View {
         case .removed: "Removed"
         default: "Line"
         }
-        let at = row.new ?? row.old
-        return "\(what)\(at.map { " line \($0)" } ?? ""): \(row.text)"
+        return "\(what)\(line.map { " line \($0)" } ?? ""): \(row.text)"
     }
 }
 

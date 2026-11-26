@@ -1,0 +1,52 @@
+#if DEBUG
+    import EvKit
+    import SwiftUI
+
+    /// A pull request's Changes page from fixtures, with its Comment on a
+    /// Line mode (#1543): a test taps the toolbar entry, taps a line, and
+    /// copies it or opens its comment, all without a long-press.
+    struct PullChangesGallery: View {
+        @State private var model = PullChangesModel(
+            page: { _ in try Self.files() },
+            // no discussion here: the lines are the point.
+            detail: { throw URLError(.cannotConnectToHost) }
+        )
+
+        var body: some View {
+            NavigationStack {
+                PullChangesPage(client: Self.client, repository: Self.repository, number: 42, model: model)
+            }
+            .frame(height: 560)
+        }
+
+        nonisolated static let client = EvClient(endpoint: Endpoint(
+            baseURL: URL(string: "http://gallery.test:7448")!, token: ""
+        ))
+        static let repository = GitHub.Repository(owner: "fixture", name: "app")
+
+        nonisolated static func files() throws -> GitHub.PullFiles {
+            let patch = """
+            @@ -172,6 +172,8 @@ struct JobPage: View {
+                 @State private var log = GitHub.LogModel()
+                 @State private var attempt: Int
+            -    @State private var annotations: [GitHub.Annotation] = []
+            +    /// Whether the lines above the first error are shown.
+            +    @State private var whole = false
+            +    @State private var annotations: [GitHub.Annotation] = []
+                 init(client: EvClient, route: JobRoute) {
+            """
+            let json: [String: Any] = [
+                "items": [[
+                    "path": "apps/ios/EvMobile/GitHub/CheckPages.swift", "status": "modified", "additions": 3,
+                    "deletions": 1, "patch": patch, "patch_state": "available",
+                ]],
+                "changed_files": 1, "additions": 3, "deletions": 1,
+                "head_sha": "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912",
+                "base_sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+            ]
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(GitHub.PullFiles.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+    }
+#endif

@@ -162,6 +162,32 @@ final class PullChangesModel {
         }
     }
 
+    /// Where a review comment on `row` of `path` goes: an added or
+    /// unchanged line by its new number on the right, a removed one by its
+    /// old number on the left, on the head and base the diff was read at.
+    /// Nil for a line that takes none, a hunk header or a note, and once
+    /// the pull request moved on.
+    func anchor(for row: Diff.Row, path: String) -> GitHub.Anchor? {
+        guard let pinned = first, !stale else { return nil }
+        let at = { (side: String, line: Int) in
+            GitHub.Anchor(path: path, side: side, line: line, commit: pinned.headSha, base: pinned.baseSha)
+        }
+        return switch row.kind {
+        case .removed: row.old.map { at("LEFT", $0) }
+        case .added, .context: row.new.map { at("RIGHT", $0) }
+        default: nil
+        }
+    }
+
+    /// Whether a line chosen earlier still takes a comment: the diff on
+    /// screen is of the same head and base, and has not moved on since. A
+    /// line chosen before a refresh would otherwise be written about on
+    /// the replacement's line of the same number.
+    func holds(_ anchor: GitHub.Anchor) -> Bool {
+        guard let pinned = first, !stale else { return false }
+        return anchor.commit == pinned.headSha && anchor.base == pinned.baseSha
+    }
+
     /// The discussion again, after a comment was written.
     func reloadThreads() async {
         let asked = generation

@@ -10,7 +10,7 @@ private let decoder: JSONDecoder = {
     return d
 }()
 
-private func files(_ paths: [String], head: String, base: String = "b1", next: Int? = nil) throws -> GitHub.PullFiles {
+func files(_ paths: [String], head: String, base: String = "b1", next: Int? = nil) throws -> GitHub.PullFiles {
     let items = paths.map { path -> [String: Any] in
         [
             "path": path,
@@ -55,8 +55,9 @@ private func detail(
     return try decoder.decode(GitHub.Detail.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
-/// Answers by page number; a held page waits until released.
-private final class Server: Sendable {
+/// Answers by page number; a held page waits until released. Shared
+/// with `LineAnchorTests`.
+final class Server: Sendable {
     private struct State {
         var pages: [Int: Result<GitHub.PullFiles, EvError>] = [:]
         var detail: GitHub.Detail?
