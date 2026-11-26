@@ -54,6 +54,10 @@ final class SessionsScopeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Fix the flaky archive test"].waitForExistence(timeout: 5))
         keep("sessions-rows", of: app)
         let field = app.searchFields.firstMatch
+        XCTAssertFalse(field.isHittable, "idle search is a button")
+        let search = app.buttons["Search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5), "a list with sessions is searchable")
         field.tap()
         field.typeText("zzz")

@@ -81,7 +81,8 @@ struct SessionsView: View {
             section("Yesterday", rest.yesterday)
             section("Earlier", rest.earlier)
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .listSectionSpacing(16)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .animation(.snappy, value: model.sessions.map(\.ref))
@@ -252,7 +253,11 @@ struct SessionsView: View {
                         // a test finds its row by what does not.
                         .accessibilityIdentifier("session-\(s.id)")
                     }
-                    .listRowBackground(Theme.raised)
+                    .navigationLinkIndicatorVisibility(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: Space.card, bottom: 6, trailing: Space.card))
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparatorTint(Theme.border, edges: .bottom)
                     .tag(s.pickTag)
                     .selectionDisabled(!s.pickable || bulk.working)
                     .contextMenu {
@@ -282,8 +287,13 @@ struct SessionsView: View {
             } header: {
                 // the palette's quiet text: the system's header gray falls
                 // short of the contrast small text needs on this paper.
-                Text(title).foregroundStyle(Theme.inkDim)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.inkDim)
+                    .textCase(nil)
+                    .listRowInsets(EdgeInsets(top: 8, leading: Space.card, bottom: 4, trailing: Space.card))
             }
+            .listSectionSeparator(.hidden)
         }
     }
 
@@ -529,7 +539,9 @@ private struct SearchWhen: ViewModifier {
 
     func body(content: Content) -> some View {
         if shown {
-            content.searchable(text: $text, prompt: "Search sessions")
+            content
+                .searchable(text: $text, prompt: "Search sessions")
+                .searchToolbarBehavior(.minimize)
         } else {
             content
         }
