@@ -248,7 +248,11 @@ impl FeedTab {
         Id::within(scope, Id::new("diagram-header").with(row).with(2))
     }
 
-    pub(crate) fn diagram_header_controls(&mut self, ui: &mut ev_ui::Ui, retirement: TileRetirement<'_>) {
+    pub(crate) fn diagram_header_controls(
+        &mut self,
+        ui: &mut ev_ui::Ui,
+        retirement: TileRetirement<'_>,
+    ) {
         use ev_ui::{Align, Anchor, Sizing, Style};
 
         let feed = Id::new("feed");
