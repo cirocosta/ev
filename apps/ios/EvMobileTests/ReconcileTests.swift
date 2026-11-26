@@ -86,4 +86,15 @@ struct ReconcileTests {
         #expect(model.client(for: b) == nil)
         #expect(await settled(model) { model.sessions.map(\.displayTitle) == ["on a"] })
     }
+
+    /// The new session page's machine choice: kept while its machine is
+    /// paired, none once it is removed, so the chip reads Least busy.
+    @Test func aRemovedMachineIsNoLongerAChoice() {
+        let model = SessionsModel(clients: [client(a), client(b)], fetch: Lists().fetch)
+        #expect(model.present(b) == b)
+        #expect(model.present(nil) == nil)
+        model.reconcile([client(a)])
+        #expect(model.present(b) == nil, "a removed machine is still chosen")
+        #expect(model.present(a) == a)
+    }
 }

@@ -149,6 +149,7 @@ struct NewSessionView: View {
                 }
             }
         }
+        .onChange(of: model.machines.map(\.id)) { machine = model.present(machine) }
         // again once the machine's defaults arrive with the first poll.
         .task(id: "\(target?.id.absoluteString ?? "") \(target?.info?.defaults.model ?? "")") { await loadCatalog() }
         .onAppear {
@@ -196,7 +197,7 @@ struct NewSessionView: View {
                     }
                 }
             } label: {
-                chip(machine == nil ? "Least busy" : name(of: machine), symbol: "desktopcomputer")
+                chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
             }
             Menu {
                 Picker("Project", selection: $project) {
@@ -287,8 +288,7 @@ struct NewSessionView: View {
     }
 
     private func name(of url: URL?) -> String {
-        guard let i = model.machines.firstIndex(where: { $0.id == url }) else { return "a machine" }
-        return model.label(i)
+        model.machines.firstIndex { $0.id == url }.map(model.label) ?? "a machine"
     }
 
     /// Recent checkouts on the machine the session would run on.
