@@ -105,6 +105,7 @@ fn persistence_and_quit_with_held_stderr() {
         assert_eq!(std::fs::read(good).unwrap(), b"new");
         drop(recorder);
 
+        missing_draft_with_held_stderr();
         let records = ev_desk::record::Records::new(dir.path());
         let (persist, _) = ev_desk::persist::Persist::open(records.clone()).unwrap();
         std::fs::create_dir(records.layout()).unwrap();
@@ -177,6 +178,59 @@ fn persistence_and_quit_with_held_stderr() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn missing_draft_with_held_stderr() {
+    use ev_desk::persist::Persist;
+    use ev_desk::record::{
+        Records, WorkbenchFile,
+        workbench::{Draft, Loaded},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let records = Records::new(dir.path());
+    let mut seed = Rig::new_paused(calm(), 2);
+    seed.ready();
+    let keys = [common::key_of(&seed, 0), common::key_of(&seed, 1)];
+    let (persist, _) = Persist::open(records.clone()).unwrap();
+    persist.tabs(keys.iter(), Some(0));
+    persist.draft(&keys[0], "missing draft");
+    persist.draft(&keys[1], "intact draft");
+    persist.flush().unwrap();
+    drop(persist);
+    let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+        panic!("manifest")
+    };
+    let name = format!("{}/{}", keys[0].machine, keys[0].id);
+    let Draft::Payload(id) = &file.content.drafts[&name] else {
+        panic!("payload")
+    };
+    let path = records
+        .workbench_directory()
+        .join("draft-payloads")
+        .join(id);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let (persist, restored) = Persist::open(records.clone()).unwrap();
+    assert_eq!(restored.session(&keys[1]).draft, "intact draft");
+    let (mut setup, feed) = showcase::setup(calm(), 2);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, feed);
+    rig.ready();
+    rig.desk().activate_tab(0);
+    rig.pump();
+    assert!(rig.center_of("Saved draft could not be restored").is_some());
+    rig.desk().activate_tab(1);
+    rig.desk().focus_composer();
+    rig.pump();
+    rig.type_text(" revised");
+    rig.desk().shutdown();
+    std::fs::write(path, bytes).unwrap();
+    let (_, restored) = Persist::open(records).unwrap();
+    assert_eq!(restored.session(&keys[0]).draft, "missing draft");
+    assert_ne!(restored.session(&keys[1]).draft, "intact draft");
 }
 
 fn failed_backup_with_held_stderr() {

@@ -66,6 +66,8 @@ pub struct Restore {
     pub collapsed: Vec<u64>,
     /// The unsent message.
     pub draft: String,
+    /// The draft reference exists but its text could not be read.
+    pub draft_unavailable: bool,
     /// Compact was on when the folds were chosen.
     pub compact: bool,
     /// The images that were above the box.
@@ -276,7 +278,11 @@ impl FeedTab {
             judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
-            composer: Composer::restored(&restore.draft, &restore.attachments),
+            composer: Composer::restored(
+                &restore.draft,
+                &restore.attachments,
+                restore.draft_unavailable,
+            ),
             inline_open: std::collections::HashSet::new(),
             placing: restore.anchor.is_none(),
             place_reads: 0,

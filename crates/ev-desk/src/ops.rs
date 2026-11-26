@@ -325,8 +325,9 @@ impl Desk {
                 .remove(crate::panes::Resource::Session(tab.serial));
             // what the box held goes to the records and stays for a reopen
             // in this run, which would read the launch's copy otherwise
+            let draft = tab.data.composer.changed_draft();
             if let Some(persist) = &self.persist {
-                if let Some(text) = tab.data.composer.changed_draft() {
+                if let Some(text) = draft {
                     persist.draft(&tab.key, text);
                 }
                 if let Some(chips) = tab.data.composer.changed_chips() {
@@ -336,6 +337,7 @@ impl Desk {
             self.restored.leave(
                 &tab.key,
                 tab.data.composer.field.text(),
+                tab.data.composer.draft_unavailable,
                 tab.data.composer.attach.saved(),
             );
             self.drop_chips(&mut tab.data);
