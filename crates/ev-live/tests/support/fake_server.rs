@@ -942,13 +942,8 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
         return;
     }
     if let Some((status, body)) = scripted {
-        let path = request.path.split('?').next().unwrap_or_default();
-        let gate = shared.state.lock().route_gates.remove(path);
-        if let Some(gate) = gate {
-            let _ = gate.entered.send(());
-            if gate.release.await.is_err() {
-                return;
-            }
+        if !release_scripted_response(&shared, &request.path).await {
+            return;
         }
         if status == 0 {
             // the answer is lost: the request was read, nothing comes back
@@ -968,6 +963,17 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
         return;
     }
     let _ = route(&shared, &mut stream, &request).await;
+}
+
+async fn release_scripted_response(shared: &Shared, target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or_default();
+    let gate = shared.state.lock().route_gates.remove(path);
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        gate.release.await.is_ok()
+    } else {
+        true
+    }
 }
 
 #[allow(
