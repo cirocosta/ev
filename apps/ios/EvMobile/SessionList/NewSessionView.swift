@@ -28,10 +28,8 @@ struct NewSessionView: View {
     /// does not say whose model it is when two providers share it.
     @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     @State private var permissions = "full-access"
-    @State private var catalog: Catalog?
-    /// The machine `catalog` was read from: the choice is checked against
-    /// the catalog of the machine the session goes to, and no other.
-    @State private var catalogOf: URL?
+    @State private var catalogRead: (key: StartCatalogKey, models: Catalog?)?
+    @State private var catalogRetry = 0
     @State private var starting = false
     @State private var error: String?
     /// What the server does while it prepares a session from a repository.
@@ -160,7 +158,7 @@ struct NewSessionView: View {
         }
         .onChange(of: model.machines.map(\.id)) { machine = model.present(machine) }
         // again once the machine's defaults arrive with the first poll.
-        .task(id: "\(target?.id.absoluteString ?? "") \(target?.info?.defaults.model ?? "")") { await loadCatalog() }
+        .task(id: catalogKey) { await loadCatalog() }
         .onAppear {
             switch scope {
             case let .machine(url): machine = machine ?? url
@@ -171,13 +169,12 @@ struct NewSessionView: View {
         }
     }
 
-    // MARK: settings
-
     private var modelPicker: some View {
-        let name = selection.choice.model
+        let name = catalog == nil ? "" : selection.choice.model
         let restriction = permissions == "ask" ? "Ask" : permissions == "read-only" ? "Read only" : nil
-        let title = [name.isEmpty ? "Model" : name, restriction].compactMap(\.self).joined(separator: " · ")
-        let effort = selection.effort
+        let label = catalog == nil && currentCatalog != nil ? "Models unavailable" : name.isEmpty ? "Model" : name
+        let title = [label, restriction].compactMap(\.self).joined(separator: " · ")
+        let effort = catalog == nil ? "" : selection.effort
         return Menu { settings } label: {
             Chip(title, symbol: "cpu")
         }
@@ -205,7 +202,7 @@ struct NewSessionView: View {
             modelPicker
             computerPicker
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Space.card)
         // menus take the accent; context stays neutral, the accent is send's.
         .tint(.primary)
     }
@@ -231,8 +228,6 @@ struct NewSessionView: View {
         }
     }
 
-    // MARK: composer
-
     private var canStart: Bool {
         !starting && target != nil && (resumes || !field.draft.message.isEmpty)
     }
@@ -240,11 +235,13 @@ struct NewSessionView: View {
     /// A kept text attempt the page still asks for: Start resumes it, with
     /// its own words.
     private var resumes: Bool {
-        attempt?.prompt != nil && attempt?
-            .matches(place: place, project: project.name, live: false, chosen: machine) == true
+        attempt?.prompt != nil && retries(live: false)
     }
 
-    // MARK: choices
+    private func retries(live: Bool) -> Bool {
+        attempt?.settings != nil &&
+            attempt?.matches(place: place, project: project.name, live: live, chosen: machine) == true
+    }
 
     /// The chosen machine, or the least busy one that answers: fewest
     /// sessions at work, then the lowest load.
@@ -282,7 +279,7 @@ struct NewSessionView: View {
     /// `create`, with the choice checked where it goes.
     private func start(live: Bool = false) async {
         // a new start needs words, unless it speaks; a resume has its own.
-        guard let target, !starting, live || canStart else { return }
+        guard let target, !starting, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         let draft = live ? nil : field.draft
         let asked = showing.current
@@ -366,7 +363,8 @@ private extension NewSessionView {
     /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
     var liveOffer: LiveRoom.Offer {
         LiveRoom.offer(
-            capabilities: roomCapabilities, draft: text, busy: starting || Dictation.shared.owner != nil
+            capabilities: roomCapabilities, draft: text,
+            busy: starting || Dictation.shared.owner != nil || (catalog == nil && !retries(live: true))
         )
     }
 
@@ -384,21 +382,21 @@ private extension NewSessionView {
         let request = LiveRoom.request(
             capabilities: roomCapabilities, unreachable: target == nil || target?.error != nil
         )
-        return request == .starts && catalogOf != target?.id ? .waits : request
+        return request == .starts && catalog == nil && !retries(live: true) ? .waits : request
     }
 
     /// Creates the session under an attempt a lost reply leaves to resume.
     func create(on target: Machine, live: Bool, draft: Draft?) async throws -> (SessionInfo, Attempt) {
-        let now = StartSettings(selection, usual: usualName)
         var attempt = Attempt.next(
             after: attempt, place: place, project: project.name, live: live, chosen: machine, target: target.id
         )
-        let projectID: String?
-        if attempt.settings == nil {
-            _ = try checked(on: target)
-            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
-        } else {
+        let (now, projectID): (StartSettings, String?)
+        if let sent = attempt.settings {
+            now = catalog == nil ? sent : StartSettings(selection, usual: usualName)
             projectID = attempt.projectID
+        } else {
+            now = try checked(on: target)
+            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
         guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
             self.attempt = attempt // the menu moved on since it was sent: said once.
@@ -463,27 +461,31 @@ private extension NewSessionView {
 
 /// What the session runs on: a model by its provider, and its effort.
 private extension NewSessionView {
-    /// The model inline, with effort and permissions beneath it.
-    /// Each row is a provider's model, so a name two providers share is
-    /// two rows, and the tap says which.
     @ViewBuilder
     var settings: some View {
-        Picker("Model", selection: pick) {
-            ForEach(usual?.models ?? catalog?.models ?? [selection.choice.model], id: \.self) {
-                Text($0).tag(ModelChoice(provider: usualName, model: $0))
+        if let catalog {
+            Picker("Model", selection: pick) {
+                ForEach(usual?.models ?? catalog.models, id: \.self) {
+                    Text($0).tag(ModelChoice(provider: usualName, model: $0))
+                }
             }
-        }
-        // the other providers the server knows, each a menu of its models.
-        ForEach(others) { other in
-            Picker(other.name, selection: pick) {
-                ForEach(other.models, id: \.self) { Text($0).tag(ModelChoice(provider: other.name, model: $0)) }
+            // the other providers the server knows, each a menu of its models.
+            ForEach(others) { other in
+                Picker(other.name, selection: pick) {
+                    ForEach(other.models, id: \.self) { Text($0).tag(ModelChoice(provider: other.name, model: $0)) }
+                }
+                .pickerStyle(.menu)
+            }
+            Picker("Effort", selection: $selection.effort) {
+                ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
             }
             .pickerStyle(.menu)
+        } else if currentCatalog != nil {
+            Button("Retry Loading Models", systemImage: "arrow.clockwise") {
+                error = nil
+                catalogRetry += 1
+            }
         }
-        Picker("Effort", selection: $selection.effort) {
-            ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
-        }
-        .pickerStyle(.menu)
         Picker("Permissions", selection: $permissions) {
             Text("Full access").tag("full-access")
             Text("Ask before acting").tag("ask")
@@ -497,11 +499,10 @@ private extension NewSessionView {
         Binding {
             selection.choice
         } set: { choice in
+            guard let catalog, catalog.offers(choice) else { return }
             selection.choice = choice
             selection.deliberate = true
-            if let catalog {
-                selection.effort = catalog.effort(keeping: selection.effort, for: choice)
-            }
+            selection.effort = catalog.effort(keeping: selection.effort, for: choice)
         }
     }
 
@@ -524,20 +525,36 @@ private extension NewSessionView {
         return offered.isEmpty ? [selection.effort] : offered
     }
 
+    var catalogKey: StartCatalogKey? {
+        target.map { StartCatalogKey($0, retry: catalogRetry) }
+    }
+
+    var currentCatalog: (key: StartCatalogKey, models: Catalog?)? {
+        guard let catalogRead, catalogRead.key == catalogKey else { return nil }
+        return catalogRead
+    }
+
+    var catalog: Catalog? {
+        currentCatalog?.models
+    }
+
     func loadCatalog() async {
-        guard let target else { return }
+        guard let target, !Task.isCancelled else { return }
+        let key = StartCatalogKey(target, retry: catalogRetry)
+        catalogRead = nil
         let loaded = try? await target.client.catalog()
         // only the answer of the machine the session would start on now:
         // one held since before the target changed is another machine's.
-        guard !Task.isCancelled, self.target?.id == target.id else { return }
-        (catalog, catalogOf) = (loaded, target.id)
+        guard !Task.isCancelled, key == catalogKey else { return }
+        catalogRead = (key, loaded)
+        guard let loaded else { return }
         let defaults = target.info?.defaults
         let usual = ModelSelection(
-            choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded?.models.first ?? ""),
+            choice: ModelChoice(provider: usualName, model: defaults?.model ?? loaded.models.first ?? ""),
             effort: defaults?.effort ?? "medium"
         )
         let before = selection
-        selection = (loaded ?? Catalog()).settled(before, usual: usual)
+        selection = loaded.settled(before, usual: usual)
         if before.deliberate, !selection.deliberate {
             // a pick by hand is not moved without a word.
             error = "\(name(of: target.id)) does not offer \(before.choice.model) on \(before.choice.provider). "
@@ -548,13 +565,15 @@ private extension NewSessionView {
     /// The choice as `target` takes it, checked whole against that
     /// machine's own catalog right before it is sent.
     func checked(on target: Machine) throws -> StartSettings {
-        guard catalogOf == target.id else {
-            throw StartRefusal("Still reading what \(name(of: target.id)) offers. Try again in a moment.")
+        guard let catalog else {
+            let message = currentCatalog == nil ? "Still reading the server’s models. Try again in a moment."
+                : "Could not load the server’s models. Open the model picker to retry."
+            throw StartRefusal(message)
         }
-        // the machine's usual is its own to know; a pick by hand is not.
-        if selection.deliberate, let catalog,
-           !catalog.offers(selection.choice) || !catalog.accepts(selection.effort, for: selection.choice)
-        {
+        if selection.deliberate, !catalog.offers(selection.choice) || !catalog.accepts(
+            selection.effort,
+            for: selection.choice
+        ) {
             throw StartRefusal("\(name(of: target.id)) does not offer this model and effort. Choose another.")
         }
         return StartSettings(selection, usual: usualName)
