@@ -136,14 +136,12 @@ final class SessionModel {
     @ObservationIgnored let recovers: Bool
     var recovered: FirstInput?
 
-    /// `first`, when given, shows at once as sent and goes out once the
-    /// session is followed, with the same retry identity as any message.
-    /// `fresh` says the session was only now made, when it has no first
-    /// message to say so. `firstID`, when given, is the id the start kept
-    /// the message under in `firsts`, settled there once the server has it.
+    /// `first` shows at once and is sent once followed, using the id kept in
+    /// `firsts`. `fresh` identifies a new session with no first message.
     init(
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        fresh: Bool = false, recovers: Bool = false, firsts: FirstInputs = .shared, submit: Submit? = nil
+        planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
+        firsts: FirstInputs = .shared, submit: Submit? = nil
     ) {
         self.client = client
         self.id = id
@@ -153,6 +151,8 @@ final class SessionModel {
         self.firsts = firsts
         tracked = firstID
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
+        // A new start has the server's Plan receipt before this follow begins.
+        state.planning = planning
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             let item = Outgoing(id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
             self.first = item

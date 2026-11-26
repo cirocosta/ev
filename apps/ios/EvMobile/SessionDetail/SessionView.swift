@@ -42,10 +42,11 @@ struct SessionView: View {
     /// has no first message, and its room starts with the page.
     init(
         client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        live: Bool = false, recovers: Bool = false
+        planning: Bool = false, live: Bool = false, recovers: Bool = false
     ) {
         let model = SessionModel(
-            client: client, id: id, info: initial, first: first, firstID: firstID, fresh: live, recovers: recovers
+            client: client, id: id, info: initial, first: first, firstID: firstID,
+            planning: planning, fresh: live, recovers: recovers
         )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)

@@ -15,11 +15,9 @@ struct NewSessionView: View {
     let open: (Started) -> Void
     let showSessions: () -> Void
     private let preset: EvClient.Repository?
+    private let issues: [EvClient.GitHubIssueInput]
     @State private var field = DraftField() // text and revision, edited as one.
-    private var text: String {
-        field.text
-    }
-
+    @State private var editorText: String
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
@@ -32,14 +30,10 @@ struct NewSessionView: View {
     @State private var catalogRetry = 0
     @State private var starting = false
     @State private var error: String?
-    /// What the server does while it prepares a session from a repository.
     @State private var progress: String?
-    /// A start from a repository whose outcome is not known yet: the next
-    /// try of the same request resumes it, on its machine, under its id.
     @State private var attempt: Attempt?
     /// A session that finished starting after this page left the screen.
-    @State private var waiting: Started?
-    @State private var waitingDraft: Draft? // nil for a voice start.
+    @State private var waiting: (session: Started, draft: Draft?)?
     @State private var showing = Showing()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
@@ -50,7 +44,7 @@ struct NewSessionView: View {
     init(
         opening: Binding<Launch.Opening>, model: SessionsModel, scope: Scope,
         open: @escaping (Started) -> Void, showSessions: @escaping () -> Void,
-        preset: EvClient.Repository? = nil, prefill: String? = nil
+        preset: EvClient.Repository? = nil, prefill: String? = nil, issues: [EvClient.GitHubIssueInput] = []
     ) {
         _opening = opening
         self.model = model
@@ -58,26 +52,36 @@ struct NewSessionView: View {
         self.open = open
         self.showSessions = showSessions
         self.preset = preset
+        self.issues = issues
         _place = State(initialValue: preset.map { .repositories([$0]) } ?? .ownFolder)
-        _field = State(initialValue: DraftField(text: prefill ?? ""))
+        let draft = DraftField(text: prefill ?? "")
+        _field = State(initialValue: draft)
+        _editorText = State(initialValue: draft.text)
     }
 
     var body: some View {
         // one screen while it fits; past that, at large text or over a
         // keyboard, it scrolls, and the field keeps its focus (#1542).
-        GeometryReader { page in
+        NewSessionViewport { height in
             ScrollView {
                 VStack(spacing: 6) {
                     Spacer()
                     // a calm empty state: one line to say, one line of where.
-                    Text("What would you like to do?")
-                        .font(.title3.weight(.semibold))
-                        .padding(.horizontal, 32)
+                    NewSessionHeading(mode: field.mode)
                     // where it will run, right under the question, and then the
                     // words: the page is one thing to answer, read top to bottom,
                     // held together in the middle of the screen.
                     chips
                         .padding(.top, Space.block)
+                    if !issues.isEmpty {
+                        Label(
+                            issues.count == 1 ? "Issue #\(issues[0].number)" : "\(issues.count) issues",
+                            systemImage: "smallcircle.filled.circle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(Theme.inkDim)
+                        .accessibilityIdentifier("issue-inputs")
+                    }
                     composer
                         // the page centers its lines; what is typed starts at the edge.
                         .multilineTextAlignment(.leading)
@@ -95,23 +99,6 @@ struct NewSessionView: View {
                             .padding(.horizontal, 32)
                             .padding(.top, Space.close)
                     }
-                    if let waiting {
-                        // it finished while this page was not in view: opening it
-                        // then would have covered whatever was on screen.
-                        Button("Open the session that started") {
-                            self.waiting = nil
-                            // paired again since: nothing opens, and the draft stays.
-                            let current = model.client(for: waiting.ref.server)?.endpoint
-                            guard let opened = waiting.reopened(current: current) else {
-                                return error = StartPairing.replaced
-                            }
-                            _ = field.consume(waitingDraft)
-                            waitingDraft = nil
-                            open(opened)
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44)
-                    }
                     Spacer()
                     if let error {
                         Text(error)
@@ -122,7 +109,7 @@ struct NewSessionView: View {
                     }
                 }
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: page.size.height)
+                .frame(maxWidth: .infinity, minHeight: height)
                 // a tap on the page's empty paper puts the keyboard away.
                 .background { Color.clear.contentShape(.rect).onTapGesture { focused = false } }
             }
@@ -132,7 +119,7 @@ struct NewSessionView: View {
         }
         .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
-            RepositorySheet { repository in
+            RepositorySheet(recent: repositories.filter { !chosen.contains($0) }) { repository in
                 remember(repository)
                 place = .repositories(chosen + [repository])
             }
@@ -141,13 +128,25 @@ struct NewSessionView: View {
         .onAppear { showing.appear() }
         .onDisappear { showing.disappear() }
         .modifier(LiveEntry(
-            request: liveRequest, machine: target.map { name(of: $0.id) }, opening: $opening, error: $error
+            request: liveRequest, machine: target.map { name(of: $0.id) }, pendingSession: waiting != nil,
+            opening: $opening, error: $error
         ) { await start(live: true) })
         .modifier(BrokenControls())
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
-            if !model.attention.isEmpty {
+            if let waiting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    WaitingSessionButton(started: waiting.session, model: model) { result in
+                        self.waiting = nil
+                        guard let result else { return error = StartPairing.replaced }
+                        if field.consume(waiting.draft) {
+                            editorText = field.text
+                        }
+                        open(result)
+                    }
+                }
+            } else if !model.attention.isEmpty {
                 // a toolbar draws only the symbol, so the count is a badge.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(needsYou(model.attention.count), systemImage: "hand.raised.fill", action: showSessions)
@@ -229,7 +228,12 @@ struct NewSessionView: View {
     }
 
     private var canStart: Bool {
-        !starting && target != nil && (resumes || !field.draft.message.isEmpty)
+        canBegin && target != nil && (resumes || !field.draft.message.isEmpty)
+    }
+
+    /// Only one completed start can be offered on return to this page.
+    private var canBegin: Bool {
+        !starting && waiting == nil
     }
 
     /// A kept text attempt the page still asks for: Start resumes it, with
@@ -260,18 +264,11 @@ struct NewSessionView: View {
     }
 
     private var repositories: [EvClient.Repository] {
-        savedRepositories.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "#", maxSplits: 1).map(String.init)
-            return parts.count == 2 ? EvClient.Repository(url: parts[0], branch: parts[1]) : nil
-        }
+        RecentRepositories(savedRepositories).entries
     }
 
     private func remember(_ repository: EvClient.Repository) {
-        // a pull request is one task's input, not a place to come back to.
-        guard repository.pullRequest == nil else { return }
-        let others = repositories.filter { $0 != repository }
-        savedRepositories = ([repository] + others).prefix(8)
-            .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
+        savedRepositories = RecentRepositories(savedRepositories).recording(repository)
     }
 
     /// `live` starts a session to talk to: it has no first message, and
@@ -279,7 +276,7 @@ struct NewSessionView: View {
     /// `create`, with the choice checked where it goes.
     private func start(live: Bool = false) async {
         // a new start needs words, unless it speaks; a resume has its own.
-        guard let target, !starting, live ? catalog != nil || retries(live: true) : canStart else { return }
+        guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
         // typing goes on while the session is made: only this draft is its.
         let draft = live ? nil : field.draft
         let asked = showing.current
@@ -291,8 +288,11 @@ struct NewSessionView: View {
         }
         do {
             let (session, done) = try await create(on: target, live: live, draft: draft)
+            for repository in done.place.chosen.reversed() {
+                remember(repository)
+            }
             let (machine, sent) = (done.machine, done.prompt)
-            let message = sent?.message ?? ""
+            let message = sent?.mode == .goal ? "" : sent?.message ?? ""
             // the session sends its first message itself, shown at once and
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
@@ -301,21 +301,24 @@ struct NewSessionView: View {
             // the pairing it was sent on, or nothing: the draft stays.
             let current = { model.client(for: machine)?.endpoint }
             guard let written = await StartPairing.keep(message, for: ref, after: done, current: current),
-                  let landed = Started(ref: ref, message: message, input: written.id, live: live)
-                      .landing(after: done, current: current())
+                  let landed = Started(
+                      ref: ref, message: message, input: written.id, planning: sent?.mode == .plan, live: live
+                  )
+                  .landing(after: done, current: current())
             else { return error = StartPairing.replaced }
             guard showing.isOn(asked) else {
                 // this page no longer owns the screen, or left it and
                 // came back since the tap; it offers the session when it
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
-                waiting = Started(ref: ref, message: message, input: written.id, pairing: landed.pairing)
-                waitingDraft = written.kept ? sent : nil
+                var background = landed
+                background.live = false
+                waiting = (background, written.kept ? sent : nil)
                 return
             }
             started += 1
-            if written.kept {
-                _ = field.consume(sent)
+            if written.kept, field.consume(sent) {
+                editorText = field.text
             }
             open(landed)
         } catch {
@@ -326,11 +329,20 @@ struct NewSessionView: View {
 
 private extension NewSessionView {
     var composer: some View {
-        ComposerCard(
+        let mode = field.mode
+        let glow = switch mode {
+        case .plan: Theme.planMode
+        case .goal: Theme.goalMode
+        case nil: nil as Color?
+        }
+        return ComposerCard(
             placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
-            text: edits, focused: $focused
+            text: $editorText, focused: $focused, glow: glow
         ) {
-            EmptyView()
+            if let mode {
+                NewSessionModeMenu(mode: mode, color: glow ?? Theme.inkDim) { field.select($0) }
+                    .transition(.opacity)
+            }
         } speaking: {
             // first of the group, so that nothing else moves when it
             // steps aside for typed words.
@@ -340,31 +352,35 @@ private extension NewSessionView {
                 }
                 .transition(.opacity)
             }
-            DictationButton(text: edits, begin: $opening.dictates) { error = $0 }
+            DictationButton(text: $editorText, begin: $opening.dictates, color: glow ?? Theme.inkDim) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
             ComposerAction(
-                title: resumes ? "Resume" : "Start", symbol: "arrow.up",
-                look: starting ? .busy : canStart ? .ready : .idle
+                title: resumes ? "Resume" : mode == .goal ? "Set Goal" : "Start",
+                symbol: mode == .goal ? "flag.fill" : "arrow.up",
+                look: starting ? .busy : canStart ? .ready : .idle, accent: glow
             ) {
                 Task { await start() }
             }
+        }
+        .tint(glow ?? .accentColor)
+        .onChange(of: editorText) { _, input in
+            guard input != field.text else { return }
+            // Let SwiftUI see the raw edit before replacing a slash command.
+            field.edit(input)
+            editorText = field.text
         }
         .submitLabel(.send)
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
     }
 
-    var edits: Binding<String> {
-        Binding(get: { field.text }, set: { field.edit($0) })
-    }
-
     /// Whether a conversation by voice can begin here (see `LiveRoom.offer`).
     var liveOffer: LiveRoom.Offer {
         LiveRoom.offer(
-            capabilities: roomCapabilities, draft: text,
-            busy: starting || Dictation.shared.owner != nil || (catalog == nil && !retries(live: true))
+            capabilities: roomCapabilities, draft: field.text,
+            busy: !canBegin || Dictation.shared.owner != nil || (catalog == nil && !retries(live: true))
         )
     }
 
@@ -413,49 +429,30 @@ private extension NewSessionView {
             }
             throw StartRefusal(StartPairing.replaced)
         }
-        attempt.pairing = client.endpoint
+        try await attempt.pin(
+            to: client, in: model, requiresIssueSupport: !issues.isEmpty, machineName: name(of: attempt.machine)
+        )
         self.attempt = attempt
         let session: SessionInfo
         do {
-            session = try await send(on: client, attempt)
+            session = try await attempt.send(on: client, issues: issues) { progress = $0 }
         } catch {
-            let finished = await attempt.settle(after: error) { _ = try await client.session($0) }
+            let finished = await attempt.settle(after: error, usesIssueInputs: !issues.isEmpty) {
+                _ = try await client.session($0)
+            }
             self.attempt = finished ? nil : attempt
             throw error
         }
-        if attempt.prompt?.plans == true {
-            guard attempt.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
-            // keep this attempt if Plan mode fails: a retry uses the session already created.
-            try await client.command(session.id, .setPlanning(true))
+        do {
+            try await attempt.beginMode(on: client, in: model, session: session.id)
+        } catch let refusal as EvError where attempt.refusedGoal(refusal) {
+            let ref = SessionRef(server: attempt.machine, id: session.id)
+            waiting = (Started(ref: ref, message: "", pairing: attempt.pairing), nil)
+            self.attempt = nil
+            throw refusal
         }
         self.attempt = nil
         return (session, attempt)
-    }
-
-    /// One try of the start's request; from repositories, step by step.
-    func send(on client: EvClient, _ attempt: Attempt) async throws -> SessionInfo {
-        let (id, project, permissions) = (attempt.id, attempt.projectID, attempt.permissions)
-        let settings = attempt.settings ?? StartSettings(selection, usual: usualName)
-        switch attempt.place {
-        case .ownFolder:
-            return try await client.createSession(
-                id: id, place: .ownFolder, project: project, permissions: permissions,
-                provider: settings.provider, model: settings.model, effort: settings.effort
-            )
-        case let .repositories(repositories):
-            let steps = client.createSession(
-                id: id, from: repositories, project: project, permissions: permissions,
-                provider: settings.provider, model: settings.model, effort: settings.effort
-            )
-            for try await step in steps {
-                switch step {
-                case let .progress(message): progress = message
-                case let .created(session): return session
-                }
-            }
-            // the stream throws when it ends without a session.
-            throw URLError(.badServerResponse)
-        }
     }
 }
 

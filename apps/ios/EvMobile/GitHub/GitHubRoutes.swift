@@ -6,7 +6,7 @@ import SwiftUI
 /// server or repository is another thing.
 enum GitHubRoute: Hashable {
     case repository(URL, GitHub.Repository)
-    case list(URL, GitHub.Repository, GitHub.Kind)
+    case list(URL, GitHub.Repository, GitHub.Kind, defaultBranch: String? = nil)
     case item(URL, GitHub.Repository, GitHub.Kind, Int)
     case checks(URL, GitHub.Repository, Int)
     case changes(URL, GitHub.Repository, Int)
@@ -15,7 +15,7 @@ enum GitHubRoute: Hashable {
     /// The server whose page it is.
     var server: URL {
         switch self {
-        case let .repository(server, _), let .list(server, _, _), let .item(server, _, _, _),
+        case let .repository(server, _), let .list(server, _, _, _), let .item(server, _, _, _),
              let .checks(server, _, _), let .changes(server, _, _): server
         case let .job(job): job.server
         }
@@ -37,7 +37,7 @@ struct GitHubDestination: View {
     let route: GitHubRoute
     let model: SessionsModel
     /// Opens the new session page with a repository input and optional draft.
-    let start: (URL, EvClient.Repository, String?) -> Void
+    let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
 
     var body: some View {
         switch route {
@@ -45,18 +45,21 @@ struct GitHubDestination: View {
             if let client = model.client(for: server) {
                 RepositoryPage(client: client, server: server, repository: repository)
             }
-        case let .list(server, repository, kind):
+        case let .list(server, repository, kind, branch):
             if let client = model.client(for: server) {
                 ItemListPage(
                     client: client, server: server, repository: repository, kind: kind,
                     warm: model.machines.first { $0.id == server }?.info?.capabilities
-                        .contains(GitHub.warmPullsCapability) == true
+                        .contains(GitHub.warmPullsCapability) == true,
+                    defaultBranch: branch, start: start
                 )
             }
         case let .item(server, repository, kind, number):
             if let client = model.client(for: server) {
                 ItemPage(
                     client: client, server: server, repository: repository, kind: kind, number: number,
+                    issueInputsSupported: model.machines.first { $0.id == server }?.info?.capabilities
+                        .contains(GitHub.issueInputCapability) == true,
                     start: start
                 )
             }
@@ -129,16 +132,22 @@ struct RepositoryPage: View {
     let server: URL
     let repository: GitHub.Repository
     @State private var creating = false
+    @State private var details = GitHub.Retained<GitHub.RepositoryInfo>()
 
     var body: some View {
         List {
             Section {
-                NavigationLink(value: GitHubRoute.list(server, repository, .issue)) {
-                    Label("Issues", systemImage: "smallcircle.filled.circle")
+                NavigationLink(value: GitHubRoute.list(
+                    server,
+                    repository,
+                    .issue,
+                    defaultBranch: details.value?.viewer?.defaultBranch
+                )) {
+                    row("Issues", symbol: "smallcircle.filled.circle", count: details.value?.openIssues)
                 }
                 .accessibilityIdentifier("github-issues")
                 NavigationLink(value: GitHubRoute.list(server, repository, .pull)) {
-                    Label("Pull Requests", systemImage: "arrow.triangle.pull")
+                    row("Pull Requests", symbol: "arrow.triangle.pull", count: details.value?.openPulls)
                 }
                 .accessibilityIdentifier("github-pulls")
             }
@@ -153,13 +162,50 @@ struct RepositoryPage: View {
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
+        .task { await loadCounts() }
+        .task(id: issues) { await client.prefetchGitHubOpen(issues) }
+        .refreshable { await loadCounts() }
         .sheet(isPresented: $creating) {
             WriteSheet(
                 client: client, repository: repository,
                 target: GitHub.DraftTarget(server: server, repository: repository, purpose: "new-issue"),
-                done: { _ in }
+                done: { _ in
+                    Task {
+                        await client.forgetGitHubOpen(issues)
+                        await loadCounts()
+                    }
+                }
             )
         }
+    }
+
+    private var issues: GitHub.ListQuery {
+        GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
+    }
+
+    private func row(_ title: LocalizedStringKey, symbol: String, count: Int?) -> some View {
+        LabeledContent {
+            if let count {
+                Text(count.formatted())
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.inkDim)
+                    .accessibilityLabel("\(count) open")
+            }
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+    }
+
+    private func loadCounts() async {
+        let generation = details.begin()
+        let result: Result<GitHub.RepositoryInfo, Error>
+        do {
+            result = try await .success(client.githubRepository(repository))
+        } catch {
+            result = .failure(error)
+        }
+        guard !Task.isCancelled else { return }
+        details.apply(generation, result)
     }
 }
 

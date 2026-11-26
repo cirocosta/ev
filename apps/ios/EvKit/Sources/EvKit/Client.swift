@@ -87,6 +87,7 @@ public final class EvClient: Sendable {
     public let clientName: String
     /// Scopes local caches to this connection and its credentials.
     public let cacheScope = UUID()
+    let githubOpenPages = GitHub.OpenPages()
     let session: URLSession
     let streams: URLSession
     /// Where the records of sessions already read are kept, if anywhere.

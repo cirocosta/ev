@@ -1,230 +1,6 @@
 import EvKit
 import SwiftUI
 
-/// Pages of issues or pull requests, a page at a time. A warm list of
-/// open pull requests shows the server's saved first page at once and
-/// says when it was last checked.
-struct ItemListPage: View {
-    let client: EvClient
-    let server: URL
-    let repository: GitHub.Repository
-    let kind: GitHub.Kind
-    /// Whether the server serves open pull requests warm.
-    var warm = false
-    /// Reads a page in place of the server: the gallery's fixtures.
-    var read: ((GitHub.ListTicket) async -> Result<GitHub.Page, Error>?)?
-    @State private var list = GitHub.ListModel()
-    @State private var state = "open"
-    @State private var visible = VisibleRows()
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            List {
-                if let freshness = list.freshness {
-                    // a header, not a row: the rows' card keeps its corners.
-                    Section {
-                        rows
-                    } header: {
-                        WarmFreshness(freshness: freshness, checking: list.revalidating).textCase(nil)
-                    }
-                } else {
-                    rows
-                }
-                if let error = list.pageError {
-                    Button {
-                        list.more()
-                    } label: {
-                        Label("\(error.summary) Tap to try again.", systemImage: "arrow.clockwise")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.failed)
-                    }
-                    .errorDetail(error)
-                    .listRowBackground(Color.clear)
-                } else if list.offersMore {
-                    Button {
-                        list.more(atEnd: true)
-                    } label: {
-                        Label("Load More", systemImage: "arrow.down.circle")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .accessibilityIdentifier("load-more")
-                    .listRowBackground(Color.clear)
-                } else if list.inFlight != nil, !list.rows.isEmpty, !list.revalidating {
-                    ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background { Theme.background.ignoresSafeArea() }
-            .overlay { placeholder }
-            .navigationTitle(kind == .issue ? "Issues" : "Pull Requests")
-            .navigationSubtitle(repository.fullName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Picker("State", selection: $state) {
-                        Text("Open").tag("open")
-                        Text("Closed").tag("closed")
-                        Text("All").tag("all")
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("state-filter")
-                }
-            }
-            .refreshable { list.refresh() }
-            .task(id: state) {
-                let query = GitHub.ListQuery(
-                    server: server,
-                    repository: repository,
-                    kind: kind,
-                    state: state,
-                    warm: warm
-                )
-                // back from a pull request, the list on screen stays.
-                list.show(query)
-            }
-            // the read in flight lives with the view: leaving the list
-            // or its filter cancels it, a paced retry included.
-            .task(id: list.inFlight) { await load() }
-            .onChange(of: list.wantsMore) { _, wants in
-                if wants {
-                    list.more()
-                }
-            }
-            .onChange(of: list.anchor) { _, anchor in
-                // a changed first page: keep the row read in place.
-                if let anchor {
-                    proxy.scrollTo(anchor.id, anchor: .top)
-                }
-            }
-        }
-    }
-
-    private var rows: some View {
-        ForEach(list.rows) { item in
-            NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
-                ItemRow(item: item)
-            }
-            .accessibilityIdentifier("item-\(item.number)")
-            .listRowBackground(Theme.raised)
-            .onAppear {
-                visible.ids.insert(item.id)
-                if item.id == list.rows.last?.id {
-                    list.reachedEnd()
-                }
-            }
-            .onDisappear { visible.ids.remove(item.id) }
-        }
-    }
-
-    @ViewBuilder
-    private var placeholder: some View {
-        switch list.phase {
-        case .loading where list.rows.isEmpty:
-            ProgressView()
-        case .empty:
-            ContentUnavailableView(
-                kind == .issue ? "No Issues" : "No Pull Requests", systemImage: "tray",
-                description: Text("Nothing \(state == "all" ? "" : state + " ")in \(repository.fullName).")
-            )
-        case let .failed(message):
-            ContentUnavailableView {
-                Label("Could Not Load", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message.summary).errorDetail(message)
-            } actions: {
-                Button("Try Again") { list.refresh() }
-            }
-        default:
-            EmptyView()
-        }
-    }
-
-    /// Reads the page in flight; its answer is applied only if it is
-    /// still the one the list waits for. A view that comes back reads
-    /// it again.
-    private func load() async {
-        guard let ticket = list.inFlight else { return }
-        let answer = if let read {
-            await read(ticket)
-        } else {
-            await client.githubList(for: ticket)
-        }
-        if let answer {
-            list.apply(ticket, answer, visible: visible.ids)
-        }
-    }
-}
-
-/// The rows on screen, out of observation: scrolling redraws nothing.
-@MainActor
-private final class VisibleRows {
-    var ids: Set<Int> = []
-}
-
-/// When a warm list's first page was last checked with GitHub.
-struct WarmFreshness: View {
-    let freshness: GitHub.Freshness
-    /// This list's own check of the first page is in flight.
-    var checking = false
-
-    var body: some View {
-        TimelineView(.everyMinute) { context in
-            Label(Self.caption(freshness, checking: checking, now: context.date), systemImage: symbol)
-                .font(.footnote)
-                .foregroundStyle(freshness.stale && !checking ? Theme.waiting : Theme.inkDim)
-        }
-        .accessibilityIdentifier("warm-freshness")
-    }
-
-    private var symbol: String {
-        if freshness.checking || checking {
-            return "arrow.triangle.2.circlepath"
-        }
-        return freshness.stale ? "exclamationmark.triangle" : "checkmark.circle"
-    }
-
-    nonisolated static func caption(_ freshness: GitHub.Freshness, checking: Bool, now: Date) -> String {
-        // a server clock ahead of this one is not news from the future.
-        let words = RelativeDateTimeFormatter()
-        words.dateTimeStyle = .named
-        let ago = freshness.fetchedAt.map { at in
-            // "now" alone reads as a verb: "Checked now".
-            now.timeIntervalSince(at) < 60 ? "just now" : words.localizedString(for: at, relativeTo: now)
-        }
-        switch (freshness.checking || checking, ago) {
-        case (true, nil): return "Loading from GitHub"
-        case let (true, ago?): return "Checking GitHub, last checked \(ago)"
-        case (false, nil): return freshness.stale ? "Could not check GitHub" : "Not checked with GitHub yet"
-        case let (false, ago?): return freshness.stale ? "May be out of date, checked \(ago)" : "Checked \(ago)"
-        }
-    }
-}
-
-struct ItemRow: View {
-    let item: GitHub.Item
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.title).font(.body.weight(.medium)).lineLimit(2)
-                Spacer(minLength: 8)
-                StateChip(state: item.state)
-            }
-            Text("#\(String(item.number)) · \(item.author?.login ?? "someone")\(comments)")
-                .font(.footnote)
-                .foregroundStyle(Theme.inkDim)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var comments: String {
-        guard let n = item.comments, n > 0 else { return "" }
-        return " · \(n) comment\(n == 1 ? "" : "s")"
-    }
-}
-
 /// An issue or pull request: its description and discussion, and what
 /// the server's account may do with it.
 struct ItemPage: View {
@@ -233,7 +9,8 @@ struct ItemPage: View {
     let repository: GitHub.Repository
     let kind: GitHub.Kind
     let number: Int
-    let start: (URL, EvClient.Repository, String?) -> Void
+    var issueInputsSupported = false
+    let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
     /// The last good read and how current it is; a late answer of an
@@ -327,7 +104,14 @@ struct ItemPage: View {
         .task { await load() }
         .sheet(item: $writing) { target in
             WriteSheet(client: client, repository: repository, target: target, base: base(for: target)) { _ in
-                Task { await load() }
+                Task {
+                    if kind == .issue {
+                        await client.forgetGitHubOpen(
+                            GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
+                        )
+                    }
+                    await load()
+                }
             }
         }
     }
@@ -348,7 +132,11 @@ struct ItemPage: View {
                 Menu("Actions", systemImage: "ellipsis.circle") {
                     if current, kind == .issue, let issue = issueLink(detail) {
                         Button("Plan a fix", systemImage: "checklist") {
-                            start(server, issue.repository, "/plan\nPlan how to address \(issue.url.absoluteString).")
+                            start(
+                                server, issue.repository,
+                                "/plan\nPlan how to address \(issue.input.url.absoluteString).",
+                                issueInputsSupported ? [issue.input] : []
+                            )
                         }
                         .accessibilityIdentifier("plan-issue-fix")
                     }
@@ -372,20 +160,19 @@ struct ItemPage: View {
         }
     }
 
-    private func issueLink(_ detail: GitHub.Detail) -> (url: URL, repository: EvClient.Repository)? {
-        guard let address = detail.item.htmlUrl, let url = URL(string: address), url.scheme == "https",
-              url.lastPathComponent == String(number), url.deletingLastPathComponent().lastPathComponent == "issues"
+    private func issueLink(_ detail: GitHub
+        .Detail) -> (input: EvClient.GitHubIssueInput, repository: EvClient.Repository)?
+    {
+        guard let input = EvClient.GitHubIssueInput(
+            number: number,
+            address: detail.item.htmlUrl,
+            repository: repository
+        )
         else { return nil }
-        let root = url.deletingLastPathComponent().deletingLastPathComponent()
-        let slug = root.pathComponents.suffix(2).joined(separator: "/")
-        guard slug.caseInsensitiveCompare(detail.repository) == .orderedSame,
-              var repository = URLComponents(url: root, resolvingAgainstBaseURL: false), repository.host != nil,
-              repository.user == nil, repository.password == nil
-        else { return nil }
-        repository.query = nil
-        repository.fragment = nil
-        guard let clone = repository.url else { return nil }
-        return (url, EvClient.Repository(url: clone.absoluteString, branch: detail.viewer.defaultBranch ?? ""))
+        return (
+            input,
+            EvClient.Repository(url: input.repositoryURL.absoluteString, branch: detail.viewer.defaultBranch ?? "")
+        )
     }
 
     private func header(_ detail: GitHub.Detail) -> some View {
@@ -419,7 +206,7 @@ struct ItemPage: View {
             .accessibilityIdentifier("checks-row")
             Button("Start Session", systemImage: "play.circle") {
                 let url = detail.item.htmlUrl ?? "https://github.com/\(repository.fullName)/pull/\(number)"
-                start(server, EvClient.Repository(pullRequest: url), nil)
+                start(server, EvClient.Repository(pullRequest: url), nil, [])
             }
             .accessibilityIdentifier("start-session")
         }

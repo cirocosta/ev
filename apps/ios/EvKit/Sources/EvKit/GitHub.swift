@@ -26,6 +26,14 @@ public enum GitHub {
         public var repositories: [Repository]
     }
 
+    public static let issueInputCapability = "github-issue-input-v1"
+
+    public struct RepositoryInfo: Decodable, Sendable {
+        public var viewer: Viewer?
+        public var openIssues: Int?
+        public var openPulls: Int?
+    }
+
     public struct User: Hashable, Codable, Sendable {
         public var login: String?
     }
@@ -406,6 +414,11 @@ public extension EvClient {
     /// `GET /v1/github`: whose account the server uses, and its repositories.
     func githubConnection() async throws -> GitHub.Connection {
         try await github("", as: GitHub.Connection.self)
+    }
+
+    /// Unknown when the paired server or its GitHub credential lacks counts.
+    func githubRepository(_ repository: GitHub.Repository) async throws -> GitHub.RepositoryInfo {
+        try await github(Self.repo(repository), as: GitHub.RepositoryInfo.self)
     }
 
     /// One page of issues or pull requests; `page` is the cursor a page

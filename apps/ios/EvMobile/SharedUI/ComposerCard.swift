@@ -45,19 +45,22 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         .onTapGesture { focused.wrappedValue = true }
         .glassEffect(.regular, in: shape)
         .overlay {
-            if let glow {
-                let edge = LinearGradient(
-                    colors: [glow.opacity(0.85), glow.opacity(0.40), glow.opacity(0.68)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-                ZStack {
-                    shape.strokeBorder(glow.opacity(0.28), lineWidth: 2).blur(radius: 5)
-                    shape.strokeBorder(edge, lineWidth: 0.75)
+            Group {
+                if let glow {
+                    let edge = LinearGradient(
+                        colors: [glow.opacity(0.85), glow.opacity(0.40), glow.opacity(0.68)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    ZStack {
+                        shape.strokeBorder(glow.opacity(0.28), lineWidth: 2).blur(radius: 5)
+                        shape.strokeBorder(edge, lineWidth: 0.75)
+                    }
+                    .transition(.opacity)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .transition(.opacity)
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .animation(Motion.mode(reduceMotion), value: glow)
         }
         .animation(Motion.toggle(reduceMotion), value: text.isEmpty)
         // one spring for the whole card: the field rises, the controls

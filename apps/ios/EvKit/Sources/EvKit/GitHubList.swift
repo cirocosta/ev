@@ -14,6 +14,9 @@ public extension GitHub {
         public var state: String
         /// Open pull requests from a server with `warmPullsCapability`.
         public var warm: Bool
+        var keepsFirstPage: Bool {
+            kind == .issue && state == "open"
+        }
 
         public init(server: URL, repository: Repository, kind: Kind, state: String, warm: Bool = false) {
             self.server = server
@@ -39,6 +42,7 @@ public extension GitHub {
         public var delay: Duration = .zero
         /// Tells apart two asks for the same page of the same run.
         var serial = 0
+        var keepsTail = true
     }
 
     enum ListPhase: Equatable, Sendable {
@@ -108,6 +112,8 @@ public extension GitHub {
         private var demand = false
         /// Loading answers to page 1 in a row.
         private var pending = 0
+        private var firstPage: Page?
+        private var retryFirst = false
         /// Whether the saved page 1 had a continuation, as the server
         /// hints; nil when it does not say.
         private var hasMore: Bool?
@@ -146,10 +152,12 @@ public extension GitHub {
         /// The first page again: a new generation, or for a warm list
         /// with rows, a check of page 1 that keeps them on screen.
         @discardableResult
-        public mutating func refresh() -> ListTicket? {
+        public mutating func refresh(keepingTail: Bool = false) -> ListTicket? {
             guard let query else { return nil }
-            guard query.warm, !rows.isEmpty else { return restart(refresh: query.warm) }
-            return revalidate()
+            guard query.warm || query.keepsFirstPage, !rows.isEmpty else {
+                return restart(refresh: query.warm || query.keepsFirstPage)
+            }
+            return revalidate(keepingTail: keepingTail)
         }
 
         private mutating func restart(refresh: Bool) -> ListTicket {
@@ -167,22 +175,35 @@ public extension GitHub {
             demand = false
             pending = 0
             hasMore = nil
+            firstPage = nil
+            retryFirst = false
             return ticket(1, refresh: refresh)
         }
 
-        private mutating func revalidate(after delay: Duration = .zero) -> ListTicket {
+        private mutating func revalidate(after delay: Duration = .zero, keepingTail: Bool = true) -> ListTicket {
             pageError = nil
             again = false
-            return ticket(1, refresh: true, delay: delay)
+            return ticket(1, refresh: true, delay: delay, keepingTail: keepingTail)
+        }
+
+        /// A saved prefix gives the eye something to read while page 1 loads.
+        /// Only the checked reply can establish the next cursor.
+        public mutating func seed(_ page: Page, for ticket: ListTicket) {
+            guard ticket == inFlight, ticket.cursor == 1, ticket.query.keepsFirstPage,
+                  rows.isEmpty, !page.items.isEmpty, page.matches(ticket.query, cursor: 1)
+            else { return }
+            append(page.items)
+            phase = .ready
         }
 
         private mutating func ticket(
-            _ cursor: Int, refresh: Bool = false, paging: String? = nil, delay: Duration = .zero
+            _ cursor: Int, refresh: Bool = false, paging: String? = nil, delay: Duration = .zero,
+            keepingTail: Bool = true
         ) -> ListTicket {
             serial += 1
             let ticket = ListTicket(
                 query: query!, generation: generation, cursor: cursor, refresh: refresh, paging: paging,
-                delay: delay, serial: serial
+                delay: delay, serial: serial, keepsTail: keepingTail
             )
             inFlight = ticket
             return ticket
@@ -195,10 +216,13 @@ public extension GitHub {
         @discardableResult
         public mutating func more(atEnd: Bool = false) -> ListTicket? {
             guard let query else { return nil }
-            if atEnd, query.warm {
+            if atEnd, query.warm || query.keepsFirstPage {
                 demand = true
             }
             guard inFlight == nil else { return nil }
+            if retryFirst {
+                return revalidate()
+            }
             if query.warm, !live {
                 guard !rows.isEmpty || again else { return nil }
                 // a page 1 still loading is asked for again, each time later.
@@ -233,6 +257,9 @@ public extension GitHub {
         /// (`has_more` true, or absent from an older server), or a live
         /// run whose next page was not asked for.
         public var offersMore: Bool {
+            if query?.keepsFirstPage == true, !rows.isEmpty, inFlight == nil, pageError == nil {
+                return next != nil
+            }
             guard query?.warm == true, !rows.isEmpty, inFlight == nil, pageError == nil, !again else { return false }
             return live ? next != nil : hasMore != false
         }
@@ -261,7 +288,9 @@ public extension GitHub {
                     phase = rows.isEmpty ? .failed("The server answered for another list") : phase
                     return false
                 }
-                if !ticket.query.warm {
+                if ticket.query.keepsFirstPage, ticket.cursor == 1 {
+                    applyOpenFirst(page, keepingTail: ticket.keepsTail, visible: visible)
+                } else if !ticket.query.warm {
                     append(page.items)
                     next = page.next
                 } else if ticket.cursor == 1 {
@@ -282,6 +311,23 @@ public extension GitHub {
                 fail(ticket, error)
             }
             return true
+        }
+
+        private mutating func applyOpenFirst(_ page: Page, keepingTail: Bool, visible: Set<Int>) {
+            retryFirst = false
+            if !keepingTail || firstPage?.items != page.items || firstPage?.next != page.next {
+                let old = rows
+                if rows != page.items {
+                    rows = []
+                    append(page.items)
+                    rebuilds += 1
+                    anchor = keep(old, visible).map { ListAnchor(id: $0, change: rebuilds) }
+                }
+                next = page.next
+            }
+            firstPage = page
+            again = demand && next != nil
+            demand = false
         }
 
         private mutating func append(_ items: [Item]) {
@@ -369,10 +415,14 @@ public extension GitHub {
                 unwarmed.insert(ticket.query.server)
                 query?.warm = false
                 _ = restart(refresh: false)
-            } else if status == 403 || (ticket.query.warm && status == 404) {
+            } else if (ticket.query.keepsFirstPage && Retained<Page>.loses(error))
+                || status == 403 || (ticket.query.warm && status == 404)
+            {
                 // a known denial: private rows go.
                 rows = []
                 next = nil
+                firstPage = nil
+                retryFirst = false
                 freshness = nil
                 revision = nil
                 live = false
@@ -384,6 +434,9 @@ public extension GitHub {
                 live = false
                 again = true
                 demand = true
+            } else if ticket.query.keepsFirstPage, ticket.cursor == 1, !rows.isEmpty {
+                retryFirst = true
+                pageError = message
             } else if rows.isEmpty {
                 next = ticket.cursor
                 phase = .failed(message)
@@ -429,6 +482,13 @@ public extension GitHub {
     }
 }
 
+extension GitHub.Page {
+    func matches(_ query: GitHub.ListQuery, cursor: Int) -> Bool {
+        repository.caseInsensitiveCompare(query.repository.fullName) == .orderedSame
+            && kind == query.kind && state == query.state && page == cursor
+    }
+}
+
 public extension EvClient {
     /// Reads `ticket`'s page after its delay. Nil when cancelled first,
     /// as when the person leaves the list: nothing is sent or applied.
@@ -439,11 +499,18 @@ public extension EvClient {
         guard !Task.isCancelled else { return nil }
         let result: Result<GitHub.Page, Error>
         do {
-            result = try await .success(githubList(
-                ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor,
-                warm: ticket.query.warm, refresh: ticket.refresh, paging: ticket.paging
-            ))
+            if ticket.cursor == 1, ticket.query.keepsFirstPage {
+                result = try await .success(githubOpenPages.read(ticket.query, refresh: ticket.refresh, using: self))
+            } else {
+                result = try await .success(githubList(
+                    ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor,
+                    warm: ticket.query.warm, refresh: ticket.refresh, paging: ticket.paging
+                ))
+            }
         } catch {
+            if ticket.cursor > 1, ticket.query.keepsFirstPage, GitHub.Retained<GitHub.Page>.loses(error) {
+                await forgetGitHubOpen(ticket.query)
+            }
             result = .failure(error)
         }
         return Task.isCancelled ? nil : result

@@ -68,6 +68,26 @@ public extension EvClient {
         }
     }
 
+    /// An issue captured by the server into its own input directory.
+    struct GitHubIssueInput: Hashable, Sendable {
+        public let number: Int
+        public let url: URL
+
+        public init?(number: Int, address: String?, repository: GitHub.Repository) {
+            guard number > 0, let address, let url = URL(string: address),
+                  url.scheme == "https", url.host() != nil, url.user() == nil, url.password() == nil,
+                  url.query() == nil, url.fragment() == nil,
+                  url.path().caseInsensitiveCompare("/\(repository.fullName)/issues/\(number)") == .orderedSame
+            else { return nil }
+            self.number = number
+            self.url = url
+        }
+
+        public var repositoryURL: URL {
+            url.deletingLastPathComponent().deletingLastPathComponent()
+        }
+    }
+
     /// A step of preparing a session from inputs: what the server does now,
     /// then the session.
     enum Preparation: Sendable, Equatable {
@@ -85,6 +105,7 @@ public extension EvClient {
     func createSession(
         id: String,
         from repositories: [Repository],
+        issues: [GitHubIssueInput] = [],
         project: String? = nil,
         permissions: String? = nil,
         provider: String? = nil,
@@ -94,8 +115,7 @@ public extension EvClient {
         let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
         var body: [String: Any] = [
             "id": id,
-            // each is a checkout of its own, side by side in the session.
-            "inputs": repositories.map(\.input),
+            "inputs": Self.sessionInputs(repositories, issues: issues),
         ]
         body["project_id"] = nonempty(project)
         var settings: [String: String] = [:]
@@ -141,6 +161,22 @@ public extension EvClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    static func sessionInputs(_ repositories: [Repository], issues: [GitHubIssueInput]) -> [[String: String]] {
+        var inputs = repositories.map(\.input)
+        var names = Set(repositories.map(\.name))
+        for issue in issues {
+            let stem = "issue-\(issue.number)"
+            var name = stem
+            var copy = 2
+            while !names.insert(name).inserted {
+                name = "\(stem)-\(copy)"
+                copy += 1
+            }
+            inputs.append(["name": name, "github_issue": issue.url.absoluteString])
+        }
+        return inputs
     }
 
     /// One frame of a preparation stream; nil for pings and unknown frames.

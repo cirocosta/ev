@@ -62,6 +62,11 @@ enum Motion {
     static func toggle(_ reduced: Bool) -> Animation? {
         reduced ? nil : .snappy(duration: 0.25)
     }
+
+    /// A composer changes its cue and accent without moving the draft.
+    static func mode(_ reduced: Bool) -> Animation? {
+        reduced ? nil : .smooth(duration: 0.18)
+    }
 }
 
 enum Measure {
