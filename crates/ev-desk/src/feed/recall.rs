@@ -64,6 +64,9 @@ impl RecallControls {
         list: &FeedList,
     ) -> Option<usize> {
         let feed = Id::new("feed");
+        if self.restore_focus.is_some() && ui.focused() != Some(ui.scoped(feed)) {
+            self.restore_focus = None;
+        }
         let area = ui.rect(feed)?;
         let mut activation = None;
         for shown in &self.shown {
@@ -131,12 +134,10 @@ impl RecallControls {
             });
         }
         let (_, index, id, was_open) = activation?;
-        if was_open {
-            self.restore_focus = Some(id);
-        } else {
-            // The trailing control can be far offscreen. Leave focus in the feed.
-            ui.focus(feed);
-        }
+        self.restore_focus = was_open.then_some(id);
+        // Either destination can be offscreen. Keep focus in the feed until a
+        // collapsed control is visible, and only restore while it still owns focus.
+        ui.focus(feed);
         Some(index)
     }
 }

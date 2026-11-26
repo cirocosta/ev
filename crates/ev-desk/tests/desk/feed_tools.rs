@@ -530,6 +530,58 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
 }
 
 #[test]
+fn a_delayed_recall_collapse_does_not_steal_composer_focus() {
+    use ev_desk::staged_feed::{FeedWorld, journal};
+    use ev_host::{Button, Event, Pointer, PointerKind};
+
+    let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
+    let control = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
+    let turn = rows_where(&mut rig, |body| matches!(body, RowBody::Turn(_)))[0];
+    let second = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[1].0;
+    let last = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)))
+        .into_iter()
+        .take_while(|(at, _)| *at < second)
+        .last()
+        .unwrap();
+    rig.desk().toggle_fold(control.0).unwrap();
+    rig.desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface_mut()
+        .scroll_to(ev_ui::surface::Anchor::Row {
+            id: last.1,
+            offset: 0.0,
+        });
+    rig.nudge();
+    let (x, y, w, h) = rig.rect_of("View less").unwrap();
+    let point = (x + w / 2.0, y + h / 2.0);
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Down, point)
+            .with_button(Button::Left)
+            .with_clicks(1),
+    ));
+    rig.pump();
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, point)
+            .with_button(Button::Left)
+            .with_clicks(1),
+    ));
+    rig.script.frame_now(rig.window);
+    assert_eq!(rig.desk().feed().unwrap().fold_open(control.0), Some(false));
+    // Clip the preview before its control can be declared again.
+    rig.desk().toggle_fold(turn.0).unwrap();
+    rig.nudge();
+    assert!(rig.rect_of("View more (253)").is_none());
+    let composer = rig.composer_rect();
+    rig.click(composer.x + composer.w / 2.0, composer.y + composer.h / 2.0);
+    let focus = rig.script.handler().focused_node_id().unwrap();
+    screen::reveal(&mut rig, control.1);
+    assert!(rig.rect_of("View more (253)").is_some());
+    assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+}
+
+#[test]
 fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
     use ev_desk::staged_feed::{FeedWorld, journal};
     use ev_host::{Event, Pointer, PointerKind, code};
