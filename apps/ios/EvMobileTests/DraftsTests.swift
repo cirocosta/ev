@@ -415,3 +415,92 @@ struct DraftTypingTests {
         #expect(relaunched.all[target]?.submission?.operation.id == a.id)
     }
 }
+
+/// Send's barrier write failing with typing not yet on disk (#1708): the
+/// typing must not stay "saving" for ever. It reads as not saved, with
+/// Save Again, and nothing is sent.
+@MainActor
+struct DraftSendBarrierFailureTests {
+    private func typed(_ drafts: Drafts, _ body: String) {
+        var draft = drafts.draft(target, base: nil)
+        draft.edit(body: body)
+        drafts.type(draft)
+    }
+
+    private func failedSend(_ drafts: Drafts) async -> Int {
+        var posts = 0
+        await #expect(throws: (any Error).self) {
+            try await drafts.submit(target, base: nil, make: comment) { _ in posts += 1 }
+        }
+        return posts
+    }
+
+    private func expectRecovers(_ drafts: Drafts, _ shelf: GitHub.DraftShelf, _ jam: Jam, posts: Int) throws {
+        #expect(posts == 0, "nothing leaves without its id kept")
+        #expect(drafts.saving.isEmpty, "not left saving with nothing on its way")
+        #expect(drafts.unsaved.contains(target), "the typing reads as not saved, with Save Again")
+        #expect(drafts.all[target]?.submission == nil, "the draft is as it was")
+        #expect(drafts.all[target]?.body == "typed, then sent")
+        try jam.unjam(restoring: nil)
+        #expect(drafts.saveAgain())
+        let reopened = Drafts(shelf: shelf)
+        #expect(reopened.all[target]?.body == "typed, then sent")
+        #expect(reopened.all[target]?.submission == nil)
+    }
+
+    /// Receipts and removals write through the same barrier: one that
+    /// fails takes the waiting typing with it into the warning.
+    @Test func aFailedRemovalDoesNotStrandTyping() throws {
+        let shelf = shelf()
+        let jam = Jam(shelf: shelf)
+        let drafts = Drafts(shelf: shelf, rest: .seconds(60))
+        let other = try GitHub.DraftTarget(
+            server: #require(URL(string: "http://127.0.0.1:7448")), repository: GitHub.Repository(
+                owner: "o",
+                name: "r"
+            ),
+            purpose: "comment", kind: .issue, number: 8
+        )
+        drafts.put(drafts.draft(other, base: nil))
+        typed(drafts, "typed, then sent")
+        try jam.jam()
+        drafts.remove(other)
+        #expect(drafts.saving.isEmpty)
+        #expect(drafts.unsaved.contains(target))
+        try jam.unjam(restoring: nil)
+        #expect(drafts.saveAgain())
+        #expect(Drafts(shelf: shelf).all[target]?.body == "typed, then sent")
+    }
+
+    /// The edit waits for its rest when Send comes.
+    @Test func withTheEditWaitingForItsRest() async throws {
+        let shelf = shelf()
+        let jam = Jam(shelf: shelf)
+        let drafts = Drafts(shelf: shelf, rest: .seconds(60))
+        typed(drafts, "typed, then sent")
+        try jam.jam()
+        let posts = await failedSend(drafts)
+        try expectRecovers(drafts, shelf, jam, posts: posts)
+    }
+
+    /// The edit's write was asked for and waits in the writer when Send
+    /// comes; Send's write replaces it.
+    @Test func withTheEditQueuedInTheWriter() async throws {
+        let shelf = shelf()
+        let jam = Jam(shelf: shelf)
+        let drafts = Drafts(shelf: shelf, rest: .seconds(60))
+        let release = drafts.holdWriter()
+        typed(drafts, "typed, then sent")
+        drafts.flush()
+        try jam.jam()
+        // Send waits behind the held writer; let it go once Send is in line.
+        Task.detached {
+            try? await Task.sleep(for: .milliseconds(100))
+            release()
+        }
+        let posts = await failedSend(drafts)
+        // any answer still to come from the writer has come.
+        try await Task.sleep(for: .milliseconds(50))
+        try expectRecovers(drafts, shelf, jam, posts: posts)
+    }
+}

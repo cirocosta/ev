@@ -126,6 +126,11 @@ final class Drafts {
         return unsaved.isEmpty
     }
 
+    /// Stops the writer until the returned call, for tests.
+    func holdWriter() -> @Sendable () -> Void {
+        writer.hold()
+    }
+
     /// Waits until every write asked for has answered.
     func settled() async {
         while answered < asked {
@@ -210,8 +215,22 @@ final class Drafts {
         // waited for. Nothing leaves until the id is on disk.
         resting?.cancel()
         resting = nil
-        try writer.now(Array(next.values))
+        // this write stands in for every write asked before it, which the
+        // writer drops, and for the rest's: they answer here or never.
         (asked, answered) = (edits, edits)
+        do {
+            try writer.now(Array(next.values))
+        } catch {
+            // nothing is sent, and the draft stays as it was; typing not
+            // yet on disk reads as not saved, with Save Again, rather than
+            // as saving for ever with nothing on its way.
+            if !saving.isEmpty {
+                unsaved.formUnion(saving)
+                saving = []
+                saveError = ErrorText(error) ?? "The save was cancelled."
+            }
+            throw error
+        }
         all = next
         cleared()
         if !saving.isEmpty {
@@ -295,5 +314,13 @@ final class DraftWriter: Sendable {
     func now(_ drafts: [GitHub.Draft]) throws {
         waiting.withLock { $0 = nil }
         try queue.sync { try shelf.save(drafts) }
+    }
+
+    /// Stops the writer until the returned call: for tests that need a
+    /// write to still be waiting when another comes.
+    func hold() -> @Sendable () -> Void {
+        let gate = DispatchSemaphore(value: 0)
+        queue.async { gate.wait() }
+        return { gate.signal() }
     }
 }
