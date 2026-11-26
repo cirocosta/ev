@@ -329,10 +329,18 @@ impl Observation {
         }
     }
 }
+type ObservationKey = (String, String);
+type ObservationCell = Arc<Mutex<Observation>>;
+
+fn observation_key(handle: &RemoteHandle) -> ObservationKey {
+    (handle.machine.clone(), handle.session.clone())
+}
+
 pub struct RemotePool {
     resolve: Resolver,
     list: Listing,
-    observations: Mutex<HashMap<(String, String), Observation>>,
+    // Release the index before taking a cell lock; replay can fold a large batch.
+    observations: Mutex<HashMap<ObservationKey, ObservationCell>>,
 }
 impl RemotePool {
     pub fn new(resolve: Resolver, list: Listing) -> Self {
@@ -341,6 +349,31 @@ impl RemotePool {
             list,
             observations: Mutex::default(),
         }
+    }
+    fn observation(&self, handle: &RemoteHandle) -> ObservationCell {
+        lock(&self.observations)
+            .entry(observation_key(handle))
+            .or_default()
+            .clone()
+    }
+    fn cached_observation(&self, handle: &RemoteHandle) -> Option<ObservationCell> {
+        lock(&self.observations)
+            .get(&observation_key(handle))
+            .cloned()
+    }
+    fn with_observation<T>(
+        &self,
+        handle: &RemoteHandle,
+        f: impl FnOnce(&mut Observation) -> T,
+    ) -> T {
+        f(&mut lock(&self.observation(handle)))
+    }
+    fn has_input(&self, client: &Client, handle: &RemoteHandle, input: &Input) -> bool {
+        self.cached_observation(handle).is_some_and(|cell| {
+            let observation = lock(&cell);
+            observation.endpoint.as_ref() == Some(client.endpoint())
+                && observation.state.seen(&input.id)
+        })
     }
     fn client(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Client> {
         check(cancel)?;
@@ -387,12 +420,10 @@ impl RemotePool {
             ));
         }
         if let Some(controller) = info["controller"].as_str() {
-            let mut cache = lock(&self.observations);
-            let observation = cache
-                .entry((handle.machine.clone(), handle.session.clone()))
-                .or_default();
-            observation.bind_endpoint(client.endpoint());
-            observation.controller = controller.into();
+            self.with_observation(handle, |observation| {
+                observation.bind_endpoint(client.endpoint());
+                observation.controller = controller.into();
+            });
         }
         Ok(())
     }
@@ -404,12 +435,7 @@ impl RemotePool {
         cancel: &AtomicBool,
     ) -> Result<()> {
         check(cancel)?;
-        if lock(&self.observations)
-            .get(&(handle.machine.clone(), handle.session.clone()))
-            .is_some_and(|o| {
-                o.endpoint.as_ref() == Some(client.endpoint()) && o.state.seen(&input.id)
-            })
-        {
+        if self.has_input(client, handle, input) {
             return Ok(());
         }
         match client
@@ -420,13 +446,7 @@ impl RemotePool {
             Err(error) if error.code == ErrorCode::Unavailable => {
                 self.observe_on(client, handle, cancel)
                     .map_err(|_| error.clone())?;
-                let cache = lock(&self.observations);
-                if cache
-                    .get(&(handle.machine.clone(), handle.session.clone()))
-                    .is_some_and(|o| {
-                        o.endpoint.as_ref() == Some(client.endpoint()) && o.state.seen(&input.id)
-                    })
-                {
+                if self.has_input(client, handle, input) {
                     Ok(())
                 } else {
                     Err(error)
@@ -460,11 +480,14 @@ impl RemotePool {
         deadline: Option<std::time::Instant>,
     ) -> Result<Value> {
         check(cancel)?;
-        let key = (handle.machine.clone(), handle.session.clone());
-        let after = lock(&self.observations)
-            .get(&key)
-            .filter(|observation| observation.endpoint.as_ref() == Some(client.endpoint()))
-            .map_or(0, |observation| observation.state.last_seq);
+        let after = self.cached_observation(handle).map_or(0, |cell| {
+            let observation = lock(&cell);
+            if observation.endpoint.as_ref() == Some(client.endpoint()) {
+                observation.state.last_seq
+            } else {
+                0
+            }
+        });
         let (events, complete) = match client.child_event_batch(
             &handle.session,
             after,
@@ -479,30 +502,27 @@ impl RemotePool {
             Err(error) => return Err(remote_error(&error)),
         };
         check(cancel)?;
-        let mut cache = lock(&self.observations);
-        let observation = cache.entry(key).or_default();
-        if after != 0
-            && (observation.endpoint.as_ref() != Some(client.endpoint())
-                || observation.state.last_seq < after)
-        {
-            return Err(SessionError::unavailable(
-                "remote child route changed during observation",
-            ));
-        }
-        observation.bind_endpoint(client.endpoint());
-        observation.apply(handle, events)?;
-        if !complete {
-            return Err(SessionError::unavailable(
-                "remote child replay is catching up",
-            ));
-        }
-        Ok(observation.snapshot(handle))
+        self.with_observation(handle, |observation| {
+            if after != 0
+                && (observation.endpoint.as_ref() != Some(client.endpoint())
+                    || observation.state.last_seq < after)
+            {
+                return Err(SessionError::unavailable(
+                    "remote child route changed during observation",
+                ));
+            }
+            observation.bind_endpoint(client.endpoint());
+            observation.apply(handle, events)?;
+            if !complete {
+                return Err(SessionError::unavailable(
+                    "remote child replay is catching up",
+                ));
+            }
+            Ok(observation.snapshot(handle))
+        })
     }
     fn expect_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
-        lock(&self.observations)
-            .entry((handle.machine.clone(), handle.session.clone()))
-            .or_default()
-            .expect_task(parent, input)
+        self.with_observation(handle, |observation| observation.expect_task(parent, input))
     }
 }
 impl RemoteChildren for RemotePool {
@@ -1859,5 +1879,40 @@ pub(crate) mod tests {
         assert_eq!(live["approval"]["id"], "approval");
         let requests = server.join().unwrap();
         assert!(requests[1].contains("events?after=256"));
+    }
+
+    #[test]
+    fn held_child_observation_does_not_block_another_child() {
+        let pool = pool("http://127.0.0.1:1".into());
+        let held = fixture_handle();
+        let other = RemoteHandle {
+            session: "c".repeat(32),
+            ..held.clone()
+        };
+        let (ready, started) = std::sync::mpsc::sync_channel(0);
+        let (release, released) = std::sync::mpsc::channel();
+        let (read, observed) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool = &pool;
+            scope.spawn(move || {
+                pool.with_observation(&held, |_| {
+                    ready.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+            });
+            started.recv().unwrap();
+            scope.spawn(|| {
+                pool.with_observation(&other, |state| {
+                    read.send(state.state.last_seq).unwrap();
+                });
+            });
+            let result = observed.recv_timeout(Duration::from_secs(1));
+            release.send(()).unwrap();
+            assert_eq!(
+                result,
+                Ok(0),
+                "an unrelated cursor read waited for the held replay"
+            );
+        });
     }
 }
