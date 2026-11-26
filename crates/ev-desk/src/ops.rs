@@ -581,8 +581,7 @@ impl Desk {
         if self.quit_blocked() {
             return;
         }
-        self.shutdown();
-        self.quit_requested = true;
+        self.quit_requested = self.try_shutdown();
     }
 
     /// Whether unsaved file edits stop the window from ending: it shows
@@ -631,19 +630,19 @@ impl Desk {
             if let Some(window) = cx.native_window() {
                 window.hide();
             }
-        } else {
-            self.shutdown();
+        } else if !self.try_shutdown() {
+            cx.handled();
+            cx.request_frame();
         }
     }
 
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
-        if let Some(dictation) = &mut self.dictation {
-            dictation.stop();
-        }
-        self.dismiss_expansion(false);
-        self.expansion.accepted_close();
+        self.try_shutdown();
+    }
+
+    fn try_shutdown(&mut self) -> bool {
         self.remember();
         // the cursor lines of the open files, as they are now
         if let Some(persist) = &self.persist {
@@ -651,14 +650,40 @@ impl Desk {
         }
         self.remember_draft();
         self.remember_layout();
-        if let Some(persist) = self.persist.take()
-            && let Err(error) = persist.flush()
-        {
-            self.notify(format!("Could not save workspace state: {error}"));
+        if let Some(persist) = self.persist.take() {
+            // AppKit needs an answer in the quit callback. Keep JSON and
+            // file work on the worker, but wait before answering the host.
+            let failure = std::thread::scope(|scope| {
+                scope
+                    .spawn(move || match persist.flush() {
+                        Ok(()) => None,
+                        Err(error) if persist.blocks_exit(&error) => Some((Some(persist), error)),
+                        Err(error) => Some((None, error)),
+                    })
+                    .join()
+                    .expect("persistence flush worker")
+            });
+            match failure {
+                Some((Some(persist), error)) => {
+                    self.persist = Some(persist);
+                    self.notify(format!("Workspace state not saved. Your drafts are still open. Fix the problem and try again: {error}"));
+                    return false;
+                }
+                Some((None, error)) => {
+                    self.notify(format!("Could not save workspace state: {error}"));
+                }
+                None => {}
+            }
         }
+        if let Some(dictation) = &mut self.dictation {
+            dictation.stop();
+        }
+        self.dismiss_expansion(false);
+        self.expansion.accepted_close();
         // the socket and the lock go with the owner
         self.owner = None;
         self.retire_file_previews();
+        true
     }
 
     // -- second launches -------------------------------------------------

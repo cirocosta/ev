@@ -454,6 +454,34 @@ fn a_system_quit_flushes_the_records_and_asks_the_host_to_quit() {
 }
 
 #[test]
+fn a_system_quit_can_retry_a_failed_save_without_editing_the_draft() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let (persist, restored) = Persist::open(records.clone()).expect("open");
+    let (mut setup, firehose) = showcase::setup(calm(), 1);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    let key = key_of(&rig, 0);
+    let path = records.workbench();
+    std::fs::create_dir_all(&path).expect("block atomic replacement");
+    rig.type_text("keep this exact draft");
+    for _ in 0..2 {
+        rig.script.command(Command::QuitRequested);
+        rig.pump();
+        assert!(!rig.script.host().quit_called);
+        assert!(!rig.desk().quit_requested());
+    }
+    std::fs::remove_dir(path).expect("allow atomic replacement");
+    rig.script.command(Command::QuitRequested);
+    rig.pump();
+    assert!(rig.script.host().quit_called);
+    let (_, restored) = Persist::open(records).expect("reopen");
+    assert_eq!(restored.session(&key).draft, "keep this exact draft");
+}
+
+#[test]
 fn a_middle_click_closes_a_tab_and_the_title_is_cut_by_the_toolkit() {
     let mut rig = Rig::new_paused(calm(), 3);
     rig.ready();
