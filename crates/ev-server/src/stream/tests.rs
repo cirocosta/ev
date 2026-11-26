@@ -840,6 +840,38 @@ async fn prepared_work_out_of_time_stops_before_its_error() {
     assert!(seen.try_recv().is_ok());
 }
 
+#[tokio::test]
+async fn prepared_work_keeps_success_after_deadline() {
+    let (_root, app, session) = fixture();
+    drop(session);
+    let body = prepared(app, "working", Duration::from_millis(50), |cancel, _| {
+        while !cancel.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok::<_, ev_session::SessionError>(json!("ready after cancellation"))
+    })
+    .into_body();
+    let bytes = tokio::time::timeout(Duration::from_secs(5), body.collect())
+        .await
+        .expect("the stream ends")
+        .unwrap()
+        .to_bytes();
+    let frames: Vec<Value> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let terminal: Vec<_> = frames
+        .iter()
+        .filter(|frame| matches!(frame["type"].as_str(), Some("result" | "error")))
+        .collect();
+    assert_eq!(
+        terminal,
+        [&json!({"type":"result","result":"ready after cancellation"})]
+    );
+    assert_eq!(frames.last(), Some(terminal[0]));
+}
+
 #[test]
 fn replay_pieces_make_the_chunks_of_their_concatenation() {
     let live = b"{\"type\":\"live\"}\n".to_vec();

@@ -699,19 +699,24 @@ pub(crate) fn prepared<E: Into<ServerError> + Send + 'static>(
                     },
                     ()=sender.closed()=>return true,
                     _=shutdown.changed()=>return true,
-                    ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;failed(ev_session::SessionError::unavailable("the work timed out; retry the same request"))},
+                    ()=&mut deadline=>{
+                        cancel.cancel();
+                        let frame=match (&mut worker).await {
+                            Ok(Ok(result))=>json!({"type":"result","result":result}),
+                            _=>failed(ev_session::SessionError::unavailable("the work timed out; retry the same request")),
+                        };
+                        if let Ok(bytes)=line(&frame){let _=send(&sender,bytes).await;}
+                        return false;
+                    },
                     Some(message)=step.recv()=>json!({"type":"progress","message":message}),
                     _=heartbeat.tick()=>json!({"type":"ping"}),
                 };
-                // the timeout's error is the only terminal frame; its worker
-                // has already stopped.
-                let terminal = next["type"] == "error";
                 let sent = match line(&next) {
                     Ok(bytes) => send(&sender, bytes).await,
                     Err(_) => false,
                 };
-                if !sent || terminal {
-                    return !terminal;
+                if !sent {
+                    return true;
                 }
             }
         }
