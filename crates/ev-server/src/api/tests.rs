@@ -2979,7 +2979,7 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
 
 #[tokio::test]
 async fn settings_changes_reach_the_next_claude_turn() {
-    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+    use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
     let (root, mut app) = settings_fixture();
     // use the saved catalog with a private runtime environment and auth directory.
@@ -2989,7 +2989,7 @@ async fn settings_changes_reach_the_next_claude_turn() {
     config.provider = Arc::new(ev_provider::Factory {
         home: config.config_directory.clone(),
         codex_home: root.path().join("codex"),
-        environment: Default::default(),
+        environment: BTreeMap::new(),
         version: app.config.build.clone(),
     });
     app.shared_mut().sessions = Arc::new(ev_session::Manager::open(config).unwrap());
