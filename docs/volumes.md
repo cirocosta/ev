@@ -54,6 +54,7 @@ side writes.
 | `volume:HANDLE[/PATH]` | Another volume, or the directory `PATH` in it. |
 | `dir:PATH` | A directory on the server's machine, without the files that Git ignores. |
 | `github-pr:URL` | A pull request's description and discussion, and a checkout of its head in `NAME/checkout`; see [GitHub](github.md#a-pull-request-as-a-session-input). |
+| `github-issue:URL` | A GitHub issue and its comments in `NAME/issue.json`. Combine it with a Git input when work needs a checkout. See [GitHub](github.md#github-issues-as-session-inputs). |
 
 Rules that apply to inputs:
 

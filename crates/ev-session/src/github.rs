@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 pub mod capture;
 mod checks;
 mod files;
+mod issue_input;
 mod logs;
 mod warm;
 mod writes;
@@ -382,7 +383,15 @@ impl Service {
         if !valid_segment(owner) || !valid_segment(name) {
             return Err(SessionError::invalid("a repository is owner/name"));
         }
-        let settings = self.settings()?;
+        self.access_configured(owner, name, self.settings()?).await
+    }
+
+    async fn access_configured(
+        &self,
+        owner: &str,
+        name: &str,
+        settings: Settings,
+    ) -> Result<Access> {
         let listed = settings
             .repositories
             .iter()
@@ -563,8 +572,39 @@ impl Service {
     /// A repository and what the server's account may do in it.
     pub async fn repository(&self, owner: &str, name: &str) -> Result<Value> {
         let access = self.access(owner, name).await?;
-        let viewer = self.viewer(&access).await?;
-        Ok(json!({"full_name": access.repository(), "viewer": viewer}))
+        let (viewer, counts) = tokio::join!(self.viewer(&access), self.open_counts(&access));
+        Ok(json!({
+            "full_name": access.repository(),
+            "viewer": viewer?,
+            "open_issues": counts.0,
+            "open_pulls": counts.1,
+        }))
+    }
+
+    async fn open_counts(&self, access: &Access) -> (Option<u64>, Option<u64>) {
+        let query = "query OpenCounts($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(first:1,states:OPEN){totalCount} pullRequests(first:1,states:OPEN){totalCount}}}";
+        let body =
+            json!({"query": query, "variables": {"owner": access.owner, "name": access.name}});
+        let Ok(answer) = self
+            .request(
+                &access.settings,
+                Method::POST,
+                graphql_path(&access.settings),
+                &[],
+                Some(&body),
+            )
+            .await
+        else {
+            return (None, None);
+        };
+        if !answer.status.is_success() {
+            return (None, None);
+        }
+        let repository = &answer.body["data"]["repository"];
+        (
+            repository["issues"]["totalCount"].as_u64(),
+            repository["pullRequests"]["totalCount"].as_u64(),
+        )
     }
 
     async fn viewer(&self, access: &Access) -> Result<Value> {
@@ -633,10 +673,14 @@ impl Service {
     /// An issue with its conversation.
     pub async fn issue(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self.access(owner, name).await?;
+        self.issue_detail(&access, number).await
+    }
+
+    async fn issue_detail(&self, access: &Access, number: u64) -> Result<Value> {
         let path = format!("/issues/{number}");
         let (issue, viewer) = tokio::try_join!(
-            self.get(&access, &path, &[], "the issue"),
-            self.viewer(&access),
+            self.get(access, &path, &[], "the issue"),
+            self.viewer(access),
         )?;
         if issue.body.get("pull_request").is_some() {
             return Err(SessionError::new(
@@ -646,7 +690,7 @@ impl Service {
         }
         let (comments, complete) = self
             .all_pages(
-                &access,
+                access,
                 &format!("/issues/{number}/comments"),
                 &[],
                 "comments",
@@ -728,6 +772,14 @@ impl Service {
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default()),
             "complete": comments.1 && reviews.1 && inline.1,
         }))
+    }
+}
+
+fn graphql_path(settings: &Settings) -> &'static str {
+    if settings.api_url.trim_end_matches('/').ends_with("/api/v3") {
+        "/../graphql"
+    } else {
+        "/graphql"
     }
 }
 

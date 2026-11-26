@@ -9,10 +9,61 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use tokio_util::sync::CancellationToken;
 
-pub(super) const JIRA_RESOURCE: &str = "jira";
-pub(super) const JIRA_FILE: &str = "issue.json";
+pub(super) const ISSUE_FILE: &str = "issue.json";
 // The pretty-printed capture can exceed the upstream response size.
-pub(super) const MAX_JIRA_CAPTURE: u64 = 8 << 20;
+pub(super) const MAX_ISSUE_CAPTURE: u64 = 8 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IssueSource {
+    Jira,
+    GitHub,
+}
+
+impl IssueSource {
+    /// The journal's typed input field.
+    pub(super) fn field(self) -> &'static str {
+        match self {
+            Self::Jira => "jira",
+            Self::GitHub => "github_issue",
+        }
+    }
+
+    fn resource(self) -> &'static str {
+        match self {
+            Self::Jira => "jira",
+            Self::GitHub => "github-issue",
+        }
+    }
+
+    fn for_resource(resource: &str) -> Option<Self> {
+        match resource {
+            "jira" => Some(Self::Jira),
+            "github-issue" => Some(Self::GitHub),
+            _ => None,
+        }
+    }
+
+    pub(super) fn for_volume(volume: &Volume) -> Option<Self> {
+        Self::for_resource(volume.labels.get("resource")?)
+    }
+
+    pub(super) fn for_input(input: &VolumeInput) -> Option<Self> {
+        if !input.jira.is_empty() {
+            Some(Self::Jira)
+        } else if !input.github_issue.is_empty() {
+            Some(Self::GitHub)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Jira => "Jira",
+            Self::GitHub => "GitHub issue",
+        }
+    }
+}
 
 impl Manager {
     pub(super) fn resolve_jira(
@@ -25,14 +76,10 @@ impl Manager {
             async { self.jira().capture(&input.jira).await.map_err(jira_error) },
             cancellation,
         )?;
-        if bytes.len() as u64 > MAX_JIRA_CAPTURE {
+        if bytes.len() as u64 > MAX_ISSUE_CAPTURE {
             return Err(jira_error(jira::Error::Upstream));
         }
-        let volume = publish_capture(
-            volumes,
-            &[(JIRA_FILE, bytes)],
-            BTreeMap::from([("resource".into(), JIRA_RESOURCE.into())]),
-        )?;
+        let volume = publish_issue(volumes, IssueSource::Jira, bytes)?;
         Ok(VolumeInput {
             name: input.name.clone(),
             jira,
@@ -40,6 +87,36 @@ impl Manager {
             ..VolumeInput::default()
         })
     }
+
+    pub(super) fn resolve_github_issue(
+        service: &github::Service,
+        input: &VolumeInput,
+        volumes: &Volumes,
+        cancellation: &CancellationToken,
+    ) -> Result<VolumeInput> {
+        let (github_issue, bytes) =
+            run_source_read(service.capture_issue(&input.github_issue), cancellation)?;
+        if bytes.len() as u64 > MAX_ISSUE_CAPTURE {
+            return Err(SessionError::unavailable(
+                "the GitHub issue capture is too large",
+            ));
+        }
+        let volume = publish_issue(volumes, IssueSource::GitHub, bytes)?;
+        Ok(VolumeInput {
+            name: input.name.clone(),
+            github_issue,
+            volume,
+            ..VolumeInput::default()
+        })
+    }
+}
+
+fn publish_issue(volumes: &Volumes, source: IssueSource, bytes: Vec<u8>) -> Result<String> {
+    publish_capture(
+        volumes,
+        &[(ISSUE_FILE, bytes)],
+        BTreeMap::from([("resource".into(), source.resource().into())]),
+    )
 }
 
 fn jira_error(error: jira::Error) -> SessionError {
@@ -112,10 +189,14 @@ pub(super) fn publish_capture(
     };
     match volumes.stage(&spec).map_err(dirty_as_conflict)? {
         Stage::Live(volume) => {
-            if super::is_jira_capture(&volume) {
+            if let Some(source) = spec
+                .labels
+                .get("resource")
+                .and_then(|resource| IssueSource::for_resource(resource))
+            {
                 // stage released its exclusive lock; pin the live volume again.
                 let reader = volumes.reader(&spec.handle).map_err(dirty_as_conflict)?;
-                verified_jira_bytes(reader.volume(), &spec.handle)?;
+                verified_issue_bytes(reader.volume(), &spec.handle, source)?;
                 return Ok(spec.handle);
             }
             Ok(volume.handle)
@@ -138,20 +219,29 @@ fn capture_digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> S
     github::hex(&hash.finalize())
 }
 
-pub(super) fn verified_jira_bytes(volume: &Volume, expected: &str) -> Result<Vec<u8>> {
-    let invalid = || SessionError::conflict("stored Jira capture failed integrity verification");
-    if volume.handle != expected || !super::is_jira_capture(volume) {
+pub(super) fn verified_issue_bytes(
+    volume: &Volume,
+    expected: &str,
+    source: IssueSource,
+) -> Result<Vec<u8>> {
+    let invalid = || {
+        SessionError::conflict(format!(
+            "stored {} capture failed integrity verification",
+            source.label()
+        ))
+    };
+    if volume.handle != expected || IssueSource::for_volume(volume) != Some(source) {
         return Err(invalid());
     }
-    let bytes = read_jira_bytes(volume).map_err(|_| invalid())?;
-    if capture_digest([(JIRA_FILE, bytes.as_slice())]) != expected {
+    let bytes = read_issue_bytes(volume).map_err(|_| invalid())?;
+    if capture_digest([(ISSUE_FILE, bytes.as_slice())]) != expected {
         return Err(invalid());
     }
     Ok(bytes)
 }
 
-fn read_jira_bytes(volume: &Volume) -> io::Result<Vec<u8>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Jira capture files");
+fn read_issue_bytes(volume: &Volume) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid issue capture files");
     let directory = open(
         &volume.path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -161,7 +251,7 @@ fn read_jira_bytes(volume: &Volume) -> io::Result<Vec<u8>> {
     for entry in Dir::read_from(&directory)? {
         match entry?.file_name().to_bytes() {
             b"." | b".." => {}
-            name if name == JIRA_FILE.as_bytes() && !found => found = true,
+            name if name == ISSUE_FILE.as_bytes() && !found => found = true,
             _ => return Err(invalid()),
         }
     }
@@ -170,17 +260,17 @@ fn read_jira_bytes(volume: &Volume) -> io::Result<Vec<u8>> {
     }
     let file = File::from(openat(
         &directory,
-        JIRA_FILE,
+        ISSUE_FILE,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_JIRA_CAPTURE {
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_ISSUE_CAPTURE {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_JIRA_CAPTURE + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_JIRA_CAPTURE {
+    file.take(MAX_ISSUE_CAPTURE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ISSUE_CAPTURE {
         return Err(invalid());
     }
     Ok(bytes)

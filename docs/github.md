@@ -205,6 +205,22 @@ differs, the edit is rejected with `error.code` `conflict` and `current`.
 GitHub has no compare-and-swap for these edits: the check runs just before
 the request, so a change in between can still be replaced.
 
+## GitHub issues as session inputs
+
+```sh
+ev --input app=git:https://github.com/OWNER/REPO#main \
+  --input issue-42=github-issue:https://github.com/OWNER/REPO/issues/42 \
+  --input issue-57=github-issue:https://github.com/OWNER/REPO/issues/57 \
+  "plan a fix using issue-42/issue.json and issue-57/issue.json"
+```
+
+Each issue input copies its title, description, state and comments into
+`NAME/issue.json`. The `complete` flag says whether the comments fit in the
+server's discussion read. An input URL must use the configured GitHub web
+origin and name an allowed repository. The server reads it through its
+configured GitHub API and keeps the capture for retries of the same
+session. Each checkout is a separate Git input.
+
 ## A pull request as a session input
 
 ```sh

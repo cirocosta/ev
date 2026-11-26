@@ -1078,6 +1078,8 @@ impl Transcript {
             let describe = |input: &crate::VolumeInput| {
                 if !input.jira.is_empty() {
                     format!("{}=jira:{}", input.name, input.jira)
+                } else if !input.github_issue.is_empty() {
+                    format!("{}=github-issue:{}", input.name, input.github_issue)
                 } else if !input.directory.is_empty() {
                     format!("{}=dir:{}", input.name, input.directory)
                 } else if input.repository.is_empty() {
@@ -1092,7 +1094,7 @@ impl Transcript {
                 .inputs
                 .iter()
                 .filter_map(|input| {
-                    let revision = if input.jira.is_empty() {
+                    let revision = if input.jira.is_empty() && input.github_issue.is_empty() {
                         &input.commit
                     } else {
                         &input.volume

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Config, fs, new_id};
 
+mod github_issues;
 mod jira;
 
 struct Fixture {

@@ -181,17 +181,14 @@ impl Service {
         access: &Access,
         number: u64,
     ) -> Option<Vec<(u64, bool, bool)>> {
-        let api = access.settings.api_url.trim_end_matches('/');
-        let path = api
-            .strip_suffix("/api/v3")
-            .map_or_else(|| "/graphql".to_owned(), |_| "/../graphql".to_owned());
+        let path = super::graphql_path(&access.settings);
         let query = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
         let mut found = Vec::new();
         let mut after = Value::Null;
         for _ in 0..10 {
             let body = json!({"query": query, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
             let answer = self
-                .request(&access.settings, Method::POST, &path, &[], Some(&body))
+                .request(&access.settings, Method::POST, path, &[], Some(&body))
                 .await
                 .ok()?;
             if !answer.status.is_success() || answer.body.get("errors").is_some() {

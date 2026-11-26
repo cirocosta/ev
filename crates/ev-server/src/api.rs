@@ -190,6 +190,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         "journal-lineage-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
         ev_session::github::WARM_PULLS_CAPABILITY,
+        ev_protocol::GITHUB_ISSUE_INPUT,
     ];
     let jira = app
         .sessions

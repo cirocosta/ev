@@ -402,6 +402,11 @@ For an unpinned Git input, omit `branch` to use the remote's default
 branch. Preparation resolves that branch and records its name and commit.
 A request that supplies `commit` must also name a branch.
 
+An issue input is `{"name":"issue-42","github_issue":"https://github.com/OWNER/REPO/issues/42"}`.
+It writes `issue-42/issue.json` to the session volume. Combine one named
+input per issue with a separate Git input for a checkout. Servers that
+support this input advertise `github-issue-input-v1` in `GET /v1/info`.
+
 Over the network, `POST /v1/volume-sessions` refuses an input that
 copies the server's own files (a `directory`, or a `repository` given as
 an absolute path or a `file://` URL) with `403`, and ignores `env`. The
@@ -418,7 +423,7 @@ Without that file they answer `503`; for an unlisted repository, `403`.
 | Route | Access | Does |
 | --- | --- | --- |
 | `GET /v1/github` | client | The account and the configured repositories. |
-| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository. |
+| `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |
