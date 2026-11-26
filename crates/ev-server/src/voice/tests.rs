@@ -351,6 +351,15 @@ async fn legacy_shutdown_joins_after_dropped_replacement() {
 
 #[tokio::test(start_paused = true)]
 async fn legacy_replacement_drains_final_frame_before_connecting() {
+    legacy_replacement_drain(None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_dropped_replacement_keeps_sealed_relay_for_next_start() {
+    legacy_replacement_drain(Some("canceled")).await;
+}
+
+async fn legacy_replacement_drain(dropped_replacement: Option<&str>) {
     let (_root, app) = crate::api::tests::fixture(false);
     let service = Service::new(&app);
     service
@@ -384,12 +393,26 @@ async fn legacy_replacement_drains_final_frame_before_connecting() {
     *service.current.lock().await = Some(Running {
         owner,
         relay,
-        seal,
+        seal: seal.clone(),
         closing: false,
     });
     let (_, mut frames) = service.subscribe();
+    if let Some(session) = dropped_replacement {
+        let mut replacement = std::pin::pin!(service.control("client", legacy_start(session)));
+        assert!(futures_util::poll!(&mut replacement).is_pending());
+        assert!(seal.is_cancelled(), "start must have sealed A's relay");
+    }
     let mut replacement = std::pin::pin!(service.control("client", legacy_start("B")));
     assert!(futures_util::poll!(&mut replacement).is_pending());
+    assert!(seal.is_cancelled(), "start must be waiting for A's relay");
+    assert!(matches!(
+        frames.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(matches!(
+        finished.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
     resume.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         replacement.await.unwrap();
