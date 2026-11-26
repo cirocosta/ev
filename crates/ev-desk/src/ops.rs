@@ -3,7 +3,7 @@
 //! launches' requests. `app` holds the state and the frame.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ev_host::Time;
 use ev_live::{DirectorySnap, SessionKey};
@@ -731,8 +731,13 @@ impl Desk {
         let mut reloads = Vec::new();
         let mut sync_picker = false;
         let mut refill_picker = false;
-        while self.labels_mail_remaining > 0 {
+        let mut started = None;
+        for _ in 0..64 {
+            if self.labels_mail_remaining == 0 {
+                break;
+            }
             let Some(mail) = self.inbox.pop() else { break };
+            let start = *started.get_or_insert_with(Instant::now);
             match mail {
                 Mail::Request(Request::Activate) => self.bring_forward(),
                 Mail::Request(Request::Settings) => {
@@ -855,11 +860,15 @@ impl Desk {
                 Mail::Archived(host, key, report) => self.archived(host, &key, &report),
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
+            // budget between completions: one oversized answer still makes progress
+            if start.elapsed() >= Duration::from_millis(2) {
+                break;
+            }
         }
         if sync_picker || refill_picker {
             self.palette_sync_files(refill_picker);
         }
-        if self.labels_mail_remaining == 0 && self.inbox.waiting() {
+        if started.is_some() && self.inbox.waiting() {
             self.cx.waker.wake();
         }
         self.arm_pending(ui);
