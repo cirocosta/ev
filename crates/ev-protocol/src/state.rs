@@ -490,6 +490,7 @@ impl State {
                     .expect("validated delegation owner");
                 delegation.status.clone_from(&change.status);
                 delegation.text.clone_from(&change.text);
+                delegation.reason = change.reason;
                 delegation.stop_requested |= change.stop;
                 if change.remote_launch.is_some() {
                     delegation.remote_launch = change.remote_launch;

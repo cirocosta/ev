@@ -1086,8 +1086,8 @@ impl Run {
 
 /// What a tool call did, for the viewer to show without parsing the
 /// result text. A call sets at most one field, except that a shell run
-/// may add `tests` and a file change adds `diff`; unknown kinds are
-/// ignored.
+/// may add `tests`, a file change may add `diff`, and a subagent wait
+/// may add `subagents`; unknown kinds are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Facts {
@@ -1102,6 +1102,9 @@ pub struct Facts {
     pub read: Option<ReadFacts>,
     pub search: Option<SearchFacts>,
     pub subagent: Option<SubagentFacts>,
+    /// All results named by a multi-child Wait; `subagent` still names the first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubagentFacts>,
     pub plan: Option<Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<PlanProposal>,
@@ -1278,6 +1281,8 @@ pub struct SubagentFacts {
     pub child: String,
     pub machine: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DelegationReason>,
 }
 
 // plan step statuses.
@@ -1823,6 +1828,8 @@ pub struct DelegationChange {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DelegationReason>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stop: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1844,6 +1851,22 @@ pub enum RemoteLaunch {
     Admitting,
 }
 
+/// A machine-readable reason for a known terminal delegation failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationReason {
+    /// Scoped target discovery was saturated before child admission.
+    DiscoveryBusy,
+}
+
+impl DelegationReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DiscoveryBusy => "discovery_busy",
+        }
+    }
+}
+
 /// The ordered fold of one child launch and its result.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
@@ -1861,6 +1884,8 @@ pub struct DelegationState {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DelegationReason>,
     pub paused: bool,
     pub delivered: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1971,9 +1996,9 @@ impl DelegationState {
     }
 
     /// What the model reads in place of [`DelegationState::result_text`]:
-    /// the clipped copy of a long report, then a line that names each
-    /// owned item the stored report does not mention. `None` when the
-    /// model reads the delivery as the journal holds it.
+    /// the report (clipped if long), the known failure reason, and any
+    /// owned items the report does not mention. `None` when the model
+    /// reads the delivery as the journal holds it.
     ///
     /// The check is no parse: an item counts as mentioned when its exact
     /// text occurs anywhere in the report. The child is told to begin
@@ -1984,17 +2009,23 @@ impl DelegationState {
             .owns
             .iter()
             .filter(|item| !self.text.contains(item.as_str()));
-        let Some(first) = unmentioned.next() else {
+        let first = unmentioned.next();
+        if first.is_none() && self.reason.is_none() {
             return self.clipped_result_text();
-        };
+        }
         let mut text = self
             .clipped_result_text()
             .unwrap_or_else(|| self.result_text());
-        let _ = write!(text, "{DELEGATION_UNMENTIONED}\"{first}\"");
-        for item in unmentioned {
-            let _ = write!(text, ", \"{item}\"");
+        if let Some(reason) = self.reason {
+            let _ = write!(text, "\n\n[reason: {}]", reason.as_str());
         }
-        text.push(']');
+        if let Some(first) = first {
+            let _ = write!(text, "{DELEGATION_UNMENTIONED}\"{first}\"");
+            for item in unmentioned {
+                let _ = write!(text, ", \"{item}\"");
+            }
+            text.push(']');
+        }
         Some(text)
     }
 

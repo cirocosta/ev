@@ -8,6 +8,8 @@ use std::time::Duration;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{Notify, Semaphore};
 
+mod subagents;
+
 const DNS: &str = "same.second.fixture";
 const WAIT: Duration = Duration::from_secs(3);
 

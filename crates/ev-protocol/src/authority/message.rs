@@ -315,6 +315,7 @@ struct FactsLine<'a> {
     read: Option<ReadShape>,
     search: Option<SearchFacts>,
     subagent: Option<SubagentFacts>,
+    subagents: Each<SubagentFacts>,
     plan: Option<Plan>,
     proposal: Option<crate::PlanProposal>,
     memory: Option<Unread>,
@@ -414,7 +415,11 @@ struct UsageShape {
 /// Breaks the build when a message type gains a field [`MessageLine`]
 /// lacks: decode it there, as both decoders do, then name it here.
 #[allow(dead_code)] // never called; it only has to compile.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "exhaustive patterns enumerate every field in the message shapes"
+)]
 fn lines_cover_every_field(
     message: &crate::Message,
     model: &crate::model::Message,
@@ -468,6 +473,7 @@ fn lines_cover_every_field(
         read: _,
         search: _,
         subagent: _,
+        subagents: _,
         plan: _,
         proposal: _,
         memory: _,

@@ -13,7 +13,10 @@ use crate::{
     SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
-use ev_protocol::{RemoteLaunch, TURN_FAILED, TURN_INTERRUPTED};
+use ev_protocol::{
+    DelegationReason, DelegationState, Facts, RemoteLaunch, SubagentFacts, TURN_FAILED,
+    TURN_INTERRUPTED,
+};
 use sha2::{Digest as _, Sha256};
 use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
 
@@ -708,9 +711,9 @@ fn wait_result<'a>(
 ) -> ev_tools::ToolResult {
     let mut all = children.clone();
     if let (Some(only), None) = (all.next(), all.next()) {
-        return delegation_result(&only.child, &only.status, DELIVERY);
+        return waited_child(only);
     }
-    let mut finished = children.filter(|d| undelivered_result(d));
+    let mut finished = children.filter(|d| undelivered_result(d)).peekable();
     let Some(first) = finished.next() else {
         return ev_tools::ToolResult::text(if running == 0 {
             "no awaited subagent has a result to deliver".to_owned()
@@ -718,9 +721,13 @@ fn wait_result<'a>(
             format!("no awaited subagent has finished; still running: {running}")
         });
     };
-    // the facts name the first; the text names each.
-    let mut result = delegation_result(&first.child, &first.status, DELIVERY);
+    let mut result = waited_child(first);
+    let facts = result.facts.as_mut().expect("waited child facts");
+    if finished.peek().is_some() {
+        facts.subagents.push(wait_facts(first));
+    }
     for d in finished {
+        facts.subagents.push(wait_facts(d));
         let _ = write!(
             result.text,
             "\nsubagent {}: {DELIVERY}; status {}",
@@ -732,6 +739,50 @@ fn wait_result<'a>(
     }
     result
 }
+
+fn wait_facts(child: &DelegationState) -> SubagentFacts {
+    SubagentFacts {
+        child: child.child.clone(),
+        status: child.status.clone(),
+        reason: child.reason,
+        ..Default::default()
+    }
+}
+
+fn waited_child(child: &DelegationState) -> ev_tools::ToolResult {
+    ev_tools::ToolResult {
+        text: format!(
+            "subagent {}: {DELIVERY}; status {}",
+            child.child, child.status
+        ),
+        facts: Some(Facts {
+            subagent: Some(wait_facts(child)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn multi_child_wait_keeps_discovery_busy_on_its_child() {
+    let unreachable = ev_protocol::DelegationState {
+        child: "unreachable-child".into(),
+        status: TURN_FAILED.into(),
+        ..Default::default()
+    };
+    let mut busy = serde_json::to_value(&unreachable).unwrap();
+    busy["child"] = json!("busy-child");
+    busy["reason"] = json!("discovery_busy");
+    let busy = serde_json::from_value(busy).unwrap();
+    let result = wait_result([&unreachable, &busy].into_iter(), 0);
+    let facts = serde_json::to_value(result.facts).unwrap();
+    assert_eq!(facts["subagent"]["child"], "unreachable-child");
+    assert!(facts["subagent"].get("reason").is_none());
+    assert_eq!(facts["subagents"][1]["child"], "busy-child");
+    assert_eq!(facts["subagents"][1]["reason"], "discovery_busy");
+}
+
 /// The task delegated to the local child `id`, as its journal tells now:
 /// a stop binds to the task's turn, which the parent may not have seen
 /// end.
@@ -816,7 +867,13 @@ impl Session {
         }
         let update = if let Some(error) = preparation {
             let detail = ev_tools::cap_at(&error.to_string(), REPORT_CAP);
-            json!({"action":"update","child":id,"status":TURN_FAILED,"text":detail})
+            let mut update =
+                json!({"action":"update","child":id,"status":TURN_FAILED,"text":detail});
+            let busy = DelegationReason::DiscoveryBusy;
+            if error.reason == Some(busy.as_str()) {
+                update["reason"] = json!(busy);
+            }
+            update
         } else if owner.state.view.session.parent.is_none() {
             // root close and admission share this journal's lock. A nested parent
             // can be deleted after a separate root validates a late reservation.

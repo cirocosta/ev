@@ -91,6 +91,19 @@ impl Targets {
             "selected machine has no reachable ev server",
         ))
     }
+    pub(crate) fn subagent_client(&self, machine: &str) -> ev_session::Result<Client> {
+        self.client(machine, "ev-subagent")
+            .map_err(|error| {
+                let mut session_error = ev_session::SessionError::unavailable(error.to_string());
+                if error.code == DISCOVERY_BUSY {
+                    session_error.reason = Some(DISCOVERY_BUSY);
+                }
+                session_error
+            })?
+            .ok_or_else(|| {
+                ev_session::SessionError::invalid("remote child target resolves to this machine")
+            })
+    }
     /// The machines, each with what a listing shows of it.
     pub fn machines(&self, refresh: bool) -> Result<Vec<Server>, ServerError> {
         let mut machines = self.reachable(refresh)?;
