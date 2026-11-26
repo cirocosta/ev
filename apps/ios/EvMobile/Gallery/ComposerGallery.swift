@@ -34,12 +34,14 @@
                         NewSessionView(
                             opening: $opening, model: sessions, scope: .all, open: { _ in }, showSessions: {}
                         )
+                        .background { KeyboardTop().frame(width: 1, height: 1) }
                     }
                 case .session, .arriving:
                     // as a session places its bar: over the feed, which
                     // gives it the height it asks for.
                     Theme.background.ignoresSafeArea()
                         .overlay { Text("The feed").foregroundStyle(Theme.inkDim) }
+                        .background { KeyboardTop().frame(width: 1, height: 1) }
                         .safeAreaBar(edge: .bottom, spacing: 0) {
                             if let model {
                                 SessionBar(
