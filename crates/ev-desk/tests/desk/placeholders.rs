@@ -29,19 +29,10 @@ fn the_sidebar_search_placeholder_is_the_second_ink() {
 
 #[test]
 fn the_composer_placeholder_is_the_second_ink() {
-    let mut rig = Rig::new(calm(), 0);
-    rig.ready();
-    let key = rig.desk().sidebar().key_at(0).expect("a session");
-    rig.desk().open_session(&key);
-    rig.ready();
-    let label = [
-        "Send a message, or / for commands",
-        "Steer the running turn, or / for commands",
-    ]
-    .into_iter()
-    .find(|l| rig.rect_of(l).is_some())
-    .expect("the composer's field");
-    let ink = ink_in(&rig, label);
+    // a static idle turn keeps the moving firehose's feed text out of the
+    // rectangle sampled for the field's paint.
+    let rig = Rig::with_journal(&journal(&[("hello", "hi")]));
+    let ink = ink_in(&rig, "Send a message, or / for commands");
     assert!(!ink.is_empty(), "the placeholder is drawn");
     assert!(
         ink.iter().all(|p| *p == Paint::indexed(role::TEXT_2)),
