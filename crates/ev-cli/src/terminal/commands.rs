@@ -4,7 +4,7 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
-use super::{Envelope, ForkAttempt, Ui, Update, replies};
+use super::{Envelope, ForkAttempt, SettingsNotice, Ui, Update, replies};
 use crate::{Error, Result};
 
 const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /compact, /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
@@ -320,8 +320,11 @@ impl Ui<'_> {
                 let models = client.models().unwrap_or_default();
                 report(Update::SettingsAccepted {
                     history,
-                    seq: receipt.seq,
-                    notice: settled(&change, &models, &provider),
+                    notice: SettingsNotice {
+                        seq: receipt.seq,
+                        applies: settled(&change, &models, &provider),
+                        change,
+                    },
                 });
                 Ok(None)
             })
