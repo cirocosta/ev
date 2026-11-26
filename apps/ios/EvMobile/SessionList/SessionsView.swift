@@ -104,7 +104,7 @@ struct SessionsView: View {
         .navigationTitle(title)
         // "all quiet" is a claim about sessions that were read: not made
         // while there are none to speak of.
-        .navigationSubtitle(count > 0 ? model.summary(for: scope) : "")
+        .navigationSubtitle(model.subtitle(for: scope))
         .modifier(SearchWhen(searchable, text: $search))
         .refreshable { await model.refresh() }
         .confirmationDialog(

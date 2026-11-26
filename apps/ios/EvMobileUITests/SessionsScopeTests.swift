@@ -45,6 +45,7 @@ final class SessionsScopeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Profile the list poll"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Can’t reach this machine"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Try Again"].exists)
+        XCTAssertFalse(app.staticTexts["All quiet"].exists, "old rows claim nothing of now")
         keep("sessions-stale", of: app)
     }
 
@@ -63,6 +64,23 @@ final class SessionsScopeTests: XCTestCase {
             + XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(app.staticTexts["Fix the flaky archive test"].waitForExistence(timeout: 5), "rows return")
         XCTAssertFalse(app.staticTexts["No matching sessions"].exists)
+    }
+
+    /// At the largest size the unreachable state scrolls: its title
+    /// starts under the bar, not beneath it, and Try Again can be reached.
+    func testTheUnreachableStateScrollsAtTheLargestSize() {
+        let app = open("sessions-unreachable", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let title = app.staticTexts["Can’t reach this machine"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(
+            title.frame.minY, app.navigationBars.firstMatch.frame.maxY, "the state starts under the bar"
+        )
+        let retry = app.buttons["Try Again"]
+        for _ in 0 ..< 3 where !retry.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(retry.isHittable, "Try Again can be reached")
+        keep("sessions-unreachable-ax-scrolls", of: app)
     }
 
     /// The states at the largest accessibility size, for their screenshots.
