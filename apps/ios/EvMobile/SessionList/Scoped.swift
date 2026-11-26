@@ -17,6 +17,14 @@ extension SessionInfo {
     }
 }
 
+extension [SessionInfo] {
+    /// The rows a list of `scope` shows for `query`, in their order.
+    func shown(in scope: Scope, query: String) -> [SessionInfo] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return filter { $0.within(scope) && (q.isEmpty || $0.matches(q)) }
+    }
+}
+
 /// What a list shows in place of rows, from the scope it shows (#1544):
 /// an empty project or machine is not an empty fleet, and a search that
 /// finds nothing is not a scope without sessions.
@@ -62,15 +70,14 @@ extension SessionsModel {
         return machines.first { $0.id == url }?.error
     }
 
-    /// The list of `scope` in place of rows, searched for `query`; nil
-    /// when it has rows to show.
-    func placeholder(for scope: Scope, query: String) -> Placeholder? {
+    /// The list of `scope` in place of rows; nil when it has rows to show.
+    /// `searching` says a query is typed, and `hasMatches` whether the
+    /// list's own projection of scope and search kept any row: the
+    /// matching is the list's, done once, not again here.
+    func placeholder(for scope: Scope, searching: Bool, hasMatches: Bool) -> Placeholder? {
         guard loaded else { return .loading }
-        let count = count(in: scope)
-        if count > 0 {
-            let q = query.trimmingCharacters(in: .whitespaces)
-            guard !q.isEmpty, !sessions.contains(where: { $0.within(scope) && $0.matches(q) }) else { return nil }
-            return .noMatches
+        if count(in: scope) > 0 {
+            return searching && !hasMatches ? .noMatches : nil
         }
         if case let .machine(url) = scope {
             // one machine's list speaks of that machine only, and does not
@@ -95,6 +102,8 @@ struct ScopePlaceholder: View {
     /// The scope's name, as the list's title gives it.
     let title: String
     let query: String
+    /// Whether the list's projection of scope and search kept any row.
+    let hasMatches: Bool
     /// Starts a session in this scope: its project, or its machine.
     let new: () -> Void
 
@@ -108,7 +117,8 @@ struct ScopePlaceholder: View {
     }
 
     @ViewBuilder private var state: some View {
-        switch model.placeholder(for: scope, query: query) {
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        switch model.placeholder(for: scope, searching: searching, hasMatches: hasMatches) {
         case .loading?:
             ProgressView()
         case let .unreachable(machine, why)?:

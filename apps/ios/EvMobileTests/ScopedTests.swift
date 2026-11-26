@@ -9,6 +9,15 @@ private func row(_ id: String, title: String, project: String = "p") throws -> S
     return try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
 }
 
+/// What the list of `scope` shows in place of rows for `query`, with
+/// matches from the list's own projection, as `SessionsView` makes it.
+@MainActor
+private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String) -> Placeholder? {
+    let shown = [model.attention, model.running, model.rest].map { $0.shown(in: scope, query: query) }
+    let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+    return model.placeholder(for: scope, searching: searching, hasMatches: shown.contains { !$0.isEmpty })
+}
+
 /// Two machines, a and b, and a refresh that answers each with `answer`'s
 /// rows for it, or fails it for nil.
 @MainActor
@@ -49,16 +58,20 @@ private struct Fleet {
 func anEmptyScopeIsNotTheFleet() async throws {
     let fleet = Fleet()
     let (model, a, b) = (fleet.model, fleet.a, fleet.b)
-    #expect(model.placeholder(for: .machine(b), query: "") == .loading, "nothing has answered yet")
+    #expect(placeholder(model, .machine(b), "") == .loading, "nothing has answered yet")
     let rows = try [row("1", title: "archive race"), row("2", title: "flaky test")]
     await fleet.refresh { $0 == a ? rows : [] }
     #expect(model.count(in: .machine(a)) == 2)
     #expect(model.count(in: .machine(b)) == 0)
-    #expect(model.placeholder(for: .all, query: "") == nil)
-    #expect(model.placeholder(for: .machine(a), query: "") == nil)
-    #expect(model.placeholder(for: .machine(b), query: "") == .empty(aside: nil))
-    #expect(model.placeholder(for: .project("App"), query: "") == nil)
-    #expect(model.placeholder(for: .project("Docs"), query: "") == .empty(aside: nil))
+    #expect(placeholder(model, .all, "") == nil)
+    #expect(placeholder(model, .machine(a), "") == nil)
+    #expect(placeholder(model, .machine(b), "") == .empty(aside: nil))
+    #expect(
+        placeholder(model, .machine(b), "zzz") == .empty(aside: nil),
+        "a query over nothing finds nothing to search"
+    )
+    #expect(placeholder(model, .project("App"), "") == nil)
+    #expect(placeholder(model, .project("Docs"), "") == .empty(aside: nil))
 }
 
 /// Archiving the last session of b leaves b's list empty, said as that,
@@ -70,13 +83,13 @@ func archivingTheLastRowEmptiesOnlyThatScope() async throws {
     let (model, a, b) = (fleet.model, fleet.a, fleet.b)
     let (one, two) = try (row("1", title: "on a"), row("2", title: "on b"))
     await fleet.refresh { $0 == a ? [one] : [two] }
-    #expect(model.placeholder(for: .machine(b), query: "") == nil)
+    #expect(placeholder(model, .machine(b), "") == nil)
     // under an open session, so the archive asks no machine again here.
     model.sessionOpened()
     model.archivedOnServer(SessionRef(server: b, id: "2"))
     #expect(model.count(in: .machine(b)) == 0)
-    #expect(model.placeholder(for: .machine(b), query: "") == .empty(aside: nil))
-    #expect(model.placeholder(for: .machine(a), query: "") == nil)
+    #expect(placeholder(model, .machine(b), "") == .empty(aside: nil))
+    #expect(placeholder(model, .machine(a), "") == nil)
 }
 
 /// A machine that does not answer is said to be unreachable on its own
@@ -90,21 +103,21 @@ func anUnreachableMachineIsSaidOnItsOwnList() async throws {
     let (model, a, b) = (fleet.model, fleet.a, fleet.b)
     let (one, two) = try (row("1", title: "on a"), row("2", title: "on b"))
     await fleet.refresh { $0 == a ? [one] : nil }
-    guard case let .unreachable(machine, why)? = model.placeholder(for: .machine(b), query: "") else {
+    guard case let .unreachable(machine, why)? = placeholder(model, .machine(b), "") else {
         Issue.record("b's list does not say b is unreachable")
         return
     }
     #expect(machine == b)
     #expect(!why.isEmpty)
-    #expect(model.placeholder(for: .machine(a), query: "") == nil)
+    #expect(placeholder(model, .machine(a), "") == nil)
     #expect(model.error(for: .machine(a)) == nil)
 
     await fleet.refresh { $0 == a ? [one] : [two] }
-    #expect(model.placeholder(for: .machine(b), query: "") == nil, "recovered")
+    #expect(placeholder(model, .machine(b), "") == nil, "recovered")
     #expect(model.error(for: .machine(b)) == nil)
 
     await fleet.refresh { $0 == a ? [one] : nil }
-    #expect(model.placeholder(for: .machine(b), query: "") == nil, "its last rows still show")
+    #expect(placeholder(model, .machine(b), "") == nil, "its last rows still show")
     #expect(model.error(for: .machine(b)) != nil, "and say they are the last ones")
     #expect(model.subtitle(for: .machine(b)).hasPrefix("Not answering"), "not \"All quiet\"")
     #expect(model.subtitle(for: .machine(a)) == "All quiet", "a answered")
@@ -119,12 +132,12 @@ func noMachineAnsweringIsNotNoSessions() async {
     let fleet = Fleet()
     let model = fleet.model
     await fleet.refresh { _ in nil }
-    guard case .unreachable(nil, _)? = model.placeholder(for: .all, query: "") else {
+    guard case .unreachable(nil, _)? = placeholder(model, .all, "") else {
         Issue.record("the fleet's list does not say no machine answered")
         return
     }
     await fleet.refresh { $0 == fleet.a ? [] : nil }
-    guard case let .empty(aside)? = model.placeholder(for: .all, query: "") else {
+    guard case let .empty(aside)? = placeholder(model, .all, "") else {
         Issue.record("an empty fleet with a machine answering is not empty")
         return
     }
@@ -141,9 +154,9 @@ func aSearchWithoutMatchesIsNotAnEmptyScope() async throws {
     let (model, a, b) = (fleet.model, fleet.a, fleet.b)
     let (one, two) = try (row("1", title: "archive race"), row("2", title: "flaky test"))
     await fleet.refresh { $0 == a ? [one] : [two] }
-    #expect(model.placeholder(for: .all, query: "archive") == nil)
-    #expect(model.placeholder(for: .all, query: "  ") == nil)
-    #expect(model.placeholder(for: .all, query: "zzz") == .noMatches)
-    #expect(model.placeholder(for: .machine(b), query: "archive") == .noMatches)
-    #expect(model.placeholder(for: .machine(b), query: "work/flaky") == nil, "the folder is searched too")
+    #expect(placeholder(model, .all, "archive") == nil)
+    #expect(placeholder(model, .all, "  ") == nil)
+    #expect(placeholder(model, .all, "zzz") == .noMatches)
+    #expect(placeholder(model, .machine(b), "archive") == .noMatches)
+    #expect(placeholder(model, .machine(b), "work/flaky") == nil, "the folder is searched too")
 }
