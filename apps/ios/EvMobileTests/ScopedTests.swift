@@ -13,9 +13,31 @@ private func row(_ id: String, title: String, project: String = "p") throws -> S
 /// matches from the list's own projection, as `SessionsView` makes it.
 @MainActor
 private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String) -> Placeholder? {
-    let shown = [model.attention, model.running, model.rest].map { $0.shown(in: scope, query: query) }
+    let shown = model.sessions.sections(in: scope, query: query)
     let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-    return model.placeholder(for: scope, searching: searching, hasMatches: shown.contains { !$0.isEmpty })
+    return model.placeholder(for: scope, searching: searching, hasMatches: !shown.isEmpty)
+}
+
+@Test func scopedSearchKeepsSectionMembershipAndOrder() throws {
+    var rows = try [
+        row("a", title: "Replay draft"),
+        row("b", title: "Replay check"),
+        row("c", title: "Replay notes"),
+        row("d", title: "Replay test"),
+        row("e", title: "Unrelated"),
+        row("f", title: "Replay elsewhere"),
+    ]
+    for i in rows.indices {
+        rows[i].projectName = i == 5 ? "Docs" : "App"
+    }
+    rows[0].status = "question"
+    rows[1].status = "provisioning"
+    rows[3].status = "approval"
+
+    let shown = rows.sections(in: .project("App"), query: " REPLAY ")
+    #expect(shown.needs.map(\.id) == ["a", "d"])
+    #expect(shown.running.map(\.id) == ["b"])
+    #expect(shown.rest.map(\.id) == ["c"])
 }
 
 /// Two machines, a and b, and a refresh that answers each with `answer`'s

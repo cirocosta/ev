@@ -17,11 +17,31 @@ extension SessionInfo {
     }
 }
 
+struct SessionSections {
+    var needs: [SessionInfo] = []
+    var running: [SessionInfo] = []
+    var rest: [SessionInfo] = []
+
+    var isEmpty: Bool {
+        needs.isEmpty && running.isEmpty && rest.isEmpty
+    }
+}
+
 extension [SessionInfo] {
-    /// The rows a list of `scope` shows for `query`, in their order.
-    func shown(in scope: Scope, query: String) -> [SessionInfo] {
+    /// The rows a list shows for its scope and query, in section order.
+    func sections(in scope: Scope, query: String) -> SessionSections {
         let q = query.trimmingCharacters(in: .whitespaces)
-        return filter { $0.within(scope) && (q.isEmpty || $0.matches(q)) }
+        var sections = SessionSections()
+        for row in self where row.within(scope) && (q.isEmpty || row.matches(q)) {
+            if row.needsAttention {
+                sections.needs.append(row)
+            } else if row.isAtWork {
+                sections.running.append(row)
+            } else {
+                sections.rest.append(row)
+            }
+        }
+        return sections
     }
 }
 
