@@ -191,6 +191,89 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
 }
 
 #[test]
+fn matching_takeover_retries_leave_mixed_pending_decisions_fenced() {
+    for (target, other, record) in [
+        ("question", "approval", "answer"),
+        ("approval", "question", "decision"),
+    ] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        session.claim("desk").unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"turn"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            for (kind, body) in [
+                (
+                    "question",
+                    json!({"id":"q","call_id":"ask","questions":[{"question":"Which scope?"}]}),
+                ),
+                (
+                    "approval",
+                    json!({"id":"a","call_id":"tool","tool":"fixture"}),
+                ),
+            ] {
+                session
+                    .append(&mut owner, kind, kind, body, AppendClass::Normal)
+                    .unwrap();
+            }
+            owner.journal.fail_next_sync();
+        }
+        let decide = || {
+            if target == "question" {
+                session.answer_with_control(
+                    "phone",
+                    ev_protocol::Answer {
+                        question: "q".into(),
+                        answers: vec![ev_protocol::Reply {
+                            text: "small".into(),
+                            ..Default::default()
+                        }],
+                        reason: String::new(),
+                    },
+                    true,
+                )
+            } else {
+                session.decide_with_control(
+                    "phone",
+                    Decision {
+                        approval: "a".into(),
+                        approved: true,
+                        reason: String::new(),
+                    },
+                    true,
+                )
+            }
+        };
+        let failure = decide().unwrap_err();
+        let pending = lock(&session.inner).journal.pending_first().unwrap();
+        assert_eq!(pending["type"], record);
+        let before = session.info();
+        assert_eq!(before["question"]["id"], "q");
+        assert_eq!(before["approval"]["id"], "a");
+        assert_eq!(before["controller"], "desk");
+        let sub = session.subscribe(0).unwrap();
+
+        assert_eq!(decide().unwrap_err(), failure, "{record}");
+        let after = session.info();
+        assert_eq!(after[other], before[other], "{record}");
+        assert_eq!(after[target], before[target], "{record}");
+        assert_eq!(after["controller"], "desk", "{record}");
+        assert_eq!(lock(&session.inner).journal.pending_first(), Some(pending));
+        assert_eq!(kinds(&session.events(), record), 0);
+        assert!(sub.receiver.try_recv().is_err(), "{record}");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn stale_takeovers_do_not_repair_unrelated_writes() {
     for (target, record) in [("question", "answer"), ("approval", "decision")] {
         let (root, manager, session) = fixture(&Script::new(vec![]));
