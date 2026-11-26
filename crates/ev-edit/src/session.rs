@@ -40,7 +40,7 @@ pub enum Operation {
     Claim,
 }
 
-/// What the user may do after a failure.
+/// What the user may do when a save cannot proceed normally.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Recovery {
     /// Nothing is offered.
@@ -50,6 +50,8 @@ pub enum Recovery {
     Available,
     /// Also take control of the session.
     Control,
+    /// Copy the draft while the original save still owns its route.
+    CopyWhileSaving,
 }
 
 /// What a pending question is about.
@@ -433,8 +435,22 @@ impl FileState {
         })
     }
 
-    /// The recovery buttons after a failure, when no question is up.
+    /// Offers recovery without altering a save that is still in flight.
+    pub fn save_route_blocked(&mut self, blocked: bool) {
+        if self.operation == Operation::Save {
+            if blocked {
+                self.recovery = Recovery::CopyWhileSaving;
+            } else if self.recovery == Recovery::CopyWhileSaving {
+                self.recovery = Recovery::None;
+            }
+        }
+    }
+
+    /// The recovery buttons when no question is up.
     pub fn recovery_buttons(&self) -> Vec<(&'static str, Control)> {
+        if self.recovery == Recovery::CopyWhileSaving && self.operation == Operation::Save {
+            return vec![("Copy draft", Control::CopyDraft)];
+        }
         if self.recovery == Recovery::None
             || self.discard.is_some()
             || self.operation != Operation::Idle
