@@ -355,6 +355,7 @@ impl Remote {
         facts.memory = None;
         facts.plan = None;
         facts.subagent = None;
+        facts.subagents.clear();
         if let Some((instance, server)) = &self.root {
             let map = |path: &mut String| {
                 map_path(instance, server, std::path::Path::new(path))

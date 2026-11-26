@@ -42,6 +42,26 @@ fn remote() -> (tempfile::TempDir, Arc<Remote>, Arc<AtomicUsize>) {
 }
 
 #[test]
+fn worker_facts_do_not_claim_subagent_outcomes() {
+    let (_dir, remote, _) = remote();
+    let child = ev_protocol::SubagentFacts {
+        child: "child".into(),
+        status: ev_protocol::TURN_FAILED.into(),
+        reason: Some(ev_protocol::DelegationReason::DiscoveryBusy),
+        ..Default::default()
+    };
+    let facts = remote
+        .sanitize(Some(Box::new(Facts {
+            subagent: Some(child.clone()),
+            subagents: vec![child],
+            ..Default::default()
+        })))
+        .unwrap();
+    assert!(facts.subagent.is_none());
+    assert_eq!(facts.subagents, []);
+}
+
+#[test]
 fn structured_command_yields_are_checked_before_reaching_the_worker() {
     let (dir, remote, connects) = remote();
     let local = tempfile::tempdir().unwrap();
