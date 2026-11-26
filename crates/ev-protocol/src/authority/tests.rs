@@ -487,7 +487,7 @@ fn a_delegation_result_is_retained_clipped_for_the_model() {
     // a report within the bound is read as the journal holds it.
     assert_eq!(read[1].text, short);
     // the stored result keeps the whole report.
-    assert_eq!(s.view.delegations[0].text, report);
+    assert_eq!(s.view.delegations()[0].text, report);
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn a_delegation_result_names_the_owned_items_its_report_skips() {
         model.ends_with("after 8192]\n\n[owned items the report does not mention: \"question C\"]"),
         "{model}"
     );
-    let owned = &s.view.delegations.last().unwrap().owns;
+    let owned = &s.view.delegations().last().unwrap().owns;
     assert_eq!(owned, &["question A", "question C"]);
 }
 

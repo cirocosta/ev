@@ -419,7 +419,7 @@ fn subagent_spawn_links_before_delegation() {
         serde_json::json!({"task":"é".repeat(16384), "sessions":[]}),
     ] {
         let t = subagent_call(&arguments);
-        assert_eq!(t.state.delegations.len(), 0);
+        assert_eq!(t.state.delegations().len(), 0);
         assert_eq!(
             tools(only_turn(&t))[0].child.as_ref().unwrap().session,
             child_id("parent", "c")

@@ -730,7 +730,7 @@ fn a_crash_inside_a_turn_opening_recovers_each_prefix() {
         // the delegation result never reached the turn: it waits, paused,
         // and the next input delivers it once.
         assert!(
-            lock(&session.inner).state.view.delegations[0].paused,
+            lock(&session.inner).state.view.delegations()[0].paused,
             "kept {kept}"
         );
         session.submit("client", input("second")).unwrap();

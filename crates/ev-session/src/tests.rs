@@ -1549,7 +1549,7 @@ fn child_intent_is_durable_results_are_delivered_and_children_can_delegate() {
         owner
             .state
             .view
-            .delegations
+            .delegations()
             .first()
             .is_some_and(|d| d.delivered)
     });
@@ -2758,7 +2758,7 @@ fn a_child_launch_refused_by_shutdown_stays_resumable() {
         lock(&session.inner)
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .find(|d| d.child == child)
             .map(|d| d.status.clone())

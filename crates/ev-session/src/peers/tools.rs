@@ -221,7 +221,7 @@ impl Session {
         let active = owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .filter(|d| !d.terminal())
             .count();
@@ -368,7 +368,7 @@ impl Session {
             let delegation = owner
                 .state
                 .view
-                .delegations
+                .delegations()
                 .iter()
                 .find(|d| d.child == child)
                 .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
@@ -672,7 +672,7 @@ impl Session {
             let approval = owner.state.approval.as_ref().map(|approval| {
                 json!({"tool":approval["tool"],"effect":ev_tools::cap_at(text(approval,"effect"),1024),"delegation":approval["delegation"],"required":approval["required"].as_bool().unwrap_or_default()})
             });
-            (mail, owner.state.view.delegations.clone(), approval)
+            (mail, owner.state.view.delegations().to_vec(), approval)
         };
         let first_child = children.len().saturating_sub(ATTENTION_ITEMS);
         let children: Vec<Value> = children[first_child..]

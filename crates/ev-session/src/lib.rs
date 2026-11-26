@@ -2300,7 +2300,7 @@ impl Session {
         let machine = owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .find(|d| d.child == delegated)
             .map(|d| d.machine.clone())

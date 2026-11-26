@@ -631,15 +631,19 @@ mod tests {
                             ..Default::default()
                         });
                     }
-                    "child" => owner
-                        .state
-                        .view
-                        .delegations
-                        .push(ev_protocol::DelegationState {
-                            status: "done".into(),
-                            delivered: false,
-                            ..Default::default()
-                        }),
+                    "child" => {
+                        let view = &mut owner.state.view;
+                        let child = ev_protocol::child_id(&view.session.id, "call");
+                        for change in [
+                            json!({"action":"start","call":"call","child":child,
+                                "task":"test","permissions":"ask","status":"starting"}),
+                            json!({"action":"update","child":child,"status":"done"}),
+                        ] {
+                            let event = serde_json::from_value(json!({"seq":view.last_seq+1,
+                                "time":"2026-10-18T12:00:00Z","type":"delegation","delegation":change})).unwrap();
+                            view.apply(&event).unwrap();
+                        }
+                    }
                     "turn" => {
                         owner.state.view.turn = Some("busy".into());
                         owner.state.turn = Some("busy".into());

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 fn event(seq: u64, kind: &str, payload: Value) -> Event {
     let mut value = json!({"seq":seq,"time":"2026-10-18T12:00:00Z","type":kind});
-    value[kind] = payload;
+    value[kind.replace('.', "_")] = payload;
     serde_json::from_value(value).unwrap()
 }
 
@@ -83,12 +83,33 @@ fn planning_command_waits_for_delegations_even_when_paused() {
             ("done", true, true),
         ] {
             let mut state = state();
-            state.delegations.push(ev_protocol::DelegationState {
-                status: status.into(),
-                paused,
-                delivered,
-                ..Default::default()
-            });
+            let child = ev_protocol::child_id("abc", "call");
+            let mut apply = |kind, payload| {
+                state
+                    .apply(&event(state.last_seq + 1, kind, payload))
+                    .unwrap();
+            };
+            apply(
+                "delegation",
+                json!({"action":"start","call":"call","child":child,
+                "task":"test","permissions":"ask","status":"starting"}),
+            );
+            apply(
+                "delegation",
+                json!({"action":"update","child":child,"status":status}),
+            );
+            if delivered {
+                apply("turn.start", json!({"id":"t"}));
+                apply(
+                    "message",
+                    json!({"role":"user","delegation":child,
+                    "text":format!("Subagent {child} on this machine (done):\n")}),
+                );
+                apply("turn.end", json!({"id":"t","status":"done"}));
+            }
+            if paused {
+                apply("delegation", json!({"action":"pause"}));
+            }
             assert_eq!(
                 state.planning_switch_ready().is_ok(),
                 ready,

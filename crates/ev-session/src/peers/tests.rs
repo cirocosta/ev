@@ -2001,7 +2001,7 @@ fn delegation_terminal(parent: &Session, child: &str) -> bool {
     lock(&parent.inner)
         .state
         .view
-        .delegations
+        .delegations()
         .iter()
         .any(|d| d.child == child && d.terminal())
 }
@@ -2301,13 +2301,13 @@ fn an_unresolved_remote_target_finishes_without_reserving_capacity() {
         lock(&parent.inner)
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .any(|d| d.child == child && d.status != ev_protocol::DELEGATION_STARTING)
     });
     {
         let owner = lock(&parent.inner);
-        let delegation = &owner.state.view.delegations[0];
+        let delegation = &owner.state.view.delegations()[0];
         assert_eq!(delegation.status, ev_protocol::TURN_FAILED);
         assert!(delegation.text.contains("no machine absent"));
         assert!(owner.state.view.subagent_budget.reservations.is_empty());
@@ -2360,7 +2360,7 @@ fn stopping_while_resolving_prevents_admission_and_survives_restart() {
         let parent = resumed.get(&id).unwrap();
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(
-            lock(&parent.inner).state.view.delegations[0].remote_launch,
+            lock(&parent.inner).state.view.delegations()[0].remote_launch,
             Some(ev_protocol::RemoteLaunch::Pending)
         );
         let admission = parent.reserve_subagent_intent(

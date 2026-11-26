@@ -105,7 +105,7 @@ fn turn_ends(session: &Session) -> Vec<String> {
 }
 fn status_of(parent: &Session, child: &str) -> String {
     let owner = lock(&parent.inner);
-    let delegations = &owner.state.view.delegations;
+    let delegations = owner.state.view.delegations();
     let delegation = delegations.iter().find(|d| d.child == child).unwrap();
     delegation.status.clone()
 }
@@ -472,7 +472,7 @@ fn a_stop_of_an_idle_child_interrupts_and_a_finished_child_reports() {
     parent.submit("client", input("delegate")).unwrap();
     wait(|| {
         let owner = lock(&parent.inner);
-        let delegations = &owner.state.view.delegations;
+        let delegations = owner.state.view.delegations();
         delegations
             .iter()
             .any(|d| d.child == finished && d.delivered)
@@ -950,7 +950,7 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
             assert!(line.starts_with("POST /v1/sessions "), "{line}");
             {
                 let owner = lock(&parent.inner);
-                let delegation = &owner.state.view.delegations[0];
+                let delegation = &owner.state.view.delegations()[0];
                 assert_eq!(
                     delegation.remote_launch,
                     Some(ev_protocol::RemoteLaunch::Admitting)
@@ -1019,7 +1019,7 @@ fn a_recovered_dispatch_marker_keeps_the_stopped_slot_without_sending() {
             lock(&parent.inner).journal.fail_next_sync();
             parent.resume_delegations();
             wait(|| lock(&parent.inner).broken.is_some());
-            assert!(lock(&parent.inner).state.view.delegations[0].remote_reservation_ready);
+            assert!(lock(&parent.inner).state.view.delegations()[0].remote_reservation_ready);
         } else {
             // recreate a committed claim immediately before a crash, with no worker to send it.
             parent.append(
@@ -1045,10 +1045,10 @@ fn a_recovered_dispatch_marker_keeps_the_stopped_slot_without_sending() {
         {
             let owner = lock(&parent.inner);
             assert_eq!(
-                owner.state.view.delegations[0].remote_launch,
+                owner.state.view.delegations()[0].remote_launch,
                 Some(ev_protocol::RemoteLaunch::Admitting)
             );
-            assert!(!owner.state.view.delegations[0].remote_reservation_ready);
+            assert!(!owner.state.view.delegations()[0].remote_reservation_ready);
         }
         let error = parent
             .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
@@ -1066,7 +1066,7 @@ fn a_recovered_dispatch_marker_keeps_the_stopped_slot_without_sending() {
             r#"{"code":"not_found","error":"child journal is absent"}"#,
         );
         wait(|| {
-            lock(&parent.inner).state.view.delegations[0]
+            lock(&parent.inner).state.view.delegations()[0]
                 .text
                 .contains("child journal is absent")
         });
@@ -1083,12 +1083,12 @@ fn a_lost_launch_reply_can_resume_from_admitting_without_relaunching_the_task() 
     let fixture = TwoServers::launch(machines.clone());
     wait(|| fixture.worker().requests().len() == 1);
     let child = id_of(&fixture.child);
-    wait(|| lock(&fixture.parent.inner).state.view.delegations[0].status == "unreachable");
+    wait(|| lock(&fixture.parent.inner).state.view.delegations()[0].status == "unreachable");
     let input = kinds(&fixture.child, "input");
     assert_eq!(input.len(), 1);
     let fixture = fixture.restart_near(|_| {});
     assert_eq!(
-        lock(&fixture.parent.inner).state.view.delegations[0].remote_launch,
+        lock(&fixture.parent.inner).state.view.delegations()[0].remote_launch,
         Some(ev_protocol::RemoteLaunch::Admitting)
     );
     assert_eq!(
@@ -1099,7 +1099,7 @@ fn a_lost_launch_reply_can_resume_from_admitting_without_relaunching_the_task() 
             .active,
         1
     );
-    wait(|| lock(&fixture.parent.inner).state.view.delegations[0].status == "running");
+    wait(|| lock(&fixture.parent.inner).state.view.delegations()[0].status == "running");
     assert_eq!(kinds(&fixture.child, "input"), input);
     assert_eq!(lock(&machines.2).as_slice(), std::slice::from_ref(&child));
     fixture.worker().release.store(true, Ordering::Release);

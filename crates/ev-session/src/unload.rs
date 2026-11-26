@@ -152,7 +152,7 @@ pub(crate) fn settled(state: &AuthoritativeState) -> bool {
         && state.voice_live.is_none()
         && state
             .view
-            .delegations
+            .delegations()
             .iter()
             .all(|delegation| delegation.terminal() && delegation.delivered)
         && state

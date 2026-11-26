@@ -78,7 +78,7 @@ fn delivered_parent(fixture: &Fixture, model: &str, report: &str) -> (Arc<Sessio
             && lock(&parent.inner)
                 .state
                 .view
-                .delegations
+                .delegations()
                 .first()
                 .is_some_and(|d| d.delivered)
     });
@@ -418,7 +418,7 @@ fn settle(fixture: &Fixture, parent: &Session) {
             && lock(&parent.inner)
                 .state
                 .view
-                .delegations
+                .delegations()
                 .iter()
                 .all(|d| d.delivered)
     });
@@ -760,10 +760,10 @@ fn children_of_a_read_only_session_are_read_only_here_and_on_another_machine() {
     parent.submit("client", input("delegate")).unwrap();
     wait(|| {
         let owner = lock(&parent.inner);
-        let delegations = &owner.state.view.delegations;
+        let delegations = owner.state.view.delegations();
         delegations.len() == 2 && delegations.iter().all(|d| d.delivered)
     });
-    for delegation in &lock(&parent.inner).state.view.delegations {
+    for delegation in lock(&parent.inner).state.view.delegations() {
         assert_eq!(delegation.permissions, "read-only");
     }
     for (model, manager) in [("remote", &far), ("local", &near)] {
@@ -846,7 +846,7 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
         text(&parent.events()[delivery]["message"], "text"),
         format!(
             "Subagent {remote} on far (done):\n{}",
-            lock(&parent.inner).state.view.delegations[0].text
+            lock(&parent.inner).state.view.delegations()[0].text
         )
     );
     // the parent stored the report with its middle left out, so the handle
@@ -862,7 +862,7 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
         json!({"session":remote,"report":true}),
     );
     let page: Value = serde_json::from_str(&page.text).unwrap();
-    let stored = lock(&parent.inner).state.view.delegations[0].text.clone();
+    let stored = lock(&parent.inner).state.view.delegations()[0].text.clone();
     assert_eq!(page["total_bytes"], stored.len());
     assert!(stored.starts_with(text(&page, "text")));
     assert!(
@@ -876,7 +876,7 @@ fn a_wait_names_a_remote_child_that_finishes_first() {
             && lock(&parent.inner)
                 .state
                 .view
-                .delegations
+                .delegations()
                 .iter()
                 .all(|d| d.delivered)
     });
@@ -920,7 +920,7 @@ fn a_report_over_the_stored_cap_is_read_whole_from_the_childs_journal() {
     let report = huge_report();
     let (parent, child) = delivered_parent(&fixture, "huge", &report);
     // the parent stored the report with its middle left out.
-    let stored = lock(&parent.inner).state.view.delegations[0].text.clone();
+    let stored = lock(&parent.inner).state.view.delegations()[0].text.clone();
     assert!(stored.len() <= 64 << 10 && stored.len() < report.len());
     assert!(!stored.contains("finding 2500: é\n"));
     assert_eq!(recovered(&parent, &child), report);
@@ -983,7 +983,7 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
     parent.submit("client", input("delegate")).unwrap();
     wait(|| {
         let owner = lock(&parent.inner);
-        let delegations = &owner.state.view.delegations;
+        let delegations = owner.state.view.delegations();
         delegations.len() == 2 && delegations.iter().all(|d| d.delivered)
     });
     wait(|| text(&parent.info(), "status") == "idle");
@@ -1017,7 +1017,7 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
     assert!(read.iter().all(|text| !text.contains(&report)));
     // the parent's record of the result and the child's journal, which the
     // handle names, both keep the whole report.
-    let stored = lock(&parent.inner).state.view.delegations[0].text.clone();
+    let stored = lock(&parent.inner).state.view.delegations()[0].text.clone();
     assert_eq!(stored, report);
     let child = fixture.manager.get(&long).unwrap();
     assert!(
@@ -1105,7 +1105,7 @@ fn a_scoped_task_reaches_a_child_here_and_on_another_machine_alike() {
     parent.submit("client", input("delegate")).unwrap();
     wait(|| {
         let owner = lock(&parent.inner);
-        let delegations = &owner.state.view.delegations;
+        let delegations = owner.state.view.delegations();
         delegations.len() == 3 && delegations.iter().all(|d| d.delivered)
     });
     let read = lock(&parent.inner).state.messages();
@@ -1175,7 +1175,7 @@ fn a_scope_needs_a_new_task_and_short_one_line_items() {
         assert!(result.text.contains(error), "{arguments}: {}", result.text);
     }
     // nothing was started.
-    assert_eq!(lock(&parent.inner).state.view.delegations.len(), 1);
+    assert_eq!(lock(&parent.inner).state.view.delegations().len(), 1);
     // an empty list names nothing, and an item is measured trimmed. the
     // child is finished first, so the wait returns at once.
     parent
@@ -1196,8 +1196,10 @@ fn a_scope_needs_a_new_task_and_short_one_line_items() {
     let padded = format!(" {} ", "x".repeat(200));
     let start = delegate(&parent, "padded", json!({"task":"work","owns":[padded]}));
     assert!(!start.failed, "{}", start.text);
-    let owned = &lock(&parent.inner).state.view.delegations[1].owns;
-    assert_eq!(owned, &["x".repeat(200)]);
+    assert_eq!(
+        lock(&parent.inner).state.view.delegations()[1].owns,
+        ["x".repeat(200)]
+    );
 }
 
 #[test]

@@ -65,7 +65,12 @@ impl Session {
             .ok_or_else(|| SessionError::unavailable("session manager is shutting down"))
     }
     pub(crate) fn has_delegation_result(owner: &Inner) -> bool {
-        owner.state.view.delegations.iter().any(undelivered_result)
+        owner
+            .state
+            .view
+            .delegations()
+            .iter()
+            .any(undelivered_result)
     }
     pub(crate) fn deliver_delegations(&self, owner: &mut Inner) -> Result<bool> {
         let messages = Self::delegation_messages(owner);
@@ -80,7 +85,7 @@ impl Session {
         owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .filter(|d| undelivered_result(d))
             .map(|d| json!({"role":"user","delegation":d.child,"text":d.result_text()}))
@@ -237,7 +242,7 @@ impl Session {
             if stop {
                 return self.stop_child(child, now, cancel, &Instant::now);
             }
-            let awaited = awaited(&lock(&self.inner).state.view.delegations, child, sessions)?;
+            let awaited = awaited(lock(&self.inner).state.view.delegations(), child, sessions)?;
             Ok(self.wait_for_children(&awaited, cancel))
         })();
         result.unwrap_or_else(ev_tools::ToolResult::failure)
@@ -271,7 +276,7 @@ impl Session {
         let until = clock() + STOP_GRACE;
         let (place, machine, record_error) = {
             let mut owner = lock(&self.inner);
-            let delegations = &owner.state.view.delegations;
+            let delegations = owner.state.view.delegations();
             let place = delegations
                 .iter()
                 .position(|d| d.child == child)
@@ -478,7 +483,7 @@ impl Session {
                 }
             }
             let owner = lock(&self.inner);
-            let delegation = owner.state.view.delegations.get(place)?;
+            let delegation = owner.state.view.delegations().get(place)?;
             if delegation.terminal() {
                 return Some(delegation.status.clone());
             }
@@ -501,7 +506,7 @@ impl Session {
         let until = Instant::now() + WAIT_CAP;
         loop {
             let owner = lock(&self.inner);
-            let delegations = &owner.state.view.delegations;
+            let delegations = owner.state.view.delegations();
             let children = || awaited.iter().filter_map(|place| delegations.get(*place));
             let running = children().filter(|d| !d.terminal()).count();
             // steering input and peer mail both wait for the next boundary.
@@ -538,7 +543,7 @@ impl Session {
                 if let Some(delegation) = owner
                     .state
                     .view
-                    .delegations
+                    .delegations()
                     .iter()
                     .find(|d| d.child == child && !d.terminal())
                 {
@@ -575,7 +580,13 @@ impl Session {
         if owner.stopping || owner.state.closed || owner.broken.is_some() {
             return false;
         }
-        let Some(delegation) = owner.state.view.delegations.iter().find(|d| d.child == id) else {
+        let Some(delegation) = owner
+            .state
+            .view
+            .delegations()
+            .iter()
+            .find(|d| d.child == id)
+        else {
             return false;
         };
         if delegation.terminal() || !allowed(delegation) {
@@ -854,7 +865,13 @@ impl Session {
         preparation: Option<&SessionError>,
     ) -> Result<bool> {
         let mut owner = lock(&self.inner);
-        let Some(delegation) = owner.state.view.delegations.iter().find(|d| d.child == id) else {
+        let Some(delegation) = owner
+            .state
+            .view
+            .delegations()
+            .iter()
+            .find(|d| d.child == id)
+        else {
             return Ok(false);
         };
         if owner.ending() || delegation.terminal() {
@@ -904,7 +921,7 @@ impl Session {
         let Some(delegation) = owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .find(|d| d.child == id && !d.terminal() && !d.stop_requested)
         else {
@@ -972,8 +989,12 @@ impl Session {
                 };
                 let pending = {
                     let owner = lock(&session.inner);
-                    let Some(delegation) =
-                        owner.state.view.delegations.iter().find(|d| d.child == id)
+                    let Some(delegation) = owner
+                        .state
+                        .view
+                        .delegations()
+                        .iter()
+                        .find(|d| d.child == id)
                     else {
                         return;
                     };
@@ -1182,7 +1203,7 @@ impl Session {
                                 || !owner
                                     .state
                                     .view
-                                    .delegations
+                                    .delegations()
                                     .iter()
                                     .any(|d| d.child == id && !d.terminal())
                             {
@@ -1197,7 +1218,7 @@ impl Session {
                                 owner
                                     .state
                                     .view
-                                    .delegations
+                                    .delegations()
                                     .iter()
                                     .any(|d| d.child == id && d.status != "running")
                             };

@@ -794,7 +794,7 @@ impl Session {
                     "close the parent before deleting it",
                 ));
             }
-            owner.state.view.delegations.clone()
+            owner.state.view.delegations().to_vec()
         };
         let cancel = AtomicBool::new(false);
         let coordinator = Coordinator::new(self, &cancel);
@@ -871,7 +871,7 @@ fn retained_members(state: &ev_protocol::State, machine: &str) -> Result<TreeMem
         .collect();
     candidates.extend(
         state
-            .delegations
+            .delegations()
             .iter()
             .filter(|binding| !binding.tree_budget)
             .map(|binding| PeerAddress {

@@ -418,7 +418,7 @@ impl Session {
             || owner
                 .state
                 .view
-                .delegations
+                .delegations()
                 .iter()
                 .any(|d| !d.paused && (!d.terminal() || !d.delivered))
             || owner.state.closed

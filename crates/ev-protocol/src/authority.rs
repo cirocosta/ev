@@ -1494,9 +1494,7 @@ impl AuthoritativeState {
         };
         let clipped = self
             .view
-            .delegations
-            .iter()
-            .find(|d| d.child == delivery.delegation)
+            .delegation(&delivery.delegation)
             .and_then(crate::DelegationState::model_result_text);
         if let (Some(clipped), Some(record)) = (clipped, self.message_records.last_mut()) {
             record.make_mut()["text"] = json!(clipped);

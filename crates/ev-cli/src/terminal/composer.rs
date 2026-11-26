@@ -113,7 +113,7 @@ impl Ui<'_> {
             }
             let children = self
                 .state
-                .delegations
+                .delegations()
                 .iter()
                 .filter(|child| !child.paused && !child.terminal())
                 .count();

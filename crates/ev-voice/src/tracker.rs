@@ -81,7 +81,7 @@ impl Tracker {
         let working = self
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .any(|value| !value.paused && (!value.terminal() || !value.delivered));
         if text(end, "status") == "done" && !self.turn.is_empty() && working {
