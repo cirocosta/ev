@@ -1262,16 +1262,94 @@ fn check_codex_streamed_final_text_after_reopen(content_index: Option<u64>) {
     assert_eq!(response.message.text, "checkinganswer");
     assert_eq!(response.message.phase, "final_answer");
 
-    let mut recorded = serde_json::to_value(&response.message).unwrap();
+    let reopened = reopen_codex_journal(
+        &temp,
+        &response.message,
+        [json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}})],
+    );
+    assert_eq!(reopened.final_answer, 3);
+    let messages = reopened.conversation("codex", "m");
+    assert_eq!(*messages[0], response.message);
+    assert_eq!(
+        replayed_codex_input(&temp, &address, messages, handle),
+        json!([{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"checkinganswer"}]}])
+    );
+}
+
+#[test]
+fn codex_keeps_exact_tool_arguments_after_reopening_the_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let reasoning = json!({"type":"reasoning","id":"r","encrypted_content":"opaque"});
+    let noncanonical = r#"{ "path" : "second" }"#;
+    // call IDs sort in the opposite order from their output indices.
+    let streamed = [
+        json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call-z","name":"read"}}),
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":r#"{"path":"#}),
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":r#""first"}"#}),
+        json!({"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","call_id":"call-a","name":"read","arguments":noncanonical}}),
+        json!({"type":"response.completed","response":{}}),
+    ]
+    .into_iter()
+    .map(event)
+    .collect::<String>();
+    let next = event(json!({"type":"response.completed","response":{"output":[]}}));
+    let (address, handle, _) = server(vec![(200, streamed), (200, next)]);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let expected_calls = [
+        ToolCall {
+            id: "call-z".into(),
+            name: "read".into(),
+            arguments: json!({"path":"first"}),
+        },
+        ToolCall {
+            id: "call-a".into(),
+            name: "read".into(),
+            arguments: json!({"path":"second"}),
+        },
+    ];
+    assert_eq!(response.message.tool_calls, expected_calls);
+
+    let reopened = reopen_codex_journal(
+        &temp,
+        &response.message,
+        ["call-z", "call-a"].map(|id| {
+            json!({"type":"message","message":{"role":"tool","tool_call_id":id,"text":"found"}})
+        }),
+    );
+    let messages = reopened.conversation("codex", "m");
+    assert_eq!(messages[0].tool_calls, expected_calls);
+    assert_eq!(
+        replayed_codex_input(&temp, &address, messages, handle),
+        json!([
+            reasoning,
+            {"type":"function_call","call_id":"call-z","name":"read","arguments":r#"{"path":"first"}"#},
+            {"type":"function_call","call_id":"call-a","name":"read","arguments":noncanonical},
+            {"type":"function_call_output","call_id":"call-z","output":"found"},
+            {"type":"function_call_output","call_id":"call-a","output":"found"},
+        ])
+    );
+}
+
+fn reopen_codex_journal(
+    temp: &tempfile::TempDir,
+    message: &Message,
+    following: impl IntoIterator<Item = Value>,
+) -> ev_protocol::authority::AuthoritativeState {
+    let mut recorded = serde_json::to_value(message).unwrap();
     recorded["call"] = json!({"start":"2026-10-23T12:00:00Z","model":"m","record_end":0});
     let journal = temp.path().join("journal.jsonl");
     let mut file = fs::File::create(&journal).unwrap();
-    for record in [
-        json!({"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
-        json!({"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"turn"}}),
-        json!({"seq":3,"time":"2026-10-23T12:00:00Z","type":"message","message":recorded}),
-        json!({"seq":4,"time":"2026-10-23T12:00:00Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
-    ] {
+    let head = [
+        json!({"type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
+        json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+        json!({"type":"message","message":recorded}),
+    ];
+    for (index, mut record) in head.into_iter().chain(following).enumerate() {
+        record["seq"] = json!(index + 1);
+        record["time"] = json!("2026-10-23T12:00:00Z");
         writeln!(file, "{record}").unwrap();
     }
     drop(file);
@@ -1281,16 +1359,22 @@ fn check_codex_streamed_final_text_after_reopen(content_index: Option<u64>) {
         let raw = serde_json::from_slice(&line).unwrap();
         reopened.apply_line(&raw, &line).unwrap();
     }
-    assert_eq!(reopened.final_answer, 3);
-    let messages = reopened.conversation("codex", "m");
-    assert_eq!(*messages[0], response.message);
-    codex_fixture(&temp, &address)
+    reopened
+}
+
+fn replayed_codex_input(
+    temp: &tempfile::TempDir,
+    address: &str,
+    messages: Vec<Arc<Message>>,
+    handle: std::thread::JoinHandle<Vec<Vec<u8>>>,
+) -> Value {
+    codex_fixture(temp, address)
         .complete(
             &Request {
                 messages,
                 ..Request::default()
             },
-            &cancel,
+            &AtomicBool::new(false),
             &mut |_| {},
         )
         .unwrap();
@@ -1300,10 +1384,7 @@ fn check_codex_streamed_final_text_after_reopen(content_index: Option<u64>) {
     let next = std::str::from_utf8(&requests[1]).unwrap();
     let (_, next) = next.split_once("\r\n\r\n").unwrap();
     let body: Value = serde_json::from_str(next).unwrap();
-    assert_eq!(
-        body["input"],
-        json!([{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"checkinganswer"}]}])
-    );
+    body["input"].clone()
 }
 #[test]
 fn codex_retries_a_503_context_code_without_compacting() {
