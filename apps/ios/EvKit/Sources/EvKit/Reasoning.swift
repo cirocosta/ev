@@ -11,6 +11,19 @@ public struct Reasoning: Decodable, Sendable {
     public var durationMs: Int
     public var text: String?
 
+    var feedSummary: String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        // providers sometimes emit only a bold title, with no summary after it.
+        let title = text.dropFirst(2).dropLast(2)
+        if text.utf8.count <= 64, text.hasPrefix("**"), text.hasSuffix("**"),
+           !title.contains(where: \.isNewline), !title.contains("**"),
+           ![".", "!", "?"].contains(title.last)
+        {
+            return nil
+        }
+        return text
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         turn = c.lenient(.turn, "")

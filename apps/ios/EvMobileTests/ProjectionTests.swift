@@ -16,8 +16,9 @@ private struct Told {
             // what the line shows, not only which line it is: a kept line
             // with stale content has the right id.
             let content = switch line.content {
-            case let .tools(tools, after, record):
-                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")@\(record)"
+            case let .work(run, after, record):
+                "work \(run.items.map(\.id)) \(run.tools.map { "\($0.call.id):\($0.result ?? "-")" })"
+                    + " after=\(after ?? "nil")@\(record)"
             case let .item(item): "item \(item.kind)"
             case let .prose(block): "prose \(block)"
             case let .text(text): "text \(String(text.characters))"
@@ -158,7 +159,7 @@ func keptLinesFollowPreamblesThatBecomeLabels() throws {
         try told.input(turn)
         try told.apply(#""type":"turn.start","turn_start":{"id":"t\#(turn)"}"#)
         try told.preamble("Read the first file \(turn).")
-        try told.apply(#""type":"reasoning","reasoning":{"turn":"t\#(turn)","duration_ms":2000}"#)
+        try told.apply(#""type":"reasoning","reasoning":{"turn":"t\#(turn)","duration_ms":5000}"#)
         try told.call("c\(turn)a")
         try told.result("c\(turn)a")
         try told.preamble("Read two more \(turn).", calls: ["c\(turn)b", "c\(turn)c"])
@@ -173,8 +174,8 @@ func keptLinesFollowPreamblesThatBecomeLabels() throws {
     #expect(told.checked > 50)
     let lines = FeedLine.lines(of: told.transcript.blocks)
     let runs = lines.compactMap { line -> [String?]? in
-        if case let .tools(tools, _, _) = line.content {
-            tools.map(\.preamble)
+        if case let .work(run, _, _) = line.content {
+            run.tools.map(\.preamble)
         } else {
             nil
         }

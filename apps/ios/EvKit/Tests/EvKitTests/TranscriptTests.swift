@@ -218,8 +218,8 @@ func fold(_ name: String) throws -> Transcript {
 @Test func toolRunsFoldIntoOneSummary() throws {
     let t = try fold("multiturn.jsonl")
     let groups = t.blocks.compactMap {
-        if case let .tools(_, tools) = $0 {
-            tools
+        if case let .work(_, run) = $0 {
+            run.tools
         } else {
             nil
         }

@@ -238,18 +238,30 @@ public extension ToolItem {
     }
 }
 
-/// What the feed shows: messages as they are, and each run of
-/// consecutive tool calls folded into one group. A call that waits for a
-/// decision stands alone so it is never hidden. A run is the calls of one
-/// preamble: calls with another, or with none, start the next run.
+/// What the feed shows: messages as they are, with successive calls and
+/// reasoning folded together. A call waiting for a decision stands alone.
 public enum FeedBlock: Identifiable, Sendable {
     case item(FeedItem)
-    case tools(id: String, [ToolItem])
+    case work(id: String, WorkRun)
 
     public var id: String {
         switch self {
         case let .item(i): i.id
-        case let .tools(id, _): id
+        case let .work(id, _): id
+        }
+    }
+}
+
+public struct WorkRun: Sendable {
+    public let items: [FeedItem]
+
+    public var tools: [ToolItem] {
+        items.compactMap {
+            if case let .tool(tool) = $0.kind {
+                tool
+            } else {
+                nil
+            }
         }
     }
 }
@@ -257,28 +269,46 @@ public enum FeedBlock: Identifiable, Sendable {
 public extension Transcript {
     var blocks: [FeedBlock] {
         var out: [FeedBlock] = []
-        var run: [ToolItem] = []
-        var runID = ""
+        var run: [FeedItem] = []
+        // carry reasoning to the next run if its calls have a new preamble.
+        var pending: [FeedItem] = []
+        var firstCall: ToolItem?
         func flush() {
-            if !run.isEmpty {
-                out.append(.tools(id: runID, run))
+            guard let first = run.first else { return }
+            let id = if case .tool = first.kind {
+                "tools-" + first.id
+            } else {
+                first.id
             }
+            out.append(.work(id: id, WorkRun(items: run)))
             run = []
+            firstCall = nil
         }
         for item in items {
-            if case let .tool(t) = item.kind, !t.awaitsDecision {
-                if let first = run.first, first.preamble != t.preamble {
+            switch item.kind {
+            case .thinking:
+                pending.append(item)
+            case let .tool(tool) where !tool.awaitsDecision:
+                if let firstCall, firstCall.preamble != tool.preamble {
                     flush()
                 }
-                if run.isEmpty {
-                    runID = "tools-" + item.id
+                if firstCall == nil {
+                    firstCall = tool
                 }
-                run.append(t)
-            } else {
+                run.append(contentsOf: pending)
+                pending = []
+                run.append(item)
+            case .assistant where item.isPreamble:
+                flush()
+                out.append(.item(item))
+            default:
+                run.append(contentsOf: pending)
+                pending = []
                 flush()
                 out.append(.item(item))
             }
         }
+        run.append(contentsOf: pending)
         flush()
         return out
     }
