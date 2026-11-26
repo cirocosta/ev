@@ -108,6 +108,11 @@ public extension GitHub {
         private var demand = false
         /// Loading answers to page 1 in a row.
         private var pending = 0
+        /// Whether the saved page 1 had a continuation, as the server
+        /// hints; nil when it does not say.
+        private var hasMore: Bool?
+        /// Servers whose warm list is switched off.
+        private var unwarmed: Set<URL> = []
         private var serial = 0
         /// Page 1 retries while the server is still loading it.
         static let patience = 3
@@ -117,8 +122,25 @@ public extension GitHub {
         /// Shows `query` from its first page.
         @discardableResult
         public mutating func open(_ query: ListQuery) -> ListTicket {
-            self.query = query
+            self.query = unflagged(query)
             return restart(refresh: false)
+        }
+
+        /// Shows `query` unless it is on screen already, as when the view
+        /// comes back from a pull request. A server whose warm list is
+        /// switched off gets the unflagged list.
+        @discardableResult
+        public mutating func show(_ query: ListQuery) -> ListTicket? {
+            guard unflagged(query) != self.query else { return nil }
+            return open(query)
+        }
+
+        private func unflagged(_ query: ListQuery) -> ListQuery {
+            var query = query
+            if unwarmed.contains(query.server) {
+                query.warm = false
+            }
+            return query
         }
 
         /// The first page again: a new generation, or for a warm list
@@ -144,6 +166,7 @@ public extension GitHub {
             again = false
             demand = false
             pending = 0
+            hasMore = nil
             return ticket(1, refresh: refresh)
         }
 
@@ -192,22 +215,26 @@ public extension GitHub {
         }
 
         /// The last row came on screen. A live run pages on. A fresh warm
-        /// prefix does not: the server hides whether more follow, so
-        /// a row on screen is no reason to ask GitHub, and Load More
-        /// asks instead. A check that runs anyway, or is due, keeps the
-        /// wish to page.
+        /// prefix checks page 1 only when the server hints more follow
+        /// (`has_more`); without the hint, a row on screen is no reason
+        /// to ask GitHub, and Load More asks instead. Only the live page
+        /// 1 that the check returns may start a tail. A check that runs
+        /// anyway, or is due, keeps the wish to page.
         @discardableResult
         public mutating func reachedEnd() -> ListTicket? {
-            guard let query, query.warm, !live, !again, inFlight == nil else { return more(atEnd: true) }
+            guard let query, query.warm, !live, !again, inFlight == nil, hasMore != true else {
+                return more(atEnd: true)
+            }
             return nil
         }
 
-        /// Whether a Load More row stands at the end: a warm prefix whose
-        /// continuation is unknown, or a live run whose next page was not
-        /// asked for, with nothing in flight.
+        /// Whether a Load More row stands at the end, with nothing in
+        /// flight: a warm prefix the server does not say is complete
+        /// (`has_more` true, or absent from an older server), or a live
+        /// run whose next page was not asked for.
         public var offersMore: Bool {
             guard query?.warm == true, !rows.isEmpty, inFlight == nil, pageError == nil, !again else { return false }
-            return !live || next != nil
+            return live ? next != nil : hasMore != false
         }
 
         /// Whether a warm page 1 check is in flight.
@@ -289,6 +316,7 @@ public extension GitHub {
                 return
             }
             pending = 0
+            hasMore = page.source == "warm" ? page.hasMore : nil
             let stale = page.stale ?? false
             let checking = page.checking ?? false
             freshness = Freshness(fetchedAt: page.fetchedAt.flatMap(EvTime.parse), stale: stale, checking: checking)
@@ -336,7 +364,12 @@ public extension GitHub {
             let message = error.localizedDescription
             let status = (error as? EvError)?.status
             // a warm list's 404 is the server's known denial too.
-            if status == 403 || (ticket.query.warm && status == 404) {
+            if ticket.query.warm, status == 503, (error as? EvError)?.reason == "github_warm_pulls_disabled" {
+                // switched off on the server: the unflagged list, for good.
+                unwarmed.insert(ticket.query.server)
+                query?.warm = false
+                _ = restart(refresh: false)
+            } else if status == 403 || (ticket.query.warm && status == 404) {
                 // a known denial: private rows go.
                 rows = []
                 next = nil

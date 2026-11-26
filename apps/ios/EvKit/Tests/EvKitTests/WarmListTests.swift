@@ -16,13 +16,14 @@ private func pulls(warm: Bool = true) -> GitHub.ListQuery {
 
 private func reply(
     _ ids: [Int], _ source: String, revision: String? = "r1", page: Int = 1, next: Int? = nil,
-    paging: String? = nil, stale: Bool = false, checking: Bool = false, at: String = "2026-11-25T10:00:00Z"
+    paging: String? = nil, stale: Bool = false, checking: Bool = false, at: String = "2026-11-25T10:00:00Z",
+    hasMore: Bool? = nil
 ) -> GitHub.Page {
     GitHub.Page(
         repository: repo.fullName, kind: .pull, state: "open", page: page, next: next,
         items: ids.map { GitHub.Item(id: $0, number: $0, kind: .pull, title: "pull \($0)", state: "open") },
         source: source, fetchedAt: page == 1 ? at : nil, revision: revision,
-        stale: page == 1 ? stale : nil, checking: page == 1 ? checking : nil, paging: paging
+        stale: page == 1 ? stale : nil, checking: page == 1 ? checking : nil, paging: paging, hasMore: hasMore
     )
 }
 
@@ -452,7 +453,7 @@ extension GitHubClientTests {
                     + #""source":"live","revision":"r2","paging":"p2"}"#
             } else {
                 #"{"repository":"o/r","kind":"pull","state":"open","page":1,"items":[\#(rows([a, b]))],"next":null,"#
-                    + #""source":"warm","stale":false,"checking":false,"revision":"r1",\#(at)}"#
+                    + #""source":"warm","stale":false,"checking":false,"revision":"r1","has_more":false,\#(at)}"#
             }
             return (200, Data(body.utf8))
         }
@@ -468,6 +469,7 @@ extension GitHubClientTests {
         }
         try await load(model.open(pulls()))
         #expect(model.freshness?.fetchedAt != nil, "nanosecond times parse")
+        #expect(!model.offersMore, "has_more decodes")
         try await load(model.more())
         try await load(model.more())
         #expect(model.rows.map(\.id) == [c, a, b, d])

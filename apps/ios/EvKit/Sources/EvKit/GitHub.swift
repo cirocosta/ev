@@ -362,11 +362,15 @@ public extension GitHub {
         public var checking: Bool?
         /// The live run a later page continues, passed back unchanged.
         public var paging: String?
+        /// On a warm page 1: whether the saved page had a continuation.
+        /// Nil on a loading reply, and from a server before #1686. A
+        /// hint only: it never authorizes paging.
+        public var hasMore: Bool?
 
         public init(
             repository: String, kind: Kind, state: String, page: Int, next: Int?, items: [Item],
             source: String? = nil, fetchedAt: String? = nil, revision: String? = nil, stale: Bool? = nil,
-            checking: Bool? = nil, paging: String? = nil
+            checking: Bool? = nil, paging: String? = nil, hasMore: Bool? = nil
         ) {
             self.repository = repository
             self.kind = kind
@@ -380,6 +384,7 @@ public extension GitHub {
             self.stale = stale
             self.checking = checking
             self.paging = paging
+            self.hasMore = hasMore
         }
     }
 }
