@@ -17,16 +17,17 @@ fn route(world: &mut World, request: &HttpRequest, _: &str) -> Reply {
         return Reply::Json(200, json!({"login":"fixture"}));
     }
     if request.path == "/repos/team/app" {
-        return Reply::Json(
-            200,
-            json!({"permissions":{"pull":true},"default_branch":"main"}),
-        );
+        return Reply::Json(503, json!({"message":"viewer metadata unavailable"}));
     }
     if let Some(rest) = request.path.strip_prefix(PREFIX) {
         if let Some(number) = rest.strip_suffix("/comments") {
-            return Reply::Json(
-                200,
-                json!([{"id":17,"body":format!("Comment on {number}"),"user":{"login":"dev"}}]),
+            let page = request
+                .query
+                .get("page")
+                .map_or(1, |page| page.parse::<u32>().unwrap());
+            return Reply::Paged(
+                json!([{"id":page,"body":format!("Comment on {number}"),"user":{"login":"dev"}}]),
+                (number == "9").then_some(page + 1),
             );
         }
         if let Ok(number) = rest.parse::<u64>() {
@@ -94,7 +95,8 @@ fn captures_two_github_issues_beside_one_checkout_and_retries_offline() {
         assert_eq!(issue["issue"]["html_url"], input.github_issue);
         assert_eq!(issue["issue"]["number"], number);
         assert_eq!(issue["comments"][0]["body"], format!("Comment on {number}"));
-        assert_eq!(issue["complete"], true);
+        assert_eq!(issue["complete"], number == 7);
+        assert!(issue.get("viewer").is_none());
         assert!(issue["issue"].get("actions").is_none());
         assert_eq!(
             fixture
@@ -112,6 +114,7 @@ fn captures_two_github_issues_beside_one_checkout_and_retries_offline() {
         1,
         "one credential for the batch"
     );
+    assert_eq!(http.count("GET", "/repos/team/app"), 0);
     let upstream_reads = http.world.lock().unwrap().seen.len();
     http.world.lock().unwrap().extra = json!({"offline":true});
     fs::remove_file(settings).unwrap();
