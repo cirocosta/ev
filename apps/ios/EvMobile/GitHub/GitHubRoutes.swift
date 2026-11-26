@@ -57,8 +57,6 @@ struct GitHubDestination: View {
             if let client = model.client(for: server) {
                 ItemPage(
                     client: client, server: server, repository: repository, kind: kind, number: number,
-                    issueInputsSupported: model.machines.first { $0.id == server }?.info?.capabilities
-                        .contains(GitHub.issueInputCapability) == true,
                     start: start
                 )
             }

@@ -166,6 +166,7 @@ final class GitHubTests: XCTestCase {
         XCTAssertTrue(app.buttons["app · main"].firstMatch.exists)
         XCTAssertEqual(draft.value as? String, "Plan how to address https://github.com/fixture/app/issues/7.")
         XCTAssertTrue(app.staticTexts["What are we planning for?"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["issue-inputs"].firstMatch.exists)
         XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
         draft.tap()
         draft.typeText(" Include a test.")

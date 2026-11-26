@@ -9,7 +9,6 @@ struct ItemPage: View {
     let repository: GitHub.Repository
     let kind: GitHub.Kind
     let number: Int
-    var issueInputsSupported = false
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
@@ -150,7 +149,7 @@ struct ItemPage: View {
                             start(
                                 server, issue.repository,
                                 "/plan\nPlan how to address \(issue.input.url.absoluteString).",
-                                issueInputsSupported ? [issue.input] : []
+                                [issue.input]
                             )
                         }
                         .accessibilityIdentifier("plan-issue-fix")
