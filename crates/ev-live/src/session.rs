@@ -1319,6 +1319,59 @@ struct Link {
     unread: Arc<AtomicBool>,
 }
 
+async fn watch_child(
+    slot: Slot<SessionSnap>,
+    stop: CancellationToken,
+    unread: Arc<AtomicBool>,
+    key: SessionKey,
+    tell: UnboundedSender<Local>,
+    mut seen: u64,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = slot.changed(seen) => {}
+        }
+        seen = slot.generation();
+        // one report is owed while the last is unread.
+        if !unread.swap(true, Ordering::AcqRel)
+            && tell.send(Local::ChildChanged(key.clone())).is_err()
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_publish_before_the_watcher_first_polls_is_reported() {
+    let key = SessionKey::new("alpha", "child");
+    let slot = Slot::new(
+        Arc::new(SessionSnap::connecting("child".into())),
+        &crate::slot::Wakes::new(|| {}),
+    );
+    let (tell, mut reports) = tokio::sync::mpsc::unbounded_channel();
+    let (opening, seen) = slot.load_with_generation();
+    let watcher = watch_child(
+        slot.clone(),
+        CancellationToken::new(),
+        Arc::new(AtomicBool::new(false)),
+        key.clone(),
+        tell,
+        seen,
+    );
+    let mut next = SessionSnap::connecting("child".into());
+    next.seq = 1;
+    slot.publish(Arc::new(next));
+    assert_eq!(opening.seq, 0);
+    tokio::select! {
+        biased;
+        () = watcher => panic!("watcher ended"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(matches!(reports.try_recv(), Ok(Local::ChildChanged(changed)) if changed == key));
+}
+
 impl Publisher {
     fn prune_timeline(&mut self) {
         self.timeline_pending
@@ -1478,28 +1531,18 @@ impl Publisher {
         };
         let stop = self.cancel.child_token();
         let unread = Arc::new(AtomicBool::new(false));
-        let watcher = {
-            let (slot, stop, unread) = (slot.clone(), stop.clone(), Arc::clone(&unread));
-            let (key, tell) = (key.clone(), self.watching.clone());
-            async move {
-                let mut seen = slot.generation();
-                loop {
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        () = slot.changed(seen) => {}
-                    }
-                    seen = slot.generation();
-                    // one report is owed while the last is unread.
-                    if !unread.swap(true, Ordering::AcqRel)
-                        && tell.send(Local::ChildChanged(key.clone())).is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-        };
-        self.children.spawn(watcher);
-        self.folder.child_snapshot(&key, &slot.load());
+        // replay can publish before the watcher first runs; start from the
+        // same generation as the snapshot folded below.
+        let (initial, seen) = slot.load_with_generation();
+        self.children.spawn(watch_child(
+            slot.clone(),
+            stop.clone(),
+            Arc::clone(&unread),
+            key.clone(),
+            self.watching.clone(),
+            seen,
+        ));
+        self.folder.child_snapshot(&key, &initial);
         self.links.insert(
             key,
             Link {

@@ -798,8 +798,9 @@ impl Owner {
                     let old = state.result.replace(built);
                     drop(state);
                     drop(old);
-                    self.shared.trace.record(Event::Published(desc.serial));
                     self.shared.wake_ui();
+                    // result() also fences this publication's startup wake.
+                    self.shared.trace.record(Event::Published(desc.serial));
                 } else {
                     drop(state);
                     drop(built);

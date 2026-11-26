@@ -1,6 +1,6 @@
 //! A held retirement pass proves that the UI hands documents over while
-//! replacing rows or rejecting an answer. Runtime counters form the
-//! release barrier before checking the last reference was freed.
+//! replacing rows or rejecting an answer. The garbage drainer and the
+//! preview retirement worker can release their references in either order.
 
 use std::sync::Weak;
 
@@ -24,13 +24,10 @@ fn insert(rig: &mut Rig, text: &str) {
 }
 
 fn released(rig: &mut Rig, document: &Weak<Document>, before: ev_live::hub::RetireStats) {
-    rig.settle("the runtime released the retired document", |desk| {
+    rig.settle("both retirement paths released the document", |desk| {
         desk.hub().retire_stats().runtime_frees > before.runtime_frees
+            && document.strong_count() == 0
     });
-    assert!(
-        document.upgrade().is_none(),
-        "the runtime released the last document handle"
-    );
     assert_eq!(
         rig.desk().hub().retire_stats().caller_frees,
         before.caller_frees
@@ -92,9 +89,13 @@ fn an_answer_for_a_closed_file_waits_for_runtime_retirement() {
         .md_gate()
         .last_document()
         .expect("derived document");
+    let build = rig.desk().md_gate().last_build().expect("derived build");
+    rig.settle("the rejected build was retired separately", |_| {
+        build.strong_count() == 0
+    });
     assert!(
-        document.upgrade().is_some(),
-        "an unclaimed answer must retain its document for retirement"
+        document.strong_count() > 0,
+        "the Hub must still own the rejected answer's document"
     );
     drop(guard);
     released(&mut rig, &document, before);

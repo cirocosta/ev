@@ -234,7 +234,11 @@ fn ready_feed_svg_opens_the_shared_preview() {
     });
     let point = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
     rig.click(point.x, point.y);
-    settle_images(&mut rig, "the SVG overview", |stats| stats.loads >= 2);
+    let key = rig.desk().preview_overview_key().expect("SVG preview");
+    let store = rig.images.clone();
+    rig.settle("the preview's SVG overview is ready", |_| {
+        matches!(store.peek(key), ev_draw::image::ImageState::Ready(_))
+    });
     rig.nudge();
     assert!(rig.desk().preview_drawn().is_some());
     assert!(rig.rect_of("100%").is_some());

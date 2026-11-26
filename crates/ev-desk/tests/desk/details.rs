@@ -103,6 +103,7 @@ fn editing_the_title_sends_it_and_escape_cancels() {
     rig.cmd('a', ev_host::code::A);
     rig.type_text("Renamed");
     rig.enter(false);
+    rig.settle("the title write reached the source", |_| !bus.sent().is_empty());
     let meta = bus
         .sent()
         .into_iter()

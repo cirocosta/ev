@@ -369,7 +369,9 @@ fn preview_pinch_tail_does_not_reach_a_reopened_preview() {
     assert!(rig.desk().preview().is_none());
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+    rig.settle("the reopened overview is painted at fit", |desk| {
+        desk.preview_drawn() == Some((panel, fit))
+    });
     pinch(&mut rig, Phase::Changed, inside, 1.0);
     pinch(&mut rig, Phase::Ended, inside, 1.0);
     assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));

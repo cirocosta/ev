@@ -127,9 +127,10 @@ fn hiding_before_the_post_turn_closes_the_hint_permission_and_joins() {
     let serial = rig.desk().views().shown.expect("timeline");
     let labels = probe(&mut rig);
     let held = labels.hold_next(LabelsPhase::Post);
-    let posts = labels.work().posts;
     zoom(&mut rig, 2.0);
     complete("complete batch before posting permission", held.entered());
+    // this job starts only after the opening job has joined and counted its post.
+    let before = labels.work();
     rig.desk().run(Action::Settings);
     rig.nudge();
     let epoch = rig
@@ -139,7 +140,8 @@ fn hiding_before_the_post_turn_closes_the_hint_permission_and_joins() {
         .expect("retained timeline")
         .labels_ownership();
     complete("hidden Labels joined and cleared", labels.closed(epoch));
-    assert_eq!(labels.work().posts, posts);
+    assert_eq!(labels.work().posts, before.posts);
+    assert_eq!(labels.work().joined, before.joined + 1);
     assert_eq!(labels.work().active, 0);
     let frames = rig.frames();
     assert_eq!(rig.pump(), 0);
@@ -514,9 +516,9 @@ fn the_unbuilt_mode_releases_chart_glyph_work_without_retiring_the_timeline_leas
     rig.click_label("Search sessions");
     let labels = probe(&mut rig);
     let held = labels.hold_next(LabelsPhase::Post);
-    let posts = labels.work().posts;
     zoom(&mut rig, 2.0);
     complete("old Chart glyph post", held.entered());
+    let old_work = labels.work();
     let revision = rig
         .desk()
         .shown_timeline_mut()
@@ -527,7 +529,6 @@ fn the_unbuilt_mode_releases_chart_glyph_work_without_retiring_the_timeline_leas
         .shown_timeline_mut()
         .expect("timeline")
         .labels_ownership();
-    let jobs = labels.work().jobs;
     rig.click_label("Graph");
     let view = rig.desk().shown_timeline_mut().expect("timeline");
     let epoch = view.labels_ownership();
@@ -538,7 +539,8 @@ fn the_unbuilt_mode_releases_chart_glyph_work_without_retiring_the_timeline_leas
     );
     assert_eq!(view.watch_revision(), revision);
     complete("Chart glyph scope joined", labels.closed(epoch));
-    assert_eq!(labels.work().posts, posts);
+    assert_eq!(labels.work().posts, old_work.posts);
+    assert_eq!(labels.work().joined, old_work.joined + 1);
     assert_eq!(rig.pump(), 0);
     rig.click_label("Chart");
     rig.wait("returned Chart current set painted", Desk::timeline_drawn);
@@ -551,7 +553,7 @@ fn the_unbuilt_mode_releases_chart_glyph_work_without_retiring_the_timeline_leas
     );
     assert_eq!(
         labels.work().jobs,
-        jobs + 1,
+        old_work.jobs + 1,
         "fresh current-epoch demand replaces canceled missing words"
     );
     assert_eq!(

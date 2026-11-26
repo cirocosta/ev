@@ -29,9 +29,17 @@ fn moved(rig: &mut crate::common::Rig, server: &world::Server) -> world::ListAns
 fn initial_unknown_then_same_endpoint_refresh_keeps_the_pending_write() {
     let (mut rig, server) = world::page();
     let initial = server.bind();
+    // the first health report adds the Host section above the editor.
+    // paint it before taking the click coordinates, without resolving memory.
+    machine::published(&mut rig, |snap| snap.polled);
     rig.click_label("Remember something");
     rig.type_text("kept draft");
+    assert_eq!(rig.desk().machine_memory_field(), Some("kept draft"));
     rig.enter(false);
+    assert!(
+        rig.rect_of("Saving").is_some(),
+        "write queued before binding"
+    );
     rig.click_label("Refresh");
     let check = server.bind();
     assert_eq!(check.endpoint, 0);
