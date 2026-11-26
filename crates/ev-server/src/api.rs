@@ -172,27 +172,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(14);
-    if providers.goals {
-        capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
-    }
-    capabilities.extend([
-        ev_protocol::voice_room::CAPABILITY,
-        ev_protocol::voice_room::JOURNAL_IDENTITY,
-        "voice-room-release-by-attempt-v1",
-        "voice-room-revision-v1",
-        ev_protocol::POD_IMAGE_HINT,
-        ev_protocol::ARCHIVE_TURN_PRECONDITION,
-        ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
-        ev_protocol::INTERRUPT_TAKE_CONTROL,
-        "file-head-defer-v1",
-        "journal-lineage-v1",
-        ev_protocol::DECISION_TAKE_CONTROL,
-        ev_session::github::WARM_PULLS_CAPABILITY,
-    ]);
-    if app.sessions.jira().configured() {
-        capabilities.push(ev_session::jira::CAPABILITY);
-    }
+    let capabilities = info_capabilities(providers.goals, app.sessions.jira().configured());
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,
@@ -210,6 +190,36 @@ pub(crate) fn info(call: &Call) -> Reply {
         ),
     }))
 }
+
+fn info_capabilities(goals: bool, jira: bool) -> Vec<&'static str> {
+    let goals = if goals {
+        &["goals", "goals-v2", "goal-milestones-v1"][..]
+    } else {
+        &[]
+    };
+    let always = [
+        ev_protocol::voice_room::CAPABILITY,
+        ev_protocol::voice_room::JOURNAL_IDENTITY,
+        "voice-room-release-by-attempt-v1",
+        "voice-room-revision-v1",
+        ev_protocol::POD_IMAGE_HINT,
+        ev_protocol::ARCHIVE_TURN_PRECONDITION,
+        ev_protocol::ARCHIVE_INCARNATION_PRECONDITION,
+        ev_protocol::INTERRUPT_TAKE_CONTROL,
+        "file-head-defer-v1",
+        "journal-lineage-v1",
+        ev_protocol::DECISION_TAKE_CONTROL,
+        ev_session::github::WARM_PULLS_CAPABILITY,
+    ];
+    let mut capabilities = Vec::with_capacity(goals.len() + always.len() + usize::from(jira));
+    capabilities.extend_from_slice(goals);
+    capabilities.extend(always);
+    if jira {
+        capabilities.push(ev_session::jira::CAPABILITY);
+    }
+    capabilities
+}
+
 /// The phone's route, available only over the trusted Unix socket.
 pub(crate) fn pairing(call: Call) -> Pending {
     Box::pin(async move {

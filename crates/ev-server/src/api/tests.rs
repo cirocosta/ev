@@ -2467,6 +2467,20 @@ async fn network_callers_may_name_or_choose_only_listed_pools() {
     app.sessions.shutdown().unwrap();
 }
 
+#[test]
+fn info_reserves_only_the_capabilities_it_advertises() {
+    for goals in [false, true] {
+        for jira in [false, true] {
+            let capabilities = info_capabilities(goals, jira);
+            assert_eq!(
+                capabilities.capacity(),
+                capabilities.len(),
+                "goals={goals} jira={jira}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn info_advertises_route_capabilities() {
     // every server serves every route: only goals vary.
