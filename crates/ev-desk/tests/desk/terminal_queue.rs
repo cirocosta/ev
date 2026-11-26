@@ -4,6 +4,7 @@
 use crate::common;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::{Rig, calm};
 use ev_desk::showcase;
@@ -110,61 +111,76 @@ fn a_shell_that_exits_with_a_status_is_not_asked_to_close_again() {
     });
 }
 
-#[test]
-fn a_resize_the_queue_refused_is_sent_again_when_there_is_room() {
-    let (mut rig, _source) = rig();
-    open_terminal(&mut rig);
-    rig.settle("the shell has the grid's size", |desk| {
-        desk.terms().shown_tab().is_some_and(|t| {
-            let (cols, rows) = t.view().size_cells();
-            let size = t.snapshot().size;
-            size.cell_height > 0 && (size.cols, size.rows) == (cols, rows)
-        })
-    });
-    let before = rig
-        .desk()
-        .terms()
-        .shown_tab()
-        .expect("shown")
-        .view()
-        .size_cells();
-    // The whole path, end to end. Whether the queue is still full when
-    // the frame offers the new size is a race with the runtime, so this
-    // test alone cannot prove the refusal: `Told` in term_tabs.rs has the
-    // deterministic state test (a refused size is offered again).
-    //
-    // fill the queue with work that takes the shell a while (pastes of
-    // 16 KiB), so that it is still full when the next frame wants to
-    // tell the size
-    let big = "x".repeat(16 * 1024);
-    let mut full = false;
-    for _ in 0..100_000 {
-        let sent = rig.desk().terms().shown_tab().map(|t| t.send_text(&big));
-        if matches!(sent, Some(Err(InputRefused::Full))) {
-            full = true;
-            break;
-        }
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "never saw {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(full, "the queue never filled");
-    // the window is made narrower: the grid has a new size to tell, and
-    // the queue refuses it
-    let window = rig.window;
-    rig.script.resize(window, (700.0, 500.0), 2.0);
-    rig.pump();
-    let (cols, rows) = rig
-        .desk()
-        .terms()
-        .shown_tab()
-        .expect("shown")
-        .view()
-        .size_cells();
-    assert_ne!((cols, rows), before, "the window changed the grid's size");
-    // once the shell has taken the queue, the size arrives without any
-    // further resize of the window
-    rig.settle("the shell has the new size", |desk| {
-        desk.terms().shown_tab().is_some_and(|t| {
-            let size = t.snapshot().size;
-            (size.cols, size.rows) == (cols, rows)
-        })
+}
+
+#[test]
+fn the_last_resize_reaches_the_shell_with_a_full_command_queue() {
+    use ev_live::terminal::WireInput;
+
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    rig.settle("the shell has the initial grid size", |desk| {
+        let tab = desk.terms().shown_tab().expect("shown");
+        let size = tab.snapshot().size;
+        size.cell_height > 0 && (size.cols, size.rows) == tab.view().size_cells()
     });
+    let tab = rig.desk().terms().shown_tab().expect("shown");
+    let id = Arc::clone(tab.id());
+    let mut previous = tab.view().size_cells();
+
+    let initial_inputs = source.stats().inputs.len();
+    let gate = source.hold_text();
+    tab.send_text("").unwrap();
+    wait("the terminal task enter the held send", || {
+        matches!(
+            source.stats().inputs.get(initial_inputs),
+            Some(WireInput::Text(_))
+        )
+    });
+    let queued = (0..10_000)
+        .find(|_| match tab.send_text("") {
+            Ok(()) => false,
+            Err(InputRefused::Full) => true,
+            Err(error) => panic!("unexpected refusal: {error}"),
+        })
+        .expect("the command queue filled");
+
+    // the task cannot dequeue anything during either resize frame
+    for (width, height) in [(700.0, 500.0), (900.0, 650.0)] {
+        // draw through the declaration that offers the measured size
+        rig.resize(width, height);
+        let tab = rig.desk().terms().shown_tab().expect("shown");
+        let size = tab.view().size_cells();
+        assert_ne!(size, previous, "each frame offers a different grid size");
+        assert_eq!(tab.send_text(""), Err(InputRefused::Full));
+        previous = size;
+    }
+
+    // release the task but never pump another frame, even if the shell wakes us
+    drop(gate);
+    let sent = || source.stats().inputs.into_iter().skip(initial_inputs);
+    wait("the queued commands drain", || {
+        sent()
+            .filter(|input| matches!(input, WireInput::Text(_)))
+            .count()
+            == queued + 1
+    });
+    wait("the shell apply the final grid size", || {
+        source.grid_size(&id) == Some((usize::from(previous.0), usize::from(previous.1)))
+    });
+    assert_eq!(
+        sent()
+            .filter(|input| matches!(input, WireInput::Resize(_)))
+            .count(),
+        1
+    );
 }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::snap::{SCROLLBACK, START, Size, TerminalSnap};
@@ -118,6 +118,7 @@ pub struct TerminalHandle {
     session: SessionKey,
     slot: Slot<TerminalSnap>,
     commands: mpsc::Sender<Command>,
+    sizes: watch::Sender<Size>,
     closes: AtomicU64,
     _stop: DropGuard,
 }
@@ -128,6 +129,7 @@ impl TerminalHandle {
         session: SessionKey,
         slot: Slot<TerminalSnap>,
         commands: mpsc::Sender<Command>,
+        sizes: watch::Sender<Size>,
         cancel: CancellationToken,
     ) -> Self {
         Self {
@@ -135,6 +137,7 @@ impl TerminalHandle {
             session,
             slot,
             commands,
+            sizes,
             closes: AtomicU64::new(0),
             _stop: cancel.drop_guard(),
         }
@@ -196,11 +199,11 @@ impl TerminalHandle {
         self.queue(Command::Paste(text.to_owned()))
     }
 
-    /// Tells the server the grid's size, and the cell's size in device
-    /// pixels. The task sends it when it differs from what the server
-    /// last heard, so calling it every frame costs nothing.
+    /// Offers the latest grid and cell size independently of the command
+    /// queue. A newer size replaces any pending size; only an ended task
+    /// can refuse it.
     pub fn resize(&self, size: Size) -> Result<(), InputRefused> {
-        self.queue(Command::Resize(size))
+        self.sizes.send(size).map_err(|_| InputRefused::Ended)
     }
 
     /// The viewer's appearance changed; the server's colors follow.

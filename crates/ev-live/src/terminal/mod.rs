@@ -11,7 +11,8 @@
 //! [`Hub::open_terminal`] starts a shell and [`Hub::attach_terminal`]
 //! restores one by its id, never starting a replacement; both return a
 //! [`TerminalHandle`] at once. The handle's methods never block: they
-//! queue to the task, in order. The slot holds a [`TerminalSnap`], at
+//! queue commands in order; sizes use a separate latest-value slot.
+//! The output slot holds a [`TerminalSnap`], at
 //! most one per display refresh however fast the shell prints, with
 //! every unchanged line shared by `Arc` (see `snap`).
 //!
@@ -42,7 +43,7 @@ pub use task::NOT_READY;
 
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::directory::SessionKey;
 use crate::hub::Hub;
@@ -102,6 +103,7 @@ impl Hub {
             &runtime.wakes,
         );
         let (commands, receiver) = mpsc::channel(QUEUE);
+        let (sizes, latest_size) = watch::channel(size);
         let cancel = runtime.cancel.child_token();
         self.spawn_task(task::run(task::Params {
             source: runtime.source,
@@ -113,9 +115,10 @@ impl Hub {
             scrollback: options.scrollback,
             slot: slot.clone(),
             commands: receiver,
+            sizes: latest_size,
             cancel: cancel.clone(),
             interval: runtime.interval,
         }));
-        TerminalHandle::new(id, session.clone(), slot, commands, cancel)
+        TerminalHandle::new(id, session.clone(), slot, commands, sizes, cancel)
     }
 }
