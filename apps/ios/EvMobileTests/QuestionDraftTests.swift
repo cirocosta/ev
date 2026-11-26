@@ -26,6 +26,11 @@ private final class Answers {
     func refuse() {
         waiting.removeFirst().resume(throwing: EvError(status: 409, code: "conflict", message: "refused"))
     }
+
+    func cancel(http: Bool = true) {
+        let error: any Error = http ? URLError(.cancelled) : CancellationError()
+        waiting.removeFirst().resume(throwing: error)
+    }
 }
 
 private func event(_ line: String) throws -> EvClient.StreamElement {
@@ -146,6 +151,70 @@ func anAnswerOnItsWayBelongsToItsQuestion() async throws {
     await idle()
     #expect(draft.taken)
     #expect(!next.taken && !next.sending && next.notes == ["half written"])
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func aCancelledAnswerKeepsTheDraftForDeliberateRetry(http: Bool) async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "same-life")
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [0]
+    draft.notes[0] = "first thought"
+    model.answer(draft)
+    await idle()
+    #expect(answers.sent == ["q1"])
+
+    answers.cancel(http: http)
+    await idle()
+    #expect(model.questionDraft === draft)
+    #expect(!draft.taken && !draft.sending && draft.failure == nil)
+    #expect(draft.chosen == [[0]] && draft.notes == ["first thought"])
+    #expect(answers.sent == ["q1"])
+    guard !draft.taken, !draft.sending else { return }
+
+    draft.notes[0] = "updated thought"
+    model.answer(draft)
+    await idle()
+    #expect(answers.sent == ["q1", "q1"])
+    #expect(answers.payloads.last == [Reply(options: [0], text: "updated thought")])
+    if answers.sent.count == 2 {
+        answers.accept()
+        await idle()
+        #expect(draft.taken)
+    }
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func theJournalSettlesAnAnswerWithALostReceipt(journalFirst: Bool) async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "same-life")
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [1]
+    model.answer(draft)
+    await idle()
+    #expect(answers.sent == ["q1"])
+
+    if !journalFirst {
+        answers.cancel()
+        await idle()
+        #expect(model.questionDraft === draft)
+    }
+    try model.receive(answered("q1", seq: 3))
+    #expect(model.questionDraft == nil)
+    #expect(model.waitingQuestion == nil)
+    try model.receive(asked("q2", seq: 4))
+    let next = try #require(model.questionDraft)
+    next.notes[0] = "still writing"
+    if journalFirst {
+        answers.cancel()
+    }
+    await idle()
+    #expect(!draft.taken && !draft.sending && draft.failure == nil)
+    #expect(model.questionDraft === next && next.notes == ["still writing"])
+    #expect(!next.taken && !next.sending && next.failure == nil)
+    #expect(answers.sent == ["q1"])
 }
 
 /// The journal starts over and its replay asks the same question again:
