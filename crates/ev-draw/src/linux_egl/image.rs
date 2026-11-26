@@ -55,13 +55,29 @@ impl Images {
     /// A cold image must not evict a ready one that this same frame
     /// intends to use. This also prevents re-upload thrashing when the
     /// visible set exceeds the cache's budget.
-    pub(super) fn protect(&mut self, serial: u64) {
+    pub(super) fn protect(&mut self, store: &ImageStore, serial: u64) {
         for item in self.resolved.all() {
             if let Some(entry) = self
                 .textures
                 .entries
                 .iter_mut()
                 .find(|e| e.image.same(&item.image))
+            {
+                entry.protected = serial;
+                if entry.rows == item.image.size().1 as usize {
+                    continue;
+                }
+            }
+            // a sliced upload can still need its ready thumbnail this frame
+            let key = item.draw.fallback;
+            if !key.is_none()
+                && key != item.image.key()
+                && let Some(fallback) = store.resolve(key)
+                && let Some(entry) = self
+                    .textures
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.image.same(&fallback) && e.rows == fallback.size().1 as usize)
             {
                 entry.protected = serial;
             }
