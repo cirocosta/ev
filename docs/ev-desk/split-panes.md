@@ -1,10 +1,14 @@
 # Split panes
 
-Side-by-side panes use independent selections, draggable tabs, resize handles
-and horizontal overflow. The native workbench file keeps their placement and
-widths. This document records the interaction and ownership contracts.
-Headless input and allocation tests cover these paths; native computer-use and
-paired performance verification remain separate checks.
+Desk supports side-by-side and stacked panes in the same window. Drop a tab on a
+body edge to split in that direction, or on another pane's tab strip or center
+to append. Dividers resize adjacent siblings. When the minimum pane sizes exceed
+the viewport, the workbench scrolls on the overflowing axes. The native
+workbench file keeps the split tree and a legacy fallback row of columns.
+
+The rest of this document records the original side-by-side design. Where it
+assumes flat columns, see the current [workspace parity notes](parity-workspace.md)
+for the mixed-layout behavior and verification.
 
 The old viewer's [columns](../ev-view/workspace.md#columns) are the behavior
 reference. The new implementation keeps the current viewer's resource owners,
