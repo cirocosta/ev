@@ -4,10 +4,12 @@ import Testing
 
 // MARK: the way in from the new session page
 
+private let nativeRoomCapabilities = [LiveRoom.capability, LiveRoom.journalIdentityCapability]
+
 /// The page offers a room only on a machine that holds rooms, only from
 /// an empty field, and not to a tap while something else is under way.
 @Test func aRoomIsOfferedWhereOneCanStart() {
-    let rooms = ["other", LiveRoom.capability]
+    let rooms = ["other"] + nativeRoomCapabilities
     #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: false) == .ready)
     // dictation listens, or a session is being made: shown, not tappable.
     #expect(LiveRoom.offer(capabilities: rooms, draft: "", busy: true) == .held)
@@ -15,6 +17,7 @@ import Testing
     #expect(LiveRoom.offer(capabilities: rooms, draft: "fix it", busy: false) == .absent)
     #expect(LiveRoom.offer(capabilities: rooms, draft: " ", busy: true) == .absent)
     // an older server, and one that has not answered yet.
+    #expect(LiveRoom.offer(capabilities: [LiveRoom.capability], draft: "", busy: false) == .absent)
     #expect(LiveRoom.offer(capabilities: ["other"], draft: "", busy: false) == .absent)
     #expect(LiveRoom.offer(capabilities: [], draft: "", busy: false) == .absent)
     #expect(LiveRoom.offer(capabilities: nil, draft: "", busy: false) == .absent)
@@ -26,7 +29,8 @@ import Testing
 @Test func aRequestForARoomWaitsOnlyForTheMachinesAnswer() {
     #expect(LiveRoom.request(capabilities: nil, unreachable: false) == .waits)
     #expect(LiveRoom.request(capabilities: nil, unreachable: true) == .refused)
-    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: false) == .starts)
+    #expect(LiveRoom.request(capabilities: nativeRoomCapabilities, unreachable: false) == .starts)
+    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: false) == .refused)
     #expect(LiveRoom.request(capabilities: ["other"], unreachable: false) == .refused)
     #expect(LiveRoom.request(capabilities: [], unreachable: true) == .refused)
 }
@@ -35,7 +39,7 @@ import Testing
 /// now, is not tried: a start against it could open a microphone long
 /// after the tap, when it comes back.
 @Test func aRememberedRoomDoesNotOutweighAMachineThatIsAway() {
-    #expect(LiveRoom.request(capabilities: [LiveRoom.capability], unreachable: true) == .refused)
+    #expect(LiveRoom.request(capabilities: nativeRoomCapabilities, unreachable: true) == .refused)
 }
 
 // MARK: the room's media
