@@ -230,9 +230,10 @@ impl Service {
     async fn warm_settings(&self, repo: &str) -> Result<(Settings, Scope)> {
         let settings = self.settings()?;
         if settings.warm_pull_requests_per_hour == 0 {
-            return Err(SessionError::unavailable(
-                "warm GitHub pull requests are disabled",
-            ));
+            return Err(SessionError {
+                reason: Some("github_warm_pulls_disabled"),
+                ..SessionError::unavailable("warm GitHub pull requests are disabled")
+            });
         }
         if !settings
             .repositories
@@ -570,7 +571,7 @@ fn render_first(
 ) -> Value {
     let Some((snapshot, stale)) = snapshot else {
         return json!({"repository": repo, "kind": "pull", "state": "open", "page": 1,
-            "items": [], "next": null, "source": "loading", "checking": true});
+            "items": [], "next": null, "has_more": null, "source": "loading", "checking": true});
     };
     let live = live && !stale && !checking;
     let mut page = (*snapshot.page).clone();
@@ -581,7 +582,8 @@ fn render_first(
     page["fetched_at"] = json!(snapshot.fetched_at);
     if live && !page["next"].is_null() {
         page["paging"] = json!(snapshot.paging);
-    } else {
+    } else if !live {
+        page["has_more"] = json!(!page["next"].is_null());
         page["next"] = Value::Null;
     }
     page
