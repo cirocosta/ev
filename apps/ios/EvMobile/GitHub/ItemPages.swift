@@ -21,22 +21,14 @@ struct ItemListPage: View {
         ScrollViewReader { proxy in
             List {
                 if let freshness = list.freshness {
-                    WarmFreshness(freshness: freshness, checking: list.revalidating)
-                        .listRowBackground(Color.clear)
-                }
-                ForEach(list.rows) { item in
-                    NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
-                        ItemRow(item: item)
+                    // a header, not a row: the rows' card keeps its corners.
+                    Section {
+                        rows
+                    } header: {
+                        WarmFreshness(freshness: freshness, checking: list.revalidating).textCase(nil)
                     }
-                    .accessibilityIdentifier("item-\(item.number)")
-                    .listRowBackground(Theme.raised)
-                    .onAppear {
-                        visible.ids.insert(item.id)
-                        if item.id == list.rows.last?.id {
-                            list.more(atEnd: true)
-                        }
-                    }
-                    .onDisappear { visible.ids.remove(item.id) }
+                } else {
+                    rows
                 }
                 if let error = list.pageError {
                     Button {
@@ -49,6 +41,17 @@ struct ItemListPage: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.failed)
                     }
+                    .listRowBackground(Color.clear)
+                } else if list.offersMore {
+                    Button {
+                        list.more(atEnd: true)
+                    } label: {
+                        Label("Load More", systemImage: "arrow.down.circle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("load-more")
                     .listRowBackground(Color.clear)
                 } else if list.inFlight != nil, !list.rows.isEmpty, !list.revalidating {
                     ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
@@ -99,6 +102,23 @@ struct ItemListPage: View {
                     proxy.scrollTo(anchor.id, anchor: .top)
                 }
             }
+        }
+    }
+
+    private var rows: some View {
+        ForEach(list.rows) { item in
+            NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
+                ItemRow(item: item)
+            }
+            .accessibilityIdentifier("item-\(item.number)")
+            .listRowBackground(Theme.raised)
+            .onAppear {
+                visible.ids.insert(item.id)
+                if item.id == list.rows.last?.id {
+                    list.reachedEnd()
+                }
+            }
+            .onDisappear { visible.ids.remove(item.id) }
         }
     }
 

@@ -191,6 +191,25 @@ public extension GitHub {
             return ticket(next, paging: paging)
         }
 
+        /// The last row came on screen. A live run pages on. A fresh warm
+        /// prefix does not: the server hides whether more follow, so
+        /// a row on screen is no reason to ask GitHub, and Load More
+        /// asks instead. A check that runs anyway, or is due, keeps the
+        /// wish to page.
+        @discardableResult
+        public mutating func reachedEnd() -> ListTicket? {
+            guard let query, query.warm, !live, !again, inFlight == nil else { return more(atEnd: true) }
+            return nil
+        }
+
+        /// Whether a Load More row stands at the end: a warm prefix whose
+        /// continuation is unknown, or a live run whose next page was not
+        /// asked for, with nothing in flight.
+        public var offersMore: Bool {
+            guard query?.warm == true, !rows.isEmpty, inFlight == nil, pageError == nil, !again else { return false }
+            return !live || next != nil
+        }
+
         /// Whether a warm page 1 check is in flight.
         public var revalidating: Bool {
             inFlight?.refresh == true
@@ -299,7 +318,8 @@ public extension GitHub {
                 // no usable continuation: offer to check again, never a tail.
                 pageError = "GitHub could not be checked just now"
             } else {
-                again = !refresh && (rows.isEmpty || stale || checking)
+                // an empty fresh page is the empty state, not a cue to ask.
+                again = !refresh && (stale || checking)
             }
         }
 

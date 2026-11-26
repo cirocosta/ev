@@ -33,6 +33,7 @@
             case githubWarm = "github-warm", githubWarmFailed = "github-warm-failed"
             case githubWarmLoading = "github-warm-loading", githubWarmEmpty = "github-warm-empty"
             case githubWarmSpent = "github-warm-spent", githubWarmScroll = "github-warm-scroll"
+            case githubWarmMore = "github-warm-more"
             var id: String {
                 rawValue
             }
@@ -68,6 +69,7 @@
                 case .githubWarmEmpty: "Pull Requests, Empty"
                 case .githubWarmSpent: "Pull Requests, Still Loading"
                 case .githubWarmScroll: "Pull Requests, Checked While Scrolled"
+                case .githubWarmMore: "Pull Requests, Load More"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 case .sessions: "Sessions"
@@ -168,7 +170,7 @@
                  .composerArriving:
                 page(section).map { $0.frame(height: 480) }
             case .githubWarm, .githubWarmFailed, .githubWarmLoading, .githubWarmEmpty, .githubWarmSpent,
-                 .githubWarmScroll: WarmPullsGallery.Part(rawValue: section.rawValue).map(WarmPullsGallery.init)
+                 .githubWarmScroll, .githubWarmMore: WarmPullsGallery(section: section.rawValue)
             case .thinking: thinkingStates
             case .diff: diffStates
             case .changes: PullChangesGallery()

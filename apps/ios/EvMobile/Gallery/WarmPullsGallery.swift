@@ -12,9 +12,16 @@
         enum Part: String {
             case checking = "github-warm", failed = "github-warm-failed", loading = "github-warm-loading"
             case empty = "github-warm-empty", spent = "github-warm-spent", scroll = "github-warm-scroll"
+            case more = "github-warm-more"
         }
 
         let part: Part
+
+        init?(section: String) {
+            guard let part = Part(rawValue: section) else { return nil }
+            self.part = part
+        }
+
         private static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
 
@@ -44,6 +51,7 @@
             case .empty: "Checked, and truly empty"
             case .spent: "Cold, still loading after the retries"
             case .scroll: "An unchanged check while scrolled"
+            case .more: "Fresh rows, more unknown: Load More"
             }
         }
 
@@ -53,9 +61,9 @@
             "server: take row spans out of hint admission", "ios: scan journal lines without repeated slices",
         ]
 
-        private static func rows(_ count: Int) -> [GitHub.Item] {
+        private static func rows(_ count: Int, from top: Int = 1660) -> [GitHub.Item] {
             (0 ..< count).map { index in
-                let number = 1660 - index
+                let number = top - index
                 return GitHub.Item(
                     id: number, number: number, kind: .pull, title: titles[index % titles.count], state: "open"
                 )
@@ -64,13 +72,13 @@
 
         private static func page(
             _ items: [GitHub.Item], _ source: String, ago: TimeInterval? = 120, stale: Bool = false,
-            checking: Bool = false
+            checking: Bool = false, page: Int = 1, next: Int? = nil
         ) -> GitHub.Page {
             let at = ago.map { Date(timeIntervalSinceNow: -$0).formatted(.iso8601) }
             return GitHub.Page(
-                repository: "cirocosta/ev", kind: .pull, state: "open", page: 1, next: nil, items: items,
+                repository: "cirocosta/ev", kind: .pull, state: "open", page: page, next: next, items: items,
                 source: source, fetchedAt: at, revision: source == "loading" ? nil : "r1", stale: stale,
-                checking: checking
+                checking: checking, paging: next == nil && page == 1 ? nil : "g1"
             )
         }
 
@@ -88,7 +96,7 @@
             case .checking:
                 return ticket.refresh ? await held() : .success(page(rows(4), "warm", checking: true))
             case .failed:
-                guard ticket.refresh else { return .success(page(rows(4), "warm")) }
+                guard ticket.refresh else { return .success(page(rows(4), "warm", checking: true)) }
                 return .failure(EvError(status: 503, code: "unavailable", message: "GitHub did not answer"))
             case .loading:
                 return ticket.refresh ? await held() : .success(loading)
@@ -96,6 +104,11 @@
                 return .success(page([], "live", ago: 5))
             case .spent:
                 return .success(loading)
+            case .more:
+                if ticket.cursor > 1 {
+                    return .success(page(rows(4, from: 1656), "live", page: 2))
+                }
+                return .success(ticket.refresh ? page(rows(4), "live", ago: 0, next: 2) : page(rows(4), "warm"))
             case .scroll:
                 guard ticket.refresh else { return .success(page(rows(30), "warm", ago: 480, stale: true)) }
                 try? await Task.sleep(for: .seconds(15))

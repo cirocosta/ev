@@ -27,7 +27,8 @@ private func reply(
 }
 
 private extension GitHub.ListModel {
-    /// The ticket reaching the last row must give.
+    /// The ticket Load More, or reaching the last row of a live run,
+    /// must give: the person asks for the next page.
     mutating func paged() throws -> GitHub.ListTicket {
         let ticket = more(atEnd: true)
         return try #require(ticket)
@@ -196,10 +197,11 @@ struct WarmListTests {
         let check: GitHub.ListTicket
         if whileHeld {
             check = try model.followed()
-            let none = model.more(atEnd: true)
+            let none = model.reachedEnd()
             #expect(none == nil, "the check in flight is not doubled")
         } else {
-            check = try model.paged()
+            let seen = model.reachedEnd()
+            check = try #require(seen, "a stale list is checked anyway; seeing B starts it")
             #expect(!model.wantsMore, "the check is in flight")
         }
         #expect(check.cursor == 1 && check.refresh)
@@ -220,6 +222,55 @@ struct WarmListTests {
         let (tails, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
         #expect(tails.isEmpty, "a check made only because the rows were stale does not page")
         #expect(model.rows.map(\.id) == [a, b])
+    }
+
+    // MARK: a fresh warm prefix with no known continuation
+
+    @Test func aFreshEmptyWarmOpenMakesOnlyTheWarmRead() {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([], "warm")))
+        let (asks, _) = follow(&model) { _ in reply([a], "live") }
+        #expect(asks.isEmpty, "no automatic check of an empty fresh list")
+        #expect(model.phase == .empty, "the genuinely empty state")
+        #expect(!model.offersMore)
+    }
+
+    @Test func aShortFreshWarmOpenMakesOnlyTheWarmReadAndOffersLoadMore() {
+        var model = GitHub.ListModel()
+        let first = model.open(pulls())
+        model.apply(first, .success(reply([a], "warm")))
+        let seen = model.reachedEnd()
+        #expect(seen == nil, "the last row on screen is no ask to check GitHub")
+        let (asks, _) = follow(&model) { _ in reply([a], "live") }
+        #expect(asks.isEmpty)
+        #expect(model.offersMore, "Load More stands for the unknown continuation")
+        #expect(model.phase == .ready)
+    }
+
+    @Test func loadMoreRevalidatesOnceThenPages() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm")))
+        #expect(model.reachedEnd() == nil)
+        #expect(model.offersMore)
+        let check = try model.paged()
+        #expect(check.cursor == 1 && check.refresh)
+        #expect(!model.offersMore, "not while the check runs")
+        model.apply(check, .success(reply([a, b], "live", next: 2, paging: "p1")))
+        let (asks, _) = follow(&model) { _ in reply([c, d], "live", page: 2, paging: "p1") }
+        #expect(asks.map(\.cursor) == [2] && asks.map(\.paging) == ["p1"])
+        #expect(model.rows.map(\.id) == [a, b, c, d])
+        #expect(!model.offersMore, "the run ended")
+    }
+
+    @Test(arguments: [(true, false), (false, true)]) func staleOrCheckingStillChecksAtOnce(
+        stale: Bool,
+        checking: Bool
+    ) throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", stale: stale, checking: checking)))
+        let check = try model.followed()
+        #expect(check.cursor == 1 && check.refresh)
     }
 
     // MARK: a pending cold read (review P2)
