@@ -47,7 +47,8 @@ struct Started: Hashable {
     var input = ""
     /// Started to talk to, with no message: its room starts as it opens.
     var live = false
-    /// The pairing it was started on (#1691): see `opening(on:)`.
+    /// The pairing it was sent on (#1691): see `opening(on:)` and
+    /// `StartPairing`.
     var pairing: Endpoint?
 
     /// What a page made with `endpoint`'s client sends and opens by
@@ -213,14 +214,6 @@ struct Board: View {
         }
     }
 
-    /// A start bound to the pairing its machine has now: only a page of
-    /// that pairing sends its message and opens its room (#1691).
-    private func pinned(_ started: Started) -> Started {
-        var started = started
-        started.pairing = model.client(for: started.ref.server)?.endpoint
-        return started
-    }
-
     private func opened(_ ref: SessionRef) {
         model.sessionOpened()
         alerts.appeared(ref)
@@ -259,14 +252,14 @@ struct Board: View {
                 opening: $opening,
                 model: model, scope: scope,
                 // the page stays beneath: back returns to it.
-                open: { path.append(pinned($0)) },
+                open: { path.append($0) },
                 showSessions: { path.removeLast() }
             )
         case let .pull(server, url):
             NewSessionView(
                 opening: $opening,
                 model: model, scope: .machine(server),
-                open: { path.append(pinned($0)) },
+                open: { path.append($0) },
                 showSessions: { path.removeLast() },
                 preset: EvClient.Repository(pullRequest: url)
             )
