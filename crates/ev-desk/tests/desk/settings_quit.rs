@@ -86,7 +86,8 @@ fn persistence_and_quit_with_held_stderr() {
 
     // Re-exec because stderr and libtest's output capturing are process-wide.
     const CHILD: &str = "EV_DESK_HELD_STDERR_TEST";
-    if std::env::var_os(CHILD).is_some() {
+    let mode = std::env::var(CHILD).ok();
+    if mode.as_deref() == Some("quit") {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("blocked");
         std::fs::write(&parent, b"not a directory").unwrap();
@@ -121,6 +122,10 @@ fn persistence_and_quit_with_held_stderr() {
         );
         return;
     }
+    if mode.as_deref() == Some("backup") {
+        failed_backup_with_held_stderr();
+        return;
+    }
 
     let (_held, mut sink) = UnixStream::pair().unwrap();
     sink.set_nonblocking(true).unwrap();
@@ -138,13 +143,14 @@ fn persistence_and_quit_with_held_stderr() {
         }
     }
     sink.set_nonblocking(false).unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "settings_quit::persistence_and_quit_with_held_stderr",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args([
+        "--exact",
+        "settings_quit::persistence_and_quit_with_held_stderr",
+        "--nocapture",
+    ]);
+    let mut child = command
+        .env(CHILD, "quit")
         .stderr(Stdio::from(OwnedFd::from(sink)))
         .spawn()
         .unwrap();
@@ -152,7 +158,7 @@ fn persistence_and_quit_with_held_stderr() {
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(status.success(), "held-stderr child: {status}");
-            return;
+            break;
         }
         if start.elapsed() >= Duration::from_secs(8) {
             child.kill().unwrap();
@@ -161,4 +167,49 @@ fn persistence_and_quit_with_held_stderr() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    let output = command
+        .env(CHILD, "backup")
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn failed_backup_with_held_stderr() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    std::fs::create_dir_all(records.workbench_directory()).unwrap();
+    let original = br#"{"version":9}"#;
+    std::fs::write(records.workbench(), original).unwrap();
+    // Opening an unusable record itself logs; do it before blocking a backup.
+    let (persist, _) = ev_desk::persist::Persist::open(records.clone()).unwrap();
+    let blocked = records.workbench().with_extension("json.unusable");
+    std::fs::create_dir(&blocked).unwrap();
+    let stderr = std::io::stderr();
+    let held = stderr.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        persist.layout(400.0, false);
+        tx.send(persist.flush()).unwrap();
+    });
+    let report = rx.recv_timeout(Duration::from_secs(5));
+    drop(held);
+    worker.join().unwrap();
+    let error = report
+        .expect("backup must report before stderr is released")
+        .unwrap_err();
+    assert_eq!(error.failures.len(), 1, "no duplicate generic backup error");
+    let backup = error
+        .failures
+        .iter()
+        .find(|f| f.path == records.workbench())
+        .unwrap();
+    assert!(backup.error.raw_os_error().is_some(), "{backup}");
+    assert_eq!(std::fs::read(records.workbench()).unwrap(), original);
 }
