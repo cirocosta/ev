@@ -83,7 +83,7 @@ operation, selected plus focused state, errors, and focus with the caret off.
 Use representative integrations rather than repeat every shared-control
 permutation on every screen.
 
-Use [layout dumps and guides](README.md#measuring-layout) alongside native
+Use [layout dumps and guides](measure.md#measuring-layout) alongside native
 captures. `scripts/desk-layout.py scale` surfaces declared padding and gaps
 for review. `all` reports measured distances separately. Inspect flagged
 values in context, including documented optical adjustments and viewport
