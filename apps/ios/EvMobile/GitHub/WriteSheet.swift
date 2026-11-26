@@ -92,6 +92,12 @@ final class Drafts {
         keep(target)
     }
 
+    /// The draft is gone from memory but its removal is not on disk: the
+    /// write was posted, and only the local cleanup is left to do.
+    func cleanupPending(_ target: GitHub.DraftTarget) -> Bool {
+        all[target] == nil && unsaved.contains(target)
+    }
+
     /// Applies what the server said of a write to the draft as it is now,
     /// not to a sheet's copy of it: a sheet closed meanwhile cannot put an
     /// old copy back. True when the draft is done and gone.
@@ -171,6 +177,8 @@ struct WriteSheet: View {
                         UnsavedDraft(drafts: drafts)
                     }
                     status(draft)
+                } else if drafts.cleanupPending(target) {
+                    PostedNotCleared(drafts: drafts) { dismiss() }
                 }
                 if let notSent {
                     Section {
@@ -205,7 +213,7 @@ struct WriteSheet: View {
             }
         }
         .task {
-            if draft == nil {
+            if draft == nil, !drafts.cleanupPending(target) {
                 drafts.put(drafts.draft(target, base: base))
             }
             // a write in flight when the app last stopped: observe it.
@@ -346,51 +354,6 @@ struct WriteSheet: View {
         }
     }
 
-    /// The write a draft asks for, under `id`.
-    private func operation(_ id: String, _ draft: GitHub.Draft) -> GitHub.Operation {
-        let item = target.kind == .pull ? "pull" : "issue"
-        var o: GitHub.Operation
-        switch target.purpose {
-        case "comment":
-            o = GitHub.Operation(id: id, kind: "comment.create")
-            o.number = target.number
-            o.body = draft.body
-        case "reply":
-            o = GitHub.Operation(id: id, kind: "review_comment.reply")
-            o.number = target.number
-            o.commentId = target.commentId
-            o.body = draft.body
-        case "line-comment":
-            o = GitHub.Operation(id: id, kind: "review_comment.create")
-            o.number = target.number
-            o.body = draft.body
-            o.path = target.anchor?.path
-            o.side = target.anchor?.side
-            o.line = target.anchor?.line
-            o.commitId = target.anchor?.commit
-        case "edit-comment":
-            o = GitHub.Operation(id: id, kind: "comment.update")
-            o.commentId = target.commentId
-            o.body = draft.body
-            o.expect = draft.base.map { GitHub.Expect(body: $0.body) }
-        case "edit-item":
-            o = GitHub.Operation(id: id, kind: "\(item).update")
-            o.number = target.number
-            o.title = draft.title
-            o.body = draft.body
-            o.expect = draft.base
-        case "new-issue":
-            o = GitHub.Operation(id: id, kind: "issue.create")
-            o.title = draft.title
-            o.body = draft.body
-        default:
-            o = GitHub.Operation(id: id, kind: "\(item).update")
-            o.number = target.number
-            o.state = target.purpose == "state-closed" ? "closed" : "open"
-        }
-        return o
-    }
-
     private func send() async {
         // the outcome shows below the text; the keyboard would cover it.
         typing = false
@@ -446,7 +409,9 @@ struct WriteSheet: View {
         if status.phase == "applied" {
             done(status)
         }
-        if finished {
+        // posted, but the sent draft is still on disk: the sheet stays to
+        // say so and to retry the cleanup, rather than closing as if done.
+        if finished, !drafts.cleanupPending(target) {
             dismiss()
         }
     }
@@ -474,5 +439,84 @@ private struct UnsavedDraft: View {
             Button("Save Again", systemImage: "arrow.clockwise") { drafts.saveAgain() }
                 .accessibilityIdentifier("draft-save-again")
         }
+    }
+}
+
+/// The write was posted, but this device could not remove the sent draft:
+/// a relaunch before the removal is saved finds the write pending again
+/// and looks it up under its id. Retrying clears it; it does not send.
+private struct PostedNotCleared: View {
+    let drafts: Drafts
+    let cleared: () -> Void
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Label("Posted", systemImage: "checkmark.circle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.running)
+                Text("This device could not clear the sent draft. If the app quits first, it checks GitHub for "
+                    + "this write again under its id; it does not post it twice.")
+                    .font(.footnote)
+                if let reason = drafts.saveError {
+                    Text(reason).font(.footnote).foregroundStyle(Theme.inkDim)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("draft-cleanup-pending")
+            Button("Clear Again", systemImage: "arrow.clockwise") {
+                if drafts.saveAgain() {
+                    cleared()
+                }
+            }
+            .accessibilityIdentifier("draft-clear-again")
+        }
+    }
+}
+
+private extension WriteSheet {
+    /// The write a draft asks for, under `id`.
+    func operation(_ id: String, _ draft: GitHub.Draft) -> GitHub.Operation {
+        let item = target.kind == .pull ? "pull" : "issue"
+        var o: GitHub.Operation
+        switch target.purpose {
+        case "comment":
+            o = GitHub.Operation(id: id, kind: "comment.create")
+            o.number = target.number
+            o.body = draft.body
+        case "reply":
+            o = GitHub.Operation(id: id, kind: "review_comment.reply")
+            o.number = target.number
+            o.commentId = target.commentId
+            o.body = draft.body
+        case "line-comment":
+            o = GitHub.Operation(id: id, kind: "review_comment.create")
+            o.number = target.number
+            o.body = draft.body
+            o.path = target.anchor?.path
+            o.side = target.anchor?.side
+            o.line = target.anchor?.line
+            o.commitId = target.anchor?.commit
+        case "edit-comment":
+            o = GitHub.Operation(id: id, kind: "comment.update")
+            o.commentId = target.commentId
+            o.body = draft.body
+            o.expect = draft.base.map { GitHub.Expect(body: $0.body) }
+        case "edit-item":
+            o = GitHub.Operation(id: id, kind: "\(item).update")
+            o.number = target.number
+            o.title = draft.title
+            o.body = draft.body
+            o.expect = draft.base
+        case "new-issue":
+            o = GitHub.Operation(id: id, kind: "issue.create")
+            o.title = draft.title
+            o.body = draft.body
+        default:
+            o = GitHub.Operation(id: id, kind: "\(item).update")
+            o.number = target.number
+            o.state = target.purpose == "state-closed" ? "closed" : "open"
+        }
+        return o
     }
 }
