@@ -83,9 +83,21 @@ impl Adapter for FileAdapter {
     }
 
     fn load(&mut self, port: Port) {
+        let files = self.files.clone();
         self.files
-            .read_file(&self.session, &self.path, move |answer| {
-                port.send(Answer::Loaded(loaded(answer)));
+            .open_file(&self.session, &self.path, move |answer| {
+                let answer = match answer {
+                    Ok((file, Some(head))) => Answer::Working(
+                        into_loaded(file),
+                        Box::new(move |port, cancel| {
+                            files
+                                .file_head(head, cancel, move |head| port.send(Answer::Head(head)));
+                        }),
+                    ),
+                    Ok((file, None)) => Answer::Loaded(Ok(into_loaded(file))),
+                    Err(error) => Answer::Loaded(Err(load_failure(error))),
+                };
+                port.send(answer);
             });
     }
 
@@ -116,33 +128,31 @@ impl Adapter for FileAdapter {
     }
 }
 
-fn snapshot(file: Arc<FileContent>) -> Loaded {
-    match Arc::try_unwrap(file) {
-        Ok(file) => Loaded {
-            text: file.content,
-            version: Some(file.version),
-            head: file.git_head,
-        },
-        Err(file) => Loaded {
-            text: file.content.clone(),
-            version: Some(file.version.clone()),
-            head: file.git_head.clone(),
-        },
+fn into_loaded(file: FileContent) -> Loaded {
+    Loaded {
+        text: file.content,
+        version: Some(file.version),
+        head: file.git_head,
     }
+}
+
+fn snapshot(file: Arc<FileContent>) -> Loaded {
+    into_loaded(Arc::unwrap_or_clone(file))
 }
 
 /// What a read's answer means to the host.
 pub fn loaded(answer: Result<Arc<FileContent>, FileReadError>) -> Result<Loaded, LoadFailure> {
-    match answer {
-        Ok(file) => Ok(snapshot(file)),
-        Err(FileReadError::Unsupported {
+    answer.map(snapshot).map_err(load_failure)
+}
+
+fn load_failure(error: FileReadError) -> LoadFailure {
+    match error {
+        FileReadError::Unsupported {
             kind: Unsupported::Other,
             message,
-        }) => Err(LoadFailure::Refused(message.to_string())),
-        Err(FileReadError::Unsupported { message, .. }) => {
-            Err(LoadFailure::Unsupported(message.to_string()))
-        }
-        Err(other) => Err(LoadFailure::Failed(other.to_string())),
+        } => LoadFailure::Refused(message.to_string()),
+        FileReadError::Unsupported { message, .. } => LoadFailure::Unsupported(message.to_string()),
+        other => LoadFailure::Failed(other.to_string()),
     }
 }
 

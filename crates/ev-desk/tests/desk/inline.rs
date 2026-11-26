@@ -346,7 +346,7 @@ fn hold_shell_reply(rig: &mut Rig) -> (ev_ui::ClipboardRequest, String) {
     loop {
         if let Some(mail) = inbox.pop() {
             let Mail::ShellCopy(request, Ok(text)) = mail else {
-                panic!("expected a shell transcript, got {mail:?}");
+                panic!("expected a shell transcript");
             };
             assert!(text.starts_with("$ pwd"));
             return (request, text);

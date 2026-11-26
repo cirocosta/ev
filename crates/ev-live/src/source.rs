@@ -123,6 +123,12 @@ pub struct FolderRead<T = Arc<DirectoryListing>> {
     pub(crate) dispatched_refresh: Option<u64>,
 }
 
+/// A pending Git baseline. It does no work until polled with a background permit.
+pub type DeferredHead = BoxFuture<'static, Option<String>>;
+
+/// Text and save version, with an optional separate baseline request.
+pub type OpenFile = Result<(FileContent, Option<DeferredHead>), crate::FileReadError>;
+
 /// The endpoint that supplied a listing, for reads that must not reroute.
 #[derive(Clone, Debug)]
 pub struct FolderRoute(pub(crate) Arc<AtomicBool>);
@@ -644,6 +650,12 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<FileContent, crate::FileReadError>> {
         let _ = (session, path);
         Box::pin(async { Err(RequestError::new("this source reads no files").into()) })
+    }
+
+    /// Working text for an editor, optionally followed by a lazy Git lookup.
+    fn open_file(&self, session: SessionKey, path: String) -> BoxFuture<'static, OpenFile> {
+        let read = self.read_file(session, path);
+        Box::pin(async move { read.await.map(|file| (file, None)) })
     }
 
     /// Saves `file.content` as `file.path` if the file still has

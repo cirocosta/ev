@@ -481,6 +481,10 @@ impl Source for ClientSource {
         Box::pin(requests::read_file(Arc::clone(&self.inner), session, path))
     }
 
+    fn open_file(&self, session: SessionKey, path: String) -> BoxFuture<'static, crate::OpenFile> {
+        Box::pin(requests::open_file(Arc::clone(&self.inner), session, path))
+    }
+
     fn save_file(
         &self,
         session: SessionKey,

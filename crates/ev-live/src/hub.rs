@@ -1781,12 +1781,18 @@ impl Hub {
             .inner
             .source
             .list_dir_routed(session.clone(), path.to_owned(), refresh);
-        run_file(&self.inner, FileClass::Background, future, move |answer| {
-            done(match answer {
-                Ok(folder) => folder.map(Arc::new),
-                Err(error) => crate::FolderRead::unstamped(Err(error)),
-            });
-        });
+        run_file(
+            &self.inner,
+            FileClass::Background,
+            None,
+            future,
+            move |answer| {
+                done(match answer {
+                    Ok(folder) => folder.map(Arc::new),
+                    Err(error) => crate::FolderRead::unstamped(Err(error)),
+                });
+            },
+        );
     }
 
     /// Git status of the names of one directory that [`Hub::list_dir`]
@@ -2167,7 +2173,7 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     future: BoxFuture<'static, Result<T, E>>,
     done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
 ) {
-    run_file(inner, class, future, move |answer| {
+    run_file(inner, class, None, future, move |answer| {
         done(answer.map(Arc::new));
     });
 }
@@ -2175,6 +2181,7 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
 fn run_file<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     inner: &Arc<Inner>,
     class: FileClass,
+    cancel: Option<CancellationToken>,
     future: BoxFuture<'static, Result<T, E>>,
     done: impl FnOnce(Result<T, E>) + Send + 'static,
 ) {
@@ -2196,16 +2203,31 @@ fn run_file<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     };
     let inner = Arc::clone(inner);
     inner.clone().handle.spawn(async move {
-        // Background waiters must not hold a shared slot while waiting for their own.
-        let background_slot = if background {
-            Some(inner.background_files.acquire().await)
-        } else {
-            None
+        let acquire = async {
+            // Background waiters must not hold a shared slot while waiting for their own.
+            let background_slot = if background {
+                Some(inner.background_files.acquire().await)
+            } else {
+                None
+            };
+            (background_slot, inner.files.acquire().await)
         };
-        let slot = inner.files.acquire().await;
+        let slots = if let Some(cancel) = &cancel {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                slots = acquire => slots,
+            }
+        } else {
+            acquire.await
+        };
+        // A started HEAD can still occupy a server blocking slot after HTTP
+        // cancellation. Keep counting it until its bounded request finishes.
         let answer = future.await;
-        drop((slot, background_slot, admission));
-        done(answer);
+        drop((slots, admission));
+        if !cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+            done(answer);
+        }
     });
 }
 
@@ -2230,6 +2252,40 @@ impl FileRequests {
             .source
             .read_file(session.clone(), path.to_owned());
         run_files(&self.inner, FileClass::Interactive, future, done);
+    }
+
+    /// Reads text on the interactive lane without waiting for deferred HEAD.
+    pub fn open_file(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(crate::OpenFile) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .open_file(session.clone(), path.to_owned());
+        run_file(&self.inner, FileClass::Interactive, None, future, done);
+    }
+
+    /// Uses background admission. A retired load does not start queued Git work.
+    pub fn file_head(
+        &self,
+        head: crate::DeferredHead,
+        cancel: CancellationToken,
+        done: impl FnOnce(String) + Send + 'static,
+    ) {
+        run_file(
+            &self.inner,
+            FileClass::Background,
+            Some(cancel),
+            Box::pin(async move { Ok::<_, RequestError>(head.await) }),
+            move |answer| {
+                if let Ok(Some(head)) = answer {
+                    done(head);
+                }
+            },
+        );
     }
 
     /// As [`Hub::save_file`].

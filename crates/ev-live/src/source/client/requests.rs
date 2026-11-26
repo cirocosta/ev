@@ -868,6 +868,49 @@ pub(super) async fn read_file(
         .map_err(|error| crate::file::read_error(&error))
 }
 
+pub(super) async fn open_file(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+) -> crate::OpenFile {
+    let unknown = || RequestError::new(&format!("machine {} is not known", session.machine));
+    let route = if let Some(route) = inner.registry.routed(&session.machine) {
+        route
+    } else {
+        inner.discover_for_request().await;
+        inner
+            .registry
+            .routed(&session.machine)
+            .ok_or_else(unknown)?
+    };
+    let working = route
+        .transport
+        .file_working(&session.id, &path)
+        .await
+        .map_err(|error| crate::file::read_error(&error))?;
+    let head = working.head_version.map(|version| {
+        let path = working.file.path.clone();
+        let fetch: crate::DeferredHead = Box::pin(async move {
+            if !inner.registry.holds_route(&session.machine, &route) {
+                return None;
+            }
+            let head = route
+                .transport
+                .file_head_for(&session.id, &path, &version)
+                .await
+                .ok()
+                .flatten();
+            if inner.registry.holds_route(&session.machine, &route) {
+                head
+            } else {
+                None
+            }
+        });
+        fetch
+    });
+    Ok((working.file, head))
+}
+
 /// Reads an image from one route, dropping the request if it moves.
 pub(super) async fn document_image(
     inner: Arc<Inner>,

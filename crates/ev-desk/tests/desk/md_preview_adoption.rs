@@ -235,8 +235,10 @@ fn duplicate_empty_payload_cannot_clear_the_next_asked_ticket() {
     shown(&mut rig);
     let (old, _) = queued_edit(&mut rig, text("after"));
     let mail = rig.desk().inbox().pop().expect("posted answer");
-    assert!(matches!(mail, Mail::MdPreview(..)));
-    let duplicate = mail.clone();
+    let Mail::MdPreview(tab, answer) = &mail else {
+        panic!("expected preview answer")
+    };
+    let duplicate = Mail::MdPreview(*tab, answer.clone());
     post_again(&mut rig, mail);
     rig.desk().set_sidebar_open(false);
     rig.nudge();
