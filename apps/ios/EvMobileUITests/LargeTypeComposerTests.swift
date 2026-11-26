@@ -165,7 +165,7 @@ final class LargeTypeComposerTests: XCTestCase {
         }
         goal.tap()
         reach(app.buttons["Set Goal"].firstMatch, in: app, "Set Goal, \(label)")
-        reach(app.buttons["Cancel"].firstMatch, in: app, "Cancel the goal, \(label)", size: false)
+        reach(app.buttons["Add"].firstMatch, in: app, "Goal mode menu, \(label)")
         keep("composer-\(label)-goal")
         XCTAssertTrue(
             (field.value as? String)?.hasPrefix("Read the failing archive test") == true, "the draft stays, \(label)"
