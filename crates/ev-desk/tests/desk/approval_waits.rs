@@ -87,6 +87,16 @@ fn an_inline_child_approval_cannot_decide_the_active_parent_or_child() {
         },
         double: false,
     };
+    assert!(
+        h.rig
+            .desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface()
+            .hit_is_current(&click.hit),
+        "the child approval hit is current"
+    );
     h.rig.desk().feed_click(&click);
     h.absence_in_both_sessions();
 }

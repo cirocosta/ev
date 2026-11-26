@@ -569,36 +569,19 @@ impl Harness {
         let (index, row) =
             screen::rows_where(&mut self.rig, |b| matches!(b, ev_live::RowBody::Child(_)))[0];
         self.rig.desk().toggle_inline_child(index, row);
+        self.rig.nudge();
+        let mut child = None;
         self.notifications
-            .until(&mut self.rig, "child approval is painted", |desk| {
-                desk.feed().is_some_and(|f| {
-                    f.snapshot()
-                        .rows
-                        .iter()
-                        .filter(|r| matches!(&*r.body, ev_live::RowBody::Approval(_)))
-                        .count()
-                        == 2
-                        && f.view()
-                            .layout()
-                            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
-                })
+            .until(&mut self.rig, "child approval was published", |desk| {
+                let snap = desk.feed().expect("feed").snapshot();
+                child = snap.rows.iter().find_map(|row| {
+                    (Some(row.id) != snap.approval_row
+                        && matches!(&*row.body, ev_live::RowBody::Approval(_)))
+                    .then_some(row.id.0)
+                });
+                child.is_some()
             });
-        let root = self
-            .rig
-            .desk()
-            .feed()
-            .expect("feed")
-            .snapshot()
-            .approval_row
-            .expect("root")
-            .0;
-        screen::rows_where(&mut self.rig, |b| {
-            matches!(b, ev_live::RowBody::Approval(_))
-        })
-        .into_iter()
-        .map(|(_, id)| id)
-        .find(|id| *id != root)
-        .expect("child approval")
+        child.expect("child approval")
     }
 
     pub fn absence_in_both_sessions(&mut self) {

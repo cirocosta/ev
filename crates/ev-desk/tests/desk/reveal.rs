@@ -193,7 +193,10 @@ fn a_search_result_shows_the_project_of_its_hidden_parent() {
         Some((row.rect, detail))
     };
     rig.settle("only the worker paints", |desk| {
-        desk.sidebar().len() == 1 && painted(desk).is_some()
+        let sidebar = desk.sidebar();
+        sidebar.snapshot().filter.query == "worker"
+            && sidebar.len() == 1
+            && painted(desk).is_some_and(|(_, detail)| detail == "Atlas \u{b7} alpha")
     });
     let (row, detail) = painted(rig.desk()).expect("worker row");
     assert_eq!(detail, "Atlas \u{b7} alpha");

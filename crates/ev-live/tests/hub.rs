@@ -21,7 +21,7 @@ const INTERVAL: Duration = Duration::from_millis(8);
 /// nothing while another test takes the cores.
 static HEAVY: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
+fn wait_for(what: impl std::fmt::Display, limit: Duration, mut check: impl FnMut() -> bool) {
     let start = Instant::now();
     while !check() {
         assert!(start.elapsed() < limit, "timed out after {limit:?}: {what}");
@@ -92,7 +92,23 @@ fn a_firehose_load_stays_live_and_wakes_the_ui_rarely() {
     for slot in &slots {
         slot.watch(true);
     }
-    wait_for("every follow live", Duration::from_secs(8), || {
+    let every_follow_live = std::fmt::from_fn(|f| {
+        write!(f, "every follow live")?;
+        for (key, slot) in keys.iter().zip(&slots) {
+            let (snap, generation) = slot.load_with_generation();
+            if snap.status != Status::Live {
+                write!(
+                    f,
+                    "\n{key:?}: {:?}, generation {generation}, folded {}, delivered {}",
+                    snap.status,
+                    snap.seq,
+                    firehose.delivered(key)
+                )?;
+            }
+        }
+        Ok(())
+    });
+    wait_for(every_follow_live, Duration::from_secs(8), || {
         slots.iter().all(|s| s.load().status == Status::Live)
     });
     let after_replay: Vec<u64> = slots.iter().map(|s| s.load().seq).collect();
@@ -455,6 +471,7 @@ const YIELDS_PER_BATCH: u64 = 3;
 #[test]
 fn a_long_replay_yields_between_chunks_and_another_follow_keeps_publishing() {
     const REPLAY: usize = 300_000;
+    let _alone = HEAVY.lock();
     let params = |replay_events| Params {
         seed: 9,
         sessions: 4,
