@@ -25,7 +25,7 @@ final class RoomAudio: @unchecked Sendable {
     /// Where the engine is joined, started and stopped: one thing at a time.
     private let setup = DispatchQueue(label: "ev.room.audio")
     /// Microphone sound not yet a whole packet; the tap's thread only.
-    private var pending = Data()
+    private var packets = Packetizer()
     private var pendingEpoch: UInt64?
     private let captureFence = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     /// When the speaker last gave sound that could be heard.
@@ -237,7 +237,7 @@ final class RoomAudio: @unchecked Sendable {
         tally.withLock { $0.taps += 1 }
         let epoch = captureEpoch
         if pendingEpoch != epoch {
-            pending.removeAll(keepingCapacity: true)
+            packets.reset()
             converter.reset()
             pendingEpoch = epoch
         }
@@ -262,18 +262,55 @@ final class RoomAudio: @unchecked Sendable {
         }
         let heard = UnsafeBufferPointer(start: samples, count: Int(out.frameLength))
         let peak = Double(heard.reduce(0) { max($0, abs(Int32($1))) }) / 32768
-        pending.append(heard)
-        let size = LiveRoom.samples * 2
-        var made = 0
-        while pending.count >= size {
-            captured(epoch, Data(pending.prefix(size)))
-            pending.removeFirst(size)
-            made += 1
-        }
-        let count = made
+        let count = packets.append(heard) { captured(epoch, $0) }
         tally.withLock {
             $0.packets += count
             $0.loudest = max($0.loudest, peak)
+        }
+    }
+
+    /// Keeps just the incomplete packet between tap callbacks. Complete
+    /// packets copy out of the converter's buffer directly.
+    struct Packetizer {
+        private static let size = LiveRoom.samples * MemoryLayout<Int16>.stride
+        private var partial = Data(count: size)
+        private var held = 0
+
+        mutating func reset() {
+            held = 0
+        }
+
+        @discardableResult
+        mutating func append(_ samples: UnsafeBufferPointer<Int16>, emit: (Data) -> Void) -> Int {
+            let bytes = UnsafeRawBufferPointer(samples)
+            guard let start = bytes.baseAddress, !bytes.isEmpty else { return 0 }
+            var offset = 0
+            var count = 0
+            if held > 0 {
+                offset = min(Self.size - held, bytes.count)
+                hold(UnsafeRawBufferPointer(rebasing: bytes.prefix(offset)))
+                guard held == Self.size else { return 0 }
+                emit(partial.withUnsafeBytes { Data($0) })
+                held = 0
+                count = 1
+            }
+            while bytes.count - offset >= Self.size {
+                emit(Data(bytes: start + offset, count: Self.size))
+                offset += Self.size
+                count += 1
+            }
+            if offset < bytes.count {
+                hold(UnsafeRawBufferPointer(rebasing: bytes.suffix(from: offset)))
+            }
+            return count
+        }
+
+        private mutating func hold(_ bytes: UnsafeRawBufferPointer) {
+            let space = held ..< (held + bytes.count)
+            partial.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                UnsafeMutableRawBufferPointer(rebasing: buffer[space]).copyBytes(from: bytes)
+            }
+            held += bytes.count
         }
     }
 
