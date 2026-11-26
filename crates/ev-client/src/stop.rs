@@ -22,6 +22,11 @@ pub struct Stop(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
     stopped: AtomicBool,
+    #[cfg(all(test, target_os = "linux"))]
+    waiting_on_connect: AtomicBool,
+    /// Preserve the last attempt's identity after a timeout.
+    #[cfg(all(test, target_os = "linux"))]
+    joined_connect: Mutex<std::sync::Weak<Pending>>,
     /// What a stop ends of the request in use.
     held: Mutex<Option<Held>>,
     /// Wakes a wait to connect or to reconnect; it waits under `held`'s
@@ -86,6 +91,10 @@ impl Stop {
         let until = Instant::now() + wait;
         loop {
             let pending = Pending::join(path, self)?;
+            #[cfg(all(test, target_os = "linux"))]
+            {
+                *self.joined_connect() = Arc::downgrade(&pending);
+            }
             let answer = self.answer(&pending, until);
             pending.leave(self);
             match answer {
@@ -103,20 +112,31 @@ impl Stop {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn shares_connect_with(&self, path: &Path, other: &Self) -> bool {
+    pub(crate) fn is_waiting_on_connect(&self) -> bool {
+        self.0.waiting_on_connect.load(Ordering::Acquire)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn joined_same_connect_as(&self, other: &Self) -> bool {
+        let pending = self.joined_connect().upgrade();
+        let other = other.joined_connect().upgrade();
+        let (Some(pending), Some(other)) = (pending, other) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&pending, &other) {
+            return false;
+        }
         let connects = CONNECTS.lock().unwrap_or_else(PoisonError::into_inner);
-        connects
-            .iter()
-            .filter(|pending| pending.path == path)
-            .any(|pending| {
-                let state = pending.lock();
-                [self, other].into_iter().all(|stop| {
-                    state
-                        .waiters
-                        .iter()
-                        .any(|waiter| Arc::ptr_eq(&waiter.0, &stop.0))
-                })
-            })
+        let mut matching = connects.iter().filter(|p| p.path == pending.path);
+        matching.next().is_some_and(|p| Arc::ptr_eq(p, &pending)) && matching.next().is_none()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn joined_connect(&self) -> MutexGuard<'_, std::sync::Weak<Pending>> {
+        self.0
+            .joined_connect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits for `pending` to answer, until the stop or `until`.
@@ -139,10 +159,14 @@ impl Stop {
             if left.is_zero() {
                 return Wait::TimedOut;
             }
+            #[cfg(all(test, target_os = "linux"))]
+            self.0.waiting_on_connect.store(true, Ordering::Release);
             held = match self.0.wake.wait_timeout(held, left) {
                 Ok((held, _)) => held,
                 Err(poisoned) => poisoned.into_inner().0,
             };
+            #[cfg(all(test, target_os = "linux"))]
+            self.0.waiting_on_connect.store(false, Ordering::Release);
         }
     }
 
