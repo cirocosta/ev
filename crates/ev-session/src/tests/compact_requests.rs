@@ -77,6 +77,7 @@ struct CheckpointFactory {
     requests: Arc<Mutex<Vec<Value>>>,
     compact_next: AtomicBool,
     reject_next: AtomicBool,
+    hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl RuntimeFactory for CheckpointFactory {
     fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
@@ -85,6 +86,7 @@ impl RuntimeFactory for CheckpointFactory {
             requests: self.requests.clone(),
             automatic: self.compact_next.swap(false, Ordering::AcqRel),
             reject: AtomicBool::new(self.reject_next.swap(false, Ordering::AcqRel)),
+            hold_compact: self.hold_compact.clone(),
         }))
     }
 }
@@ -109,6 +111,7 @@ struct CheckpointWire {
     requests: Arc<Mutex<Vec<Value>>>,
     automatic: bool,
     reject: AtomicBool,
+    hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl Provider for CheckpointWire {
     fn model(&self) -> &str {
@@ -154,7 +157,13 @@ impl Provider for CheckpointWire {
         _: &AtomicBool,
         _: &mut dyn FnMut(Progress),
     ) -> std::result::Result<Response, Error> {
+        let hold = lock(&self.hold_compact).take();
         lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, true)?)?);
+        if let Some(release) = hold {
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| Error::Protocol(error.to_string()))?;
+        }
         Ok(Response {
             message: Message {
                 role: "assistant".into(),
@@ -191,6 +200,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
         requests: Arc::default(),
         compact_next: AtomicBool::new(false),
         reject_next: AtomicBool::new(false),
+        hold_compact: Arc::default(),
     });
     config.runtime = Some(capture.clone());
     (config, capture)
@@ -984,14 +994,14 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
         );
         assert_eq!(has_checkpoint, !switch || compact_again);
         let shows_update = wire.contains(UPDATED);
-        // Compatible replay retains only the synthetic checkpoint and suffix.
-        // Incompatible replay shows the old note again, so it needs a correction.
+        // Incompatible replay shows the old note again; compatible replay
+        // uses the checkpoint's prefix as evidence that it was shown.
         assert_eq!(
             has_old,
             switch && !compact_again,
             "original note visibility"
         );
-        assert_eq!(adds_tombstone, switch && !update, "matching forget notice");
+        assert_eq!(adds_tombstone, !update, "matching forget notice");
         assert_eq!(shows_update, update, "revised fact");
         manager.shutdown().unwrap();
         drop(session);
@@ -1078,6 +1088,206 @@ fn explicit_compaction_baselines_pending_memory_corrections() {
 const STALE_FACT: &str = "synthetic stale ferret fact";
 const REVISED_FACT: &str = "synthetic corrected pangolin fact";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CorrectionReplay {
+    Compatible,
+    Incompatible,
+    SuffixOnly,
+}
+
+#[test]
+fn repeat_compaction_corrects_a_compatible_checkpoint() {
+    for after_snapshot in [false, true] {
+        for update in [false, true] {
+            repeat_compaction_correction(CorrectionReplay::Compatible, after_snapshot, update);
+        }
+    }
+}
+
+#[test]
+fn repeat_compaction_correction_controls() {
+    for replay in [CorrectionReplay::Incompatible, CorrectionReplay::SuffixOnly] {
+        for after_snapshot in [false, true] {
+            for update in [false, true] {
+                repeat_compaction_correction(replay, after_snapshot, update);
+            }
+        }
+    }
+}
+
+fn repeat_compaction_correction(replay: CorrectionReplay, after_snapshot: bool, update: bool) {
+    let root = std::env::temp_dir().join(format!("ev-memory-repeat-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (mut config, capture) = checkpoint_config(&root);
+    config.memory = Some(Arc::new(
+        ev_store::memory::Store::open(root.join("memory"), "fixture").unwrap(),
+    ));
+    let manager = Manager::open(config.clone()).unwrap();
+    let session_id = new_id();
+    let session = inherited_volume(&manager, &session_id);
+    use_model(&session, "checkpoint-model-a");
+    let suffix_only = replay == CorrectionReplay::SuffixOnly;
+    let prefix_fact = (!suffix_only).then(|| {
+        session
+            .memory_add(
+                "client",
+                json!({"level":"session","text":format!("{STALE_FACT} {}", "🦦".repeat(175))}),
+            )
+            .unwrap()
+    });
+    converse(&session, 3);
+    if !suffix_only {
+        // fill fresh recall's budget so the first checkpoint alone represents the old fact.
+        for i in 0..5 {
+            let padding = char::from_u32(0x1f400 + i).unwrap().to_string().repeat(280);
+            session.memory_add("client", json!({
+                "force":true,"level":"session","pinned":true,"text":format!("priority {i} {padding}")
+            })).unwrap();
+        }
+    }
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(count(&session, "compact"), 1);
+
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&session_id).unwrap();
+    let fact = prefix_fact.unwrap_or_else(|| {
+        session
+            .memory_add("client", json!({"level":"session","text":STALE_FACT}))
+            .unwrap()
+    });
+    let id = text(&fact, "id");
+    if suffix_only {
+        record_paired_suffix(&session, Some(&fact));
+    } else {
+        assert!(
+            lock(&capture.requests).last().unwrap()["input"]
+                .to_string()
+                .contains(STALE_FACT)
+        );
+        let (start, incompatible_start, in_suffix) = checkpoint_starts(&session, id);
+        assert!(start > 0 && incompatible_start == 0 && !in_suffix);
+    }
+    if replay == CorrectionReplay::Incompatible {
+        use_model(&session, "checkpoint-model-b");
+    }
+    let correct = || correct_memory(&session, id, update.then_some(REVISED_FACT));
+    if !after_snapshot {
+        correct();
+    }
+    let before = lock(&capture.requests).len();
+    let (release, held) = std::sync::mpsc::channel();
+    *lock(&capture.hold_compact) = Some(held);
+    session.submit("client", compact_request()).unwrap();
+    wait(|| lock(&capture.requests).len() > before);
+    let prefix = lock(&capture.requests)[before]["input"].to_string();
+    if after_snapshot {
+        correct();
+    }
+    release.send(()).unwrap();
+    let compact_turn = 5 + usize::from(suffix_only);
+    ended(&session, compact_turn);
+    assert_eq!(count(&session, "compact"), 2);
+    converse_from(&session, compact_turn + 1, compact_turn + 1);
+    let requests = lock(&capture.requests);
+    assert_eq!(requests.len(), before + 2);
+    let items = requests[before + 1]["input"].as_array().unwrap().clone();
+    drop(requests);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    let correction = if update {
+        format!("{id}: {REVISED_FACT} (changed)")
+    } else {
+        format!("Forgotten since you saw them: {id}")
+    };
+    assert_repeat_correction(replay, after_snapshot, &correction, &prefix, &items);
+}
+
+#[test]
+fn checkpoint_correction_does_not_suppress_fresh_recall() {
+    let root = std::env::temp_dir().join(format!("ev-memory-first-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (mut config, capture) = checkpoint_config(&root);
+    config.memory = Some(Arc::new(
+        ev_store::memory::Store::open(root.join("memory"), "fixture").unwrap(),
+    ));
+    let manager = Manager::open(config).unwrap();
+    let session = inherited_volume(&manager, &new_id());
+    use_model(&session, "checkpoint-model-a");
+    let add = |text| {
+        session
+            .memory_add("client", json!({"level":"session","text":text}))
+            .unwrap()
+    };
+    let stale = add(STALE_FACT);
+    converse(&session, 1);
+    let start = lock(&session.inner).state.message_records.len();
+    append_event(
+        &session,
+        "compact",
+        "compact",
+        json!({"start":start,"replay":{
+            "provider":"codex","model":"checkpoint-model-a",
+            "items":[{"type":"compaction","encrypted_content":"opaque-fixture"}]
+        }}),
+    );
+    let id = text(&stale, "id");
+    correct_memory(&session, id, None);
+    let fresh = "unrelated fresh narwhal fact";
+    add(fresh);
+    converse_from(&session, 2, 2);
+    let input = lock(&capture.requests).last().unwrap()["input"].to_string();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(
+        input.contains(fresh),
+        "checkpoint correction suppressed ordinary recall: {input}"
+    );
+    assert!(input.contains(&format!("Forgotten since you saw them: {id}")));
+}
+
+fn assert_repeat_correction(
+    replay: CorrectionReplay,
+    after_snapshot: bool,
+    correction: &str,
+    prefix: &str,
+    items: &[Value],
+) {
+    let next = serde_json::to_string(items).unwrap();
+    let suffix_only = replay == CorrectionReplay::SuffixOnly;
+    let incompatible = replay == CorrectionReplay::Incompatible;
+    assert_eq!(prefix.contains("opaque-fixture"), !incompatible);
+    assert_eq!(prefix.contains(STALE_FACT), incompatible);
+    assert_eq!(next.matches(STALE_FACT).count(), usize::from(suffix_only));
+    assert!(next.contains("opaque-fixture"));
+    assert_eq!(
+        prefix.matches(correction).count(),
+        usize::from(!after_snapshot && !suffix_only),
+        "{replay:?}, after_snapshot={after_snapshot}: missing or extra {correction} in {prefix}"
+    );
+    assert_eq!(
+        next.matches(correction).count(),
+        1,
+        "{replay:?}, after_snapshot={after_snapshot}: missing or extra {correction} in {next}"
+    );
+    if suffix_only {
+        assert!(!prefix.contains("call_fixture"));
+        let pair: Vec<_> = items
+            .iter()
+            .filter(|item| item["call_id"] == "call_fixture")
+            .collect();
+        assert_eq!(pair.len(), 2);
+        assert_eq!(pair[0]["type"], "function_call");
+        assert_eq!(pair[1]["type"], "function_call_output");
+        assert_eq!(pair[1]["output"], STALE_FACT);
+        assert!(next.find(STALE_FACT).unwrap() < next.find(correction).unwrap());
+    }
+}
+
 fn same_model_compaction(automatic: bool, seen: bool, update: bool) {
     let root = std::env::temp_dir().join(format!("ev-memory-compaction-{}", new_id()));
     fs::create_dir(&root).unwrap();
@@ -1105,7 +1315,7 @@ fn same_model_compaction(automatic: bool, seen: bool, update: bool) {
     );
     let pair = seen && !automatic;
     if pair {
-        record_paired_suffix(&session);
+        record_paired_suffix(&session, None);
     }
     let next_turn = 4 + usize::from(pair);
     correct_memory(&session, id, update.then_some(REVISED_FACT));
@@ -1178,7 +1388,7 @@ fn same_model_compaction(automatic: bool, seen: bool, update: bool) {
     }
 }
 
-fn record_paired_suffix(session: &Session) {
+fn record_paired_suffix(session: &Session, fact: Option<&Value>) {
     // the recall will sit after this exchange, so retaining its result
     // also requires retaining the preceding call outside the nominal cut.
     let turn = new_id();
@@ -1188,9 +1398,12 @@ fn record_paired_suffix(session: &Session) {
             "id":"call_fixture","name":"read_file","arguments":{"path":"fixture.txt"}
         }]}))
         .unwrap();
-    session
-        .record(json!({"role":"tool","tool_call_id":"call_fixture","text":"fixture output"}))
-        .unwrap();
+    let mut result = json!({"role":"tool","tool_call_id":"call_fixture","text":"fixture output"});
+    if let Some(fact) = fact {
+        result["text"] = fact["text"].clone();
+        result["facts"] = json!({"memory":{"facts":[fact]}});
+    }
+    session.record(result).unwrap();
     append_event(
         session,
         "turn.end",

@@ -15,6 +15,22 @@ pub struct Pool {
     pub machine: String,
 }
 
+impl Pool {
+    fn current(&self, id: &str) -> Option<&Fact> {
+        self.facts
+            .iter()
+            .find(|fact| fact.id == id && !fact.forgotten)
+    }
+
+    pub fn needs_correction(&self, old: &Fact) -> bool {
+        self.current(&old.id).is_none_or(|fact| changed(old, fact))
+    }
+}
+
+fn changed(old: &Fact, fact: &Fact) -> bool {
+    fact.text != old.text || fact.level != old.level || fact.scope != old.scope
+}
+
 fn score(fact: &Fact, query: &HashSet<String>) -> usize {
     let words = words(&fact.text);
     let terms = words.iter().chain(&fact.tags);
@@ -61,17 +77,9 @@ pub fn recall(
 ) -> Recall {
     let mut output = Recall::default();
     for (id, old) in seen {
-        match pool
-            .facts
-            .iter()
-            .find(|fact| fact.id == *id && !fact.forgotten)
-        {
+        match pool.current(id) {
             None => output.forgotten.push(id.clone()),
-            Some(fact)
-                if fact.text != old.text || fact.level != old.level || fact.scope != old.scope =>
-            {
-                output.facts.push(fact.clone());
-            }
+            Some(fact) if changed(old, fact) => output.facts.push(fact.clone()),
             Some(_) => (),
         }
     }
