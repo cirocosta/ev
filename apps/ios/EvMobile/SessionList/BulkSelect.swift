@@ -50,7 +50,8 @@ struct BulkSelect: ViewModifier {
                         .disabled(count == 0 || bulk.working)
                         .accessibilityIdentifier("bulk-archive")
                     }
-                } else if model.loaded, !model.sessions.isEmpty {
+                } else if !shown.isEmpty {
+                    // only over rows to pick: an empty scope has none (#1544).
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Select") { bulk.begin() }
                             .accessibilityIdentifier("bulk-select")

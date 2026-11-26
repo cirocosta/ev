@@ -26,6 +26,7 @@ final class SessionsScopeTests: XCTestCase {
         )
         XCTAssertTrue(app.buttons["New Session"].exists, "and a session can start in it")
         XCTAssertFalse(app.searchFields.firstMatch.exists, "nothing to search")
+        XCTAssertFalse(app.buttons["bulk-select"].exists, "nothing to select")
         XCTAssertFalse(app.staticTexts["Fix the flaky archive test"].exists, "no other machine's session")
         keep("sessions-empty", of: app)
     }

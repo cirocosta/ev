@@ -98,7 +98,7 @@ struct ScopePlaceholder: View {
                     systemImage: "wifi.exclamationmark"
                 )
             } description: {
-                Text(why)
+                Text(why).foregroundStyle(Theme.inkDim)
             } actions: {
                 // plain: filled is for what creates something.
                 Button("Try Again") { Task { await model.refresh(only: machine) } }
@@ -107,7 +107,8 @@ struct ScopePlaceholder: View {
             ContentUnavailableView {
                 Label("No sessions here", systemImage: "bubble.left.and.text.bubble.right")
             } description: {
-                Text(emptyDescription)
+                // the palette's quiet text, not the system's gray.
+                Text(emptyDescription).foregroundStyle(Theme.inkDim)
                 // a machine that did not answer does not close the ones
                 // that did: it is named, and a session can start elsewhere.
                 if let aside {
@@ -123,7 +124,7 @@ struct ScopePlaceholder: View {
             ContentUnavailableView {
                 Label("No matching sessions", systemImage: "magnifyingglass")
             } description: {
-                Text(noMatchDescription)
+                Text(noMatchDescription).foregroundStyle(Theme.inkDim)
             }
         case nil:
             EmptyView()
