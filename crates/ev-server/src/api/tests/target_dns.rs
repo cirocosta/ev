@@ -20,6 +20,7 @@ struct Status {
 
 struct Peer {
     probes: Arc<AtomicUsize>,
+    requests: Arc<AtomicUsize>,
     addr: std::net::SocketAddr,
 }
 
@@ -31,6 +32,8 @@ async fn peer(case: u8, number: u8, port: u16, compatible: bool) -> Peer {
     let addr = listener.local_addr().unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
     let count = probes.clone();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let other = requests.clone();
     let router = Router::new()
         .route(
             "/v1/info",
@@ -39,14 +42,21 @@ async fn peer(case: u8, number: u8, port: u16, compatible: bool) -> Peer {
                 Json(json!({"api":if compatible { ev_protocol::API } else { 0 }}))
             }),
         )
-        .fallback(move || async move {
-            (
-                StatusCode::NOT_FOUND,
-                format!("volume missing on peer {number}"),
-            )
+        .fallback(move || {
+            other.fetch_add(1, Relaxed);
+            async move {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("volume missing on peer {number}"),
+                )
+            }
         });
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Peer { probes, addr }
+    Peer {
+        probes,
+        requests,
+        addr,
+    }
 }
 
 async fn tailnet(
@@ -295,13 +305,38 @@ async fn scoped_dns_returns_busy_until_capacity_frees() {
     })
     .await
     .expect("request did not join the held route");
+    let cancel = disconnected
+        .extensions()
+        .get::<tokio_util::sync::CancellationToken>()
+        .unwrap()
+        .clone();
     drop(disconnected);
+    tokio::time::timeout(WAIT, cancel.cancelled())
+        .await
+        .expect("the server did not cancel the disconnected pull");
     assert_eq!(discovery.fixture_waiters("a.fixture"), 1);
     let busy = tokio::time::timeout(WAIT, pull(app.clone(), "c.fixture")).await;
     assert_eq!(c.probes.load(Relaxed), 0);
     release.add_permits(3);
-    first.await.unwrap();
+    let connected = first.await.unwrap();
     second.await.unwrap();
+    // Both connected pulls and the disconnected worker have released their permits.
+    let drained = tokio::time::timeout(
+        WAIT,
+        app.transfers
+            .acquire_many(u32::try_from(crate::api::LONG_WORKERS).unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(drained);
+    assert!(
+        connected["message"]
+            .as_str()
+            .unwrap()
+            .contains("volume missing on peer 1")
+    );
+    assert_eq!(a.requests.load(Relaxed), 1, "canceled pull contacted peer");
     assert_eq!(discovery.fixture_waiters("a.fixture"), 0);
     assert_eq!(a.probes.load(Relaxed), 1);
     assert_eq!(c.probes.load(Relaxed), 0);
