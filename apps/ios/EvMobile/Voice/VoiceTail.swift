@@ -46,10 +46,22 @@ extension LiveVoice {
     /// new words stand alone.
     nonisolated static func turn(_ window: [LiveRoom.Line]) -> Turn {
         let clean = { (line: LiveRoom.Line?) in line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let mine = window.filter(\.mine).max { order($0) < order($1) }
-        let voice = window.filter { !$0.mine }.max { order($0) < order($1) }
-        let answered = if let mine, let voice {
-            order(voice) > order(mine)
+        var latestMine: (line: LiveRoom.Line, order: Int)?
+        var latestVoice: (line: LiveRoom.Line, order: Int)?
+        for line in window {
+            let candidate = (line: line, order: order(line))
+            if line.mine {
+                if candidate.order > (latestMine?.order ?? .min) {
+                    latestMine = candidate
+                }
+            } else if candidate.order > (latestVoice?.order ?? .min) {
+                latestVoice = candidate
+            }
+        }
+        let mine = latestMine?.line
+        let voice = latestVoice?.line
+        let answered = if let latestMine, let latestVoice {
+            latestVoice.order > latestMine.order
         } else {
             voice != nil
         }
