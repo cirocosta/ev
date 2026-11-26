@@ -36,6 +36,14 @@ pub(crate) struct Cache {
     #[cfg(test)]
     before_scan: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
+
+#[cfg(test)]
+impl Cache {
+    pub(crate) fn set_time(&self, instant: Instant, wall_time: Time) {
+        self.kept.lock().unwrap().clock = Some((instant, wall_time));
+    }
+}
+
 #[derive(Default)]
 struct Kept {
     listed: Option<Listed>,
@@ -442,7 +450,10 @@ impl Serialize for Decorated<'_> {
 /// The decorated summaries built afresh for comparison with `listing`.
 #[cfg(test)]
 pub(crate) fn sessions(app: &App, enabled: bool) -> Result<Vec<Value>, ServerError> {
-    let now = chrono::Utc::now().fixed_offset();
+    let now = app.listing.kept.lock().unwrap().clock.map_or_else(
+        || chrono::Utc::now().fixed_offset(),
+        |(_, wall_time)| wall_time,
+    );
     let mut infos = app.sessions.list_fresh()?;
     app.repositories.decorate(&mut infos);
     for info in &mut infos {
@@ -932,7 +943,7 @@ mod tests {
         assert!(decisions(&app));
         let started = Instant::now();
         let now = Time::parse_from_rfc3339("2025-01-01T00:09:59Z").unwrap();
-        app.listing.kept.lock().unwrap().clock = Some((started, now));
+        app.listing.set_time(started, now);
         let path = "/v1/sessions?status=idle";
         let full = get(&app, "/v1/sessions").await.unwrap();
         let tag = full.headers()[ETAG].to_str().unwrap();
@@ -962,10 +973,10 @@ mod tests {
                     .status(),
                 StatusCode::NOT_MODIFIED
             );
-            app.listing.kept.lock().unwrap().clock = Some((
+            app.listing.set_time(
                 started + Duration::from_secs(2),
                 now + chrono::Duration::seconds(2),
-            ));
+            );
             let full = get(&app, "/v1/sessions").await.unwrap();
             assert!(
                 app.listing

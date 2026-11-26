@@ -6,7 +6,7 @@ mod github_discussion;
 mod github_files;
 #[cfg(target_os = "linux")]
 mod target_dns;
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
 use serde_json::Value;
@@ -3316,10 +3316,50 @@ async fn rejects_unknown_fields_and_tags_unchanged_listings() {
             .is_empty()
     );
 }
+fn listing_fixture_with_pending_verdict(id: &str) -> (tempfile::TempDir, App) {
+    const TURN: &str = "f1ca0000000040008000000000000000";
+    let (root, mut app) = fixture(true);
+    app.shared_mut().providers = std::sync::Arc::new(ev_provider::config::Store::new(
+        app.config.config_dir.clone(),
+        app.config.config_dir.join("codex"),
+        std::collections::BTreeMap::new(),
+    ));
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.defaults.decisions.enabled = true;
+    app.providers
+        .save_defaults(&revision, config.defaults)
+        .unwrap();
+
+    let ended = "2025-01-01T00:00:00Z";
+    let journal = [
+        json!({"seq":1,"time":ended,"type":"session","session":{"id":id,"cwd":root.path()}}),
+        json!({"seq":2,"time":ended,"type":"turn.start","turn_start":{"id":TURN}}),
+        json!({"seq":3,"time":ended,"type":"turn.end","turn_end":{"id":TURN,"status":"done"}}),
+    ]
+    .map(|record| format!("{record}\n"));
+    std::fs::write(
+        app.config.state_dir.join(format!("sessions/{id}.jsonl")),
+        journal.concat(),
+    )
+    .unwrap();
+    (root, app)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_listing_answers_until_something_it_shows_changes() {
     const ID: &str = "0123456789abcdef0123456789abcdef";
-    let (root, app) = fixture(true);
+    const CHECKING_ID: &str = "fedcba9876543210fedcba9876543210";
+    let (root, app) = listing_fixture_with_pending_verdict(CHECKING_ID);
+    let started = std::time::Instant::now();
+    let wall_time = ev_protocol::Time::parse_from_rfc3339("2025-01-01T00:09:45Z").unwrap();
+    let advance = |seconds| {
+        let elapsed = std::time::Duration::from_secs(seconds);
+        app.listing.set_time(
+            started + elapsed,
+            wall_time + chrono::Duration::from_std(elapsed).unwrap(),
+        );
+    };
+    advance(0);
     let poll = |tag: &str| {
         let request = Request::builder()
             .uri("/v1/sessions")
@@ -3336,7 +3376,18 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
             (status, tag, body)
         }
     };
-    let (_, mut tag, _) = poll("\"none\"").await;
+    let check_fresh = |body: &[u8]| {
+        let fresh = crate::listing::sessions(&app, true).unwrap();
+        let mut expected = serde_json::to_vec(&json!(fresh)).unwrap();
+        expected.push(b'\n');
+        assert_eq!(body, expected);
+    };
+    let (status, mut tag, body) = poll("\"none\"").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rows[0]["id"], CHECKING_ID);
+    assert_eq!(rows[0]["jev"]["verdict"], "checking");
+    check_fresh(&body);
     let changes: [&dyn Fn(); 3] = [
         &|| {
             let cwd = root.path().to_str().unwrap();
@@ -3373,13 +3424,26 @@ async fn a_kept_listing_answers_until_something_it_shows_changes() {
         let (status, next, body) = poll(&tag).await;
         assert_eq!(status, StatusCode::OK);
         assert_ne!(next, tag);
-        // the body is the one a listing built now shows.
-        let fresh = crate::listing::sessions(&app, false).unwrap();
-        let mut expected = serde_json::to_vec(&json!(fresh)).unwrap();
-        expected.push(b'\n');
-        assert_eq!(body, expected);
+        check_fresh(&body);
         tag = next;
     }
+
+    let generation = app.sessions.listing_generation();
+    // cross the verdict window while the ordinary cache lifetime still stands.
+    advance(10);
+    assert_eq!(
+        poll(&tag).await,
+        (StatusCode::NOT_MODIFIED, tag.clone(), Bytes::new()),
+    );
+    advance(20);
+    let (status, next, body) = poll(&tag).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(next, tag);
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    let checked = rows.iter().find(|row| row["id"] == CHECKING_ID).unwrap();
+    assert!(checked.get("jev").is_none());
+    check_fresh(&body);
+    assert_eq!(app.sessions.listing_generation(), generation);
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
