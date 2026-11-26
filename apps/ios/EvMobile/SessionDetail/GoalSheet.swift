@@ -51,9 +51,7 @@ struct GoalSheet: View {
                             .padding(.vertical, -14)
                     }
                 }
-                .frame(maxWidth: Measure.reading, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, Space.card)
+                .readingSheetColumn()
                 .padding(.vertical, Space.block)
             }
             .background(Theme.background)
@@ -182,7 +180,7 @@ struct GoalSheet: View {
                         .buttonStyle(.glass)
                 }
             }
-            .padding(.horizontal, Space.card)
+            .readingSheetColumn()
             .padding(.bottom, Space.close)
             .background(Theme.background)
         }

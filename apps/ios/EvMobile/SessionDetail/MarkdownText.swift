@@ -49,6 +49,7 @@ struct MarkdownText: View {
             prose(text, settled: settled, style: .heading(level))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
+                .accessibilityAddTraits(.isHeader)
         case let .paragraph(text):
             prose(text, settled: settled)
         case let .list(items):

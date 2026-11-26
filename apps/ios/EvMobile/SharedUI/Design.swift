@@ -78,6 +78,13 @@ extension View {
     func readingWidth() -> some View {
         frame(maxWidth: Measure.reading).frame(maxWidth: .infinity)
     }
+
+    /// Lines up a reading sheet's text and its pinned action.
+    func readingSheetColumn() -> some View {
+        frame(maxWidth: Measure.reading, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Space.passage)
+    }
 }
 
 extension View {

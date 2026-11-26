@@ -99,7 +99,7 @@ struct SessionBar: View {
                 answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
             )
         }
-        .padding(.horizontal, Space.block)
+        .padding(.horizontal, Space.card)
         .padding(.bottom, Space.close)
         .sensoryFeedback(.success, trigger: approvals)
         .animation(Motion.arrive(reduceMotion), value: model.waitingQuestion?.id)
