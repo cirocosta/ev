@@ -65,7 +65,7 @@
                 frame("A posted draft this device could not clear") {
                     WriteSheet(
                         client: Self.client, repository: Self.repository, target: Self.target, done: { _ in },
-                        drafts: Self.jammedDrafts(removed: true)
+                        drafts: Self.jammedDrafts(posted: true)
                     )
                 }
             }
@@ -145,17 +145,25 @@
         /// Drafts whose shelf has a directory where its file goes, so the
         /// newest text, or the removal of a posted draft, cannot be saved.
         @MainActor
-        static func jammedDrafts(removed: Bool = false) -> Drafts {
+        static func jammedDrafts(posted: Bool = false) -> Drafts {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-drafts.json")
             try? FileManager.default.removeItem(at: url)
-            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            try? Data("x".utf8).write(to: url.appendingPathComponent("keep"))
             let drafts = Drafts(shelf: GitHub.DraftShelf(url: url))
             var draft = drafts.draft(target, base: nil)
             draft.edit(body: "Checked on staging: the retry fires once and the order shows it.")
-            drafts.put(draft)
-            if removed {
-                drafts.remove(target)
+            // a posted draft: its write is saved before the shelf jams.
+            let sent = posted ? draft.send { GitHub.Operation(id: $0, kind: "comment.create") } : nil
+            if posted {
+                drafts.put(draft)
+            }
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try? Data("x".utf8).write(to: url.appendingPathComponent("keep"))
+            if let sent {
+                // GitHub applied it; removing the draft cannot be saved.
+                _ = drafts.settle(target, GitHub.OperationStatus(id: sent.id, phase: "applied"))
+            } else {
+                drafts.put(draft)
             }
             return drafts
         }
