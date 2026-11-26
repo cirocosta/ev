@@ -87,6 +87,8 @@ pub struct FeedTab {
     snap: Arc<SessionSnap>,
     seen: u64,
     list: FeedList,
+    /// Group IDs in the same rows as the presented surface.
+    groups: FxHashSet<u64>,
     /// The session was seen live and open: its history was opened, as
     /// the old viewer opens it at the live frame, which a session that
     /// is closed already never gets.
@@ -260,6 +262,7 @@ impl FeedTab {
             slot,
             snap,
             seen: generation,
+            groups: group_ids(list.rows().iter()).collect(),
             list,
             live_seen,
             view,
@@ -492,6 +495,15 @@ impl FeedTab {
             self.changes.iter().map(|c| c.new.clone()),
         )
         .unwrap_or(list);
+        for change in &self.changes {
+            for id in group_ids(self.list.rows().range(change.old.clone())) {
+                self.groups.remove(&id);
+            }
+        }
+        for change in &self.changes {
+            self.groups
+                .extend(group_ids(list.rows().range(change.new.clone())));
+        }
         self.list = list;
         if !self.changes.is_empty() {
             self.view
@@ -909,25 +921,23 @@ impl FeedTab {
     /// Compact changed: every group follows the new default and the
     /// reader's folds of groups are dropped, including groups still replaying.
     pub fn set_compact(&mut self, compact: bool) {
-        let folds = self.list.folds();
+        let mut folds = (**self.list.folds()).clone();
         self.stale
             .extend(folds.expanded.iter().chain(&folds.collapsed).copied());
-        let changes: Vec<_> = self
-            .list
-            .rows()
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| matches!(&*row.body, RowBody::Group(_)))
-            .map(|(at, _)| one(at))
-            .collect();
-        let list = self.list.with_compact(compact);
-        self.list = drop_stale(
-            &list,
-            &mut self.stale,
-            std::iter::once(0..list.rows().len()),
-        )
-        // also invalidate a catch-up across two toggles to the same mode
-        .unwrap_or_else(|| list.with_folds((**list.folds()).clone()));
+        let surface = self.view.surface();
+        // known non-group overrides survive, and unresolved IDs are checked on replay.
+        self.stale.retain(|id| surface.row_index(*id).is_none());
+        let mut changes = Vec::with_capacity(self.groups.len());
+        for id in &self.groups {
+            folds.expanded.remove(id);
+            folds.collapsed.remove(id);
+            if let Some(index) = surface.row_index(*id) {
+                changes.push(one(index));
+            }
+        }
+        changes.sort_unstable_by_key(|change| change.new.start);
+        // a new folds Arc also invalidates a catch-up across two toggles to the same mode.
+        self.list = self.list.with_compact(compact).with_folds(folds);
         if !changes.is_empty() {
             self.view
                 .surface_mut()
@@ -1014,6 +1024,10 @@ impl FeedTab {
             hub.retire(facts);
         }
     }
+}
+
+fn group_ids<'a>(rows: impl Iterator<Item = &'a ev_live::Row>) -> impl Iterator<Item = u64> {
+    rows.filter_map(|row| matches!(&*row.body, RowBody::Group(_)).then_some(row.id.0))
 }
 
 /// `list` without the folds of the groups among `ranges` that the records

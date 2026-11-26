@@ -30,7 +30,7 @@ use ev_ui::surface::{Change, Pool, Surface};
 use rustc_hash::FxHashSet;
 
 use super::cuts::{wanted_clips, with_clips};
-use super::{FeedTab, drop_stale};
+use super::{FeedTab, drop_stale, group_ids};
 use crate::feed::model::FeedList;
 use crate::feed::paint::FeedPrepare;
 
@@ -111,6 +111,7 @@ pub(super) struct Caught {
     next: Arc<SessionSnap>,
     generation: u64,
     list: FeedList,
+    groups: FxHashSet<u64>,
     surface: Surface<FeedList, FeedPrepare>,
     stale: FxHashSet<u64>,
     changes: Vec<Change>,
@@ -214,6 +215,7 @@ impl Job {
         Caught {
             next,
             generation,
+            groups: group_ids(list.rows().iter()).collect(),
             list,
             surface,
             stale,
@@ -335,6 +337,7 @@ impl FeedTab {
             .surface_mut()
             .adopt(&mut caught.surface, &caught.changes);
         let old = std::mem::replace(&mut self.list, caught.list);
+        let old_groups = std::mem::replace(&mut self.groups, caught.groups);
         self.stale = caught.stale;
         self.changes = caught.changes;
         self.live_seen |= super::opened_live(&caught.next);
@@ -350,7 +353,7 @@ impl FeedTab {
         // they were of goes back to the hub as every replaced one does
         let _ = catch
             .garbage
-            .send(Box::new((caught.surface, old, catch.base)));
+            .send(Box::new((caught.surface, old, old_groups, catch.base)));
         hub.retire(shown);
         // another view may have taken facts ahead of these rows
         if self
