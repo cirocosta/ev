@@ -422,33 +422,6 @@ struct FeedLineRow: View {
     }
 }
 
-/// Draws the feed aside under a finger moving left, to show the times that
-/// stand beside its lines, and lets it spring back: the gesture Messages
-/// has for the same thing. State of its own, so a drag redraws only this.
-struct DrawAside: ViewModifier {
-    /// How far the feed can be drawn.
-    static let reach: CGFloat = 112
-    @GestureState private var pull: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .offset(x: -pull)
-            .animation(reduceMotion ? nil : .interactiveSpring(duration: 0.3), value: pull)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .updating($pull) { drag, pull, _ in
-                        let across = -drag.translation.width
-                        // only a drag that is plainly sideways: the feed
-                        // scrolls under any other.
-                        guard across > 0, across > abs(drag.translation.height) * 1.5 else { return pull = 0 }
-                        // gives way less and less past its reach.
-                        pull = across < Self.reach ? across : Self.reach + (across - Self.reach) * 0.15
-                    }
-            )
-    }
-}
-
 /// The room kept under a held message, as a rule on its own: tested apart
 /// from the view that measures.
 enum HeldPlace {
