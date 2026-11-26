@@ -3,11 +3,19 @@ import SwiftUI
 
 /// The drafts of GitHub writes, kept on disk with the id of the write in
 /// flight, so a relaunch observes that write instead of sending another.
+/// A save after Send that fails keeps the change in memory and says so;
+/// the next save that succeeds writes it, or a relaunch before that finds
+/// only what was last saved.
 @MainActor @Observable
 final class Drafts {
     static let shared = Drafts()
     private(set) var all: [GitHub.DraftTarget: GitHub.Draft] = [:]
     @ObservationIgnored private let shelf: GitHub.DraftShelf
+    /// Drafts changed in memory since the last save that succeeded; each
+    /// save writes them all, so one that succeeds clears every one.
+    private(set) var unsaved: Set<GitHub.DraftTarget> = []
+    /// Why the last save failed.
+    private(set) var saveError: String?
 
     init(shelf: GitHub.DraftShelf = .standard) {
         self.shelf = shelf
@@ -25,7 +33,35 @@ final class Drafts {
 
     func put(_ draft: GitHub.Draft) {
         all[draft.target] = draft
-        try? shelf.save(Array(all.values))
+        keep(draft.target)
+    }
+
+    /// Writes what is in memory again; true when it is now on disk.
+    @discardableResult
+    func saveAgain() -> Bool {
+        guard let target = unsaved.first else { return true }
+        keep(target)
+        return unsaved.isEmpty
+    }
+
+    private func keep(_ target: GitHub.DraftTarget) {
+        do {
+            try shelf.save(Array(all.values))
+            saved()
+        } catch {
+            unsaved.insert(target)
+            saveError = error.localizedDescription
+        }
+    }
+
+    private func saved() {
+        // assigned only on a change: each keystroke saves.
+        if !unsaved.isEmpty {
+            unsaved = []
+        }
+        if saveError != nil {
+            saveError = nil
+        }
     }
 
     /// Sends the draft's write: the one in flight again, under its id, or
@@ -45,12 +81,15 @@ final class Drafts {
         next[target] = current
         try shelf.save(Array(next.values))
         all = next
+        saved()
         await deliver(operation)
     }
 
+    /// A removal that cannot be saved leaves the draft on disk: a write
+    /// it holds is observed again under its id after a relaunch.
     func remove(_ target: GitHub.DraftTarget) {
         all[target] = nil
-        try? shelf.save(Array(all.values))
+        keep(target)
     }
 
     /// Applies what the server said of a write to the draft as it is now,
@@ -84,15 +123,14 @@ struct WriteSheet: View {
     var base: GitHub.Expect?
     /// Called with the receipt once GitHub has it.
     let done: (GitHub.OperationStatus) -> Void
+    /// Every sheet shares the app's drafts; a fixture brings its own.
+    var drafts = Drafts.shared
     @State private var busy = false
     @State private var confirmingResend = false
     /// Why the last Send sent nothing, or the last check found nothing.
     @State private var notSent: String?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
-    private var drafts: Drafts {
-        Drafts.shared
-    }
 
     /// The draft as kept. Every sheet of a target shows and changes the
     /// same one, so a sheet never acts on a copy another has outdated.
@@ -129,6 +167,9 @@ struct WriteSheet: View {
                 }
                 if let draft {
                     fields(draft)
+                    if drafts.unsaved.contains(target), draft.revision > 0 || draft.submission != nil {
+                        UnsavedDraft(drafts: drafts)
+                    }
                     status(draft)
                 }
                 if let notSent {
@@ -407,6 +448,31 @@ struct WriteSheet: View {
         }
         if finished {
             dismiss()
+        }
+    }
+}
+
+/// The newest text of a draft could not be saved: it lives only in memory
+/// until a save succeeds. Shown only for a draft with something to lose.
+private struct UnsavedDraft: View {
+    let drafts: Drafts
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Label("Not saved on this device", systemImage: "exclamationmark.triangle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.waiting)
+                Text("Your latest changes are only in memory. If the app quits, it reopens with the last saved draft.")
+                    .font(.footnote)
+                if let reason = drafts.saveError {
+                    Text(reason).font(.footnote).foregroundStyle(Theme.inkDim)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("draft-unsaved")
+            Button("Save Again", systemImage: "arrow.clockwise") { drafts.saveAgain() }
+                .accessibilityIdentifier("draft-save-again")
         }
     }
 }
