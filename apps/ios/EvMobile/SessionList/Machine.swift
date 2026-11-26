@@ -44,6 +44,14 @@ extension SessionInfo {
     }
 }
 
+extension SessionsModel {
+    /// `server` while it is one of the machines; nil once it is not, as
+    /// a choice of a machine that was removed.
+    func present(_ server: URL?) -> URL? {
+        machines.contains { $0.id == server } ? server : nil
+    }
+}
+
 /// A recent working directory on one machine.
 struct Directory: Hashable {
     var path: String
