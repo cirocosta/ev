@@ -3824,12 +3824,27 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
     let before = calls();
     // keep the inode, length, and mtime so only the content can invalidate HEAD.
-    rewrite_preserving_mtime(&repo.join("untracked"), "old");
+    rewrite_preserving_mtime(&repo.join("untracked"), b"old");
     assert_eq!(
         head("untracked", &untracked).await,
         json!({"git_head": null})
     );
     assert_eq!(calls(), before, "same-length edit ran Git");
+
+    let valid = get(format!("{url}?path=untracked&git_head=defer")).await;
+    let before = calls();
+    rewrite_preserving_mtime(&repo.join("untracked"), b"o\xffd");
+    let version = valid["head_version"].as_str().unwrap();
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!("{url}/head?path=untracked&version={version}"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls(), before, "invalid UTF-8 ran Git");
+
     std::fs::remove_file(repo.join("untracked")).unwrap();
     let before = calls();
     let version = untracked["head_version"].as_str().unwrap();
@@ -3845,7 +3860,7 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     GIT_CALLS.lock().unwrap().remove(&repo);
 }
 
-fn rewrite_preserving_mtime(path: &std::path::Path, content: &str) {
+fn rewrite_preserving_mtime(path: &std::path::Path, content: &[u8]) {
     let file = std::fs::File::open(path).unwrap();
     let metadata = file.metadata().unwrap();
     assert_eq!(metadata.len(), content.len() as u64);
