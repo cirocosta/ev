@@ -668,16 +668,27 @@ fn conditional_next(headers: &HeaderMap) -> std::result::Result<Option<u32>, ()>
                 || after_scheme.starts_with(['/', '?', '#'])
                 || target.contains(['<', '"', '\\'])
                 || target.bytes().any(|b| b.is_ascii_whitespace())
-                || reqwest::Url::parse(target).is_err()
             {
                 return Err(());
             }
+            let url = reqwest::Url::parse(target).map_err(|_| ())?;
             match relation.trim() {
                 "; rel=\"first\"" | "; rel=\"prev\"" | "; rel=\"last\"" => {}
                 "; rel=\"next\"" => {
-                    let mut pages = super::link_pages(target);
-                    let page = pages.next().flatten().filter(|page| *page > 1).ok_or(())?;
-                    if pages.next().is_some() || next.replace(page).is_some() {
+                    let expected = list_query("open", 1);
+                    let mut page = None;
+                    for (key, value) in url.query_pairs() {
+                        if key == "page" && page.is_none() {
+                            page = Some(value.parse::<u32>().map_err(|_| ())?);
+                        } else if key == "page"
+                            || !expected.iter().any(|(k, v)| *k == key && *v == value)
+                        {
+                            // the tail request can reproduce only the same list query.
+                            return Err(());
+                        }
+                    }
+                    let page = page.filter(|page| *page > 1).ok_or(())?;
+                    if next.replace(page).is_some() {
                         return Err(());
                     }
                 }

@@ -27,10 +27,22 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
     if request.etag.as_deref() == Some(&tag) {
         world.listed = Some(world.listed.unwrap_or_default() + 1);
         let link = match phase {
-            "link-changed" => format!("Link: <{url}{PULLS}?page=3>; rel=\"next\"\r\n"),
+            "link-changed" => format!(
+                "Link: <{url}{PULLS}?state=open&per_page=30&page=3&sort=updated&direction=desc>; rel=\"next\"\r\n"
+            ),
             "link-removed" => format!("Link: <{url}{PULLS}?page=1>; rel=\"first\"\r\n"),
             "link-last-changed" => format!(
                 "Link: <{url}{PULLS}?page=9>; rel=\"last\"\r\nLink: <{url}{PULLS}?page=02>; rel=\"next\"\r\n"
+            ),
+            "link-fragment" => format!("Link: <{url}{PULLS}#anchor?page=3>; rel=\"next\"\r\n"),
+            "link-duplicate-page" => {
+                format!("Link: <{url}{PULLS}?page=2&%70age=3>; rel=\"next\"\r\n")
+            }
+            "link-mixed-cursor" => {
+                format!("Link: <{url}{PULLS}?page=3&cursor=abc>; rel=\"next\"\r\n")
+            }
+            "link-conflicting-next" => format!(
+                "Link: <{url}{PULLS}?page=2>; rel=\"next\"\r\nLink: <{url}{PULLS}?page=3>; rel=\"next\"\r\n"
             ),
             "link-malformed" => format!("Link: <{url}{PULLS}?page=2; rel=\"next\"\r\n"),
             "link-invalid-target" => "Link: <https:///missing-host>; rel=\"last\"\r\n".into(),
@@ -241,30 +253,54 @@ fn warm_304_rejects_held_tail_when_next_changes_or_is_removed() {
 
 #[test]
 fn warm_304_keeps_rows_but_hides_unusable_pagination() {
-    for phase in ["link-malformed", "link-invalid-target", "link-unsupported"] {
-        let fixture = Fixture::start(route);
-        let home = home();
-        let svc = Arc::new(service(&fixture, home.path(), "token"));
-        run(async {
-            let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
-            crate::lock(&fixture.world).extra = json!(phase);
-            let checked = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
-            assert_eq!(crate::lock(&fixture.world).listed, Some(1));
-            assert_eq!(checked["source"], "warm");
-            assert_eq!(checked["stale"], true);
-            assert_eq!(checked["items"], first["items"]);
-            assert_eq!(checked["revision"], first["revision"]);
-            assert_eq!(checked["fetched_at"], first["fetched_at"]);
-            assert_eq!(checked["next"], Value::Null);
-            assert_eq!(checked["paging"], Value::Null);
-            assert!(
-                svc.warm_pulls(OWNER, REPO, 2, false, first["paging"].as_str())
-                    .await
-                    .is_err()
-            );
-            assert_eq!(fixture.count("GET", PULLS), 2);
-        });
+    for phase in [
+        "link-malformed",
+        "link-invalid-target",
+        "link-unsupported",
+        "link-conflicting-next",
+    ] {
+        assert_unusable_link(phase);
     }
+}
+
+#[test]
+fn warm_304_fragment_does_not_supply_a_page() {
+    assert_unusable_link("link-fragment");
+}
+
+#[test]
+fn warm_304_rejects_duplicate_decoded_page() {
+    assert_unusable_link("link-duplicate-page");
+}
+
+#[test]
+fn warm_304_rejects_page_with_cursor() {
+    assert_unusable_link("link-mixed-cursor");
+}
+
+fn assert_unusable_link(phase: &str) {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let svc = Arc::new(service(&fixture, home.path(), "token"));
+    run(async {
+        let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        crate::lock(&fixture.world).extra = json!(phase);
+        let checked = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        assert_eq!(crate::lock(&fixture.world).listed, Some(1));
+        assert_eq!(checked["source"], "warm", "{phase}");
+        assert_eq!(checked["stale"], true);
+        assert_eq!(checked["items"], first["items"]);
+        assert_eq!(checked["revision"], first["revision"]);
+        assert_eq!(checked["fetched_at"], first["fetched_at"]);
+        assert_eq!(checked["next"], Value::Null);
+        assert_eq!(checked["paging"], Value::Null);
+        assert!(
+            svc.warm_pulls(OWNER, REPO, 2, false, first["paging"].as_str())
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.count("GET", PULLS), 2);
+    });
 }
 
 #[test]
