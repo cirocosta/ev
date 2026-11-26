@@ -27,6 +27,10 @@ pub const SOFT: u32 = 1 << 27;
 pub const SEGMENT: u32 = 1 << 28;
 /// An atlas glyph sampled like an image, with raw mask coverage.
 pub const GLYPH_IMAGE: u32 = 1 << 29;
+/// A rounded rectangle with square top corners.
+const SQUARE_TOP: u32 = 1 << 30;
+/// A rounded rectangle with square bottom corners.
+const SQUARE_BOTTOM: u32 = 1 << 31;
 
 const FLAGS: u32 = 0xFF00_0000;
 const RADIUS_MAX: f32 = 65535.0;
@@ -127,6 +131,21 @@ impl Instance {
         self
     }
 
+    /// Rounds the selected ends of a rectangle, leaving the others square.
+    pub fn round_ends(mut self, radius: f32, top: bool, bottom: bool) -> Self {
+        self.shape &= !(SQUARE_TOP | SQUARE_BOTTOM);
+        if !top && !bottom {
+            return self.radius(0.0);
+        }
+        if !top {
+            self.shape |= SQUARE_TOP;
+        }
+        if !bottom {
+            self.shape |= SQUARE_BOTTOM;
+        }
+        self.radius(radius)
+    }
+
     /// Draws a border of `width` inside the rectangle's edge.
     pub fn border(mut self, width: f32, paint: Paint) -> Self {
         let (border, indexed) = encode(paint);
@@ -188,6 +207,16 @@ impl Instance {
         f32::from(u16::try_from(self.shape & 0xFFFF).unwrap_or(0)) / 16.0
     }
 
+    /// The corner radius at the selected end, or zero for square corners.
+    pub fn end_radius(&self, top: bool) -> f32 {
+        let square = if top { SQUARE_TOP } else { SQUARE_BOTTOM };
+        if self.shape & square == 0 {
+            self.corner_radius()
+        } else {
+            0.0
+        }
+    }
+
     /// The border width in logical pixels; zero means no border.
     pub fn border_width(&self) -> f32 {
         f32::from(u8::try_from((self.shape >> 16) & 0xFF).unwrap_or(0)) / 16.0
@@ -202,8 +231,7 @@ impl Instance {
         self.shape & GLYPH_COLOR != 0
     }
 
-    /// The flag bits (`FILL_INDEXED`, `BORDER_INDEXED`, `GLYPH_COLOR`,
-    /// `SOFT`, `SEGMENT`, `GLYPH_IMAGE`).
+    /// The instance's shape flags, excluding the encoded radius and border width.
     pub fn flags(&self) -> u32 {
         self.shape & FLAGS
     }

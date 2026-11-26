@@ -59,6 +59,10 @@ void main() {
     float radius = min(float(raw.w & 65535u) * pixel_scale / 16.0, min(half_size.x, half_size.y));
     float width = float((raw.w >> 16u) & 255u) * pixel_scale / 16.0;
     mode = glyph ? 2u : shadow ? 3u : radius > 0.0 || width > 0.0 ? 1u : 0u;
+    if (mode == 1u) {
+        // square top and bottom flags, as in Instance
+        mode |= raw.w & (3u << 30u);
+    }
     fill = paint(raw.x, (raw.w & (1u << 24u)) != 0u);
     border = paint(raw.y, (raw.w & (1u << 25u)) != 0u);
     geometry = vec4(half_size, radius, shadow ? blur : width);

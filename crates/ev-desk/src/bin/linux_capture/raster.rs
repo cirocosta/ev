@@ -162,7 +162,8 @@ impl Raster {
         }
         let fill = color(item.fill_paint(), palette, slot.opacity);
         let border = color(item.border_paint(), palette, slot.opacity);
-        let radius = (item.corner_radius() * scale).min(w.min(h) * 0.5);
+        let [top_radius, bottom_radius] =
+            [true, false].map(|top| (item.end_radius(top) * scale).min(w.min(h) * 0.5));
         let border_width = item.border_width() * scale;
         let soft = item.flags() & SOFT != 0;
         let blur = (item.blur() * scale).max(1.0);
@@ -228,17 +229,18 @@ impl Raster {
                     }
                 } else {
                     let dx = (u - w / 2.0).abs();
-                    let dy = (v - h / 2.0).abs();
+                    let dy = v - h / 2.0;
+                    let radius = if dy < 0.0 { top_radius } else { bottom_radius };
                     let sdf = |half_w: f32, half_h: f32, r: f32| {
                         let a = dx - (half_w - r);
-                        let b = dy - (half_h - r);
+                        let b = dy.abs() - (half_h - r);
                         a.max(0.0).hypot(b.max(0.0)) + a.max(b).min(0.0) - r
                     };
                     if soft {
                         let t = ((sdf(w / 2.0, h / 2.0, radius) + blur / 2.0) / (blur * 1.5))
                             .clamp(0.0, 1.0);
                         fill.map(|c| c * (1.0 - t * t * (3.0 - 2.0 * t)))
-                    } else if radius > 0.0 || border_width > 0.0 {
+                    } else if top_radius > 0.0 || bottom_radius > 0.0 || border_width > 0.0 {
                         let c = (0.5 - sdf(w / 2.0, h / 2.0, radius)).clamp(0.0, 1.0);
                         if border_width > 0.0 {
                             let inner = if w / 2.0 > border_width && h / 2.0 > border_width {
@@ -259,7 +261,7 @@ impl Raster {
                         }
                     } else {
                         let c = (w / 2.0 - dx + 0.5).clamp(0.0, 1.0)
-                            * (h / 2.0 - dy + 0.5).clamp(0.0, 1.0);
+                            * (h / 2.0 - dy.abs() + 0.5).clamp(0.0, 1.0);
                         fill.map(|v| v * c)
                     }
                 };

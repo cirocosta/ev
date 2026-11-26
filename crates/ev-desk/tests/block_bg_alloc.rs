@@ -1,5 +1,4 @@
-//! Preparing a bubble allocates nothing for its tint: the quads of a
-//! block's background are at most two, kept on the stack.
+//! Preparing a bubble allocates nothing to construct its tint quad.
 
 use std::sync::Arc;
 

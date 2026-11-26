@@ -21,7 +21,9 @@ void main() {
         vec2 reach = clamp(geometry.xy - abs(local) + 0.5, 0.0, 1.0);
         out_color = fill * reach.x * reach.y;
     } else {
-        float d = round_distance(local, geometry.xy, geometry.z);
+        uint square_end = local.y < 0.0 ? (1u << 30u) : (1u << 31u);
+        float radius = (mode & square_end) != 0u ? 0.0 : geometry.z;
+        float d = round_distance(local, geometry.xy, radius);
         float width = geometry.w;
         if (mode == 3u) {
             out_color = fill * (1.0 - smoothstep(-width * 0.5, width, d));
@@ -29,7 +31,7 @@ void main() {
             vec2 inner = geometry.xy - width;
             float inside = 0.0;
             if (width > 0.0 && all(greaterThan(inner, vec2(0.0)))) {
-                inside = clamp(0.5 - round_distance(local, inner, max(geometry.z - width, 0.0)), 0.0, 1.0);
+                inside = clamp(0.5 - round_distance(local, inner, max(radius - width, 0.0)), 0.0, 1.0);
             }
             out_color = (width > 0.0 ? mix(border, fill, inside) : fill) * clamp(0.5 - d, 0.0, 1.0);
         }

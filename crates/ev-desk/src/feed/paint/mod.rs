@@ -507,64 +507,24 @@ impl<'a, 'b> Canvas<'a, 'b> {
         );
     }
 
-    /// A block background whose corners are rounded at the top and
-    /// the bottom only where the block starts or ends: where it
-    /// continues into the next row the edge is square.
-    pub fn block_bg(&mut self, rect: Rect, slot: u8, radius: f32, top: bool, bottom: bool) {
-        for instance in Self::block_quads(rect, slot, radius, (top, bottom)) {
-            self.cx.builder.back(instance);
-        }
-    }
-
     /// Where the background of a block that is placed later goes: under
     /// everything added from now on, the text's match backgrounds too.
     pub fn mark(&self) -> usize {
         self.cx.builder.back_len()
     }
 
-    /// [`Canvas::block_bg`] under what was added since `mark`.
+    /// A block background under what was added since `mark`. Only the
+    /// outer ends round, and the translucent tint blends once per row.
     pub fn block_bg_under(
         &mut self,
         mark: usize,
         rect: Rect,
         slot: u8,
         radius: f32,
-        edges: (bool, bool),
-    ) {
-        let quads = Self::block_quads(rect, slot, radius, edges);
-        self.cx.builder.back_at(mark, quads);
-    }
-
-    /// The quads of a block's tint: one, or two where a corner is square
-    /// below a rounded one. On the stack: it runs for every prepared block.
-    fn block_quads(
-        rect: Rect,
-        slot: u8,
-        radius: f32,
         (top, bottom): (bool, bool),
-    ) -> impl Iterator<Item = Instance> {
-        let quad = |rect: Rect, radius: f32| {
-            let instance = Instance::quad(rect, Paint::indexed(slot));
-            if radius > 0.0 {
-                instance.radius(radius)
-            } else {
-                instance
-            }
-        };
-        let r = radius.min(rect.h / 2.0);
-        let (first, second) = match (top, bottom) {
-            (true, true) => (quad(rect, radius), None),
-            (false, false) => (quad(rect, 0.0), None),
-            (true, false) => (
-                quad(rect, radius),
-                Some(quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), 0.0)),
-            ),
-            (false, true) => (
-                quad(rect, radius),
-                Some(quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), 0.0)),
-            ),
-        };
-        std::iter::once(first).chain(second)
+    ) {
+        let quad = Instance::quad(rect, Paint::indexed(slot)).round_ends(radius, top, bottom);
+        self.cx.builder.back_at(mark, [quad]);
     }
 
     /// A hairline across `[x, x + w)` at `y`.
