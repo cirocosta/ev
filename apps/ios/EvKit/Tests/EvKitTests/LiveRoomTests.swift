@@ -51,6 +51,19 @@ import Testing
     #expect(LiveRoom.Packet(sequence: 1, audio: Data(count: 12)).data == nil)
 }
 
+@Test(arguments: [UInt64(0), .max])
+func aPacketCanStartAtANonzeroOffset(sequence: UInt64) throws {
+    let audio = Data(repeating: 0x32, count: 960)
+    let packet = LiveRoom.Packet(sequence: sequence, epoch: .max - 8, audio: audio)
+    let frame = try #require(packet.data)
+    let padded = Data([0x55]) + frame + [0xAA]
+    let slice = padded[1 ..< frame.count + 1]
+    #expect(slice.startIndex == 1)
+    let decoded = try #require(LiveRoom.Packet(slice))
+    #expect(decoded == packet)
+    #expect(decoded.audio.startIndex == 0)
+}
+
 @Test func onlyTheCurrentStretchOfPlaybackIsPlayed() {
     func packet(_ sequence: UInt64, _ epoch: UInt64) -> LiveRoom.Packet {
         LiveRoom.Packet(sequence: sequence, epoch: epoch, audio: Data(count: 960))
