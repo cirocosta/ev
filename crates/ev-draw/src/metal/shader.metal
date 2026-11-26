@@ -53,6 +53,8 @@ constant uint GLYPH_COLOR = 1u << 26;
 constant uint SOFT = 1u << 27;  // a soft shadow: `border` holds the blur
 constant uint SEGMENT = 1u << 28;
 constant uint GLYPH_IMAGE = 1u << 29;
+constant uint SQUARE_TOP = 1u << 30;
+constant uint SQUARE_BOTTOM = 1u << 31;
 
 // how the fragment stage covers the quad
 constant uint MODE_PLAIN = 0;  // an axis-aligned rectangle: no radius, no border
@@ -213,7 +215,7 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
     out.mode = MODE_ROUND | (1u << 2);
   } else if (radius > 0.0 || border_width > 0.0) {
     out.border = paint(in.border, (in.shape & BORDER_INDEXED) != 0, palette) * slot.opacity;
-    out.mode = MODE_ROUND;
+    out.mode = MODE_ROUND | (in.shape & (SQUARE_TOP | SQUARE_BOTTOM));
   } else {
     out.mode = MODE_PLAIN;
   }
@@ -237,7 +239,8 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
   }
   if (mode == MODE_ROUND) {
     float2 half_size = in.geometry.xy;
-    float radius = in.geometry.z;
+    uint square_end = in.local.y < 0.0 ? SQUARE_TOP : SQUARE_BOTTOM;
+    float radius = (in.mode & square_end) != 0 ? 0.0 : in.geometry.z;
     float border_width = in.geometry.w;
     float distance = round_distance(in.local, half_size, radius);
     if (in.mode == MODE_SEGMENT) {
@@ -246,7 +249,7 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
           (any(in.position.xy < clip.xy) || any(in.position.xy >= clip.xy + clip.zw))) {
         return float4(0.0);
       }
-    } else if ((in.mode >> 2) != 0) {
+    } else if ((in.mode & (1u << 2)) != 0) {
       // a soft shadow: full half the blur inside the edge, gone the blur
       // outside it
       float blur = in.geometry.w;

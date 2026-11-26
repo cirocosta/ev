@@ -686,14 +686,32 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
         p.back
             .iter()
             .filter(|q| q.rect().w > 600.0)
-            .map(|q| (q.rect().y, q.rect().h, q.corner_radius()))
+            .map(|q| {
+                (
+                    q.rect().y,
+                    q.rect().h,
+                    q.end_radius(true),
+                    q.end_radius(false),
+                )
+            })
             .collect::<Vec<_>>()
     };
     let (head, middle, tail) = (bubble(&rows[0].1), bubble(&rows[1].1), bubble(&rows[2].1));
+    assert_eq!(
+        head.len(),
+        1,
+        "overlapping fills darken the first row: {head:?}"
+    );
+    assert_eq!(
+        tail.len(),
+        1,
+        "overlapping fills darken the last row: {tail:?}"
+    );
     // the first starts below the top (the 16 above the message) and
     // reaches the row's bottom edge; the middle fills the row; the last
     // ends at the row's bottom: a gap is above a row, never below
-    let (y, h, _) = head[0];
+    let (y, h, top, bottom) = head[0];
+    assert_eq!((top, bottom), (8.0, 0.0));
     assert!(
         y > 1.0 && (y + h - rows[0].1.height).abs() < 0.5,
         "{head:?}"
@@ -703,14 +721,13 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
         middle[0].0.abs() < 0.5 && (middle[0].1 - rows[1].1.height).abs() < 0.5,
         "{middle:?}"
     );
-    assert!(middle[0].2 == 0.0, "no rounding in the middle");
-    let (y, h, _) = tail[0];
+    assert_eq!((middle[0].2, middle[0].3), (0.0, 0.0));
+    let (y, h, top, bottom) = tail[0];
+    assert_eq!((top, bottom), (0.0, 8.0));
     assert!(
         y.abs() < 0.5 && (y + h - rows[2].1.height).abs() < 0.5,
         "{tail:?}"
     );
-    // rounded corners are drawn on the ends: a rounded quad exists there
-    assert!(head.iter().any(|q| q.2 > 0.0) && tail.iter().any(|q| q.2 > 0.0));
     // and a single-block message is one rounded bubble below its gap
     let one = markdown("just one", Role::User);
     let single = painted_rows(&one, &bench, 780.0);
@@ -811,19 +828,16 @@ fn a_split_preview_fence_has_one_width_and_square_joins() {
         assert_eq!(palette(dark).get(PaletteIndex(slot)).a, 255);
     }
     for (index, (_, row)) in rows.iter().enumerate() {
-        let middle = index == 1;
-        assert_eq!(row.back.len(), if middle { 1 } else { 2 });
-        for quad in &row.back {
-            let rect = quad.rect();
-            assert_eq!(quad.fill_paint(), Paint::indexed(slot));
-            assert!((rect.x - (left - bleed::READING)).abs() < 0.01);
-            assert!((rect.w - (measure + bleed::READING)).abs() < 0.01);
-        }
-        let radius = if middle { 0.0 } else { 8.0 };
-        assert!((row.back[0].corner_radius() - radius).abs() < 0.01);
-        let square = row.back.last().unwrap();
-        assert!(square.corner_radius().abs() < 0.01);
-        let rect = square.rect();
+        assert_eq!(row.back.len(), 1);
+        let quad = row.back[0];
+        let rect = quad.rect();
+        assert_eq!(quad.fill_paint(), Paint::indexed(slot));
+        assert!((rect.x - (left - bleed::READING)).abs() < 0.01);
+        assert!((rect.w - (measure + bleed::READING)).abs() < 0.01);
+        let top = if index == 0 { 8.0 } else { 0.0 };
+        let bottom = if index == 2 { 8.0 } else { 0.0 };
+        assert!((quad.end_radius(true) - top).abs() < 0.01);
+        assert!((quad.end_radius(false) - bottom).abs() < 0.01);
         if index > 0 {
             assert!(rect.y.abs() < 0.01);
         }
