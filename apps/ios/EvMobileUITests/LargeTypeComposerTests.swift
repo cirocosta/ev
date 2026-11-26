@@ -247,4 +247,36 @@ final class LargeTypeComposerTests: XCTestCase {
             app.terminate()
         }
     }
+
+    /// At accessibility sizes the four place chips fold into one Where
+    /// menu that names the choice (#1678); at the default size they stay.
+    func testThePlaceChipsFoldIntoWhereAtAccessibilitySizes() {
+        XCUIDevice.shared.orientation = .portrait
+        let whereMenu = NSPredicate(format: "label BEGINSWITH 'Where'")
+        for size in [nil, "UICTContentSizeCategoryAccessibilityXXXL"] {
+            for look in [XCUIDevice.Appearance.light, .dark] where size != nil || look == .light {
+                XCUIDevice.shared.appearance = look
+                let app = open("new-session", size: size)
+                XCTAssertTrue(composer(app).waitForExistence(timeout: 5))
+                let folded = app.buttons.matching(whereMenu).firstMatch
+                if size == nil {
+                    XCTAssertTrue(app.buttons["No project"].exists, "the chips stay at the default size")
+                    XCTAssertFalse(folded.exists)
+                } else {
+                    XCTAssertTrue(folded.exists, "one Where menu")
+                    XCTAssertFalse(app.buttons["No project"].exists, "not four chips")
+                    XCTAssertTrue(folded.label.contains("Least busy"), "it names the choice: \(folded.label)")
+                    folded.tap()
+                    let project = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Project'")).firstMatch
+                    XCTAssertTrue(project.waitForExistence(timeout: 5), "its menu holds the project")
+                    keep("where-\(name(size))-\(look == .dark ? "dark" : "light")-open")
+                    project.tap()
+                    XCTAssertTrue(app.buttons["No project"].waitForExistence(timeout: 5), "and its choices")
+                }
+                keep("where-\(name(size))-\(look == .dark ? "dark" : "light")")
+                app.terminate()
+            }
+        }
+        XCUIDevice.shared.appearance = .light
+    }
 }
