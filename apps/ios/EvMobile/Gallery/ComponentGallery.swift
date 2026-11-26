@@ -18,6 +18,7 @@
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
             case githubStaleChecks = "github-stale-checks", githubStaleItem = "github-stale-item"
             case githubGone = "github-gone", githubDraftUnsaved = "github-draft-unsaved"
+            case githubDraftCleanup = "github-draft-cleanup"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
             var id: String {
@@ -44,6 +45,7 @@
                 case .githubStaleItem: "GitHub Pull Request, Refresh Failed"
                 case .githubGone: "GitHub Pull Request, Access Lost"
                 case .githubDraftUnsaved: "GitHub Draft, Not Saved"
+                case .githubDraftCleanup: "GitHub Draft, Posted but Not Cleared"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
@@ -111,7 +113,7 @@
                 if let part = JiraGallery.Part(rawValue: section.rawValue) {
                     JiraGallery(part: part)
                 }
-            case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved:
+            case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 if let part = QuestionGallery.Part(rawValue: section.rawValue) {

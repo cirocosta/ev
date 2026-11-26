@@ -178,6 +178,50 @@ struct DraftSaveFailureTests {
         #expect(Drafts(shelf: shelf).all[target]?.body == "revision 2")
     }
 
+    @Test func aFailedCleanupAfterPostingStaysVisibleAndConvergesUnderTheSameId() async throws {
+        let shelf = shelf()
+        let jam = Jam(shelf: shelf)
+        let drafts = Drafts(shelf: shelf)
+        var typed = drafts.draft(target, base: nil)
+        typed.edit(body: "posted once")
+        drafts.put(typed)
+        var effects: Set<String> = []
+        var posts: [String] = []
+        try await drafts.submit(target, base: nil, make: comment) { operation in
+            posts.append(operation.id)
+            effects.insert(operation.id)
+        }
+
+        // applied with nothing typed since: done, but the removal fails.
+        let committed = try Data(contentsOf: shelf.url)
+        try jam.jam()
+        let done = drafts.settle(target, applied(posts[0]))
+        #expect(done, "GitHub has the write")
+        #expect(drafts.all[target] == nil)
+        #expect(drafts.cleanupPending(target), "posted, with the local cleanup still to do")
+        try jam.unjam(restoring: committed)
+
+        // a relaunch before the cleanup is saved finds A pending again.
+        let reopened = Drafts(shelf: shelf)
+        #expect(reopened.all[target]?.submission?.operation.id == posts[0])
+        #expect(!reopened.cleanupPending(target))
+        try await reopened.submit(target, base: nil, make: comment) { operation in
+            posts.append(operation.id)
+            effects.insert(operation.id)
+            #expect(reopened.settle(target, applied(operation.id)))
+        }
+        #expect(Set(posts) == [posts[0]], "observed under its id, never a new one")
+        #expect(effects.count == 1, "exactly one remote effect")
+        #expect(reopened.all[target] == nil)
+        #expect(Drafts(shelf: shelf).all[target] == nil, "the cleanup is on disk now")
+
+        // the first process retries its cleanup: it writes, it does not send.
+        #expect(drafts.saveAgain())
+        #expect(!drafts.cleanupPending(target))
+        #expect(Drafts(shelf: shelf).all[target] == nil)
+        #expect(effects.count == 1)
+    }
+
     @Test func aLaterSuccessfulSaveClearsTheWarning() throws {
         let shelf = shelf()
         let jam = Jam(shelf: shelf)

@@ -5,12 +5,13 @@
     /// GitHub pages whose refresh failed, from synthetic data: green checks
     /// kept but marked stale after a 503, a pull request kept the same way
     /// without its edit actions, one taken away when access was lost, and
-    /// a draft whose newer text could not be saved.
+    /// a draft whose newer text could not be saved, and a posted draft
+    /// whose removal could not be saved.
     struct GitHubGallery: View {
         /// Named as the gallery's sections are.
         enum Part: String {
             case staleChecks = "github-stale-checks", staleItem = "github-stale-item"
-            case gone = "github-gone", unsaved = "github-draft-unsaved"
+            case gone = "github-gone", unsaved = "github-draft-unsaved", cleanup = "github-draft-cleanup"
         }
 
         let part: Part
@@ -58,6 +59,13 @@
                     WriteSheet(
                         client: Self.client, repository: Self.repository, target: Self.target, done: { _ in },
                         drafts: Self.jammedDrafts()
+                    )
+                }
+            case .cleanup:
+                frame("A posted draft this device could not clear") {
+                    WriteSheet(
+                        client: Self.client, repository: Self.repository, target: Self.target, done: { _ in },
+                        drafts: Self.jammedDrafts(removed: true)
                     )
                 }
             }
@@ -135,9 +143,9 @@
         )
 
         /// Drafts whose shelf has a directory where its file goes, so the
-        /// newest text cannot be saved.
+        /// newest text, or the removal of a posted draft, cannot be saved.
         @MainActor
-        static func jammedDrafts() -> Drafts {
+        static func jammedDrafts(removed: Bool = false) -> Drafts {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-drafts.json")
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -146,6 +154,9 @@
             var draft = drafts.draft(target, base: nil)
             draft.edit(body: "Checked on staging: the retry fires once and the order shows it.")
             drafts.put(draft)
+            if removed {
+                drafts.remove(target)
+            }
             return drafts
         }
     }
