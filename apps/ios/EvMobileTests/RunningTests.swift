@@ -13,15 +13,18 @@ func aMachineCountsItsProvisioningSessionsAsRunning() async throws {
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: url, token: ""))], fetch: lists.fetch)
     let sessions = try ["running", "provisioning", "idle", "approval"].enumerated().map { n, status in
-        let line = #"{"id":"\#(n)","status":"\#(status)","updated":"2026-11-21T20:00:00Z"}"#
+        let project = n < 2 ? "app" : "other"
+        let line = #"{"id":"\#(n)","status":"\#(status)","updated":"2026-11-21T20:00:00Z","project_id":"\#(project)"}"#
         return try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
     }
     let task = Task { await model.refresh() }
     await lists.settle(requests: 1)
-    lists.answer(0, with: SessionsModel.Fetched(sessions: sessions, projects: [:]))
+    lists.answer(0, with: SessionsModel.Fetched(sessions: sessions, projects: ["app": "App", "other": "Other"]))
     await task.value
 
     #expect(model.running.count == 2)
     #expect(model.machines[0].running == model.running.count)
     #expect(model.machines[0].waiting == 1)
+    #expect(model.subtitle(for: .machine(url)) == "1 needs you · 2 running")
+    #expect(model.subtitle(for: .project("App")) == "2 running")
 }

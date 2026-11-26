@@ -8,16 +8,20 @@ struct SessionsSummary: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let sessions = model.sessions
+        let needs = sessions.count(where: \.needsAttention)
+        let running = sessions.count(where: \.isAtWork)
         Section("Sessions") {
-            if !model.attention.isEmpty {
+            if needs > 0 {
                 Button {
-                    if model.attention.count == 1, let ref = model.attention.first?.ref {
+                    let attention = model.attention
+                    if attention.count == 1, let ref = attention.first?.ref {
                         open(ref)
                     } else {
                         showSessions()
                     }
                 } label: {
-                    count("Needs You", model.attention.count, symbol: "hand.raised.fill", tint: Theme.waiting)
+                    count("Needs You", needs, symbol: "hand.raised.fill", tint: Theme.waiting)
                 }
                 .foregroundStyle(Theme.ink)
                 .workItemInsets(top: Space.close, bottom: Space.close)
@@ -42,13 +46,13 @@ struct SessionsSummary: View {
             layout {
                 count(
                     "Running",
-                    model.running.count,
+                    running,
                     symbol: "circle.fill",
-                    tint: model.running.isEmpty ? Theme.inkDim : Theme.running
+                    tint: running == 0 ? Theme.inkDim : Theme.running
                 )
                 count(
                     "Finished Today",
-                    Days().finishedToday(model.rest),
+                    Days().finishedRestingToday(sessions),
                     symbol: "checkmark.circle",
                     tint: Theme.inkDim
                 )

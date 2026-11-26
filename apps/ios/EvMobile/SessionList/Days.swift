@@ -32,9 +32,10 @@ struct Days {
         yesterday = day(today.addingTimeInterval(-1))?.start ?? today
     }
 
-    /// How many of `rows` ended a turn well today, for "Finished Today".
-    func finishedToday(_ rows: [SessionInfo]) -> Int {
-        rows.count { $0.finished(within: today ..< tomorrow) }
+    /// How many sessions at rest ended a turn well today, for "Finished Today".
+    func finishedRestingToday(_ rows: [SessionInfo]) -> Int {
+        let day = today ..< tomorrow
+        return rows.count { !$0.needsAttention && !$0.isAtWork && $0.finished(within: day) }
     }
 
     /// A session with no time is earlier; one dated after today, as by a

@@ -60,7 +60,21 @@ extension SessionsModel {
             guard let seen = machine.lastSeen else { return "Not answering" }
             return "Not answering since \(seen.formatted(date: .omitted, time: .shortened))"
         }
-        return summary(for: scope)
+        var needs = 0
+        var runs = 0
+        for session in sessions where session.within(scope) {
+            if session.needsAttention {
+                needs += 1
+            } else if session.isAtWork {
+                runs += 1
+            }
+        }
+        switch (needs, runs) {
+        case (0, 0): return "All quiet"
+        case (0, _): return "\(runs) running"
+        case (_, 0): return needsYou(needs)
+        default: return "\(needsYou(needs)) · \(runs) running"
+        }
     }
 
     /// Why what `scope` shows may be missing sessions: its machine's error

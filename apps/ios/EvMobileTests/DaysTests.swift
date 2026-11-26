@@ -74,10 +74,12 @@ func finishedTodayAsksTheCalendarOnlyForTheDays() throws {
     let now = try at("2026-11-23T15:00:00Z")
     let start = try at("2026-11-22T00:30:00Z")
     // an hour apart over yesterday, today and tomorrow; every fifth failed.
+    let states = ["idle", "running", "approval", "idle", "provisioning", "question"]
     let list = try (0 ..< 72).map { i in
         let end = start.addingTimeInterval(Double(i) * 3600).ISO8601Format()
-        let status = i.isMultiple(of: 5) ? "error" : "done"
-        let json = #"{"id":"f\#(i)","status":"idle","ended":{"status":"\#(status)","time":"\#(end)"}}"#
+        let outcome = i.isMultiple(of: 5) ? "error" : "done"
+        let state = states[i % states.count]
+        let json = #"{"id":"f\#(i)","status":"\#(state)","ended":{"status":"\#(outcome)","time":"\#(end)"}}"#
         return try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
     }
     var asked = 0
@@ -85,10 +87,11 @@ func finishedTodayAsksTheCalendarOnlyForTheDays() throws {
         asked += 1
         return calendar.dateInterval(of: .day, for: moment)
     }
-    let finished = days.finishedToday(list + list + list)
+    let finished = days.finishedRestingToday(list + list + list)
     #expect(asked == 2)
     let reference = list.count { s in
-        guard let ended = s.ended, ended.status == "done", let date = ended.date else { return false }
+        guard s.status == "idle", let ended = s.ended, ended.status == "done",
+              let date = ended.date else { return false }
         return calendar.isDate(date, inSameDayAs: now)
     }
     #expect(reference > 0 && reference < list.count)
