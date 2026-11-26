@@ -36,7 +36,7 @@
             case githubStaleChecks = "github-stale-checks", githubStaleItem = "github-stale-item"
             case githubGone = "github-gone", githubDraftUnsaved = "github-draft-unsaved"
             case githubDraftCleanup = "github-draft-cleanup", githubDraftSaving = "github-draft-saving"
-            case githubDraftTyping = "github-draft-typing"
+            case githubDraftTyping = "github-draft-typing", githubDraftPhotos = "github-draft-photos"
             case githubIssueSelection = "github-issue-selection"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
@@ -78,6 +78,7 @@
                 case .githubDraftCleanup: "GitHub Draft, Posted but Not Cleared"
                 case .githubDraftSaving: "GitHub Draft, Saving"
                 case .githubDraftTyping: "GitHub Draft, Type and Close"
+                case .githubDraftPhotos: "GitHub Draft, Photos"
                 case .githubIssueSelection: "GitHub Issue Selection"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
@@ -191,7 +192,7 @@
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map { JiraGallery(part: $0) }
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
-                 .githubDraftSaving, .githubDraftTyping, .githubIssueSelection:
+                 .githubDraftSaving, .githubDraftTyping, .githubDraftPhotos, .githubIssueSelection:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)

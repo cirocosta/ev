@@ -19,7 +19,7 @@ final class GalleryTests: XCTestCase {
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
         "github-warm-more", "github-issue-selection",
-        "errors", "github-draft-saving", "github-draft-typing",
+        "errors", "github-draft-saving", "github-draft-typing", "github-draft-photos",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
@@ -65,6 +65,35 @@ final class GalleryTests: XCTestCase {
         for section in Self.all {
             open(section).terminate()
         }
+    }
+
+    func testRemovingTheSecondDraftPhotoKeepsTheFirstAndTheText() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-draft-photos")
+        let photos = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'github-draft-photo-'"))
+        let first = photos.firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(photos.count, 2)
+        let keptID = first.identifier
+        let discardedID = photos.element(boundBy: 1).identifier
+        app.buttons[discardedID].tap()
+        XCTAssertTrue(app.buttons[discardedID].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[keptID].exists)
+        XCTAssertEqual(photos.count, 1)
+        XCTAssertEqual(app.textViews["composer-text"].value as? String, "The updated layout is ready for review.")
+    }
+
+    func testDraftPhotoControlsAreVisibleAtLargestTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-draft-photos", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let buttons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'github-draft-photo-'"))
+        XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(buttons.count, 2)
+        for button in buttons.allElementsBoundByIndex {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 43.5)
+        }
+        keep("github-draft-photos-accessibility-controls")
     }
 
     /// The error line's dismiss is a full 44 point target level with the
