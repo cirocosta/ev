@@ -255,17 +255,6 @@ final class SessionsModel {
         Self.ordered(lists, holding: holdingOrder ? sessions : [])
     }
 
-    /// "1 needs you · 4 running", or "All quiet", over one machine or all.
-    func summary(for scope: Scope = .all) -> String {
-        let (needs, runs) = (attention.count(where: { $0.within(scope) }), running.count(where: { $0.within(scope) }))
-        switch (needs, runs) {
-        case (0, 0): return "All quiet"
-        case (0, _): return "\(runs) running"
-        case (_, 0): return needsYou(needs)
-        default: return "\(needsYou(needs)) · \(runs) running"
-        }
-    }
-
     /// A session came on screen, over the lists.
     func sessionOpened() {
         openSessions += 1
