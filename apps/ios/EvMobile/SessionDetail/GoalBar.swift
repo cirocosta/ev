@@ -92,7 +92,7 @@ struct GoalBar: View {
 
     static func tint(_ status: Goal.Status) -> Color {
         switch status {
-        case .working: .accentColor
+        case .working: Theme.goalMode
         // reached: the green of work going well, not the gray of
         // something switched off.
         case .done: Theme.running
@@ -146,7 +146,7 @@ struct MilestoneRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Space.close) {
             Image(systemName: "flag.fill")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tint)
+                .foregroundStyle(Theme.goalMode)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.hair) {
                 Text("Milestone")

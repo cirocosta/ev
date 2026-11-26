@@ -27,4 +27,6 @@ enum Theme {
     static let waiting = Color("Waiting")
     static let failed = Color("Failed")
     static let onAccent = Color("OnAccent")
+    static let planMode = Color("PlanMode")
+    static let goalMode = Color("GoalMode")
 }

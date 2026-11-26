@@ -1,0 +1,111 @@
+import SwiftUI
+import UIKit
+
+/// A selectable Markdown text block with a native edit-menu action.
+struct PlanSelectableText: UIViewRepresentable {
+    enum Style: Equatable {
+        case heading(Int)
+        case body
+        case quote
+
+        var font: UIFont.TextStyle {
+            switch self {
+            case .heading(1): .title2
+            case .heading(2): .title3
+            case .heading: .headline
+            case .body, .quote: .body
+            }
+        }
+    }
+
+    let text: String
+    let style: Style
+    let comment: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.tintColor = UIColor(Theme.planMode)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.comment = comment
+        let size = context.environment.dynamicTypeSize
+        let scheme = context.environment.colorScheme
+        guard coordinator.text != text || coordinator.size != size || coordinator.scheme != scheme else { return }
+        (coordinator.text, coordinator.size, coordinator.scheme) = (text, size, scheme)
+        view.attributedText = attributed(compatibleWith: view.traitCollection)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context _: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
+    }
+
+    private func attributed(compatibleWith traits: UITraitCollection) -> NSAttributedString {
+        let parsed = MarkdownText.styled(text)
+        let result = NSMutableAttributedString(string: "")
+        let base = UIFont.preferredFont(forTextStyle: style.font, compatibleWith: traits)
+        let codeSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
+        let color = UIColor(style == .quote ? Theme.inkDim : Theme.ink)
+        for run in parsed.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            var emphasis = base.fontDescriptor.symbolicTraits
+            if intent.contains(.stronglyEmphasized) || style.font == .title2 || style.font == .title3 {
+                emphasis.insert(.traitBold)
+            }
+            if intent.contains(.emphasized) {
+                emphasis.insert(.traitItalic)
+            }
+            let font = base.fontDescriptor.withSymbolicTraits(emphasis).map { UIFont(descriptor: $0, size: 0) } ?? base
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            if intent.contains(.code) {
+                attributes[.font] = UIFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
+                attributes[.backgroundColor] = UIColor(Theme.fill)
+            }
+            if intent.contains(.strikethrough) {
+                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let link = run.link {
+                attributes[.link] = link
+            }
+            result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
+        }
+        return result
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: String?
+        var size: DynamicTypeSize?
+        var scheme: ColorScheme?
+        var comment: ((String) -> Void)?
+
+        func textView(
+            _ textView: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            let text = textView.text ?? ""
+            let excerpt = ranges.compactMap { value -> String? in
+                guard let range = Range(value.rangeValue, in: text), !range.isEmpty else { return nil }
+                return String(text[range])
+            }.joined(separator: "\n")
+            guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let action = UIAction(title: "Comment", image: UIImage(systemName: "text.bubble")) { [weak self] _ in
+                self?.comment?(excerpt)
+            }
+            return UIMenu(children: [action] + suggestedActions)
+        }
+    }
+}

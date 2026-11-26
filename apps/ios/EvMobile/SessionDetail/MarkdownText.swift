@@ -10,6 +10,7 @@ struct MarkdownText: View {
     var streaming = false
     /// Numbers a streaming text that only grows (see `GrowingMarkdown`).
     var stream: Int?
+    var comment: ((String) -> Void)?
     /// The parse of a streaming text, kept across tokens so that each one
     /// parses only what is not yet settled.
     @State private var growing = Growing()
@@ -45,7 +46,7 @@ struct MarkdownText: View {
     private func view(_ block: MarkdownBlock, settled: Bool) -> some View {
         switch block {
         case let .heading(level, text):
-            prose(text, settled: settled)
+            prose(text, settled: settled, style: .heading(level))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
         case let .paragraph(text):
@@ -53,7 +54,7 @@ struct MarkdownText: View {
         case let .list(items):
             VStack(alignment: .leading, spacing: Space.item) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: comment == nil ? .firstTextBaseline : .top, spacing: 8) {
                         Text(item.marker)
                             .foregroundStyle(Theme.inkDim)
                             .monospacedDigit()
@@ -63,7 +64,7 @@ struct MarkdownText: View {
                 }
             }
         case let .quote(text):
-            prose(text, settled: settled)
+            prose(text, settled: settled, style: .quote)
                 .foregroundStyle(Theme.inkDim)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -85,9 +86,11 @@ struct MarkdownText: View {
 
     /// Prose, its new words easing in while it streams.
     @ViewBuilder
-    private func prose(_ text: String, settled: Bool) -> some View {
+    private func prose(_ text: String, settled: Bool, style: PlanSelectableText.Style = .body) -> some View {
         if streaming {
             RevealText(text: Text(Inline.styled(text, cache: settled)), key: text)
+        } else if let comment {
+            PlanSelectableText(text: text, style: style, comment: comment)
         } else {
             Text(Inline.styled(text, cache: true))
         }
