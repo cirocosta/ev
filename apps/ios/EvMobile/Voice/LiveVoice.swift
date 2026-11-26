@@ -94,10 +94,7 @@ final class LiveVoice {
     /// The room held with Codex through the session's server, when the
     /// server has one: then nothing below listens or speaks on the phone.
     @ObservationIgnored private var room: CodexRoom?
-    /// Which room of the session's journal that room is.
-    @ObservationIgnored private var opening = LiveRoom.Opening()
-    @ObservationIgnored private var journalIdentity = false
-    /// Where the room's voice lines stand among its finished ones.
+    /// Which lines of the room's voice have finished.
     @ObservationIgnored private var finals = LiveRoom.Finals()
     /// Hands the voice's finished lines to the session, which shows them
     /// until their rows do, after this room has ended if need be.
@@ -147,41 +144,24 @@ final class LiveVoice {
         listen()
     }
 
-    // the room's server, session, place among the feed's rooms, identity
-    // rule and two callbacks: one call, with nothing to group them by.
-    // swiftlint:disable function_parameter_count
-    /// Starts a room with Codex on the session's own server. The phone
-    /// gives its microphone and speaker; what is said is recognized and
-    /// answered there, and the session's feed records it. This room comes
-    /// after the `rooms` the feed's thread shows the start of, read when it
-    /// is asked for, and again for a room that rejoins; `hold`
-    /// takes the voice's finished lines, which stay at the feed's end
-    /// until rows with their records show.
+    /// Starts a native room on the session's server. Finished voice
+    /// captions stay at the feed's end until their journal rows appear.
     func start(
-        room client: EvClient, session id: String, after rooms: @escaping () -> Int, journalIdentity: Bool,
-        muted: Bool = false,
+        room client: EvClient, session id: String, muted: Bool = false,
         hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
-        // swiftlint:enable function_parameter_count
         guard phase == .off else { return }
-        self.journalIdentity = journalIdentity
-        if !journalIdentity {
-            opening.begin(after: rooms())
-        }
         self.hold = hold
         self.report = report
         again = { [weak self] muted in
-            self?.start(
-                room: client, session: id, after: rooms, journalIdentity: journalIdentity, muted: muted,
-                hold: hold, report: report
-            )
+            self?.start(room: client, session: id, muted: muted, hold: hold, report: report)
         }
         finals = LiveRoom.Finals()
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
         }
-        let room = self.rooms(client, id, muted)
+        let room = rooms(client, id, muted)
         self.room = room
         isRoom = true
         exchange = []
@@ -199,17 +179,13 @@ final class LiveVoice {
             guard let self, let room, self.room === room else { return }
             adopt(snapshot, speaking: speaking)
         }
-        // still the room held: one that is over asks nothing.
-        if !journalIdentity {
-            room.asking = { [weak self] in self?.opening.asked() }
-        }
         room.ended = { [weak self, weak room] reason in
             guard let self, let room, self.room === room else { return }
             ended(room, reason: reason)
         }
         #if DEBUG
             if RoomDemo.isOn {
-                return replay()
+                return replay(room)
             }
         #endif
         starting = open(room)
@@ -217,13 +193,16 @@ final class LiveVoice {
 
     #if DEBUG
         /// Plays a recorded room, in its own time.
-        private func replay() {
-            Task {
+        private func replay(_ room: CodexRoom) {
+            let identity = LiveRoom.Identity(room: "demo-\(UUID().uuidString)", generation: 1)
+            Task { [weak self, weak room] in
                 let began = Date.now
                 for step in RoomDemo.steps {
                     try? await Task.sleep(for: .seconds(max(0, step.at - Date.now.timeIntervalSince(began))))
-                    guard room != nil, let snapshot = RoomDemo.snapshot(step) else { return }
-                    adopt(snapshot, speaking: step.speaking)
+                    guard let self, let room, self.room === room,
+                          let snapshot = RoomDemo.snapshot(step, room: identity)
+                    else { return }
+                    adopt(snapshot, speaking: step.speaking, showsPersonInFeed: false)
                     if step.speaking {
                         Loudness.shared.feed(0.5 + 0.4 * Double.random(in: 0 ... 1))
                     }
@@ -233,7 +212,7 @@ final class LiveVoice {
     #endif
 
     /// The room as its server describes it, as what the page shows.
-    private func adopt(_ snapshot: LiveRoom.Snapshot, speaking: Bool) {
+    private func adopt(_ snapshot: LiveRoom.Snapshot, speaking: Bool, showsPersonInFeed: Bool = true) {
         guard room != nil, phase != .off else { return }
         let now: Phase = switch snapshot.state {
         case .connecting: .connecting
@@ -244,29 +223,21 @@ final class LiveVoice {
         if phase != now {
             phase = now
         }
-        if !journalIdentity, snapshot.state.isJoined {
-            opening.join()
-        }
-        let identity = journalIdentity ? snapshot.identity : nil
-        // a line that finished is held by the session before the turn
-        // that shows it moves on: one update.
-        let finished = finals.note(
-            snapshot.transcripts,
-            room: opening.ordinal,
-            doubt: opening.doubt,
-            identity: identity
-        )
+        let identity = snapshot.identity
+        guard !identity.room.isEmpty, identity.generation > 0 else { return }
+        // hold a finished line before the exchange moves on to the next.
+        let finished = finals.note(snapshot.transcripts, room: identity)
         if !finished.isEmpty {
             hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
-        // either side's line is named by its room, to match it to its row.
-        turn.identity = turn.line.isEmpty && turn.mineLine.isEmpty ? nil : identity
-        turn.mineFinals = Self.finals(snapshot.transcripts, identity: identity)
-        if !turn.line.isEmpty {
-            (turn.room, turn.doubt) = (opening.ordinal, opening.doubt)
-            turn.order = finals.place(of: turn.line)
+        if showsPersonInFeed {
+            turn.mineFinals = Self.finals(snapshot.transcripts, identity: identity)
+        } else {
+            // the demo shows its voice preview without publishing any rows.
+            turn.mineLine = ""
         }
+        turn.identity = turn.line.isEmpty && turn.mineLine.isEmpty ? nil : identity
         if turn != said {
             said = turn
             saidAt = .now

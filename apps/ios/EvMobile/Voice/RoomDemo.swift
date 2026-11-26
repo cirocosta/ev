@@ -52,15 +52,15 @@
             return out
         }()
 
-        static func snapshot(_ step: Step) -> LiveRoom.Snapshot? {
+        static func snapshot(_ step: Step, room: LiveRoom.Identity) -> LiveRoom.Snapshot? {
             let rows = step.lines.map { line -> [String: Any] in
                 let head = line.prefix { $0 != ":" }.split(separator: " ")
                 let text = String(line.drop { $0 != ":" }.dropFirst())
                 return ["id": String(head[0]), "role": String(head[1]), "text": text, "final": head.count > 2]
             }
             let body: [String: Any] = [
-                "room": "demo",
-                "generation": 1,
+                "room": room.room,
+                "generation": room.generation,
                 "state": "ready",
                 "epoch": 1,
                 "transcripts": rows,

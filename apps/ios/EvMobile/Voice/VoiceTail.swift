@@ -16,11 +16,6 @@ extension LiveVoice {
         /// The name the room gives the voice's line: the thread's record
         /// of it carries the same one.
         var line = ""
-        /// Which room of the session's journal said that line, as every
-        /// room names its lines from `t1`; 0 when it is not known. At the
-        /// earliest: it may be up to `doubt` rooms later.
-        var room = 0
-        var doubt = 0
         var identity: LiveRoom.Identity?
         /// The name the room gives the person's line; the thread's record
         /// of it carries the same one.
@@ -30,9 +25,6 @@ extension LiveVoice {
         /// The person's finished lines in the room's window, named, oldest
         /// first: an older one can finish while a newer one is being said.
         var mineFinals: [Spoken] = []
-        /// Where the voice's line stands among the room's finished ones
-        /// (see `LiveRoom.Finals`); 0 when it is not known.
-        var order = 0
 
         var isEmpty: Bool {
             mine.isEmpty && voice.isEmpty
@@ -96,48 +88,17 @@ extension LiveVoice {
         Int(line.id.drop { !$0.isNumber }) ?? 0
     }
 
-    /// What the voice of a room is saying that the rows on screen do not
-    /// have yet: the feed shows it at its end, as it is said, until the
-    /// line's row takes its place. The record of the room that said it:
-    /// the thread may still stand in the room before, whose line of the
-    /// same name is not this one.
+    /// Held and partial voice captions, in the order they appear in the
+    /// feed. A partial leaves when its keyed row is installed.
     nonisolated static func arriving(
-        _ said: Turn, in shown: LiveRoom.Recorded, named: (LiveRoom.LineKey) -> Bool = { _ in false }
-    ) -> String? {
-        guard !said.voice.isEmpty else { return nil }
-        let published = if let identity = said.identity {
-            named(LiveRoom.LineKey(room: identity, id: said.line))
-        } else {
-            shown.records(utterance: said.line, order: said.order, room: said.room, doubt: said.doubt)
-        }
-        return published ? nil : said.voice
-    }
-
-    enum PreviewID: Hashable {
-        case named(LiveRoom.LineKey)
-        case legacy(Int, String)
-
-        init(identity: LiveRoom.Identity?, room: Int, line: String) {
-            if let identity {
-                self = .named(LiveRoom.LineKey(room: identity, id: line))
-            } else {
-                self = .legacy(room, line)
+        _ said: Turn, tail: LiveRoom.Tail, named: (LiveRoom.LineKey) -> Bool
+    ) -> [(id: LiveRoom.LineKey, text: String)] {
+        var lines = tail.held.map { (id: $0.key, text: $0.text) }
+        if let identity = said.identity, !said.line.isEmpty, !said.voice.isEmpty {
+            let key = LiveRoom.LineKey(room: identity, id: said.line)
+            if !lines.contains(where: { $0.id == key }), !named(key) {
+                lines.append((id: key, text: said.voice))
             }
-        }
-    }
-
-    /// Everything of the voice the feed shows at its end, oldest first,
-    /// by room and line: each finished line the session holds until its
-    /// row shows, then the line being said, once.
-    nonisolated static func arriving(
-        _ said: Turn, tail: LiveRoom.Tail, named: (LiveRoom.LineKey) -> Bool = { _ in false }
-    ) -> [(id: PreviewID, text: String)] {
-        var lines = tail.held.map { line in
-            (id: PreviewID(identity: line.identity, room: line.room, line: line.id), text: line.text)
-        }
-        let id = PreviewID(identity: said.identity, room: said.room, line: said.line)
-        if !lines.contains(where: { $0.id == id }), let now = arriving(said, in: tail.shown, named: named) {
-            lines.append((id: id, text: now))
         }
         return lines
     }

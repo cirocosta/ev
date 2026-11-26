@@ -245,107 +245,27 @@ public extension LiveRoom {
         }
     }
 
-    /// On legacy servers, which room of the session's journal the phone's
-    /// room is: the first `start` record is room 1, the next room 2.
-    ///
-    /// The journal does not name a room, and a room's snapshot does not
-    /// say where in the journal it starts: the two share no identity, and
-    /// both number their lines from `t1`. What they do share is order: a
-    /// room is recorded after every room the thread already shows, and
-    /// after every room this phone joined before it. That places it, as
-    /// long as no room of another client started unseen in between.
-    ///
-    /// A room the phone asked for and never saw joined may have started
-    /// all the same: the server records the start before the phone hears
-    /// of it, and the person can end the room in between. The rooms after
-    /// it are then one of a span, `ordinal` to `ordinal + doubt`, and
-    /// nothing local says which: see `Recorded.records`. A server that
-    /// named the room in its start record would settle it.
-    struct Opening: Sendable {
-        /// The room the phone holds, or asked for last, at the earliest
-        /// it can be; 0 before any.
-        public private(set) var ordinal = 0
-        /// How many rooms later it may be.
-        public private(set) var doubt = 0
-        /// The last room the phone joined, at the earliest: its start is
-        /// in the journal, whether or not the thread shows it yet.
-        private var joined = 0
-        /// The latest room the phone asked for may be: no more starts of
-        /// its rooms can be in the journal.
-        private var latest = 0
-
-        public init() {}
-
-        /// The phone asks for a room, with `rooms` starts in the thread.
-        public mutating func begin(after rooms: Int) {
-            ordinal = max(rooms, joined) + 1
-            doubt = max(rooms, latest) + 1 - ordinal
-        }
-
-        /// The room was asked of the server: it may start from now on.
-        public mutating func asked() {
-            latest = max(latest, ordinal + doubt)
-        }
-
-        /// The room was joined, which the server records before it says so.
-        public mutating func join() {
-            asked()
-            joined = max(joined, ordinal)
-        }
-    }
-
-    /// Where each line of a room's voice stands among its finished ones,
-    /// counted from 1. The server records a line in the journal as it
-    /// finishes, and its window keeps the room's finished lines in the
-    /// order they began, so the n-th the phone sees finish is the n-th
-    /// the thread records: what places a line for a server that names
-    /// none, without guessing by its words.
-    ///
-    /// A finished line is also held until rows with its record show
-    /// (see `Tail`): the room's window soon moves on to the person's next
-    /// words, and the journal can be slower than both.
+    /// Tracks the voice's finalized lines across snapshots of one room.
     struct Finals: Sendable {
-        /// A finished line of the voice, and where it stands.
         public struct Said: Sendable, Equatable {
-            public var id: String
-            public var text: String
-            public var order: Int
-            /// Which room of the journal said it, at the earliest, and how
-            /// many rooms later it may be (see `Opening`).
-            public var room: Int
-            public var doubt = 0
-            public var identity: Identity?
+            public let key: LineKey
+            public let text: String
         }
 
-        private var places: [String: Int] = [:]
+        private var finished: Set<String> = []
 
         public init() {}
 
-        /// The voice's lines the window shows finished for the first
-        /// time, said in `room` or up to `doubt` rooms later, oldest first.
-        @discardableResult
-        public mutating func note(_ window: [Line], room: Int, doubt: Int = 0, identity: Identity? = nil) -> [Said] {
+        /// Lines that finished for the first time, in window order.
+        public mutating func note(_ window: [Line], room: Identity) -> [Said] {
             var said: [Said] = []
-            for line in window where !line.mine && line.final && !line.id.isEmpty && places[line.id] == nil {
+            for line in window where !line.mine && line.final && !line.id.isEmpty && !finished.contains(line.id) {
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                // as the thread, which records no line without words.
                 guard !text.isEmpty else { continue }
-                places[line.id] = places.count + 1
-                said.append(Said(
-                    id: line.id,
-                    text: text,
-                    order: places.count,
-                    room: room,
-                    doubt: doubt,
-                    identity: identity
-                ))
+                finished.insert(line.id)
+                said.append(Said(key: LineKey(room: room, id: line.id), text: text))
             }
             return said
-        }
-
-        /// A line's place: its own once it finished, else the next.
-        public func place(of id: String) -> Int {
-            places[id] ?? places.count + 1
         }
     }
 }

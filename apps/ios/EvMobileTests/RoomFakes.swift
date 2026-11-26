@@ -140,7 +140,8 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         epoch: UInt64(1),
         capture: UInt64(0),
         cause: String?.none,
-        revision: UInt64(1)
+        revision: UInt64(1),
+        transcripts: [LiveRoom.Line]()
     ))
     /// A server that names its snapshot's revision and answers a status
     /// asked with the current one briefly (`voice-room-revision-v1`).
@@ -211,13 +212,19 @@ final class FakeLink: RoomLink, @unchecked Sendable {
         }
     }
 
+    func captions(_ lines: [LiveRoom.Line]) {
+        state.withLock { ($0.transcripts, $0.revision) = (lines, $0.revision + 1) }
+    }
+
     private func snapshot() throws -> LiveRoom.Snapshot {
         let now = state.withLock { $0 }
         let json = #"{"room":"r","generation":1,"state":"\#(now.status)","muted":\#(now.muted),"#
             + #""epoch":\#(now.epoch),"capture_epoch":\#(now.capture),"#
             + (now.cause.map { #""cause":"\#($0)","# } ?? "")
             + (revises ? #""revision":\#(now.revision),"# : "") + #""transcripts":[]}"#
-        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        var snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(json.utf8))
+        snapshot.transcripts = now.transcripts
+        return snapshot
     }
 
     func open(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {

@@ -49,9 +49,6 @@ final class CodexRoom {
     var changed: (LiveRoom.Snapshot, _ speaking: Bool) -> Void = { _, _ in }
     /// The room is over; with why, when it was not the person's doing.
     var ended: (String?) -> Void = { _ in }
-    /// The room is about to be asked of the server: from then on it may
-    /// start there, and be recorded, whatever the phone hears of it.
-    var asking: () -> Void = {}
 
     /// `muted`: the person's word from a room before this one, kept from
     /// the start: whatever the server says of the new room, its
@@ -201,7 +198,6 @@ final class CodexRoom {
         }
         // ended while the person was asked: the server never hears of it.
         guard !over else { return }
-        asking()
         asked = true
         do {
             let (key, first) = try await link.open(session: session, attempt: attempt)

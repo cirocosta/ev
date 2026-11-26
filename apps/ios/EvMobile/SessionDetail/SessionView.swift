@@ -171,8 +171,7 @@ struct SessionView: View {
             let demo = Self.demoRoom
             if demo || LiveRoom.supportsNativeRoom(info.capabilities) {
                 live.start(
-                    room: model.client, session: model.id, after: { model.transcript.rooms },
-                    journalIdentity: !demo, hold: { model.hold($0) },
+                    room: model.client, session: model.id, hold: { model.hold($0) },
                     report: { model.error = ErrorText(summary: $0) }
                 )
             } else if info.capabilities.contains(LiveRoom.capability) {
