@@ -464,14 +464,20 @@ pub(crate) fn without_user_git_config(test: &str) -> bool {
     // so a cache stamping it would rightly miss under load.
     let empty = std::env::temp_dir().join(format!("ev-git-config-{}", crate::new_id()));
     fs::write(&empty, "").unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    // a rebuild can unlink the test binary's path; procfs still names the running image.
+    #[cfg(target_os = "linux")]
+    let executable = PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe().unwrap();
+    let output = Command::new(&executable)
         .args([test, "--exact", "--test-threads", "1"])
         .env(ISOLATED, "1")
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_CONFIG_SYSTEM", &empty)
-        .output()
-        .unwrap();
+        .output();
     fs::remove_file(&empty).unwrap();
+    let output =
+        output.unwrap_or_else(|error| panic!("launch {test} from {executable:?}: {error}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
