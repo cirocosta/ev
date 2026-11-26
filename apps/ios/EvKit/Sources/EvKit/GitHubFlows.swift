@@ -297,7 +297,7 @@ public extension GitHub {
                 default: state = .failed("GitHub did not serve the log; try again")
                 }
             case let .failure(error):
-                state = .failed(error.localizedDescription)
+                state = .failed(ErrorText(error)?.summary ?? error.localizedDescription)
             }
             return true
         }

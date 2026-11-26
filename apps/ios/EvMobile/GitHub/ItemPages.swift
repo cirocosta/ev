@@ -306,7 +306,7 @@ struct ItemPage: View {
                 ContentUnavailableView {
                     Label("Could Not Load", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(error)
+                    Text(error.summary).errorDetail(error)
                 } actions: {
                     Button("Try Again") { Task { await load() } }
                 }

@@ -16,6 +16,7 @@ final class GalleryTests: XCTestCase {
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
         "github-warm-more",
+        "errors",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
@@ -40,6 +41,8 @@ final class GalleryTests: XCTestCase {
     /// here: a section added there and not here fails, rather than going
     /// untested.
     func testTheListIsTheGallerysOwn() {
+        // the simulator is shared: another run may have left it on its side.
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": "all"]
         app.launch()
@@ -51,6 +54,7 @@ final class GalleryTests: XCTestCase {
     }
 
     func testEachSectionShowsItself() {
+        XCUIDevice.shared.orientation = .portrait
         XCUIDevice.shared.appearance = .light
         for section in Self.all {
             open(section).terminate()

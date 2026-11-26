@@ -6,7 +6,7 @@ import Observation
 struct Machine: Identifiable {
     let client: EvClient
     var info: ServerInfo?
-    var error: String?
+    var error: ErrorText?
     /// The last answer before the machine stopped answering.
     var lastSeen: Date?
     /// Its sessions at work (`SessionInfo.isAtWork`), provisioning ones too.
@@ -63,7 +63,7 @@ final class SessionsModel {
     /// decision. Not `error`, which is the machines' reachability and is
     /// rewritten by every refresh; this stays until it is dismissed or
     /// the next action succeeds.
-    var failure: String?
+    var failure: ErrorText?
     /// How often the fleet's list was put in order again, for tests.
     @ObservationIgnored private(set) var arranges = 0
 
@@ -76,7 +76,7 @@ final class SessionsModel {
         case some
     }
 
-    var error: String?
+    var error: ErrorText?
     private var projectNames: [URL: [String: String]] = [:]
     private var polls = 0
     /// Each machine's last accepted sessions: a server that does not
@@ -192,8 +192,8 @@ final class SessionsModel {
             }
         case let .failure(error):
             // a server that did not answer keeps its last sessions.
-            if !(error is CancellationError) {
-                machines[i].error = error.localizedDescription
+            if let text = ErrorText(error) {
+                machines[i].error = text
                 machines[i].lastSeen = seen[id]
             }
         }
@@ -209,8 +209,8 @@ final class SessionsModel {
             }
             recount()
         }
-        let failing = machines.filter { $0.error != nil }
-        error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
+        let failing = machines.compactMap { m in m.error.map { (name: m.name, text: $0) } }
+        error = failing.isEmpty ? nil : ErrorText(listing: failing)
         loaded = true
         // from each machine's own answer, not from there being an error:
         // one machine that answers is somewhere to start a session.
@@ -322,7 +322,7 @@ final class SessionsModel {
             failure = nil
             await refresh()
         } catch {
-            failure = "\(Self.name(of: command)): \(error.localizedDescription)"
+            failure = ErrorText(error)?.of(Self.name(of: command)) ?? failure
         }
     }
 
@@ -376,7 +376,7 @@ final class SessionsModel {
             }
             return outcome
         } catch {
-            failure = "Could not archive the session: \(error.localizedDescription)"
+            failure = ErrorText(error)?.of("Could not archive the session")
             await refresh()
             return nil
         }

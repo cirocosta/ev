@@ -66,8 +66,10 @@ struct SessionView: View {
             } else if case let .failed(reason) = model.connection {
                 // a stream that ended for good has nothing more to wait for.
                 ContentUnavailableView(
-                    "Can't Open This Session", systemImage: "exclamationmark.triangle", description: Text(reason)
+                    "Can't Open This Session", systemImage: "exclamationmark.triangle",
+                    description: Text(reason.summary)
                 )
+                .errorDetail(reason)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,7 +160,7 @@ struct SessionView: View {
                 live.start(
                     room: model.client, session: model.id, after: { model.transcript.rooms },
                     journalIdentity: !Self.demoRoom && info.capabilities.contains(LiveRoom.journalIdentityCapability),
-                    hold: { model.hold($0) }, report: { model.error = $0 }
+                    hold: { model.hold($0) }, report: { model.error = ErrorText(summary: $0) }
                 )
             } else {
                 startLocalVoice()
@@ -186,7 +188,7 @@ struct SessionView: View {
             failed: { model.failed($0) },
             // after what is typed, never in its place.
             keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
-            report: { model.error = $0 }
+            report: { model.error = ErrorText(summary: $0) }
         ))
     }
 

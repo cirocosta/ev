@@ -78,7 +78,7 @@ struct SessionHeader: ViewModifier {
         case .live: detail
         case .connecting: "Connecting"
         case .reconnecting: "Reconnecting"
-        case let .failed(message): message
+        case let .failed(message): message.summary
         }
     }
 

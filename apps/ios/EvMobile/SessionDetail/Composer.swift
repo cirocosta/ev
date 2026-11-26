@@ -263,7 +263,7 @@ struct Composer: View {
                 VoiceRoom(live: live)
                     .transition(.opacity)
             } else {
-                DictationButton(text: $draft) { model.error = $0 }
+                DictationButton(text: $draft) { model.error = ErrorText(summary: $0) }
             }
         } action: {
             if let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
@@ -379,7 +379,7 @@ struct Composer: View {
             } catch {
                 // one the server would refuse: nothing was uploaded for
                 // it and no preview made. the rest still go.
-                model.error = error.localizedDescription
+                model.error = ErrorText(error)
                 continue
             }
             if let a = await model.upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") {

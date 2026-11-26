@@ -149,7 +149,7 @@ extension SessionsModel {
             answers.forEach { outcome.count($0) }
         }
         // a cleanup warning leaves selecting, as all were closed, but is said.
-        failure = outcome.settled && outcome.warned == 0 ? nil : outcome.summary
+        failure = outcome.settled && outcome.warned == 0 ? nil : ErrorText(summary: outcome.summary)
         return outcome
     }
 }

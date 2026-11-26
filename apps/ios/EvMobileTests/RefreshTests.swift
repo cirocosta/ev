@@ -391,7 +391,11 @@ func oneMachineThatAnswersIsNotAnOutage() async throws {
     await refresh.value
     #expect(model.sessions.isEmpty)
     #expect(model.reach == .some)
-    #expect(model.error?.contains("b.test") == true)
+    #expect(model.error?.summary.contains("b.test") == true)
+    // a plain sentence that says what to do, with the raw code kept aside (#1679).
+    #expect(model.error?.summary.contains("Can't reach the server.") == true)
+    #expect(model.error?.summary.contains("NSURLErrorDomain") == false)
+    #expect(model.error?.detail?.contains("NSURLErrorDomain -1004") == true)
 
     // both fail: now it is an outage.
     let again = Task { await model.refresh() }
@@ -514,7 +518,7 @@ func aFailedActionOutlivesTheNextRefresh() async throws {
     #expect(model.sessions.map(\.displayTitle) == ["kept"], "the row never left")
     try lists.answer(1, title: "kept")
     await archive.value
-    #expect(model.failure?.hasPrefix("Could not archive the session") == true)
+    #expect(model.failure?.summary.hasPrefix("Could not archive the session") == true)
     #expect(model.error == nil)
     // the session is back: the archive did not happen.
     #expect(model.sessions.map(\.displayTitle) == ["kept"])

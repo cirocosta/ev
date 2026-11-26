@@ -57,7 +57,7 @@ final class JiraMineModel {
             pageFailed = false
         } catch {
             guard asked == generation else { return }
-            let error = error as? EvError ?? EvError(status: 0, code: "", message: error.localizedDescription)
+            let error = error as? EvError ?? EvError(transport: error)
             self.error = error
             // a busy or unreachable Jira keeps the last rows, with a
             // warning above them; a denied one takes them away.

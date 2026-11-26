@@ -49,7 +49,7 @@ struct SessionMenu: View {
                 case let .life(life):
                     selectedLife = life
                 case let .refused(why):
-                    model.error = why
+                    model.error = ErrorText(summary: why)
                     Task { await model.refreshInfo() }
                     return
                 }
@@ -164,7 +164,7 @@ struct SessionMenu: View {
                     confirming = true
                 case .replaced:
                     agreedTurn = nil
-                    model.error = Self.replacedMessage
+                    model.error = ErrorText(summary: Self.replacedMessage)
                 case .turnMoved:
                     // nothing was archived: ask again about the turn there
                     // now, only for the same life of the session.
@@ -181,7 +181,7 @@ struct SessionMenu: View {
                     // nothing was archived: ask to stop them with it, or say
                     // why that cannot be offered for an older session.
                     if incarnation.isEmpty || running.isEmpty {
-                        model.error = Self.legacyMessage(running.count)
+                        model.error = ErrorText(summary: Self.legacyMessage(running.count))
                     } else {
                         blocked = Blocked(
                             stop: StopChildren(incarnation: incarnation, children: running.map(\.id)), turn: turn
@@ -191,7 +191,7 @@ struct SessionMenu: View {
                     dismiss() // the lists heard of it in `archive`.
                 }
             } catch {
-                model.error = "Could not archive the session: \(error.localizedDescription)"
+                model.error = ErrorText(error)?.of("Could not archive the session")
                 // how the session stands now, before anything is tried again.
                 await model.refreshInfo()
             }

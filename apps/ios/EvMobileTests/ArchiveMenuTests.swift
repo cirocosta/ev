@@ -25,13 +25,13 @@ import Testing
         let json = #"{"id":"s","status":"idle","updated":"2026-11-21T20:00:00Z","incarnation":"\#(life)"}"#
         return try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
     }
-    let replaced = SessionMenu.archiveLife(feed: "A", replayed: true, info: try info("B"))
+    let replaced = try SessionMenu.archiveLife(feed: "A", replayed: true, info: info("B"))
     #expect(replaced == .refused(SessionMenu.replacedMessage), "visible A, metadata B: no archive")
-    #expect(SessionMenu.archiveLife(feed: "A", replayed: true, info: try info("A")) == .life("A"))
-    #expect(SessionMenu.archiveLife(feed: "", replayed: true, info: try info("")) == .life(nil))
-    let unnamedFeed = SessionMenu.archiveLife(feed: "", replayed: true, info: try info("B"))
+    #expect(try SessionMenu.archiveLife(feed: "A", replayed: true, info: info("A")) == .life("A"))
+    #expect(try SessionMenu.archiveLife(feed: "", replayed: true, info: info("")) == .life(nil))
+    let unnamedFeed = try SessionMenu.archiveLife(feed: "", replayed: true, info: info("B"))
     #expect(unnamedFeed == .refused(SessionMenu.replacedMessage))
-    if case .life = SessionMenu.archiveLife(feed: "A", replayed: false, info: try info("A")) {
+    if case .life = try SessionMenu.archiveLife(feed: "A", replayed: false, info: info("A")) {
         Issue.record("not before the feed is in")
     }
     if case .life = SessionMenu.archiveLife(feed: "A", replayed: true, info: nil) {
@@ -47,18 +47,18 @@ import Testing
     let delegated = EvError(
         status: 409, code: "conflict", message: "take control explicitly before deciding a delegated approval"
     )
-    #expect(SessionModel.saying(held) == SessionModel.controlRefusal)
-    #expect(SessionModel.saying(delegated) == SessionModel.controlRefusal)
+    #expect(SessionModel.saying(held)?.summary == SessionModel.controlRefusal)
+    #expect(SessionModel.saying(delegated)?.summary == SessionModel.controlRefusal)
     let stale = EvError(status: 409, code: "conflict", message: "answer for a question that does not wait")
-    #expect(SessionModel.saying(stale) != SessionModel.controlRefusal)
+    #expect(SessionModel.saying(stale)?.summary != SessionModel.controlRefusal)
 }
 
 /// Take Control is one claim, however often it is tapped while the first
 /// is out, and the decision the person was refused is not sent again on
 /// their behalf: they decide again themselves (#1500).
-@MainActor @Test func takeControlClaimsOnceAndReplaysNoDecision() async {
+@MainActor @Test func takeControlClaimsOnceAndReplaysNoDecision() async throws {
     let held = HeldCommands()
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
     let first = Task { await model.takeControl() }
     while held.sent.isEmpty {
