@@ -14,8 +14,8 @@
 //!   never waits longer than it.
 //! - [`Recorder::flush`] writes everything pending now and waits for it,
 //!   for at most [`FLUSH_WAIT`]. Dropping the recorder flushes and joins.
-//! - Writes are atomic (see `atomic`). A failed write is logged and
-//!   reported by the next `flush`; the file keeps its old content.
+//! - Writes are atomic (see `atomic`). Failures are reported by the next
+//!   `flush`; the file keeps its old content.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,6 +59,17 @@ struct State {
     flush_done: u64,
     closed: bool,
     failures: Vec<Failure>,
+    omitted_failures: usize,
+}
+
+impl State {
+    fn failed(&mut self, failure: Failure) {
+        if self.failures.len() < MAX_FILES {
+            self.failures.push(failure);
+        } else {
+            self.omitted_failures = self.omitted_failures.saturating_add(1);
+        }
+    }
 }
 
 struct Shared {
@@ -106,8 +117,10 @@ impl fmt::Display for Failure {
 /// What a flush could not do.
 #[derive(Debug)]
 pub struct FlushError {
-    /// Writes that failed since the last flush.
+    /// First failures since the last flush, up to [`MAX_FILES`].
     pub failures: Vec<Failure>,
+    /// Further failures omitted from the bounded report.
+    pub omitted_failures: usize,
     /// The writer did not finish within [`FLUSH_WAIT`].
     pub timed_out: bool,
 }
@@ -119,6 +132,9 @@ impl fmt::Display for FlushError {
         }
         for failure in &self.failures {
             write!(out, "{failure}; ")?;
+        }
+        if self.omitted_failures != 0 {
+            write!(out, "{} more failures", self.omitted_failures)?;
         }
         Ok(())
     }
@@ -207,6 +223,11 @@ impl Recorder {
         Ok(())
     }
 
+    /// Reports an error encountered preparing a record, without logging I/O.
+    pub(crate) fn preparation_failed(&self, path: PathBuf, error: io::Error) {
+        lock(&self.shared).failed(Failure { path, error });
+    }
+
     /// Writes everything pending and waits, for at most [`FLUSH_WAIT`].
     pub fn flush(&self) -> Result<(), FlushError> {
         let deadline = Instant::now() + FLUSH_WAIT;
@@ -228,11 +249,13 @@ impl Recorder {
                 .0;
         }
         let failures = std::mem::take(&mut state.failures);
+        let omitted_failures = std::mem::take(&mut state.omitted_failures);
         if failures.is_empty() && !timed_out {
             Ok(())
         } else {
             Err(FlushError {
                 failures,
+                omitted_failures,
                 timed_out,
             })
         }
@@ -298,10 +321,9 @@ fn run(shared: &Shared) {
             .filter_map(|(path, op)| apply(path, &op))
             .collect();
         state = lock(shared);
-        for failure in &failures {
-            eprintln!("ev-view: cannot write record {failure}");
+        for failure in failures {
+            state.failed(failure);
         }
-        state.failures.extend(failures);
         state.flush_done = state.flush_done.max(asked);
         shared.done.notify_all();
     }

@@ -548,6 +548,7 @@ impl Persist {
         if lock(&self.shared.model).set_aside {
             let mut error = result.err().unwrap_or(crate::record::FlushError {
                 failures: Vec::new(),
+                omitted_failures: 0,
                 timed_out: false,
             });
             error.failures.push(crate::record::Failure {
@@ -654,22 +655,18 @@ fn write_now(
         Ok(bytes) => Some(bytes),
         Err(error) => {
             shared.failed.store(true, Ordering::Relaxed);
-            eprintln!("ev-view: {error}");
+            recorder.preparation_failed(records.workbench(), error);
             None
         }
     };
     drop(file);
     let replace = !set_aside
-        || match workbench::set_aside(&records.workbench()) {
-            Ok(()) => {
-                lock(&shared.model).set_aside = false;
-                true
-            }
-            Err(error) => {
-                shared.failed.store(true, Ordering::Relaxed);
-                eprintln!("ev-view: cannot preserve workbench: {error}");
-                false
-            }
+        || if workbench::set_aside(&records.workbench()).is_ok() {
+            lock(&shared.model).set_aside = false;
+            true
+        } else {
+            shared.failed.store(true, Ordering::Relaxed);
+            false
         };
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
