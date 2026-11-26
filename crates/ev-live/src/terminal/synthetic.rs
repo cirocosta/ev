@@ -81,6 +81,7 @@ pub struct SyntheticTerminals {
     world: Arc<Mutex<World>>,
     /// Closes wait while this is false.
     close_gate: tokio::sync::watch::Sender<bool>,
+    text_gate: Arc<Mutex<()>>,
     #[cfg(feature = "probe")]
     start_gate: tokio::sync::watch::Sender<bool>,
 }
@@ -90,6 +91,7 @@ impl Default for SyntheticTerminals {
         Self {
             world: Arc::default(),
             close_gate: tokio::sync::watch::Sender::new(true),
+            text_gate: Arc::default(),
             #[cfg(feature = "probe")]
             start_gate: tokio::sync::watch::Sender::new(true),
         }
@@ -111,6 +113,19 @@ impl SyntheticTerminals {
     #[cfg(feature = "probe")]
     pub fn hold_starts(&self, hold: bool) {
         self.start_gate.send_replace(!hold);
+    }
+
+    /// Parks the terminal task at its next text send, after recording that
+    /// send in `stats`. Drop the guard to let it consume commands again.
+    pub fn hold_text(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.text_gate.lock()
+    }
+
+    /// The grid size applied by the shell, independent of viewer frames.
+    pub fn grid_size(&self, id: &str) -> Option<(usize, usize)> {
+        let shell = self.world.lock().shells.get(id).cloned()?;
+        let engine = shell.engine.lock();
+        Some((engine.cols, engine.rows))
     }
 
     pub fn stats(&self) -> Stats {
@@ -281,6 +296,7 @@ impl TerminalSource for SyntheticTerminals {
     ) -> BoxFuture<'static, Result<Attachment, TerminalError>> {
         let world = Arc::clone(&self.world);
         let id = id.to_owned();
+        let text_gate = Arc::clone(&self.text_gate);
         Box::pin(async move {
             let shell = {
                 let mut w = world.lock();
@@ -304,6 +320,7 @@ impl TerminalSource for SyntheticTerminals {
                 input: Arc::new(Sink {
                     input,
                     world: Arc::clone(&world),
+                    text_gate,
                 }),
                 frames: receiver,
                 guard: Box::new(Guard {
@@ -338,6 +355,7 @@ impl TerminalSource for SyntheticTerminals {
 struct Sink {
     input: mpsc::UnboundedSender<WireInput>,
     world: Arc<Mutex<World>>,
+    text_gate: Arc<Mutex<()>>,
 }
 
 impl InputSink for Sink {
@@ -345,6 +363,7 @@ impl InputSink for Sink {
         if !matches!(input, WireInput::Seen(_)) {
             self.world.lock().stats.inputs.push(input.clone());
         }
+        let _hold = matches!(input, WireInput::Text(_)).then(|| self.text_gate.lock());
         self.input
             .send(input)
             .map_err(|_| "terminal disconnected; input was not sent".to_owned())

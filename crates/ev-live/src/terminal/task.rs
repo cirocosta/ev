@@ -1,9 +1,9 @@
 //! The task of one terminal: start or find it, attach, keep the replica,
 //! publish at most once per refresh, send input in order, close.
 //!
-//! One async task per terminal and no thread. Everything the UI asks
-//! reaches it through one bounded command queue, so input keeps its
-//! order, and everything it shows leaves through one slot.
+//! One async task per terminal and no thread. Commands keep their order
+//! in a bounded queue; size changes use a separate latest-value slot.
+//! Everything the task shows leaves through one slot.
 //!
 //! The states of a terminal, as the product words them:
 //!
@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_protocol::terminal as wire;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -50,7 +50,6 @@ pub(crate) enum Command {
     },
     Text(String),
     Paste(String),
-    Resize(Size),
     Dark(bool),
     Reconnect,
     Close,
@@ -67,6 +66,7 @@ pub(crate) struct Params {
     pub scrollback: usize,
     pub slot: Slot<TerminalSnap>,
     pub commands: mpsc::Receiver<Command>,
+    pub sizes: watch::Receiver<Size>,
     pub cancel: CancellationToken,
     pub interval: Duration,
 }
@@ -108,6 +108,7 @@ struct Task {
     dark: bool,
     slot: Slot<TerminalSnap>,
     commands: mpsc::Receiver<Command>,
+    sizes: watch::Receiver<Size>,
     cancel: CancellationToken,
     interval: Duration,
     pace: Pace,
@@ -146,6 +147,7 @@ pub(crate) async fn run(p: Params) {
         dark: p.dark,
         slot: p.slot,
         commands: p.commands,
+        sizes: p.sizes,
         cancel: p.cancel,
         interval: p.interval,
         pace: Pace::new(),
@@ -335,10 +337,6 @@ impl Task {
             })),
             Command::Text(text) => self.user_input(WireInput::Text(text)),
             Command::Paste(text) => self.user_input(WireInput::Paste(text)),
-            Command::Resize(size) => {
-                self.wanted = size.clamped();
-                self.sync_size();
-            }
             Command::Dark(dark) => {
                 if self.dark != dark {
                     self.dark = dark;
@@ -440,6 +438,7 @@ impl Task {
     }
 
     async fn connect(&mut self) -> Flow {
+        self.wanted = self.sizes.borrow_and_update().clamped();
         self.set_status_connecting();
         let Some(source) = self.source.clone() else {
             self.set_lost("no terminal source");
@@ -511,6 +510,11 @@ impl Task {
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Flow::End,
+                changed = self.sizes.changed() => {
+                    if changed.is_err() { return Flow::End; }
+                    self.wanted = self.sizes.borrow_and_update().clamped();
+                    self.sync_size();
+                }
                 command = self.commands.recv() => match command {
                     None => return Flow::End,
                     Some(command) => { self.command(command); }
