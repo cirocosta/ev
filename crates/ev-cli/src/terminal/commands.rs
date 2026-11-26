@@ -1,7 +1,7 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
 use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::command::{self, Command};
-use ev_protocol::{Answer, Change, Decision, Input, Question};
+use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
@@ -13,7 +13,7 @@ const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a n
 /// warns: the catalog lists what ev knows, not all a provider takes, such as
 /// most models of an `OpenRouter` connection. Efforts differ by model while
 /// the catalog lists them by provider, so it cannot judge one.
-fn settled(change: &Change, models: &ev_client::Models, provider: &str) -> String {
+fn settled(change: &command::Configure, models: &ev_client::Models, provider: &str) -> String {
     let (name, value, listed) = if !change.provider.is_empty() {
         ("provider", &change.provider, &[][..])
     } else if !change.model.is_empty() {
@@ -267,30 +267,31 @@ impl Ui<'_> {
     /// Shows or changes a setting. False when the line fits neither, so the
     /// draft keeps it.
     fn configure(&mut self, words: &[&str]) -> Result<bool> {
+        let settings = &self.state.session.settings;
         let change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
                 let (value, unset) = match *command {
-                    "/model" => (&self.settings.model, "unknown (not yet known)"),
-                    "/effort" => (&self.settings.effort, "provider default"),
+                    "/model" => (&settings.model, "unknown (not yet known)"),
+                    "/effort" => (&settings.effort, "provider default"),
                     // an empty recorded provider is the legacy Codex provider.
-                    _ => (&self.settings.provider, "codex"),
+                    _ => (&settings.provider, "codex"),
                 };
                 let value = if value.is_empty() { unset } else { value };
                 self.print(&format!("ev: {}: {value}", &command[1..]))?;
                 return Ok(true);
             }
-            ["/model", model] => Change {
+            ["/model", model] => command::Configure {
                 model: (*model).to_owned(),
-                ..Change::default()
+                ..command::Configure::default()
             },
-            ["/effort", effort] => Change {
+            ["/effort", effort] => command::Configure {
                 effort: (*effort).to_owned(),
-                ..Change::default()
+                ..command::Configure::default()
             },
-            ["/provider", provider] | ["/provider", provider, _] => Change {
+            ["/provider", provider] | ["/provider", provider, _] => command::Configure {
                 provider: (*provider).to_owned(),
                 model: words.get(2).copied().unwrap_or_default().to_owned(),
-                ..Change::default()
+                ..command::Configure::default()
             },
             _ => {
                 self.print(
@@ -299,21 +300,39 @@ impl Ui<'_> {
                 return Ok(false);
             }
         };
-        if !change.provider.is_empty() {
-            self.sent_provider = Some(change.provider.clone());
+        // the stream can stay behind indefinitely. Bound the accepted notices
+        // as well as requests in the worker and its reply queue.
+        if self.settings_notices.len() >= 32 {
+            self.print("ev: settings updates are pending; wait for session events; draft kept")?;
+            return Ok(false);
         }
+        let selected = (!change.provider.is_empty()).then(|| change.provider.clone());
         let provider = self
             .sent_provider
             .clone()
-            .unwrap_or_else(|| self.settings.provider.clone());
+            .unwrap_or_else(|| settings.provider.clone());
+        let history = self.settings_history;
         let report = self.reporter();
-        self.action(Lane::Normal, move |client, id| {
-            client.configure(&id, &change)?;
-            // a server that cannot list its catalog has still made the change.
-            let models = client.models().unwrap_or_default();
-            report(Update::Print(settled(&change, &models, &provider)));
-            Ok(None)
-        });
+        if self
+            .schedule(Lane::Normal, Failure::Report, move |client, id| {
+                let receipt = client.command(&id, &Command::Configure(change.clone()))?;
+                // a server that cannot list its catalog has still made the change.
+                let models = client.models().unwrap_or_default();
+                report(Update::SettingsAccepted {
+                    history,
+                    seq: receipt.seq,
+                    notice: settled(&change, &models, &provider),
+                });
+                Ok(None)
+            })
+            .is_err()
+        {
+            self.print("ev: request queue is full; wait for pending work; draft kept")?;
+            return Ok(false);
+        }
+        if let Some(selected) = selected {
+            self.sent_provider = Some(selected);
+        }
         Ok(true)
     }
 
@@ -453,14 +472,15 @@ impl Ui<'_> {
                 })?;
             }
             ["/new"] => {
+                let settings = &self.state.session.settings;
                 let request = Create {
                     id: ev_client::new_input_id(),
                     cwd: self.session.cwd.clone(),
                     env: self.app.environment(&self.client),
-                    provider: self.settings.provider.clone(),
-                    model: self.settings.model.clone(),
-                    effort: self.settings.effort.clone(),
-                    permissions: self.settings.permissions.clone(),
+                    provider: settings.provider.clone(),
+                    model: settings.model.clone(),
+                    effort: settings.effort.clone(),
+                    permissions: settings.permissions.clone(),
                     ..Create::default()
                 };
                 self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
@@ -573,9 +593,9 @@ mod tests {
             models: (0..400).map(|n| format!("model-{n}")).collect(),
             ..Default::default()
         };
-        let change = Change {
+        let change = command::Configure {
             model: "typo".into(),
-            ..Change::default()
+            ..command::Configure::default()
         };
         let warning = settled(&change, &models, "");
         assert!(warning.contains("model-7 and 392 more"), "{warning}");

@@ -1,5 +1,6 @@
 use super::composer::stream_preview;
 use super::*;
+use ev_protocol::TYPE_SESSION;
 fn test_ui(app: &App) -> Ui<'_> {
     let (sender, _receiver) = mpsc::sync_channel(64);
     Ui::new(
@@ -1698,11 +1699,11 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
     }
 }
 
-/// A server that answers one command with `status` and `body`, and
-/// returns the command it received.
+/// A server that answers one command and optionally a catalog lookup.
 fn one_command(
     status: &'static str,
     body: &'static str,
+    catalog: Option<&'static str>,
 ) -> (Client, std::thread::JoinHandle<serde_json::Value>) {
     use std::io::{BufRead as _, Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1732,9 +1733,79 @@ fn one_command(
             body.len()
         )
         .unwrap();
+        if let Some(catalog) = catalog {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/models "), "{line}");
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{catalog}",
+                catalog.len()
+            )
+            .unwrap();
+        }
         serde_json::from_slice(&command).unwrap()
     });
     (client, worker)
+}
+
+#[test]
+fn settings_acknowledgement_waits_for_the_journal() {
+    let app = test_app();
+    let (client, worker) = one_command(
+        "200 OK",
+        r#"{"seq":2}"#,
+        Some(r#"{"models":["fixture-model"]}"#),
+    );
+    let (sender, updates) = mpsc::sync_channel(64);
+    let info = serde_json::from_value(serde_json::json!({
+        "id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"
+    }))
+    .unwrap();
+    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":1,"time":"2026-10-23T00:00:00Z","type":"session",
+            "session":{"id":"abc","cwd":"/tmp","settings":{"model":"fixture-model"}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ui.live = true;
+    ui.controller = "test-client".into();
+    ui.send_line("/model bogus-model".into(), "steer").unwrap();
+
+    // the request completed, but the test still holds back the settings record.
+    let notice = updates.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        !matches!(notice.update, Update::Print(_)),
+        "printed the acknowledgement before applying the settings record"
+    );
+    ui.receive(notice).unwrap();
+    assert_eq!(ui.state.session.settings.model, "fixture-model");
+    let (seq, notice) = ui.settings_notices.front().unwrap();
+    assert_eq!(*seq, 2);
+    assert!(notice.contains("model bogus-model applies"));
+    assert!(notice.contains("the catalog lists fixture-model"));
+    let command = worker.join().unwrap();
+    assert_eq!(command["type"], "settings.change");
+    assert_eq!(command["model"], "bogus-model");
+    ui.update(Update::Follow(Signal::Event(
+        serde_json::from_value(serde_json::json!({
+            "seq":2,"time":"2026-10-23T00:00:00Z","type":"settings",
+            "settings":{"model":"bogus-model"}
+        }))
+        .unwrap(),
+    )))
+    .unwrap();
+    assert_eq!(ui.state.session.settings.model, "bogus-model");
+    assert!(ui.settings_notices.is_empty());
 }
 
 #[test]
@@ -1743,6 +1814,7 @@ fn compact_sends_a_compaction_request_and_prints_a_refusal() {
     let (client, worker) = one_command(
         "409 Conflict",
         r#"{"code":"conflict","error":"the conversation is too short to compact yet"}"#,
+        None,
     );
     let (sender, updates) = mpsc::sync_channel(64);
     let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
