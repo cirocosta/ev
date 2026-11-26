@@ -11,7 +11,7 @@ struct RenameSheet: View {
     @State private var form: RenameForm
     @State private var text: String
     @State private var saving = false
-    @State private var error: String?
+    @State private var error: ErrorText?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -60,7 +60,7 @@ struct RenameSheet: View {
     @ViewBuilder
     private var note: some View {
         if let error {
-            Text(error).foregroundStyle(Theme.failed)
+            Text(error.summary).foregroundStyle(Theme.failed).errorDetail(error)
         } else if Rename.tooLong(text) {
             Text("\(trimmed.count) of \(Rename.limit) characters").foregroundStyle(Theme.failed)
         } else if form.custom {
@@ -88,13 +88,14 @@ struct RenameSheet: View {
                 dismiss()
                 return
             }
-            error = failure.localizedDescription
+            error = ErrorText(failure)
             if form.failed(request, failure) {
                 // someone else renamed it: say what it is now, and only
                 // then check the next save against it.
                 await model.refreshInfo()
                 if model.title != form.title {
-                    error = "\(failure.localizedDescription). The title is now “\(model.title)”."
+                    let why = ErrorText(failure) ?? ""
+                    error = ErrorText(summary: "\(why.summary) The title is now “\(model.title)”.", detail: why.detail)
                 }
                 form.rebase(title: model.title, info: model.info)
             }

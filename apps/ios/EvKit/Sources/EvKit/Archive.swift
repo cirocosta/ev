@@ -113,7 +113,7 @@ public extension EvClient {
             else {
                 throw error
             }
-            return .doneWith(problem: error.localizedDescription)
+            return .doneWith(problem: ErrorText(error)?.summary ?? error.localizedDescription)
         }
     }
 }
@@ -144,7 +144,7 @@ extension EvClient {
             return Preflight(pinned: pinned ?? now.incarnation, idle: true)
         }
         guard let pinned else {
-            return Preflight(pinned: try? await self.session(session).incarnation)
+            return await Preflight(pinned: try? self.session(session).incarnation)
         }
         // a confirmation on a server that checks the life: the archive
         // itself refuses a replacement, under the lock that closes it.

@@ -18,7 +18,7 @@ final class Drafts {
     /// save writes them all, so one that succeeds clears every one.
     private(set) var unsaved: Set<GitHub.DraftTarget> = []
     /// Why the last save failed.
-    private(set) var saveError: String?
+    private(set) var saveError: ErrorText?
     /// Drafts removed because GitHub applied their write. Only these can
     /// show as posted while their removal is not on disk; an untouched
     /// draft whose removal failed was never sent.
@@ -97,7 +97,7 @@ final class Drafts {
             unsaved.formUnion(typed)
             typed = []
             resting?.cancel()
-            saveError = error.localizedDescription
+            saveError = ErrorText(error) ?? "The save was cancelled."
         }
     }
 
@@ -189,7 +189,7 @@ struct WriteSheet: View {
     @State private var busy = false
     @State private var confirmingResend = false
     /// Why the last Send sent nothing, or the last check found nothing.
-    @State private var notSent: String?
+    @State private var notSent: ErrorText?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -242,8 +242,9 @@ struct WriteSheet: View {
                 }
                 if let notSent {
                     Section {
-                        Label(notSent, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failed)
+                        Label(notSent.summary, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.failed)
                             .accessibilityIdentifier("outcome-not-sent")
+                            .errorDetail(notSent)
                     }
                 }
             }
@@ -431,7 +432,7 @@ struct WriteSheet: View {
         do {
             try await drafts.submit(target, base: base, make: { operation($0, snapshot) }, deliver: deliver)
         } catch {
-            notSent = "Not sent: the draft could not be saved (\(error.localizedDescription))."
+            notSent = (ErrorText(error) ?? "The save was cancelled.").of("Not sent: the draft could not be saved")
         }
     }
 
@@ -452,8 +453,11 @@ struct WriteSheet: View {
             try await settle(client.githubOperation(submission.operation.id))
         } catch {
             fail(submission.operation.id, error)
-            notSent = "Could not check: \(error.localizedDescription). " +
-                "The write may still have been made."
+            if let why = ErrorText(error) {
+                notSent = ErrorText(
+                    summary: "Could not check: \(why.summary) The write may still have been made.", detail: why.detail
+                )
+            }
         }
     }
 
@@ -499,7 +503,7 @@ private struct UnsavedDraft: View {
                 Text("Your latest changes are only in memory. If the app quits, it reopens with the last saved draft.")
                     .font(.footnote)
                 if let reason = drafts.saveError {
-                    Text(reason).font(.footnote).foregroundStyle(Theme.inkDim)
+                    Text(reason.summary).font(.footnote).foregroundStyle(Theme.inkDim).errorDetail(reason)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -527,7 +531,7 @@ private struct PostedNotCleared: View {
                     + "this write again under its id; it does not post it twice.")
                     .font(.footnote)
                 if let reason = drafts.saveError {
-                    Text(reason).font(.footnote).foregroundStyle(Theme.inkDim)
+                    Text(reason.summary).font(.footnote).foregroundStyle(Theme.inkDim).errorDetail(reason)
                 }
             }
             .accessibilityElement(children: .combine)

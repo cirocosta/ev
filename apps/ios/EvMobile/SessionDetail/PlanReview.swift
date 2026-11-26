@@ -55,7 +55,7 @@ struct PlanSheet: View {
     enum Draft {
         case loading
         case loaded(FileContent)
-        case failed(String)
+        case failed(ErrorText)
     }
 
     var body: some View {
@@ -66,8 +66,10 @@ struct PlanSheet: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 case let .failed(reason):
                     ContentUnavailableView(
-                        "Can't Read the Plan", systemImage: "exclamationmark.triangle", description: Text(reason)
+                        "Can't Read the Plan", systemImage: "exclamationmark.triangle",
+                        description: Text(reason.summary)
                     )
+                    .errorDetail(reason)
                 case let .loaded(file):
                     ScrollView {
                         MarkdownText(source: file.content)
@@ -142,7 +144,10 @@ struct PlanSheet: View {
         do {
             draft = try await .loaded(model.client.file(model.id, path: PlanState.draft(of: model.id)))
         } catch {
-            draft = .failed(error.localizedDescription)
+            // closed while it read: there is no one to tell.
+            if let text = ErrorText(error) {
+                draft = .failed(text)
+            }
         }
     }
 

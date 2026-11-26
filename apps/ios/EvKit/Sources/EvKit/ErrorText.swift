@@ -36,6 +36,12 @@ public struct ErrorText: Hashable, Sendable, ExpressibleByStringInterpolation, C
         )
     }
 
+    /// The sentence and the raw text under it, for an alert, where
+    /// there is room for both and no long press.
+    public var whole: String {
+        [summary, detail].compactMap(\.self).joined(separator: "\n\n")
+    }
+
     /// The same failure, said of what a person did: "Could not fork: …".
     public func of(_ doing: String) -> ErrorText {
         ErrorText(summary: "\(doing): \(summary)", detail: detail)
@@ -69,7 +75,10 @@ public struct ErrorText: Hashable, Sendable, ExpressibleByStringInterpolation, C
             )
             return
         }
-        self.init(summary: Self.sentence(ns.localizedDescription), detail: "\(ns.domain) \(ns.code)")
+        // an error type of the app's own words itself; its domain and
+        // code are only its type's name.
+        let native = !(type(of: error as Any) is NSError.Type)
+        self.init(summary: Self.sentence(ns.localizedDescription), detail: native ? nil : "\(ns.domain) \(ns.code)")
     }
 
     private static func transport(_ code: URLError.Code) -> String? {

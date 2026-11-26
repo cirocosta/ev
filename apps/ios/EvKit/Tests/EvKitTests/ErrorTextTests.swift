@@ -69,6 +69,17 @@ struct ErrorTextTests {
         #expect(text.detail == "Example 7")
     }
 
+    @Test func anErrorTypeOfTheAppsOwnHasNoCodeToShow() throws {
+        struct Unplugged: LocalizedError {
+            var errorDescription: String? {
+                "its machine is not connected"
+            }
+        }
+        let text = try #require(ErrorText(Unplugged()))
+        #expect(text.summary == "Its machine is not connected.")
+        #expect(text.detail == nil, "a Swift type's name and code say nothing to a person")
+    }
+
     @Test func aWrittenMessageIsItsOwnSummary() {
         let text: ErrorText = "Not archived: the session changed. Try again."
         #expect(text.summary == "Not archived: the session changed. Try again.")

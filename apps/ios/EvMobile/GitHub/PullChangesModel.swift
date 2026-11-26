@@ -23,7 +23,7 @@ final class PullChangesModel {
     private(set) var first: GitHub.PullFiles?
     private(set) var next: Int?
     private(set) var loaded = false
-    private(set) var error: String?
+    private(set) var error: ErrorText?
     /// The pull request moved on while it was read: pages of different
     /// revisions are not mixed; the person reloads from the first.
     private(set) var stale = false
@@ -128,8 +128,9 @@ final class PullChangesModel {
             }
             place(read, generation: asked, order: order)
         } catch {
-            guard asked == generation else { return }
-            self.error = error.localizedDescription
+            // a load given up on says nothing, and leaves the page as it was.
+            guard asked == generation, let text = ErrorText(error) else { return }
+            self.error = text
         }
         loaded = true
     }

@@ -73,9 +73,9 @@ public struct PlanHandoff: Equatable, Sendable {
             return
         }
         if uncertain {
-            (phase, refusal) = (.unconfirmed, refused.localizedDescription)
+            (phase, refusal) = (.unconfirmed, ErrorText(refused)?.summary ?? refused.message)
         } else {
-            phase = .refused(refused.localizedDescription)
+            phase = .refused(ErrorText(refused)?.summary ?? refused.message)
         }
     }
 

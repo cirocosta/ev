@@ -84,7 +84,7 @@ final class Forwards {
     enum State: Equatable {
         case sending
         /// The server may hold it or not.
-        case unconfirmed(String)
+        case unconfirmed(ErrorText)
         /// Another client controls the session. Nothing was recorded, and
         /// control is taken only if the person says so.
         case needsControl
@@ -97,7 +97,7 @@ final class Forwards {
     enum Outcome: Equatable {
         case delivered
         /// Refused, with the reason in words.
-        case refused(String)
+        case refused(ErrorText)
     }
 
     private(set) var attempts: [Attempt] = []
@@ -162,10 +162,11 @@ final class Forwards {
                 attempts[i].state = .needsControl
             } else if refused {
                 attempts.remove(at: i)
-                outcomes[attempt.answer] = .refused("Not sent to \(attempt.place): \(error.localizedDescription)")
+                let why = ErrorText(error) ?? "The send was cancelled."
+                outcomes[attempt.answer] = .refused(why.of("Not sent to \(attempt.place)"))
             } else {
                 attempts[i].uncertain = true
-                attempts[i].state = .unconfirmed(error.localizedDescription)
+                attempts[i].state = .unconfirmed(ErrorText(error) ?? "The send was cancelled.")
             }
         }
     }
@@ -222,7 +223,7 @@ struct ForwardSheet: View {
                         Text("Send to")
                     } footer: {
                         if case let .refused(why) = outcome {
-                            Text(why).foregroundStyle(Theme.failed)
+                            Text(why.summary).foregroundStyle(Theme.failed).errorDetail(why)
                         } else if targets.isEmpty {
                             Text(query.isEmpty ? "No other session to send to." : "No session matches.")
                         }
@@ -313,11 +314,12 @@ private struct Delivery: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Delivery unconfirmed").font(.headline)
                     Text(
-                        "\(why) It may have reached \(attempt.place). "
+                        "\(why.summary) It may have reached \(attempt.place). "
                             + "Trying again sends the same message, which arrives once."
                     )
                     .font(.footnote)
                     .foregroundStyle(Theme.inkDim)
+                    .errorDetail(why)
                 }
                 Button("Try Again") { forwards.retry(attempt.id) }
                 Button("Give Up", role: .destructive) { forwards.drop(attempt.id) }

@@ -154,7 +154,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         statuses: ["idle", "closed"], archive: (500, #"{"error":"could not remove the workspace"}"#)
     ))
     #expect(try await closed.archive("s1", stoppingTurn: false)
-        == .doneWith(problem: "could not remove the workspace"))
+        == .doneWith(problem: "Could not remove the workspace."))
 }
 
 /// On a server that checks the turn, the archive carries the turn the
@@ -329,7 +329,7 @@ func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
         statuses: ["idle", "closed"], archive: (500, #"{"error":"cleanup failed"}"#), incarnations: ["inc1"]
     ))
     let outcome = try await mine.archive("s1", stoppingTurn: false, incarnation: "inc1")
-    #expect(outcome == .doneWith(problem: "cleanup failed"))
+    #expect(outcome == .doneWith(problem: "Cleanup failed."))
     #expect(ArchiveStub.archives(mine) == ["{}"], "nothing the server cannot check is sent")
 
     let other = ArchiveStub.client(.init(
@@ -406,7 +406,7 @@ func aCleanupErrorAfterCloseChecksTheSelectedLife(status: String, life: String) 
         )
     }
     if status == "closed", life == "inc1" {
-        #expect(try await confirm() == .doneWith(problem: "workspace cleanup blocked"))
+        #expect(try await confirm() == .doneWith(problem: "Workspace cleanup blocked."))
     } else {
         let error = await #expect(throws: EvError.self) { try await confirm() }
         #expect(error?.reason == "archive_closed")

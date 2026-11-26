@@ -139,7 +139,7 @@ public enum Discovery {
             } catch let e as URLError where e.code == .cancelled {
                 return .none
             } catch {
-                return .unusable("Its sessions could not be read: \(error.localizedDescription)")
+                return .unusable(ErrorText(error).map { $0.of("Its sessions could not be read").summary } ?? "")
             }
         } catch let e as EvError where e.wantsToken {
             return .locked

@@ -34,13 +34,11 @@ struct ItemListPage: View {
                     Button {
                         list.more()
                     } label: {
-                        Label(
-                            "\(error.hasSuffix(".") ? error : error + ".") Tap to try again.",
-                            systemImage: "arrow.clockwise"
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(Theme.failed)
+                        Label("\(error.summary) Tap to try again.", systemImage: "arrow.clockwise")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.failed)
                     }
+                    .errorDetail(error)
                     .listRowBackground(Color.clear)
                 } else if list.offersMore {
                     Button {
@@ -134,7 +132,7 @@ struct ItemListPage: View {
             ContentUnavailableView {
                 Label("Could Not Load", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(message)
+                Text(message.summary).errorDetail(message)
             } actions: {
                 Button("Try Again") { list.refresh() }
             }

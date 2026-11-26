@@ -291,7 +291,7 @@ struct JobPage: View {
             Text("The log is too large to read here; open it on GitHub.").font(.footnote)
         case let .failed(message):
             VStack(alignment: .leading) {
-                Text(message).font(.footnote).foregroundStyle(Theme.failed)
+                Text(message.summary).font(.footnote).foregroundStyle(Theme.failed).errorDetail(message)
                 Button("Try Again") { Task { await select() } }
             }
         }

@@ -15,6 +15,10 @@ func aForwardedAnswerCarriesTheNoteFirst() {
 
 /// Stands in for the other machine: records what is posted and answers as
 /// the test says.
+/// How the server's refusals read once worded (#1679).
+private let tooLong = ErrorText(summary: "Too long.", detail: "HTTP 400 invalid")
+private let gatewayTimeout = ErrorText(summary: "Gateway Timeout.", detail: "HTTP 504")
+
 @MainActor
 final class Mailbox {
     private(set) var posted: [Command] = []
@@ -67,13 +71,13 @@ private func answer(
 /// second delivery of the same answer cannot start beside it.
 @MainActor
 @Test
-func anUnconfirmedForwardIsOnlySentAgainAsItself() async {
+func anUnconfirmedForwardIsOnlySentAgainAsItself() async throws {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
     await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there")?.value
     let attempt = forwards.attempt(for: answer("t1"))
-    #expect(attempt?.state == .unconfirmed(URLError(.networkConnectionLost).localizedDescription))
+    #expect(try attempt?.state == .unconfirmed(#require(ErrorText(URLError(.networkConnectionLost)))))
     // the note was edited and the row tapped again: nothing new starts.
     #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there") == nil)
     await forwards.retry(attempt?.id ?? "")?.value
@@ -105,7 +109,7 @@ func anOutcomeBelongsToItsAnswer() async {
     // a refusal is its answer's too.
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
     await forwards.send("answer c", answer: answer("c"), to: there, place: "there")?.value
-    #expect(forwards.outcomes[answer("c")] == .refused("Not sent to there: too long"))
+    #expect(forwards.outcomes[answer("c")] == .refused(tooLong.of("Not sent to there")))
     #expect(forwards.outcomes[answer("b")] == nil)
     // shown once: the sheet says it has seen it.
     forwards.seen(answer("a"))
@@ -145,17 +149,17 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
     await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
     #expect(forwards.attempts.isEmpty)
-    #expect(forwards.outcomes[answer("t1")] == .refused("Not sent to there: too long"))
+    #expect(forwards.outcomes[answer("t1")] == .refused(tooLong.of("Not sent to there")))
 
     mailbox.answers = [
         .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
         .failure(EvError(status: 400, code: "invalid", message: "too long")),
     ]
     await forwards.send("answer", answer: answer("t2"), to: there, place: "there")?.value
-    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed("Gateway Timeout"))
+    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed(gatewayTimeout))
     // refused on the second try: the first may still be the one recorded.
     await forwards.retry(forwards.attempts[0].id)?.value
-    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed("too long"))
+    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed(tooLong))
 }
 
 /// A fork copies its history, turn ids and all: the same turn in the fork
@@ -233,5 +237,5 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let model = SessionsModel(clients: [])
     await model.forwards.send("note", answer: answer("t1"), to: there, place: "there")?.value
     #expect(model.forwards.attempts.isEmpty)
-    #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: its machine is not connected"))
+    #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: Its machine is not connected."))
 }

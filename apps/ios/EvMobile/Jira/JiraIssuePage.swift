@@ -218,7 +218,8 @@ struct JiraIssuePage: View {
             issue = fetched
             error = nil
         } catch {
-            guard mine == loads else { return }
+            // a load given up on says nothing, and leaves the page as it was.
+            guard mine == loads, ErrorText(error) != nil else { return }
             let error = error as? EvError ?? EvError(transport: error)
             self.error = error
             // a ticket that is gone, or a Jira that is denied, is not
