@@ -321,6 +321,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/github/repos/{}/{}/jobs/{}/log", CLIENT, Empty, Async(github::job_log)),
         route(M::GET, "/v1/github/repos/{}/{}/runs/{}/jobs", CLIENT, Empty, Async(github::attempt_jobs)),
         route(M::POST, "/v1/github/repos/{}/{}/operations", CLIENT, Read(256 << 10), Async(github::submit)),
+        route(M::POST, "/v1/github/repos/{}/{}/images", CLIENT, Read(ev_session::github::MAX_IMAGE_BYTES), Async(github::upload_image)),
         // notifications and voice
         route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
         route(M::POST, "/v1/notifications/read", CLIENT, JSON, Blocking(notifications::read)),

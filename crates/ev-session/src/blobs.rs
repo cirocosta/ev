@@ -133,7 +133,7 @@ impl Session {
 fn valid_reference(reference: &str) -> bool {
     ev_protocol::is_lower_hex(reference, 64)
 }
-fn describe(data: &[u8]) -> Result<Value> {
+pub(crate) fn describe(data: &[u8]) -> Result<Value> {
     let format = image::guess_format(data)
         .map_err(|_| SessionError::invalid("attachments must be PNG, JPEG, or GIF images"))?;
     let mime = match format {

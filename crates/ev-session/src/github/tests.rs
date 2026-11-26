@@ -475,6 +475,47 @@ pub(crate) fn home() -> Home {
 }
 
 #[test]
+fn repository_viewer_never_requests_optional_counts() {
+    let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
+        "/graphql" => Reply::Hold,
+        "/repos/o/r" => Reply::Json(
+            200,
+            json!({"default_branch":"main","permissions":{"pull":true}}),
+        ),
+        _ => github(world, request, url),
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let answer = run(service.repository_viewer(OWNER, REPO)).unwrap();
+    assert_eq!(answer["viewer"]["default_branch"], "main");
+    assert!(answer.get("open_issues").is_none());
+    assert_eq!(fixture.count("POST", "/graphql"), 0);
+}
+
+#[test]
+fn slow_open_counts_do_not_hold_the_repository_read() {
+    let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
+        "/graphql" => Reply::Hold,
+        "/repos/o/r" => Reply::Json(
+            200,
+            json!({"default_branch":"main","permissions":{"pull":true}}),
+        ),
+        _ => github(world, request, url),
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let answer = run(async {
+        tokio::time::timeout(Duration::from_secs(5), service.repository(OWNER, REPO)).await
+    })
+    .expect("metadata must finish while the GraphQL reply is held")
+    .unwrap();
+    assert_eq!(fixture.count("POST", "/graphql"), 1);
+    assert_eq!(answer["viewer"]["default_branch"], "main");
+    assert!(answer["open_issues"].is_null());
+    assert!(answer["open_pulls"].is_null());
+}
+
+#[test]
 fn a_held_reply_and_a_restart_leave_exactly_one_comment() {
     let fixture = Fixture::start(github);
     let home = home();

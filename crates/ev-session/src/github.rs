@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod attachments;
 pub mod capture;
 mod checks;
 mod files;
@@ -27,6 +28,7 @@ mod issue_input;
 mod logs;
 mod warm;
 mod writes;
+pub use attachments::MAX_IMAGE_BYTES;
 
 pub use warm::CAPABILITY as WARM_PULLS_CAPABILITY;
 pub use writes::{OperationRequest, Phase};
@@ -35,6 +37,8 @@ pub use writes::{OperationRequest, Phase};
 pub const SETTINGS_FILE: &str = "github.json";
 /// One request to GitHub may take this long, connection included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Badge counts are optional, so they get less of the metadata read's time.
+const OPEN_COUNTS_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a credential's login is reused before it is asked again.
 const LOGIN_TTL: Duration = Duration::from_secs(600);
 /// How long the GitHub CLI's token is reused before it is asked again: a
@@ -572,13 +576,32 @@ impl Service {
     /// A repository and what the server's account may do in it.
     pub async fn repository(&self, owner: &str, name: &str) -> Result<Value> {
         let access = self.access(owner, name).await?;
-        let (viewer, counts) = tokio::join!(self.viewer(&access), self.open_counts(&access));
+        let (viewer, counts) = tokio::try_join!(self.viewer(&access), async {
+            Ok(self.bounded_open_counts(&access).await)
+        })?;
         Ok(json!({
             "full_name": access.repository(),
-            "viewer": viewer?,
+            "viewer": viewer,
             "open_issues": counts.0,
             "open_pulls": counts.1,
         }))
+    }
+
+    pub async fn repository_viewer(&self, owner: &str, name: &str) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        Ok(json!({ "viewer": self.viewer(&access).await? }))
+    }
+
+    pub async fn repository_counts(&self, owner: &str, name: &str) -> Result<Value> {
+        let access = self.access(owner, name).await?;
+        let (issues, pulls) = self.bounded_open_counts(&access).await;
+        Ok(json!({ "open_issues": issues, "open_pulls": pulls }))
+    }
+
+    async fn bounded_open_counts(&self, access: &Access) -> (Option<u64>, Option<u64>) {
+        tokio::time::timeout(OPEN_COUNTS_TIMEOUT, self.open_counts(access))
+            .await
+            .unwrap_or_default()
     }
 
     async fn open_counts(&self, access: &Access) -> (Option<u64>, Option<u64>) {

@@ -330,6 +330,7 @@ impl Service {
                         record.error = Value::Null;
                         record.finished = now();
                         self.save(&record).await?;
+                        self.invalidate_after_write(&record);
                     }
                     return Ok(record);
                 }
@@ -388,12 +389,24 @@ impl Service {
                     }
                     self.save(&record).await?;
                     if record.phase != Phase::Unknown {
+                        if record.phase == Phase::Applied {
+                            self.invalidate_after_write(&record);
+                        }
                         return Ok(record);
                     }
                     // a lost reply is looked for once at once; GitHub may
                     // not list it yet, and a later read looks again.
                 }
             }
+        }
+    }
+
+    fn invalidate_after_write(&self, record: &Record) {
+        if matches!(
+            record.request.kind.as_str(),
+            "pull.create" | "pull.update" | "comment.create"
+        ) {
+            self.invalidate_pull_list(&record.repository);
         }
     }
 
