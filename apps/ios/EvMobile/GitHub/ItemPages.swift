@@ -84,9 +84,7 @@ struct ItemListPage: View {
                     warm: warm
                 )
                 // back from a pull request, the list on screen stays.
-                if list.query != query {
-                    list.open(query)
-                }
+                list.show(query)
             }
             // the read in flight lives with the view: leaving the list
             // or its filter cancels it, a paced retry included.

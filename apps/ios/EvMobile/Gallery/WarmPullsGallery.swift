@@ -108,6 +108,7 @@
                 if ticket.cursor > 1 {
                     return .success(page(rows(4, from: 1656), "live", page: 2))
                 }
+                // an older server: no has_more, so Load More is asked for.
                 return .success(ticket.refresh ? page(rows(4), "live", ago: 0, next: 2) : page(rows(4), "warm"))
             case .scroll:
                 guard ticket.refresh else { return .success(page(rows(30), "warm", ago: 480, stale: true)) }
