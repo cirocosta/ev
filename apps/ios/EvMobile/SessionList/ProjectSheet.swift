@@ -73,6 +73,7 @@ struct ProjectSheet: View {
     @State private var attempt: Creation?
     @State private var creating = false
     @State private var error: String?
+    @FocusState private var nameFocused: Bool
 
     private var machines: [(offset: Int, element: Machine)] {
         model.machines.enumerated().filter { $0.element.info != nil && $0.element.error == nil }
@@ -100,6 +101,8 @@ struct ProjectSheet: View {
             Form {
                 Section {
                     TextField("Project name", text: $name)
+                        .multilineTextAlignment(.leading)
+                        .focused($nameFocused)
                         .accessibilityIdentifier("project-name")
                     if machines.count > 1 || (!machines.isEmpty && !isAvailable) {
                         Picker("Machine", selection: Binding(get: { server }, set: { choice = $0 })) {
@@ -136,6 +139,7 @@ struct ProjectSheet: View {
                 }
             }
         }
+        .onAppear { nameFocused = true }
         .interactiveDismissDisabled(creating)
     }
 
