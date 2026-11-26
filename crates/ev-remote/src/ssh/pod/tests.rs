@@ -630,6 +630,50 @@ fn a_worker_that_cannot_start_says_why() {
     pod.environment.clear();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn start_waits_when_the_worker_publishes_after_the_pid_read() {
+    let machine = Machine::new();
+    let pod = machine.pod();
+    let _deleted = Deleted(&machine.ssh, pod.clone());
+    let home = Path::new(&pod.home);
+    std::fs::create_dir_all(home).unwrap();
+    std::fs::write(home.join("session"), &pod.session).unwrap();
+    std::fs::copy(machine.worker().path.unwrap(), home.join("ev")).unwrap();
+    // publish the pid after the startup poll reads it as missing but
+    // before that poll handles the result.
+    let gated = format!(
+        "i=0; until [ -e {0}/pid.read ]; do i=$((i + 1)); [ \"$i\" -lt 100 ] || exit 1; sleep 0.01; done; {1}",
+        pod.home,
+        serve(&pod.home)
+    );
+    let script = r#"
+cat() {
+  if [ "$1" = "$d/pid" ] && [ ! -e "$d/pid.read" ] && [ ! -s "$1" ]; then
+    touch "$d/pid.read"
+    i=0
+    until [ -s "$1" ]; do
+      i=$((i + 1))
+      [ "$i" -lt 100 ] || return 1
+      sleep 0.01
+    done
+    : > "$d/pid.raced"
+    return 1
+  fi
+  command cat "$@"
+}
+serve=$3
+start
+"#;
+    let started = machine.ssh.session(&pod, script, &[&gated], None);
+    assert!(
+        home.join("pid.raced").exists(),
+        "missed the pid publication"
+    );
+    assert!(started.is_ok(), "{started:?}");
+    assert!(home.join("sock.supervisor").exists());
+}
+
 /// Each process of the account whose environment marks it as `home`'s.
 #[cfg(target_os = "linux")]
 fn marked(home: &str) -> Vec<String> {
