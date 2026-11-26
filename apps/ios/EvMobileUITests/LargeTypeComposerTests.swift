@@ -43,7 +43,8 @@ final class LargeTypeComposerTests: XCTestCase {
     /// keyboard as drawn, by scrolling at most a few times; it can be
     /// tapped there; and it is a finger's size.
     private func reach(
-        _ element: XCUIElement, in app: XCUIApplication, _ what: String, size: Bool = true, typing: Bool = false
+        _ element: XCUIElement, in app: XCUIApplication, _ what: String,
+        size: Bool = true, typing: Bool = false, allowOversized: Bool = false
     ) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), "\(what) is missing")
         let keyboard = app.keyboards.firstMatch
@@ -71,13 +72,11 @@ final class LargeTypeComposerTests: XCTestCase {
             let top = bar.exists ? bar.frame.maxY : app.windows.firstMatch.frame.minY
             guard let bottom = keyboardTop() else { return false }
             let frame = element.frame
-            // what is taller than the space left, as a long failure at
-            // the largest size held sideways, fills that space instead,
-            // above the page's bottom margin.
-            let fits = frame.height <= bottom - top
-            let inView = fits
-                ? frame.minY >= top - 1 && frame.maxY <= bottom + 1
-                : frame.minY <= top + 1 && frame.maxY >= bottom - 16
+            // a long error can fill the available strip above the bottom
+            // margin. interactive controls must fit inside it.
+            let inView = allowOversized && frame.height > bottom - top
+                ? frame.minY <= top + 1 && frame.maxY >= bottom - 16
+                : frame.minY >= top - 1 && frame.maxY <= bottom + 1
             return element.isHittable && inView && app.windows.firstMatch.frame.contains(frame)
         }
         // a menu that just closed may still cover it for a moment.
@@ -137,7 +136,7 @@ final class LargeTypeComposerTests: XCTestCase {
                 start.tap()
                 let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'server'")).firstMatch
                 XCTAssertTrue(failed.waitForExistence(timeout: 15), "a failed start says why, \(label)")
-                reach(failed, in: app, "the failure, \(label)", size: false)
+                reach(failed, in: app, "the failure, \(label)", size: false, allowOversized: true)
                 XCTAssertTrue(
                     (composer(app).value as? String)?.hasPrefix("Read the failing archive test") == true,
                     "the draft stays, \(label)"
