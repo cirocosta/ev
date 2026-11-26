@@ -1172,11 +1172,14 @@ impl Desk {
     // -- the frame ---------------------------------------------------------
 
     fn build_underlay(&mut self, ui: &mut Ui) {
-        self.handle_mail(ui);
+        let reloads = self.handle_mail(ui);
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
         self.sync(ui);
         self.declare(ui);
+        for serial in reloads {
+            self.settle_file_reload(ui, serial);
+        }
         self.settle_fork_draft();
         // what the reader typed in this frame is recorded in this frame:
         // no later frame is promised

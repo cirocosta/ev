@@ -514,19 +514,22 @@ impl Desk {
     /// An adapter's answer reached the UI thread.
     pub(crate) fn document_answer(
         &mut self,
+        ui: &Ui,
         serial: u64,
         ticket: u64,
         answer: crate::document::Answer,
-    ) {
+    ) -> bool {
+        self.documents_consumed += 1;
         let Some(tab) = self.views.file_mut(serial) else {
-            // the tab was closed: nobody asks for this any more
-            self.documents_consumed += 1;
-            return;
+            return false;
+        };
+        let Err(answer) = tab.host.stage_reload(ui, ticket, answer) else {
+            self.again = true;
+            return true;
         };
         let answered = tab.host.answer(ticket, answer);
-        self.documents_consumed += 1;
         if answered == Answered::Stale {
-            return;
+            return false;
         }
         // what the answer queued (the save a claim retries, a reload) goes
         // out now: a hidden tab is not shown, so nothing else would send it
@@ -540,6 +543,20 @@ impl Desk {
             self.admit_file_route(serial);
         }
         self.again = true;
+        false
+    }
+
+    /// Settles a reload even when declaration skipped its editor.
+    pub(crate) fn settle_file_reload(&mut self, ui: &mut Ui, serial: u64) {
+        if let Some(tab) = self.views.file_mut(serial) {
+            let step = tab.host.settle_hidden_reload(ui);
+            tab.describe();
+            if step == Step::Close {
+                self.views.file_closing.push((serial, false));
+            } else {
+                self.admit_file_route(serial);
+            }
+        }
     }
 
     /// Asks the file's editor to close its tab: it closes at once when

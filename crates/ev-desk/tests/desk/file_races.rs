@@ -67,6 +67,132 @@ fn until_mail(rig: &mut Rig) {
     }
 }
 
+fn reload(rig: &mut Rig, bus: &Bus) {
+    rig.desk().shown_file_tab_mut().unwrap().host.start();
+    rig.settle("the reload is sent", |_| bus.file_calls().len() == 2);
+}
+
+fn reply(rig: &mut Rig, bus: &Bus) {
+    let before = rig.desk().documents_consumed();
+    bus.answer_read(1, Ok(("NEW\n", "v2")));
+    until_mail(rig);
+    assert_eq!(rig.desk().documents_consumed(), before);
+}
+
+fn frame(rig: &mut Rig) {
+    rig.send(Event::Visibility(true));
+    rig.script.wake_pending();
+    rig.pool.run_pending(usize::MAX);
+    assert!(rig.script.frame(rig.window));
+}
+
+#[test]
+fn queued_insert_and_ime_replacement_stay_on_the_original_file() {
+    use ev_host::TextEvent;
+
+    for ime in [false, true] {
+        for reply_first in [false, true] {
+            let (mut rig, bus) = opened("A😀B\n");
+            press(&mut rig, 'i');
+            let event = if ime {
+                let doc = rig
+                    .desk()
+                    .shown_file_tab_mut()
+                    .unwrap()
+                    .host
+                    .editor_mut()
+                    .document_mut();
+                doc.select(1, 5);
+                frame(&mut rig);
+                let range = rig
+                    .script
+                    .window(rig.window)
+                    .unwrap()
+                    .text_input()
+                    .unwrap()
+                    .selection;
+                assert_eq!(range, (1, 3));
+                TextEvent::CommitReplacing {
+                    text: "字".into(),
+                    range,
+                }
+            } else {
+                TextEvent::Commit("X".into())
+            };
+            reload(&mut rig, &bus);
+            if reply_first {
+                reply(&mut rig, &bus);
+            }
+            rig.send(Event::Text(event, ev_host::Time::default()));
+            if !reply_first {
+                reply(&mut rig, &bus);
+            }
+            frame(&mut rig);
+            let tab = rig.desk().file_tabs().shown_tab().unwrap();
+            let editor = tab.host.editor();
+            assert_eq!(
+                editor.text(),
+                if ime { "A字B\n" } else { "XA😀B\n" },
+                "ime={ime}, reply_first={reply_first}"
+            );
+            assert_eq!(editor.files.version.as_deref(), Some("v1"));
+            assert!(editor.dirty());
+            assert!(editor.files.notice.contains("Your draft is kept"));
+            click_label(&mut rig, "Reload from disk");
+            click_label(&mut rig, "Discard draft");
+            assert_eq!(text(&mut rig).as_deref(), Some("NEW\n"));
+            assert_eq!(
+                bus.file_calls().len(),
+                2,
+                "the reply was staged for recovery"
+            );
+        }
+    }
+}
+
+#[test]
+fn queued_insert_survives_focus_loss_when_reply_hides_the_editor() {
+    let (mut rig, bus) = opened("abc\n");
+    let serial = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    press(&mut rig, 'i');
+    reload(&mut rig, &bus);
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("X".into()),
+        ev_host::Time::default(),
+    ));
+    rig.send(Event::Pointer(ev_host::Pointer {
+        button: Some(ev_host::Button::Left),
+        ..ev_host::Pointer::new(ev_host::PointerKind::Down, (1.0, 1.0))
+    }));
+    rig.desk().activate_tab(0);
+    reply(&mut rig, &bus);
+    frame(&mut rig);
+    assert!(rig.desk().file_tabs().shown_tab().is_none());
+    rig.desk().show_file(serial);
+    let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+    assert_eq!(editor.text(), "Xabc\n");
+    assert_eq!(editor.files.version.as_deref(), Some("v1"));
+    assert!(editor.files.notice.contains("Your draft is kept"));
+}
+
+#[test]
+fn an_untouched_reload_reaches_a_hidden_tab() {
+    let (mut rig, bus) = opened("abc\n");
+    let serial = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    reload(&mut rig, &bus);
+    rig.desk().activate_tab(0);
+    rig.pump();
+    assert!(rig.desk().file_tabs().shown_tab().is_none());
+    reply(&mut rig, &bus);
+    frame(&mut rig);
+    // Select it again but do not give the editor another frame to settle.
+    rig.desk().show_file(serial);
+    let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+    assert_eq!(editor.text(), "NEW\n");
+    assert_eq!(editor.files.version.as_deref(), Some("v2"));
+    assert!(!editor.dirty());
+}
+
 #[test]
 fn text_typed_in_the_frame_a_save_and_close_is_answered_is_not_lost() {
     let (mut rig, bus) = opened("abc\n");
