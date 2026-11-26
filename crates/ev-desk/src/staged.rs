@@ -150,7 +150,7 @@ impl Staged {
 }
 
 /// A names-only Home fixture for the native capture and window timing.
-#[cfg(any(test, feature = "perf"))]
+#[cfg(any(all(test, target_os = "macos"), feature = "perf"))]
 pub(crate) fn home_folders(folders: usize) -> Staged {
     let mut world = Staged::new(
         vec![DirectoryUpdate::Listing {
