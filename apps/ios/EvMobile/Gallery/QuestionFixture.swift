@@ -13,7 +13,9 @@
     /// question, as another client would, once a choice is made in the
     /// open sheet; `replay` starts the journal over in the same life once
     /// a choice is made, and replays it, the question again (#1681);
-    /// `reconnect` does so too, the replay held for four seconds.
+    /// `reconnect` does so too, the replay held for four seconds;
+    /// `relineage` starts it over three seconds in, and a second later the
+    /// stream names another life, then holds its replay.
     struct QuestionFixture: View {
         @State private var model: SessionModel?
         @State private var server: Server?
@@ -61,6 +63,9 @@
                 let held = Self.mode == "refuse" || Self.mode == "hold"
                 let server = Server(refusals: Self.mode == "refuse" ? 1 : 0, answerDelay: .seconds(held ? 5 : 0))
                 (self.server, model) = (server, server.session())
+                if Self.mode == "relineage" {
+                    await server.startOverInAnotherLife()
+                }
             }
         }
 
@@ -96,6 +101,10 @@
                         Text("replays: \(replays)")
                             .accessibilityIdentifier("stage-replays")
                     }
+                    if let life = server?.life {
+                        Text("life: \(life)")
+                            .accessibilityIdentifier("stage-life")
+                    }
                 }
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
@@ -112,6 +121,8 @@
             /// once one was.
             @ObservationIgnored private var log: [String] = []
             private(set) var replays: Int?
+            /// Another life the stream named, once it did.
+            private(set) var life: String?
             private var queued: [(id: String, text: String)] = []
             private var refusals: Int
             private let answerDelay: Duration
@@ -158,6 +169,20 @@
                 log.forEach(receive)
                 receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
                 replays = 1
+            }
+
+            /// The journal starts over, and the stream, a moment apart,
+            /// connects and names another life; its replay never comes.
+            /// Apart, so nothing else redraws the bar as the life is named.
+            func startOverInAnotherLife() async {
+                try? await Task.sleep(for: .seconds(3))
+                replays = 0
+                model?.receive(.reset)
+                try? await Task.sleep(for: .seconds(1))
+                model?.receive(.connected)
+                try? await Task.sleep(for: .seconds(1))
+                model?.receive(.named("another-life"))
+                life = "another-life"
             }
 
             /// Another client withdraws the question.

@@ -87,6 +87,21 @@ extension SessionModel {
         return lineage == nil || lineage == held ? questionDraft?.asked : nil
     }
 
+    /// Whether the draft is of `pending`: the same question, and after a
+    /// reset, the same question asked again in the life it was made in.
+    func keepsDraft(for pending: Question?) -> Bool {
+        guard let held = draftLineage else { return pending?.id == questionDraft?.question }
+        return held == lineage && pending == questionDraft?.asked
+    }
+
+    /// What a reset keeps for its replay: the draft, in a named life only
+    /// (#1681). A tap whose send has not begun is not sent: the person
+    /// sends it again once the replay is in (#1718).
+    func holdForReplay() -> (QuestionDraft, String)? {
+        questionDraft?.queued = false
+        return (draftLineage ?? lineage).flatMap { life in questionDraft.map { ($0, life) } }
+    }
+
     func decline(_ draft: QuestionDraft) {
         respond(draft, .answer(question: draft.question, answers: [], reason: "declined from ev mobile"))
     }
@@ -97,7 +112,7 @@ extension SessionModel {
             draft.failure = Self.notWaiting
             return
         }
-        draft.sending = true
+        (draft.sending, draft.queued) = (true, true)
         draft.failure = nil
         Task {
             if let why = await respond(draft, sending: command) {
@@ -112,6 +127,9 @@ extension SessionModel {
     }
 
     private static let notWaiting = "This question is no longer waiting."
+    /// Tapped as the stream dropped: the answer stays, for a tap of the
+    /// person's own once the feed is in, never sent on its own.
+    private static let notSent = "Not sent: the session reconnected. Send it again."
 
     /// Checked as the send starts, not only when it was asked for: the
     /// task may run after a reset whose replay asked the same question
@@ -122,8 +140,11 @@ extension SessionModel {
     /// identity also pins the journal's lineage. Nothing suspends
     /// between these checks and the send.
     private func respond(_ draft: QuestionDraft, sending command: Command) async -> String? {
-        guard caughtUp else { return "Reconnecting; try again in a moment." }
+        guard caughtUp else { return Self.notSent }
         guard draft === questionDraft, transcript.pendingQuestion?.id == draft.question else { return Self.notWaiting }
+        // a reset since the tap: see `holdForReplay`.
+        guard draft.queued else { return Self.notSent }
+        draft.queued = false
         do {
             try await submit(command)
             return nil

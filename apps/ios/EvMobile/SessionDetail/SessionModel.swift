@@ -289,11 +289,8 @@ final class SessionModel {
         next.planning = transcript.planning
         next.proposal = transcript.plan.proposal
         (next.checklist, next.milestones) = (transcript.checklist, transcript.milestones)
-        // a draft is of one question: another one, or none, starts anew;
-        // after a reset, only the same question asked in the same life.
-        let same = draftLineage.map { $0 == lineage && next.pendingQuestion == questionDraft?.asked }
-            ?? (next.pendingQuestion?.id == questionDraft?.question)
-        if !same {
+        // a draft is of one question: another one, or none, starts anew.
+        if !keepsDraft(for: next.pendingQuestion) {
             questionDraft = next.pendingQuestion.map(QuestionDraft.init)
         }
         draftLineage = nil
@@ -462,10 +459,13 @@ extension SessionModel {
         case .disconnected:
             connection = .reconnecting
             caughtUp = false
-        case let .named(named): lineage = named
+        case let .named(named):
+            lineage = named // another life: the held draft and its banner go now (#1718).
+            if draftLineage.map({ $0 != named }) == true {
+                (questionDraft, draftLineage) = (nil, nil)
+            }
         case .reset:
-            // the draft waits for the replay, in a named life only (#1681).
-            let held = (draftLineage ?? lineage).flatMap { life in questionDraft.map { ($0, life) } }
+            let held = holdForReplay()
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
