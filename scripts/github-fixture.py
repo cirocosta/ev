@@ -201,6 +201,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if path == "/graphql":
+            if body.get("query", "").startswith("query OpenCounts"):
+                return self.reply(200, {"data": {"repository": {
+                    "issues": {"totalCount": sum(issue["state"] == "open" for issue in ISSUES)},
+                    "pullRequests": {"totalCount": sum(pull["state"] == "open" for pull in PULLS)},
+                }}})
             return self.reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
                 "nodes": [{"isResolved": True, "isOutdated": False, "comments": {"nodes": [{"databaseId": 71}]}},

@@ -134,7 +134,7 @@ fn captures_projected_references_and_hashes_content_not_label_order() {
             .list_volumes()
             .unwrap()
             .iter()
-            .filter(|v| is_jira_capture(v))
+            .filter(|v| IssueSource::for_volume(v) == Some(IssueSource::Jira))
             .count(),
         2
     );
@@ -201,7 +201,7 @@ fn refuses_to_reuse_a_capture_with_invalid_files() {
     let session = fixture.create(&new_id(), &inputs).unwrap();
     let handle = &header(&session).inputs[0].volume;
     let data = fixture.manager.get_volume(handle).unwrap().path;
-    let issue = data.join(JIRA_FILE);
+    let issue = data.join(ISSUE_FILE);
     let bytes = fs::read(&issue).unwrap();
     let refuses_reuse = || {
         let id = new_id();
@@ -222,7 +222,7 @@ fn refuses_to_reuse_a_capture_with_invalid_files() {
     fs::remove_dir(&issue).unwrap();
     fs::File::create(&issue)
         .unwrap()
-        .set_len(super::super::capture::MAX_JIRA_CAPTURE + 1)
+        .set_len(super::super::capture::MAX_ISSUE_CAPTURE + 1)
         .unwrap();
     refuses_reuse();
     fs::write(&issue, b"{}\n").unwrap();
@@ -231,7 +231,7 @@ fn refuses_to_reuse_a_capture_with_invalid_files() {
     let retry = fixture.create(&new_id(), &inputs).unwrap();
     assert_eq!(&header(&retry).inputs[0].volume, handle);
     assert_eq!(
-        fs::read(cwd(&retry).join("ticket").join(JIRA_FILE)).unwrap(),
+        fs::read(cwd(&retry).join("ticket").join(ISSUE_FILE)).unwrap(),
         bytes
     );
 }
@@ -411,7 +411,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
         .get_volume(&capture)
         .unwrap()
         .path
-        .join(JIRA_FILE);
+        .join(ISSUE_FILE);
     let bytes = fs::read(&issue).unwrap();
     fs::write(&issue, b"{}\n").unwrap();
     let error = fixture.create(&id, &inputs).err().unwrap();
@@ -429,7 +429,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
         "one\n"
     );
     assert_eq!(
-        fs::read(path.join("ticket").join(JIRA_FILE)).unwrap(),
+        fs::read(path.join("ticket").join(ISSUE_FILE)).unwrap(),
         bytes
     );
     fixture.close(&session);

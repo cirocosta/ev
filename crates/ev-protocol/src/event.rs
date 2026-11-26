@@ -2429,17 +2429,21 @@ pub struct VolumeInput {
     /// SHA-256 handle of its capture in `volume`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jira: String,
+    /// A GitHub issue by its web address; the recorded input also has the
+    /// SHA-256 handle of its capture in `volume`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub github_issue: String,
 }
 
 impl VolumeInput {
     /// Parses `NAME=git:ENDPOINT#BRANCH[#COMMIT]`,
     /// `NAME=volume:HANDLE[/PATH]`, `NAME=dir:PATH` or
-    /// `NAME=github-pr:URL` or `NAME=jira:https://SITE/browse/KEY`.
+    /// `NAME=github-pr:URL`, `NAME=github-issue:URL`, or `NAME=jira:https://SITE/browse/KEY`.
     /// A `dir:` path is kept as written; Git's `@`
     /// characters are never treated as separators.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (name, source) = spec.split_once('=').ok_or_else(|| {
-            "input needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH], NAME=dir:PATH, NAME=github-pr:URL or NAME=jira:https://SITE/browse/KEY".to_owned()
+            "input needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH], NAME=dir:PATH, NAME=github-pr:URL, NAME=github-issue:URL or NAME=jira:https://SITE/browse/KEY".to_owned()
         })?;
         let mut input = Self {
             name: name.into(),
@@ -2452,6 +2456,15 @@ impl VolumeInput {
                 );
             }
             url.clone_into(&mut input.jira);
+            return Ok(input);
+        }
+        if let Some(url) = source.strip_prefix("github-issue:") {
+            if !valid_input_name(name, false) || github_issue_url(url).is_none() {
+                return Err(
+                    "expected NAME=github-issue:https://HOST/OWNER/NAME/issues/NUMBER with a valid input name".into(),
+                );
+            }
+            url.clone_into(&mut input.github_issue);
             return Ok(input);
         }
         if let Some(url) = source.strip_prefix("github-pr:") {
@@ -2491,7 +2504,7 @@ impl VolumeInput {
             }
         } else {
             return Err(
-                "input has an unknown source; use git:, volume:, dir:, github-pr: or jira:".into(),
+                "input has an unknown source; use git:, volume:, dir:, github-pr:, github-issue: or jira:".into(),
             );
         }
         if input.name.is_empty() || (input.repository.is_empty() && input.volume.is_empty()) {
@@ -2518,6 +2531,48 @@ pub fn github_pull_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
     let number = parts.next()?.parse().ok().filter(|n| *n > 0)?;
     let (owner, name) = (owner.to_owned(), name.to_owned());
     Some((url, owner, name, number))
+}
+
+/// Parses a credential-free GitHub issue address, with an exact issue
+/// path. HTTP is allowed only for loopback IPs used by test servers.
+#[must_use]
+pub fn github_issue_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
+    let (scheme, address) = raw.split_once("://")?;
+    let (authority, path) = address.split_once('/')?;
+    if raw.len() > 2048
+        || authority.is_empty()
+        || authority.contains(['@', '\\', '%'])
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(_) => false,
+    };
+    if !(scheme == "https" || (scheme == "http" && loopback))
+        || url.path().strip_prefix('/') != Some(path)
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    if parts.next()? != "issues" || !valid_github_segment(owner) || !valid_github_segment(name) {
+        return None;
+    }
+    let number = parts.next()?;
+    if parts.next().is_some() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number = number.parse().ok().filter(|n| *n > 0)?;
+    Some((url, owner.to_owned(), name.to_owned(), number))
 }
 
 /// A GitHub owner or repository name.
@@ -3298,6 +3353,36 @@ mod input_tests {
         assert_eq!(
             serialized,
             serde_json::json!({"name":"src","repository":"/repo","branch":"main"})
+        );
+    }
+
+    #[test]
+    fn github_issue_inputs_require_an_exact_credential_free_address() {
+        let url = "https://github.example.test:8443/owner/repo/issues/42";
+        let input = VolumeInput::parse(&format!("ticket=github-issue:{url}")).unwrap();
+        assert_eq!(input.github_issue, url);
+        assert_eq!(
+            serde_json::to_value(input).unwrap(),
+            serde_json::json!({"name":"ticket","github_issue":url})
+        );
+        for bad in [
+            "https://token@github.com/o/r/issues/42",
+            "https://github.com/o/r/issues/42?token=query",
+            "https://github.com/o/r/issues/42#token",
+            "https://github.com/o/r/issues/42/",
+            "https://github.com/o/r/pull/42",
+            "https://github.com/o/r/issues/0",
+            "https://github.com/o/r/issues/+42",
+            "https://github.com/o/%72/issues/42",
+            "https://github.com/other/../o/r/issues/42",
+            "http://github.com/o/r/issues/42",
+        ] {
+            let error = VolumeInput::parse(&format!("ticket=github-issue:{bad}")).unwrap_err();
+            assert!(!error.contains(bad));
+        }
+        assert!(VolumeInput::parse(&format!(".=github-issue:{url}")).is_err());
+        assert!(
+            VolumeInput::parse("ticket=github-issue:http://127.0.0.1:1234/o/r/issues/42").is_ok()
         );
     }
 

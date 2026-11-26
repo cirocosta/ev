@@ -192,11 +192,16 @@ impl Client {
     ) -> Result<SessionInfo, Error> {
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready).map_err(|mut error| {
-            if let Error::Refused { text, .. } = &mut error
-                && text.contains("unknown field `jira`")
-                && request.inputs.iter().any(|input| !input.jira.is_empty())
-            {
-                *text = "this ev server does not support Jira session inputs; upgrade the server or remove the Jira input".into();
+            if let Error::Refused { text, .. } = &mut error {
+                if text.contains("unknown field `jira`")
+                    && request.inputs.iter().any(|input| !input.jira.is_empty())
+                {
+                    *text = "this ev server does not support Jira session inputs; upgrade the server or remove the Jira input".into();
+                } else if text.contains("unknown field `github_issue`")
+                    && request.inputs.iter().any(|input| !input.github_issue.is_empty())
+                {
+                    *text = "this ev server does not support GitHub issue session inputs; upgrade the server or remove the GitHub issue input".into();
+                }
             }
             error
         })?;
@@ -331,6 +336,27 @@ mod tests {
         assert_eq!(
             requests[0].1["inputs"][0],
             serde_json::json!({"name":"ticket","jira":"https://acme.atlassian.net/browse/PAY-1"})
+        );
+    }
+
+    #[test]
+    fn github_issue_inputs_keep_their_type_on_an_older_server() {
+        let mut request = chosen_by_labels();
+        let url = "https://github.com/owner/repo/issues/42";
+        request
+            .inputs
+            .push(VolumeInput::parse(&format!("issue=github-issue:{url}")).unwrap());
+        let frame = serde_json::json!({"type":"error","message":"unknown field `github_issue`, expected `name`","code":"invalid","status":400});
+        let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
+        let error = client
+            .create_volume_session(&request, |_| ControlFlow::Continue(()))
+            .unwrap_err();
+        assert!(error.to_string().contains("upgrade the server"), "{error}");
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].1["inputs"][0],
+            serde_json::json!({"name":"issue","github_issue":url})
         );
     }
 

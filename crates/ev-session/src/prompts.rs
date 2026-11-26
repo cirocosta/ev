@@ -156,7 +156,12 @@ fn copies(session: &Value, cwd: &str) -> String {
         } else {
             format!("{root}/{}", name.trim_start_matches('/'))
         };
-        lines.push(if !input.repository.is_empty() {
+        lines.push(if !input.github_issue.is_empty() {
+            format!(
+                "- {at}/issue.json: captured GitHub issue {}",
+                input.github_issue
+            )
+        } else if !input.repository.is_empty() {
             let (repository, commit) = (&input.repository, &input.commit);
             let from = if input.branch.is_empty() {
                 format!("from commit {commit}")

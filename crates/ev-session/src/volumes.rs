@@ -6,9 +6,10 @@
 //! with the same id and inputs finds the recorded spec and only finishes what
 //! is missing; it never follows a newer commit or resets a ready volume.
 use self::capture::{
-    JIRA_FILE, JIRA_RESOURCE, publish_capture, run_source_read, verified_jira_bytes,
+    ISSUE_FILE, IssueSource, publish_capture, run_source_read, verified_issue_bytes,
 };
 use crate::error::dirty_as_conflict;
+use crate::github;
 use crate::journal::AppendClass;
 use crate::lifecycle::{RequestSettings, hash_json, run_project, validate_history};
 use crate::{
@@ -148,7 +149,7 @@ impl Manager {
             if let Some(session) = self.existing_volumes(&request)? {
                 session
             } else {
-                self.check_jira_captures(&inputs)?;
+                self.check_issue_captures(&inputs)?;
                 let handle = Volumes::new_handle().map_err(dirty_as_conflict)?;
                 let cwd = self.volume_store()?.path(&handle);
                 let settings = self.project_settings(&request.settings)?;
@@ -313,13 +314,14 @@ impl Manager {
                 &request.directory,
                 &request.pull_request,
                 &request.jira,
+                &request.github_issue,
             ]
             .iter()
             .filter(|source| !source.is_empty())
             .count();
             if sources != 1 {
                 return Err(SessionError::invalid(
-                    "an input names one Git repository, volume, directory, pull request or Jira issue",
+                    "an input names one Git repository, volume, directory, pull request, GitHub issue or Jira issue",
                 ));
             }
             if !request.jira.is_empty()
@@ -330,9 +332,27 @@ impl Manager {
                     "expected a Jira input with only an issue browse URL",
                 ));
             }
+            if !request.github_issue.is_empty()
+                && (!request.resource.is_empty()
+                    || ev_protocol::github_issue_url(&request.github_issue).is_none())
+            {
+                return Err(SessionError::invalid(
+                    "expected a GitHub issue input with only an issue URL",
+                ));
+            }
         }
         let provisioner = self.provisioner()?;
         let volumes = self.volume_store()?;
+        let github = requests
+            .iter()
+            .any(|input| !input.github_issue.is_empty())
+            .then(|| {
+                Ok::<_, SessionError>(github::Service::new(
+                    self.config.config_directory.join(github::SETTINGS_FILE),
+                    self.state_directory()?.join("github"),
+                ))
+            })
+            .transpose()?;
         let mut inputs = Vec::new();
         for request in requests {
             if !request.directory.is_empty() {
@@ -358,6 +378,15 @@ impl Manager {
             }
             if !request.jira.is_empty() {
                 inputs.push(self.resolve_jira(request, &volumes, cancellation)?);
+                continue;
+            }
+            if let Some(service) = github.as_ref().filter(|_| !request.github_issue.is_empty()) {
+                inputs.push(Self::resolve_github_issue(
+                    service,
+                    request,
+                    &volumes,
+                    cancellation,
+                )?);
                 continue;
             }
             if !request.pull_request.is_empty() {
@@ -597,12 +626,12 @@ impl Manager {
                     ))?;
                     continue;
                 }
-                if !input.jira.is_empty() {
+                if let Some(source) = IssueSource::for_input(input) {
                     let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
-                    let bytes = verified_jira_bytes(reader.volume(), &input.volume)?;
+                    let bytes = verified_issue_bytes(reader.volume(), &input.volume, source)?;
                     let destination = staged.data().join(to);
                     fs::create_dir(&destination)?;
-                    fs::write(destination.join(JIRA_FILE), bytes)?;
+                    fs::write(destination.join(ISSUE_FILE), bytes)?;
                     continue;
                 }
                 if input.repository.is_empty() {
@@ -695,23 +724,27 @@ impl Manager {
 
     /// A removal may have won the race between publication and admission.
     /// Check under the same operation fence used by `retire_volume`.
-    fn check_jira_captures(&self, inputs: &[VolumeInput]) -> Result<()> {
-        for input in inputs.iter().filter(|input| !input.jira.is_empty()) {
+    fn check_issue_captures(&self, inputs: &[VolumeInput]) -> Result<()> {
+        for (input, source) in inputs
+            .iter()
+            .filter_map(|input| IssueSource::for_input(input).map(|source| (input, source)))
+        {
             if self
                 .get_volume(&input.volume)
-                .is_ok_and(|volume| is_jira_capture(&volume))
+                .is_ok_and(|volume| IssueSource::for_volume(&volume) == Some(source))
             {
                 continue;
             }
-            return Err(SessionError::conflict(
-                "the Jira capture was removed during preparation; retry the session",
-            ));
+            return Err(SessionError::conflict(format!(
+                "the {} capture was removed during preparation; retry the session",
+                source.label()
+            )));
         }
         Ok(())
     }
 
     /// Remove a volume no session owns or works in. A session's volume goes
-    /// with the session; a recorded Jira capture stays live until deletion.
+    /// with the session; a recorded issue capture stays live until deletion.
     pub fn destroy_volume(&self, handle: &str) -> Result<()> {
         self.retire_volume(handle)?
             .remove()
@@ -720,7 +753,7 @@ impl Manager {
 
     fn retire_volume(&self, handle: &str) -> Result<Retired> {
         let volume = self.get_volume(handle)?;
-        if is_jira_capture(&volume) {
+        if let Some(source) = IssueSource::for_volume(&volume) {
             // Replay may fold whole journals. Record what the scan covered
             // before taking the fence that excludes creates and loads.
             let mut checked = BTreeMap::new();
@@ -732,7 +765,7 @@ impl Manager {
 
             let _operation = self.operation();
             self.check_volume_owner(&volume)?;
-            self.check_jira_retirement(&volume, &checked)?;
+            self.check_issue_retirement(&volume, &checked, source)?;
             // Never wait behind an exporter while holding the admission fence.
             return self
                 .volume_store()?
@@ -770,10 +803,11 @@ impl Manager {
         Ok(())
     }
 
-    fn check_jira_retirement(
+    fn check_issue_retirement(
         &self,
         volume: &Volume,
         checked: &BTreeMap<String, String>,
+        source: IssueSource,
     ) -> Result<()> {
         // the first event records the capture even for unloaded, closed, or
         // not-yet-composed sessions. Do not start replay just to find it.
@@ -789,19 +823,22 @@ impl Manager {
             };
             let (header, metadata) = passive_volume_header(&entry.path()).ok_or_else(|| {
                 SessionError::conflict(format!(
-                    "cannot check whether session {id} retains the Jira capture"
+                    "cannot check whether session {id} retains the {} capture",
+                    source.label()
                 ))
             })?;
             if header["session"]["volume"]["inputs"]
                 .as_array()
                 .is_some_and(|inputs| {
                     inputs.iter().any(|input| {
-                        !text(input, "jira").is_empty() && text(input, "volume") == volume.handle
+                        !text(input, source.field()).is_empty()
+                            && text(input, "volume") == volume.handle
                     })
                 })
             {
                 return Err(SessionError::conflict(format!(
-                    "session {id} retains this Jira capture; delete the session first"
+                    "session {id} retains this {} capture; delete the session first",
+                    source.label()
                 )));
             }
             // cwd is fixed by the first record. Only a journal working in
@@ -916,13 +953,6 @@ impl Manager {
             )),
         }
     }
-}
-
-fn is_jira_capture(volume: &Volume) -> bool {
-    volume
-        .labels
-        .get("resource")
-        .is_some_and(|resource| resource == JIRA_RESOURCE)
 }
 
 mod capture;
