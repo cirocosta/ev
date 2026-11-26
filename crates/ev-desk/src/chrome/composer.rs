@@ -2279,6 +2279,43 @@ mod tests {
     }
 
     #[test]
+    fn model_chip_selection_survives_catalog_refreshes_until_the_draft_changes() {
+        let catalog = |names: &[&str]| {
+            Some(Arc::new(Models {
+                providers: vec![ev_client::Provider {
+                    name: "codex".into(),
+                    models: names.iter().map(|&name| name.into()).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        let mut c = Composer {
+            models: catalog(&["model-a", "model-b", "model-c"]),
+            ..Composer::default()
+        };
+        c.set_box("/model ");
+        c.refresh_slash(None);
+        c.move_slash(2);
+        assert_eq!(c.slash_at(), 2);
+
+        c.models = catalog(&["model-d", "model-e", "model-f"]);
+        c.refresh_slash(None);
+        assert_eq!(c.slash_at(), 2, "a catalog refresh retains the index");
+        assert_eq!(c.slash_items().unwrap()[2].label, "codex / model-f");
+
+        c.models = catalog(&["model-d", "model-e"]);
+        c.refresh_slash(None);
+        assert_eq!(c.slash_items().unwrap().len(), 2);
+        assert_eq!(c.slash_at(), 1, "a shorter catalog clamps the index");
+
+        c.set_box("/model model-");
+        c.refresh_slash(None);
+        assert_eq!(c.slash_items().unwrap().len(), 2);
+        assert_eq!(c.slash_at(), 0, "a draft edit resets the index");
+    }
+
+    #[test]
     fn errors_are_told_apart_in_one_place() {
         let control = RequestError::NotController {
             controller: "terminal-1".into(),
