@@ -645,6 +645,9 @@ pub(crate) fn prepared<E: Into<ServerError> + Send + 'static>(
 ) -> Response {
     let cancel = tokio_util::sync::CancellationToken::new();
     let work_cancel = cancel.clone();
+    // tests can observe cancellation before releasing blocked work.
+    #[cfg(test)]
+    let observed_cancel = cancel.clone();
     let (steps, mut step) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
@@ -718,7 +721,14 @@ pub(crate) fn prepared<E: Into<ServerError> + Send + 'static>(
             let _ = worker.await;
         }
     });
-    ndjson(receiver)
+    let response = ndjson(receiver);
+    #[cfg(test)]
+    let response = {
+        let mut response = response;
+        response.extensions_mut().insert(observed_cancel);
+        response
+    };
+    response
 }
 /// The frame that ends a preparation stream in failure: the error an HTTP
 /// response would have carried, with its status, since the stream's own
