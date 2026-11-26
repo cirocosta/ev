@@ -7,6 +7,8 @@ public struct FeedItem: Identifiable, Sendable {
     public var seq: UInt64
     public var time: String
     public var kind: Kind
+    /// Prose shown as the label of the run after it: see `ToolItem.preamble`.
+    public var isPreamble = false
 
     public enum Kind: Sendable {
         case user(UserItem)
@@ -68,10 +70,15 @@ public struct TurnSummary: Sendable {
 public struct ToolItem: Sendable {
     public var call: ToolCall
 
-    public init(call: ToolCall) {
+    public init(call: ToolCall, preamble: String? = nil) {
         self.call = call
+        self.preamble = preamble
     }
 
+    /// What the model said it would do with this call, in its own words
+    /// (docs/tools.md, "Tool-run labels"): intent, never the outcome. Nil
+    /// without one, as from a server that records no message phase.
+    public var preamble: String?
     public var result: String?
     public var failed = false
     public var interrupted = false
@@ -139,6 +146,8 @@ public struct Transcript: Sendable {
     public private(set) var waiting = 0
 
     private var toolIndex: [String: Int] = [:]
+    /// A preamble of this turn without calls, and its item: see `prose`.
+    private var preamble: (text: String, item: Int)?
     private var inputIndex: [String: Int] = [:]
     /// Where the feed stood when each input was delivered to a turn: what
     /// follows, up to that turn's end, answers it.
@@ -225,7 +234,7 @@ public struct Transcript: Sendable {
         case let .input(input): queue(e, input)
         case let .discard(d): discard(d)
         case let .turnStart(t):
-            runningTurn = t.id
+            (runningTurn, preamble) = (t.id, nil)
             turnStartedAt = e.date
             editedPaths = []
         case let .reasoning(r):
@@ -375,7 +384,7 @@ public struct Transcript: Sendable {
         if !t.goal.isEmpty {
             goal = goal?.afterTurn()
         }
-        runningTurn = nil
+        (runningTurn, preamble) = (nil, nil)
         endedTurns += 1
         pendingApproval = nil
         pendingQuestion = nil
@@ -391,7 +400,7 @@ public struct Transcript: Sendable {
     private func lastProse() -> String? {
         for item in items.reversed() {
             switch item.kind {
-            case let .assistant(text): return text
+            case let .assistant(text) where !item.isPreamble: return text
             case .turnEnd: return nil
             default: break
             }
@@ -404,6 +413,8 @@ public struct Transcript: Sendable {
         guard m.delegation.isEmpty else { return }
         switch m.role {
         case "user":
+            // what follows answers this message: not the line before it.
+            preamble = nil
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
                 if case .queued = u.state {
                     waiting -= 1
@@ -415,20 +426,18 @@ public struct Transcript: Sendable {
                 deliveredAt[m.input] = items.count
             }
         case "assistant":
-            let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                append(e, id: "msg-\(e.seq)", .assistant(m.text))
-            }
+            // a question record shows an `ask` call better than its arguments.
+            let calls = m.toolCalls.filter { $0.name != "ask" }
+            let label = prose(e, m, calls: !calls.isEmpty, asks: m.toolCalls.count > calls.count)
             if plan.enabled {
                 plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
             }
             if let written = m.toolCalls.last(where: { $0.name == "plan" }).flatMap({ Checklist($0.arguments) }) {
                 checklist = written
             }
-            // a question record shows an `ask` call better than its arguments.
-            for call in m.toolCalls where call.name != "ask" {
+            for call in calls {
                 toolIndex[call.id] = items.count
-                append(e, id: "call-\(call.id)", .tool(ToolItem(call: call)))
+                append(e, id: "call-\(call.id)", .tool(ToolItem(call: call, preamble: label)))
             }
         case "tool":
             // count an edit on the server's evidence that it happened, not
@@ -547,6 +556,32 @@ public extension Transcript {
         default:
             break
         }
+    }
+}
+
+extension Transcript {
+    /// Adds an assistant message's prose; returns its calls' label. A preamble
+    /// without calls or a question (`asks`) labels the turn's next calls, past
+    /// reasoning; anything else lets it go, and it stays prose.
+    private mutating func prose(_ e: Event, _ m: Message, calls: Bool, asks: Bool) -> String? {
+        let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPreamble = m.phase == "commentary" && !m.interrupted && !text.isEmpty
+        let earlier = preamble
+        preamble = nil
+        if !text.isEmpty {
+            append(e, id: "msg-\(e.seq)", .assistant(m.text))
+            items[items.count - 1].isPreamble = isPreamble && calls
+            if isPreamble, !calls, !asks {
+                preamble = (text, items.count - 1)
+            }
+        }
+        if isPreamble, calls {
+            return text
+        }
+        guard calls, let earlier else { return nil }
+        touch(earlier.item)
+        items[earlier.item].isPreamble = true
+        return earlier.text
     }
 }
 
