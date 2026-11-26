@@ -356,9 +356,9 @@ fn session_update_noop_receipts_index_on_both_replay_paths() {
         }),
     );
     live.apply(&raw).unwrap();
-    let mut line = serde_json::to_vec(&raw).unwrap();
-    line.push(b'\n');
-    replay.apply_line(&raw, &line.into()).unwrap();
+    let mut encoded = serde_json::to_vec(&raw).unwrap();
+    encoded.push(b'\n');
+    replay.apply_line(&raw, &encoded.into()).unwrap();
     assert_eq!(live.session_update_noop(&request), Some(proposal.as_str()));
     assert_eq!(
         replay.session_update_noop(&request),
