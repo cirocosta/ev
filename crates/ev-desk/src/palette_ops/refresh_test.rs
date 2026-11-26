@@ -27,7 +27,7 @@ const FOLDERS: usize = 20;
 // No transport or follow traffic. The Hub wraps the staged replies exactly
 // as it wraps responses from a remote source.
 #[derive(Default)]
-struct Remote(Mutex<Option<DirectoryListing>>);
+struct Remote(Mutex<Option<Result<DirectoryListing, RequestError>>>);
 
 impl Source for Remote {
     fn watch(
@@ -54,8 +54,10 @@ impl Source for Remote {
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
         let reply = self.0.lock().unwrap().take().expect("staged listing");
-        assert_eq!(reply.path, path);
-        Box::pin(async { Ok(reply) })
+        if let Ok(listing) = &reply {
+            assert_eq!(listing.path, path);
+        }
+        Box::pin(async { reply })
     }
 
     fn file_status(
@@ -196,7 +198,7 @@ impl Fixture {
         let mut palette = Palette::with_waker(desk.cx.waker.clone(), Vec::new(), Scope::Files);
         palette.context = Some(key);
         desk.palette = Some(palette);
-        desk.palette_sync_files();
+        desk.palette_sync_files(true);
         fixture.palette().settle();
         fixture
     }
@@ -222,7 +224,7 @@ impl Fixture {
 
     fn queue(&mut self, listing: DirectoryListing) -> u64 {
         let path = listing.path.clone();
-        *self.remote.0.lock().unwrap() = Some(listing);
+        *self.remote.0.lock().unwrap() = Some(Ok(listing));
         let key = self.key.clone();
         let desk = self.desk();
         let (ticket, refresh) = desk
@@ -276,6 +278,57 @@ fn entry(name: String, directory: bool) -> FileEntry {
         directory,
         git_status: String::new(),
     }
+}
+
+#[test]
+fn a_refused_picker_read_does_not_project_or_submit_names() {
+    let mut fixture = Fixture::new(500);
+    let key = fixture.key.clone();
+    let path = "extra";
+    // Give the unchanged 10k-name catalog one reachable, uncached folder.
+    let mut entries: Vec<_> = (0..FOLDERS)
+        .map(|i| entry(format!("dir-{i:02}"), true))
+        .collect();
+    entries.push(entry(path.into(), true));
+    fixture.queue(DirectoryListing {
+        path: String::new(),
+        entries,
+        truncated: false,
+        git_deferred: false,
+    });
+    fixture.drain();
+    let (ticket, generation) = fixture
+        .desk()
+        .files
+        .get_mut(&key)
+        .unwrap()
+        .ask_picker(path)
+        .unwrap();
+    let crawl = &mut fixture.desk().picker_crawl;
+    crawl.reads.push((ticket, true));
+    crawl.folders += 1;
+    *fixture.remote.0.lock().unwrap() = Some(Err(RequestError::new("too many file requests")));
+    let desk = fixture.desk();
+    let (tx, rx) = mpsc::channel();
+    desk.hub()
+        .list_dir_routed(&key, path, generation, move |reply| tx.send(reply).unwrap());
+    desk.inbox.push(
+        Mail::Listing(
+            Asked { key, ticket },
+            path.into(),
+            rx.recv_timeout(WAIT).unwrap(),
+        ),
+        &desk.cx.waker,
+    );
+    let stages = fixture.drain();
+    assert_eq!(
+        (stages.listings, stages.projections, stages.slots),
+        (1, 0, 0)
+    );
+    let desk = fixture.desk();
+    assert!(desk.picker_crawl.retry_at.take().is_some());
+    desk.palette_sync_files(true);
+    assert_eq!(desk.picker_crawl.next, [path]);
 }
 
 #[test]
@@ -377,7 +430,7 @@ fn backlogged_refresh_skips_b_and_shows_c_for_the_new_query() {
     assert_eq!(fixture.palette().files, Files::Partial);
     assert_eq!(
         fixture.palette().count_line(),
-        "Partial results: a folder listing was truncated."
+        "Partial results: some folders were not fully listed."
     );
 
     fixture.palette().filter("no-match-xyz");
