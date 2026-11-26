@@ -22,9 +22,9 @@ struct ChecksPage: View {
                 // a result not refreshed is not shown as the live one.
                 let stale = read.phase.isStale
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Space.close) {
                         OutcomeGlyph(outcome: stale ? "unknown" : summaryOutcome(checks.summary)).font(.title2)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: Space.hair) {
                             Text(stale ? "Last result: \(summaryText(checks))" : summaryText(checks))
                                 .font(.headline)
                                 .accessibilityIdentifier("checks-summary")
@@ -33,21 +33,24 @@ struct ChecksPage: View {
                                 .foregroundStyle(Theme.inkDim)
                         }
                     }
+                    .summaryRowInsets()
                     ForEach(checks.missing, id: \.source) { missing in
                         let source = missing.source == "statuses" ? "Statuses" : "Check runs"
                         Label("\(source) not read whole: \(missing.error)", systemImage: "exclamationmark.triangle")
                             .font(.footnote)
                             .foregroundStyle(Theme.waiting)
+                            .summaryRowInsets()
                     }
                 }
-                .listRowBackground(Theme.raised)
+                .listRowBackground(Color.clear)
                 if !checks.checkRuns.isEmpty {
                     Section("Check runs") {
                         ForEach(sorted(checks.checkRuns)) { run in
                             row(run, head: checks.headSha)
+                                .summaryRowInsets()
                         }
                     }
-                    .listRowBackground(Theme.raised)
+                    .listRowBackground(Color.clear)
                 }
                 if !checks.statuses.isEmpty {
                     Section("Statuses") {
@@ -61,14 +64,17 @@ struct ChecksPage: View {
                                     }
                                 }
                             }
-                            if let url = status.detailsUrl.flatMap(URL.init(string:)) {
-                                Link(destination: url) { line }
-                            } else {
-                                line
+                            Group {
+                                if let url = status.detailsUrl.flatMap(URL.init(string:)) {
+                                    Link(destination: url) { line }
+                                } else {
+                                    line
+                                }
                             }
+                            .summaryRowInsets()
                         }
                     }
-                    .listRowBackground(Theme.raised)
+                    .listRowBackground(Color.clear)
                 }
             } else if case let .gone(reason) = read.phase {
                 GitHubGone(reason: reason) { await load() }
@@ -83,6 +89,8 @@ struct ChecksPage: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay {
@@ -200,10 +208,10 @@ struct JobPage: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 10) {
+                HStack(spacing: Space.close) {
                     OutcomeGlyph(outcome: log.job?.outcome ?? chosen?.conclusion.map(outcome) ?? "pending")
                         .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.hair) {
                         Text(route.name).font(.headline)
                         Text(conclusionText)
                             .font(.footnote)
@@ -211,6 +219,7 @@ struct JobPage: View {
                             .accessibilityIdentifier("job-conclusion")
                     }
                 }
+                .summaryRowInsets()
                 if route.run.attempts.count > 1 {
                     Picker("Attempt", selection: $attempt) {
                         ForEach(route.run.attempts, id: \.attempt) { a in
@@ -219,9 +228,10 @@ struct JobPage: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("attempt-picker")
+                    .workItemInsets()
                 }
             }
-            .listRowBackground(Theme.raised)
+            .listRowBackground(Color.clear)
             if let job = log.job, !job.steps.isEmpty {
                 Section("Steps") {
                     ForEach(job.steps, id: \.number) { step in
@@ -230,9 +240,10 @@ struct JobPage: View {
                             Text(step.name)
                                 .fontWeight(step.number == job.failingStep ? .semibold : .regular)
                         }
+                        .summaryRowInsets()
                     }
                 }
-                .listRowBackground(Theme.raised)
+                .listRowBackground(Color.clear)
             }
             if !annotations.isEmpty {
                 Section("Annotations") {
@@ -243,15 +254,19 @@ struct JobPage: View {
                                 .font(.caption.monospaced())
                             Text(note.message ?? "").font(.footnote)
                         }
+                        .summaryRowInsets()
                     }
                 }
-                .listRowBackground(Theme.raised)
+                .listRowBackground(Color.clear)
             }
             Section("Log") {
                 logBody
+                    .workItemInsets()
             }
-            .listRowBackground(Theme.raised)
+            .listRowBackground(Color.clear)
         }
+        .listStyle(.plain)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(route.name)

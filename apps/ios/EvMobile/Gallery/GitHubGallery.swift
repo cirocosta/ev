@@ -13,9 +13,13 @@
             case staleChecks = "github-stale-checks", staleItem = "github-stale-item"
             case gone = "github-gone", unsaved = "github-draft-unsaved", cleanup = "github-draft-cleanup"
             case saving = "github-draft-saving", typing = "github-draft-typing"
+            case issueSelection = "github-issue-selection"
         }
 
         let part: Part
+        @State private var releaseSecondPage = false
+        @State private var refreshRequest = 0
+        @State private var started: [Int] = []
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -78,7 +82,43 @@
                 }
             case .typing:
                 TypingFixture()
+            case .issueSelection:
+                frame("A selection while the issue list refreshes") {
+                    VStack {
+                        HStack {
+                            Button("Refresh Issue List") { refreshRequest += 1 }
+                            Button("Release Page Two") { releaseSecondPage = true }
+                        }
+                        if !started.isEmpty {
+                            Text("Started issues: " + started.map(String.init).joined(separator: ", "))
+                        }
+                        ItemListPage(
+                            client: Self.client, server: Self.server, repository: Self.repository, kind: .issue,
+                            start: { _, _, _, sources in started = sources.map(\.number) },
+                            read: issuePage, refreshRequest: refreshRequest
+                        )
+                    }
+                }
             }
+        }
+
+        private func issuePage(_ ticket: GitHub.ListTicket) async -> Result<GitHub.Page, Error>? {
+            let second = ticket.cursor == 2
+            if second, ticket.generation > 1 {
+                while !releaseSecondPage {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+                }
+            }
+            let number = second ? 22 : 11
+            var item = GitHub.Item(
+                id: number, number: number, kind: .issue,
+                title: second ? "Second page issue" : "First page issue", state: "open"
+            )
+            item.htmlUrl = "https://github.com/acme/checkout/issues/\(number)"
+            return .success(GitHub.Page(
+                repository: Self.repository.fullName, kind: .issue, state: "open",
+                page: ticket.cursor, next: second ? nil : 2, items: [item]
+            ))
         }
 
         private func frame(_ name: String, @ViewBuilder _ page: () -> some View) -> some View {

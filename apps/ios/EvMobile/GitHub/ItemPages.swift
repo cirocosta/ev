@@ -10,6 +10,7 @@ struct ItemPage: View {
     let kind: GitHub.Kind
     let number: Int
     var issueInputsSupported = false
+    var supportsImages = false
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
@@ -29,15 +30,20 @@ struct ItemPage: View {
                 GitHubStaleStatus(checked: checked, reason: reason) { await load() }
             }
             if let detail {
-                header(detail)
+                Section {
+                    header(detail)
+                        .readingWidth()
+                        .workItemInsets(top: Space.block, bottom: Space.close)
+                        .listRowSeparator(.hidden)
+                    if kind == .issue {
+                        description(detail)
+                    }
+                }
+                .listRowBackground(Color.clear)
                 if kind == .pull {
                     pullSection(detail)
-                }
-                if let body = detail.item.body, !body.isEmpty {
-                    Section {
-                        MarkdownText(source: body)
-                    }
-                    .listRowBackground(Color.clear)
+                    Section { description(detail) }
+                        .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
                     Section("Reviews") {
@@ -49,9 +55,12 @@ struct ItemPage: View {
                                     MarkdownText(source: body)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .readingWidth()
+                            .workItemInsets()
                         }
                     }
-                    .listRowBackground(Theme.raised)
+                    .listRowBackground(Color.clear)
                 }
                 if let threads = detail.threads, !threads.isEmpty {
                     Section("Review threads") {
@@ -59,9 +68,11 @@ struct ItemPage: View {
                             ThreadRow(thread: thread) {
                                 writing = target("reply", commentId: thread.id)
                             }
+                            .readingWidth()
+                            .workItemInsets()
                         }
                     }
-                    .listRowBackground(Theme.raised)
+                    .listRowBackground(Color.clear)
                 }
                 Section(detail.comments.isEmpty ? "No comments yet" : "Conversation") {
                     ForEach(detail.comments) { comment in
@@ -69,12 +80,14 @@ struct ItemPage: View {
                         CommentRow(comment: comment, editable: shown.isCurrent) {
                             writing = target("edit-comment", commentId: comment.id)
                         }
+                        .readingWidth()
+                        .workItemInsets()
                     }
                     if !detail.complete {
                         Text("Older comments were not all read.").font(.footnote).foregroundStyle(Theme.inkDim)
                     }
                 }
-                .listRowBackground(Theme.raised)
+                .listRowBackground(Color.clear)
             } else if case let .gone(reason) = shown.phase {
                 GitHubGone(reason: reason) { await load() }
             } else if case let .failed(error) = shown.phase {
@@ -88,6 +101,9 @@ struct ItemPage: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 0)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay {
@@ -103,13 +119,14 @@ struct ItemPage: View {
         .refreshable { await load() }
         .task { await load() }
         .sheet(item: $writing) { target in
-            WriteSheet(client: client, repository: repository, target: target, base: base(for: target)) { _ in
+            WriteSheet(
+                client: client, repository: repository, target: target, base: base(for: target),
+                supportsImages: supportsImages
+            ) { _ in
                 Task {
-                    if kind == .issue {
-                        await client.forgetGitHubOpen(
-                            GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
-                        )
-                    }
+                    await client.forgetGitHubOpen(
+                        GitHub.ListQuery(server: server, repository: repository, kind: kind, state: "open")
+                    )
                     await load()
                 }
             }
@@ -160,9 +177,9 @@ struct ItemPage: View {
         }
     }
 
-    private func issueLink(_ detail: GitHub
-        .Detail) -> (input: EvClient.GitHubIssueInput, repository: EvClient.Repository)?
-    {
+    private func issueLink(
+        _ detail: GitHub.Detail
+    ) -> (input: EvClient.GitHubIssueInput, repository: EvClient.Repository)? {
         guard let input = EvClient.GitHubIssueInput(
             number: number,
             address: detail.item.htmlUrl,
@@ -176,18 +193,42 @@ struct ItemPage: View {
     }
 
     private func header(_ detail: GitHub.Detail) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(detail.item.title).font(.title3.weight(.semibold))
-                HStack(spacing: 8) {
-                    StateChip(state: detail.item.state)
-                    Text("by \(detail.item.author?.login ?? "someone")")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkDim)
-                }
+        VStack(alignment: .leading, spacing: Space.close) {
+            Text(detail.item.title)
+                .font(.detailTitle)
+                .foregroundStyle(Theme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("github-item-title")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.close) { headerMetadata(detail) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: Space.tight) { headerMetadata(detail) }
             }
         }
-        .listRowBackground(Color.clear)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func headerMetadata(_ detail: GitHub.Detail) -> some View {
+        StateChip(state: detail.item.state)
+        Text("by \(detail.item.author?.login ?? "someone")")
+            .font(.footnote)
+            .foregroundStyle(Theme.inkDim)
+    }
+
+    @ViewBuilder private func description(_ detail: GitHub.Detail) -> some View {
+        if let body = detail.item.body, !body.isEmpty {
+            let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                MarkdownText.row(row.block)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("github-description-block-\(index)")
+                    .readingWidth()
+                    .workItemInsets(top: index == 0 ? Space.close : row.gap ?? Space.block, bottom: 0)
+                    .listRowSeparator(.hidden)
+            }
+        }
     }
 
     private func pullSection(_ detail: GitHub.Detail) -> some View {
@@ -195,22 +236,31 @@ struct ItemPage: View {
             if let head = detail.item.head, let base = detail.item.base {
                 Label("\(head.label ?? head.ref ?? "?") into \(base.ref ?? "?")", systemImage: "arrow.triangle.merge")
                     .font(.footnote)
+                    .workItemInsets()
             }
             NavigationLink(value: GitHubRoute.changes(server, repository, number)) {
                 Label("Files Changed", systemImage: "plusminus")
+                    .frame(minHeight: 44)
             }
             .accessibilityIdentifier("changes-row")
+            .workItemInsets(top: 0, bottom: 0)
             NavigationLink(value: GitHubRoute.checks(server, repository, number)) {
                 Label("Checks", systemImage: "checklist")
+                    .frame(minHeight: 44)
             }
             .accessibilityIdentifier("checks-row")
-            Button("Start Session", systemImage: "play.circle") {
+            .workItemInsets(top: 0, bottom: 0)
+            Button {
                 let url = detail.item.htmlUrl ?? "https://github.com/\(repository.fullName)/pull/\(number)"
                 start(server, EvClient.Repository(pullRequest: url), nil, [])
+            } label: {
+                Label("Start Session", systemImage: "play.circle")
+                    .frame(minHeight: 44)
             }
             .accessibilityIdentifier("start-session")
+            .workItemInsets(top: 0, bottom: 0)
         }
-        .listRowBackground(Theme.raised)
+        .listRowBackground(Color.clear)
     }
 
     private func target(_ purpose: String, commentId: Int? = nil) -> GitHub.DraftTarget {
@@ -239,6 +289,10 @@ struct ItemPage: View {
             }
             guard fresh.item.number == number else {
                 throw EvError(status: 0, code: "", message: "The server answered about another item")
+            }
+            if let body = fresh.item.body {
+                await MarkdownText.prepare([body])
+                guard !Task.isCancelled else { return }
             }
             merges.observe(fresh.item)
             fresh.item = merges.shown(fresh.item)
@@ -273,6 +327,7 @@ struct CommentRow: View {
             MarkdownText(source: comment.body)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("comment-\(comment.id)")
     }
 }

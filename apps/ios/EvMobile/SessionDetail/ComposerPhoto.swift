@@ -20,8 +20,8 @@ extension Composer {
     /// it runs off the main actor, where it would freeze the keyboard and
     /// the stream. An image the server would refuse throws here, before
     /// a preview is made of it.
-    @concurrent nonisolated static func prepare(_ data: Data) async throws -> Photo {
-        let (bytes, mime) = try normalize(data)
+    @concurrent nonisolated static func prepare(_ data: Data, byteLimit: Int = Attachable.bytes) async throws -> Photo {
+        let (bytes, mime) = try normalize(data, byteLimit: byteLimit)
         return Photo(bytes: bytes, mime: mime, preview: thumbnail(bytes))
     }
 
@@ -48,11 +48,13 @@ extension Composer {
     /// take, for its format or its size, is decoded smaller and encoded
     /// as a JPEG, and checked again. A GIF too large is refused: made
     /// smaller it would stop moving.
-    nonisolated static func normalize(_ data: Data) throws -> (Data, String) {
+    nonisolated static func normalize(_ data: Data, byteLimit: Int = Attachable.bytes) throws -> (Data, String) {
+        let tooLarge = byteLimit == Attachable.bytes ? Attachable.tooLarge
+            : "is too large to send: at most \(byteLimit >> 20) MB and 8192 pixels a side."
         switch Attachable.plan(for: data) {
-        case let .original(mime): return (data, mime)
-        case let .refuse(reason): throw Unsendable(errorDescription: reason)
-        case .shrink: break
+        case let .original(mime) where data.count <= byteLimit: return (data, mime)
+        case .original(mime: "image/gif"), .refuse: throw Unsendable(errorDescription: "This GIF \(tooLarge)")
+        case .original, .shrink: break
         }
         // decode straight to at most 4096 pixels a side, well inside the
         // server's 8192 limit; drawing through UIKit would size in points
@@ -60,8 +62,10 @@ extension Composer {
         guard let cgImage = decoded(data, within: 4096) else {
             throw Unsendable(errorDescription: "This image could not be read as a PNG, JPEG, or GIF.")
         }
-        guard let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85), Attachable.fits(jpeg) else {
-            throw Unsendable(errorDescription: "This image \(Attachable.tooLarge)")
+        guard let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85),
+              jpeg.count <= byteLimit, Attachable.fits(jpeg)
+        else {
+            throw Unsendable(errorDescription: "This image \(tooLarge)")
         }
         return (jpeg, "image/jpeg")
     }

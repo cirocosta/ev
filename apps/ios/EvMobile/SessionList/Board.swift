@@ -102,11 +102,14 @@ struct Board: View {
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
                     on(route.server) { _ in
-                        GitHubDestination(route: route, model: model) { server, input, draft, issues in
-                            let page = Route.prepared(server, input, draft: draft, issues: issues)
-                            opening = page.opening(pending: opening)
-                            path.append(page)
-                        }
+                        GitHubDestination(
+                            route: route, model: model, open: { path.append($0) },
+                            start: { server, input, draft, issues in
+                                let page = Route.prepared(server, input, draft: draft, issues: issues)
+                                opening = page.opening(pending: opening)
+                                path.append(page)
+                            }
+                        )
                     }
                 }
                 .navigationDestination(for: Started.self) { started in

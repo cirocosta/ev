@@ -10,6 +10,7 @@ struct PullChangesPage: View {
     let client: EvClient
     let repository: GitHub.Repository
     let number: Int
+    let supportsImages: Bool
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
     /// A comment on a line, being written.
@@ -29,10 +30,14 @@ struct PullChangesPage: View {
         let anchor: GitHub.Anchor?
     }
 
-    init(client: EvClient, repository: GitHub.Repository, number: Int, model: PullChangesModel? = nil) {
+    init(
+        client: EvClient, repository: GitHub.Repository, number: Int, supportsImages: Bool = false,
+        model: PullChangesModel? = nil
+    ) {
         self.client = client
         self.repository = repository
         self.number = number
+        self.supportsImages = supportsImages
         _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number))
     }
 
@@ -126,7 +131,7 @@ struct PullChangesPage: View {
         .onChange(of: chosen) { copied = false }
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .sheet(item: $writing) { target in
-            WriteSheet(client: client, repository: repository, target: target) { _ in
+            WriteSheet(client: client, repository: repository, target: target, supportsImages: supportsImages) { _ in
                 Task { await model.reloadThreads() }
             }
         }
@@ -416,10 +421,9 @@ struct DiffLineRow: View {
         .padding(.vertical, 1)
         .padding(.trailing, Space.block)
         .background(tint.map { $0.opacity(0.12) } ?? .clear)
-        .overlay {
+        .overlay(alignment: .leading) {
             if chosen {
-                Rectangle().fill(Color.accentColor.opacity(0.14))
-                    .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 3) }
+                Rectangle().fill(Color.accentColor).frame(width: 3)
             }
         }
         .contextMenu {

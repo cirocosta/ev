@@ -27,6 +27,16 @@ public enum GitHub {
     }
 
     public static let issueInputCapability = "github-issue-input-v1"
+    public static let imageUploadCapability = "github-image-uploads-v1"
+    public static let repositoryViewsCapability = "github-repository-views-v1"
+
+    public enum RepositoryView: String, Sendable {
+        case viewer, counts
+    }
+
+    public struct ImageUpload: Decodable, Sendable {
+        public let url: URL
+    }
 
     public struct RepositoryInfo: Decodable, Sendable {
         public var viewer: Viewer?
@@ -417,8 +427,20 @@ public extension EvClient {
     }
 
     /// Unknown when the paired server or its GitHub credential lacks counts.
-    func githubRepository(_ repository: GitHub.Repository) async throws -> GitHub.RepositoryInfo {
-        try await github(Self.repo(repository), as: GitHub.RepositoryInfo.self)
+    func githubRepository(
+        _ repository: GitHub.Repository, view: GitHub.RepositoryView? = nil
+    ) async throws -> GitHub.RepositoryInfo {
+        let query = view.map { [URLQueryItem(name: "view", value: $0.rawValue)] } ?? []
+        return try await github(Self.repo(repository), query: query, as: GitHub.RepositoryInfo.self)
+    }
+
+    /// Uploads image bytes and returns the repository-scoped GitHub asset.
+    func githubUploadImage(_ repository: GitHub.Repository, bytes: Data) async throws -> GitHub.ImageUpload {
+        let path = "/v1/github" + Self.repo(repository) + "/images"
+        return try await send(
+            request(path, method: "POST", body: bytes, contentType: "application/octet-stream"),
+            as: GitHub.ImageUpload.self, decoder: GitHub.decoder
+        )
     }
 
     /// One page of issues or pull requests; `page` is the cursor a page

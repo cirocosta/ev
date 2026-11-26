@@ -15,7 +15,7 @@ public extension GitHub {
         /// Open pull requests from a server with `warmPullsCapability`.
         public var warm: Bool
         var keepsFirstPage: Bool {
-            kind == .issue && state == "open"
+            state == "open" && !warm
         }
 
         public init(server: URL, repository: Repository, kind: Kind, state: String, warm: Bool = false) {
