@@ -404,7 +404,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let request = request
-        Task {
+        Task { @Sendable [self, request] in
             guard let answer = Self.answer, let (status, data) = await answer(request) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
                 return
