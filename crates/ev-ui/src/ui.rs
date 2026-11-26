@@ -834,9 +834,10 @@ impl Ui<'_> {
             return true;
         }
         let table = &self.core.table;
-        if !table.find(node).is_some_and(|at| {
-            table.has(at, flag::FOCUS) && table.has(at, flag::HIT)
-        }) {
+        if !table
+            .find(node)
+            .is_some_and(|at| table.has(at, flag::FOCUS) && table.has(at, flag::HIT))
+        {
             return false;
         }
         self.core.inter.pending_focus = Some((node, 0));
