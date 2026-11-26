@@ -2803,26 +2803,34 @@ async fn settings_change_ignores_a_broken_machine_work_default() {
     app.sessions.shutdown().unwrap();
 }
 
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the table runs every command shape through one HTTP fixture"
-)]
-async fn settings_change_checks_the_target_models_effort_before_appending() {
+fn settings_fixture() -> (tempfile::TempDir, App) {
     use ev_provider::config::Connection;
 
-    // an offline catalog with provider fallback choices and a model override.
     let (root, app, revision) = info_fixture(&[]);
     let (mut config, _) = app.providers.config().unwrap();
     config.connections.push(Connection {
         id: "claude".into(),
         name: "claude".into(),
         adapter: "claude".into(),
-        models: vec!["claude-sonnet-5-5".into()],
+        models: vec![
+            "claude-sonnet-5-5".into(),
+            "claude-opus-5-5".into(),
+            "claude-haiku-5-5".into(),
+        ],
         ..Connection::default()
     });
     app.providers.save(&revision, config).unwrap();
+    (root, app)
+}
 
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table runs every command shape through one HTTP fixture"
+)]
+async fn settings_change_checks_the_target_models_effort_before_appending() {
+    // an offline catalog with provider fallback choices and a model override.
+    let (root, app) = settings_fixture();
     let cases = [
         // a single switch can repair either legacy effort.
         (
@@ -2968,6 +2976,109 @@ async fn settings_change_checks_the_target_models_effort_before_appending() {
     app.sessions.shutdown().unwrap();
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[tokio::test]
+async fn settings_changes_reach_the_next_claude_turn() {
+    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+
+    let (root, mut app) = settings_fixture();
+    // use the saved catalog with a private runtime environment and auth directory.
+    let mut config = ev_session::Config::new(app.config.state_dir.join("sessions"));
+    config.user_home = root.path().into();
+    config.config_directory.clone_from(&app.config.config_dir);
+    config.provider = Arc::new(ev_provider::Factory {
+        home: config.config_directory.clone(),
+        codex_home: root.path().join("codex"),
+        environment: Default::default(),
+        version: app.config.build.clone(),
+    });
+    app.shared_mut().sessions = Arc::new(ev_session::Manager::open(config).unwrap());
+
+    let claude = root.path().join("claude");
+    fs::write(
+        &claude,
+        include_str!("../../tests/fixtures/claude-settings.sh"),
+    )
+    .unwrap();
+    fs::set_permissions(claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = "a".repeat(32);
+    let session = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![format!("PATH={}", root.path().display())],
+            Settings {
+                provider: "codex".into(),
+                model: "gpt-6.2-sol".into(),
+                effort: "low".into(),
+                permissions: "read-only".into(),
+            },
+            None,
+        )
+        .unwrap();
+
+    let path = format!("/v1/sessions/{id}/commands");
+    let command = |body: Value| {
+        let app = app.clone();
+        let path = &path;
+        async move {
+            let response = request(app, "POST", path, &body.to_string()).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{}",
+                value(response).await
+            );
+        }
+    };
+    let events = session.subscribe(session.last_seq()).unwrap();
+    let turn_end = || async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.receiver.recv_async().await.unwrap();
+                if event["type"] == "turn.end" {
+                    return event["turn_end"].clone();
+                }
+            }
+        })
+        .await
+        .expect("Claude turn did not end")
+    };
+    command(json!({"type":"control.claim"})).await;
+    command(json!({"type":"settings.change","provider":"claude","model":"claude-opus-5-5","effort":"high"})).await;
+    command(json!({"type":"input.submit","id":"b".repeat(32),"mode":"queue","text":"first"})).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.path().join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("Claude did not start: {:?}", session.events()));
+    let turn = session.info()["turn"].clone();
+    assert_ne!(turn, "");
+
+    command(json!({"type":"settings.change","model":"claude-haiku-5-5","effort":"medium"})).await;
+    // a steer triggers a second Claude process in the same turn.
+    command(json!({"type":"input.submit","id":"c".repeat(32),"mode":"steer","text":"continue","turn":turn})).await;
+    fs::write(root.path().join("release"), "").unwrap();
+    let first = turn_end().await;
+    assert_eq!(first["id"], turn);
+    assert_eq!(first["status"], "done", "{first}");
+    let launches = || fs::read_to_string(root.path().join("launches")).unwrap();
+    assert_eq!(launches(), "claude-opus-5-5 high\nclaude-opus-5-5 high\n");
+
+    command(json!({"type":"input.submit","id":"d".repeat(32),"mode":"queue","text":"next"})).await;
+    let next = turn_end().await;
+    assert_ne!(next["id"], turn);
+    assert_eq!(next["status"], "done", "{next}");
+    assert_eq!(
+        launches(),
+        "claude-opus-5-5 high\nclaude-opus-5-5 high\nclaude-haiku-5-5 medium\n"
+    );
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn provider_only_change_rejects_an_invalid_claude_default_model() {
     check_invalid_default_model("claude", "sonnet", "claude-sonnet-5-5").await;
