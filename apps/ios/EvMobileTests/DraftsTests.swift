@@ -259,18 +259,27 @@ struct DraftSaveFailureTests {
     }
 }
 
-/// Typing is kept in memory at once and written once it rests (#1680): a
-/// save writes every draft, so one per keystroke cost the main actor a
-/// whole file each time. A change not yet written never reads as saved.
+/// Typing is kept in memory at once and written once it rests (#1680),
+/// off the main actor: a save writes every draft, so one per keystroke
+/// cost the main actor a whole file each time. A change not yet written
+/// never reads as saved, and only the draft typed in reads as saving.
 @MainActor
 struct DraftTypingTests {
-    private func typed(_ drafts: Drafts, _ body: String) {
-        var draft = drafts.draft(target, base: nil)
+    private let other = GitHub.DraftTarget(
+        server: URL(string: "http://127.0.0.1:7448")!,
+        repository: GitHub.Repository(owner: "o", name: "r"),
+        purpose: "comment",
+        kind: .issue,
+        number: 8
+    )
+
+    private func typed(_ drafts: Drafts, _ body: String, _ into: GitHub.DraftTarget = target) {
+        var draft = drafts.draft(into, base: nil)
         draft.edit(body: body)
         drafts.type(draft)
     }
 
-    @Test func keystrokesAreWrittenOnceTypingRests() {
+    @Test func keystrokesAreNotWrittenOneByOne() async {
         let shelf = shelf()
         let drafts = Drafts(shelf: shelf, rest: .seconds(60))
         for n in 1 ... 50 {
@@ -282,11 +291,12 @@ struct DraftTypingTests {
         #expect(drafts.unsaved.isEmpty, "a change on its way is not a failure")
 
         drafts.flush()
+        await drafts.settled()
         #expect(!drafts.pending)
         #expect(Drafts(shelf: shelf).all[target]?.body.count == 50)
     }
 
-    @Test func aRestingDraftSavesByItself() async throws {
+    @Test func anEditIsWrittenByItselfWithinTheRest() async throws {
         let shelf = shelf()
         let drafts = Drafts(shelf: shelf, rest: .milliseconds(20))
         typed(drafts, "hello")
@@ -297,23 +307,82 @@ struct DraftTypingTests {
         #expect(Drafts(shelf: shelf).all[target]?.body == "hello")
     }
 
-    @Test func aPendingChangeDoesNotClearTheWarning() throws {
+    /// The review's case: a healthy shelf, the rest held. Only the draft
+    /// typed in is saving; the write landing clears it.
+    @Test func onlyTheDraftTypedInIsSavingUntilItsWriteLands() async {
+        let shelf = shelf()
+        let drafts = Drafts(shelf: shelf, rest: .seconds(60))
+        var kept = drafts.draft(other, base: nil)
+        kept.edit(body: "kept")
+        drafts.put(kept)
+        typed(drafts, "hello")
+        typed(drafts, "hello again")
+        #expect(drafts.saving == [target], "only the edited draft is in memory alone")
+        #expect(drafts.unsaved.isEmpty, "saving, not failed")
+
+        drafts.flush()
+        await drafts.settled()
+        #expect(drafts.saving.isEmpty, "on disk: nothing left to say")
+        #expect(drafts.unsaved.isEmpty)
+        let reopened = Drafts(shelf: shelf)
+        #expect(reopened.all[target]?.body == "hello again")
+        #expect(reopened.all[other]?.body == "kept")
+    }
+
+    @Test func aFailedBackgroundWriteTurnsSavingIntoTheWarning() async throws {
         let shelf = shelf()
         let jam = Jam(shelf: shelf)
         let drafts = Drafts(shelf: shelf, rest: .seconds(60))
         try jam.jam()
         typed(drafts, "hello")
+        #expect(drafts.saving == [target])
         #expect(drafts.unsaved.isEmpty, "not written yet, so not failed yet")
         drafts.flush()
-        #expect(drafts.unsaved.contains(target), "the failed write is said")
+        await drafts.settled()
+        #expect(drafts.saving.isEmpty)
+        #expect(drafts.unsaved.contains(target), "the failed write is said, with Save Again")
+        #expect(drafts.saveError != nil)
 
         // typing again with the disk back: the warning stays until written.
         try jam.unjam(restoring: nil)
         typed(drafts, "hello again")
         #expect(drafts.unsaved.contains(target), "a pending save does not read as saved")
         drafts.flush()
+        await drafts.settled()
         #expect(drafts.unsaved.isEmpty)
         #expect(Drafts(shelf: shelf).all[target]?.body == "hello again")
+    }
+
+    @Test func typingDuringAWriteStaysSaving() async {
+        let shelf = shelf()
+        let drafts = Drafts(shelf: shelf, rest: .seconds(60))
+        typed(drafts, "one")
+        drafts.flush()
+        // typed after the write was asked for: not in it.
+        typed(drafts, "one two")
+        await drafts.settled()
+        #expect(drafts.saving == [target], "the newer text is still only in memory")
+        drafts.flush()
+        await drafts.settled()
+        #expect(drafts.saving.isEmpty)
+        #expect(Drafts(shelf: shelf).all[target]?.body == "one two")
+    }
+
+    /// Steady typing that never pauses is written too: the wait starts at
+    /// the first edit not yet written, and a keystroke does not restart it.
+    @Test func steadyTypingIsWrittenWithinTheRest() async throws {
+        let shelf = shelf()
+        let drafts = Drafts(shelf: shelf, rest: .milliseconds(100))
+        let start = ContinuousClock.now
+        var n = 0
+        while ContinuousClock.now - start < .milliseconds(600) {
+            n += 1
+            typed(drafts, String(repeating: "x", count: n))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // still typing: something is on disk already.
+        let written = Drafts(shelf: shelf).all[target]?.body.count ?? 0
+        #expect(written > 0, "a keystroke every 20 ms did not hold the write back")
     }
 
     @Test func saveAgainWritesAPendingChange() {
@@ -329,11 +398,18 @@ struct DraftTypingTests {
         let shelf = shelf()
         let drafts = Drafts(shelf: shelf, rest: .milliseconds(20))
         typed(drafts, "hello")
+        // a write on its way when Send comes: Send's waits behind it.
+        drafts.flush()
         var sent: GitHub.Operation?
-        try await drafts.submit(target, base: nil, make: comment) { sent = $0 }
+        try await drafts.submit(target, base: nil, make: comment) { operation in
+            sent = operation
+            // the id is on disk before the write leaves.
+            #expect(Drafts(shelf: shelf).all[target]?.submission?.operation.id == operation.id)
+        }
         let a = try #require(sent)
         #expect(!drafts.pending, "Send wrote the typed text with its id")
         try await Task.sleep(for: .milliseconds(100))
+        await drafts.settled()
         let relaunched = Drafts(shelf: shelf)
         #expect(relaunched.all[target]?.body == "hello")
         #expect(relaunched.all[target]?.submission?.operation.id == a.id)

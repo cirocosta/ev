@@ -24,7 +24,8 @@
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
             case githubStaleChecks = "github-stale-checks", githubStaleItem = "github-stale-item"
             case githubGone = "github-gone", githubDraftUnsaved = "github-draft-unsaved"
-            case githubDraftCleanup = "github-draft-cleanup"
+            case githubDraftCleanup = "github-draft-cleanup", githubDraftSaving = "github-draft-saving"
+            case githubDraftTyping = "github-draft-typing"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
@@ -60,6 +61,8 @@
                 case .githubGone: "GitHub Pull Request, Access Lost"
                 case .githubDraftUnsaved: "GitHub Draft, Not Saved"
                 case .githubDraftCleanup: "GitHub Draft, Posted but Not Cleared"
+                case .githubDraftSaving: "GitHub Draft, Saving"
+                case .githubDraftTyping: "GitHub Draft, Type and Close"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
@@ -161,7 +164,8 @@
             case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map(JiraGallery.init)
-            case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup:
+            case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
+                 .githubDraftSaving, .githubDraftTyping:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
