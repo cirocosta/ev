@@ -387,7 +387,8 @@ struct SessionRow: View {
                     if let date = session.updatedDate {
                         Text(Self.when(date))
                             .font(.footnote)
-                            .foregroundStyle(Theme.faint)
+                            // read to tell sessions apart: quiet, not faint.
+                            .foregroundStyle(Theme.inkDim)
                             .monospacedDigit()
                     }
                 }
@@ -413,15 +414,15 @@ struct SessionRow: View {
                     if let standing = Self.goal(session.goal) {
                         Label(standing, systemImage: "flag")
                             .labelStyle(.titleAndIcon)
-                            .foregroundStyle(Theme.inkDim)
-                        Text("·")
+                        // a separator is decoration: it may be faint.
+                        Text("·").foregroundStyle(Theme.faint)
                     }
                     Text(place)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 .font(.footnote)
-                .foregroundStyle(Theme.faint)
+                .foregroundStyle(Theme.inkDim)
             }
         }
         .padding(.vertical, Space.tight)
