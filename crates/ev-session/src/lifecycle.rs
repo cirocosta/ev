@@ -1293,7 +1293,7 @@ impl Session {
             (
                 owner.state.view.session.id.clone(),
                 owner.state.view.session.parent.is_none(),
-                !owner.state.view.delegations.is_empty()
+                !owner.state.view.delegations().is_empty()
                     || !owner.state.view.subagent_budget.reservations.is_empty(),
             )
         };
@@ -1332,7 +1332,7 @@ impl Session {
         owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .filter(|child| !child.terminal())
             .map(|child| ev_protocol::ChildBlocker {
@@ -1350,7 +1350,7 @@ impl Session {
             (
                 owner.state.view.session.id.clone(),
                 owner.state.view.session.parent.is_some(),
-                !owner.state.view.delegations.is_empty()
+                !owner.state.view.delegations().is_empty()
                     || !owner.state.view.subagent_budget.reservations.is_empty(),
             )
         };

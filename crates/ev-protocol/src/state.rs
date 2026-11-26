@@ -2,7 +2,7 @@ mod admission;
 use admission::check_settings_event;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,6 +20,12 @@ const TITLE_CHARS: usize = 80;
 /// it comes from a newer server. Diagram repair evidence is lenient: the
 /// authority validates content hashes; this fold checks transitions and
 /// recent references without retaining or hashing assistant text.
+///
+/// Delegations can only be changed by applying events.
+/// ```compile_fail
+/// let mut state = ev_protocol::State::default();
+/// state.delegations.clear();
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub shell_processes: HashMap<String, crate::ShellLifetime>,
@@ -28,7 +34,6 @@ pub struct State {
     pub project_association: Option<crate::ProjectAssociation>,
     pub project_revision: u64,
     pub project_requests: HashMap<String, crate::ProjectAssociation>,
-    pub delegations: Vec<crate::DelegationState>,
     pub subagent_budget: crate::SubagentBudget,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
@@ -72,6 +77,12 @@ pub struct State {
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
+    // only start appends; child and call identities never change.
+    delegations: Vec<crate::DelegationState>,
+    delegation_children: HashMap<String, usize>,
+    delegation_calls: HashSet<String>,
+    // pause marks the existing prefix; later starts append unpaused.
+    paused_delegations: usize,
     message_seqs: Vec<u64>,
     diagram_latest: u64,
     diagram_assistants: Vec<u64>,
@@ -134,6 +145,17 @@ impl fmt::Display for FoldError {
 impl std::error::Error for FoldError {}
 
 impl State {
+    /// The recorded delegations in start order.
+    pub fn delegations(&self) -> &[crate::DelegationState] {
+        &self.delegations
+    }
+
+    pub(crate) fn delegation(&self, child: &str) -> Option<&crate::DelegationState> {
+        self.delegation_children
+            .get(child)
+            .map(|&i| &self.delegations[i])
+    }
+
     pub fn effective_project_id(&self) -> Option<&str> {
         self.project_association
             .as_ref()
@@ -155,9 +177,7 @@ impl State {
         }
         if change.is_imported() {
             let binding = self
-                .delegations
-                .iter()
-                .find(|binding| binding.child == change.child.session)
+                .delegation(&change.child.session)
                 .ok_or("historical import needs a complete direct binding")?;
             if change.parent.session != self.session.id
                 || !change.parent.machine.is_empty()
@@ -464,30 +484,32 @@ impl State {
         let change = e.delegation.as_ref().expect("validated delegation");
         match change.action.as_str() {
             "pause" => {
-                for delegation in &mut self.delegations {
+                for delegation in &mut self.delegations[self.paused_delegations..] {
                     delegation.paused = true;
                 }
+                self.paused_delegations = self.delegations.len();
             }
-            "start" => self.delegations.push(crate::DelegationState {
-                tree_budget: change.tree_budget,
-                max_active_subagents: change.max_active_subagents,
-                child: change.child.clone(),
-                call: change.call.clone(),
-                machine: change.machine.clone(),
-                task: change.task.clone(),
-                cwd: change.cwd.clone(),
-                permissions: change.permissions.clone(),
-                status: change.status.clone(),
-                remote_launch: change.remote_launch,
-                owns: change.owns.clone(),
-                ..Default::default()
-            }),
+            "start" => {
+                self.delegation_children
+                    .insert(change.child.clone(), self.delegations.len());
+                self.delegation_calls.insert(change.call.clone());
+                self.delegations.push(crate::DelegationState {
+                    tree_budget: change.tree_budget,
+                    max_active_subagents: change.max_active_subagents,
+                    child: change.child.clone(),
+                    call: change.call.clone(),
+                    machine: change.machine.clone(),
+                    task: change.task.clone(),
+                    cwd: change.cwd.clone(),
+                    permissions: change.permissions.clone(),
+                    status: change.status.clone(),
+                    remote_launch: change.remote_launch,
+                    owns: change.owns.clone(),
+                    ..Default::default()
+                });
+            }
             "update" => {
-                let delegation = self
-                    .delegations
-                    .iter_mut()
-                    .find(|d| d.child == change.child)
-                    .expect("validated delegation owner");
+                let delegation = &mut self.delegations[self.delegation_children[&change.child]];
                 delegation.status.clone_from(&change.status);
                 delegation.text.clone_from(&change.text);
                 delegation.reason = change.reason;
@@ -615,7 +637,7 @@ impl State {
         // its turn sends the model nothing.
         if !input.compact {
             self.clear_proposal();
-            for d in &mut self.delegations {
+            for d in &mut self.delegations[..std::mem::take(&mut self.paused_delegations)] {
                 d.paused = false;
             }
         }
@@ -730,12 +752,9 @@ impl State {
         }
         // a folded delegation always names its child, so most messages skip this.
         if !message.delegation.is_empty()
-            && let Some(child) = self
-                .delegations
-                .iter_mut()
-                .find(|d| d.child == message.delegation)
+            && let Some(&i) = self.delegation_children.get(&message.delegation)
         {
-            child.delivered = true;
+            self.delegations[i].delivered = true;
         }
         if message.role == crate::ROLE_ASSISTANT {
             // the authority validates content hashes; the viewer retains only

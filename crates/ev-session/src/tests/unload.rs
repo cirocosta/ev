@@ -339,11 +339,16 @@ fn each_idle_gate_keeps_a_session_loaded() {
         ),
         (
             "child",
-            Box::new(|_, o| {
-                o.state.view.delegations.push(ev_protocol::DelegationState {
-                    status: "running".into(),
-                    ..Default::default()
-                });
+            Box::new(|s, o| {
+                s.append(
+                    o,
+                    "delegation",
+                    "delegation",
+                    json!({"action":"start","call":"call","task":"test","permissions":"ask",
+                        "child":ev_protocol::child_id(&o.state.view.session.id, "call"),"status":"starting"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
             }),
         ),
         (

@@ -571,8 +571,8 @@ fn finished(session: &Session, children: usize) -> bool {
     owner.state.turn.is_none()
         && owner.cancel.is_none()
         && owner.state.queue().is_empty()
-        && owner.state.view.delegations.len() == children
-        && owner.state.view.delegations.iter().all(|d| d.delivered)
+        && owner.state.view.delegations().len() == children
+        && owner.state.view.delegations().iter().all(|d| d.delivered)
         && owner
             .journal
             .mentioning("\"turn.end\"")
@@ -729,7 +729,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
                     let statuses: Vec<_> = owner
                         .state
                         .view
-                        .delegations
+                        .delegations()
                         .iter()
                         .map(|d| (d.status.clone(), d.delivered, d.text.clone()))
                         .collect();
@@ -743,7 +743,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let polled = started.elapsed();
     let unfinished: Vec<_> = sessions
         .iter()
-        .flat_map(|s| lock(&s.inner).state.view.delegations.clone())
+        .flat_map(|s| lock(&s.inner).state.view.delegations().to_vec())
         .filter(|d| d.status != "done")
         .map(|d| format!("{} {}: {}", d.child, d.status, d.text))
         .collect();

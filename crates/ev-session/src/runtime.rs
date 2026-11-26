@@ -1991,7 +1991,7 @@ impl Session {
         };
         owner.activity.clear();
         self.summary_changed();
-        if interrupted && owner.state.view.delegations.iter().any(|d| !d.paused) {
+        if interrupted && owner.state.view.delegations().iter().any(|d| !d.paused) {
             self.append(
                 owner,
                 "delegation",

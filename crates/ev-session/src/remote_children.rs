@@ -1770,7 +1770,7 @@ pub(crate) mod tests {
         wait(|| Arc::strong_count(&remote) == 2);
         {
             let owner = lock(&session.inner);
-            let delegation = &owner.state.view.delegations[0];
+            let delegation = &owner.state.view.delegations()[0];
             assert_eq!(delegation.status, "interrupted");
             assert!(delegation.terminal());
             assert_eq!(
@@ -1778,7 +1778,7 @@ pub(crate) mod tests {
                 "delegated input was discarded before execution: server restarted"
             );
         }
-        wait(|| lock(&session.inner).state.view.delegations[0].delivered);
+        wait(|| lock(&session.inner).state.view.delegations()[0].delivered);
         {
             let mut owner = lock(&session.inner);
             assert!(!session.deliver_delegations(&mut owner).unwrap());

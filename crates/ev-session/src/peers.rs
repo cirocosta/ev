@@ -476,7 +476,7 @@ pub(crate) fn coordination_identity(state: &AuthoritativeState) -> CoordinationI
 
 pub(crate) fn summary(state: &AuthoritativeState) -> PeerSummary {
     let mut peer = info_summary(&summarize_durable(state));
-    let delegations = &state.view.delegations;
+    let delegations = state.view.delegations();
     peer.children = delegations[delegations.len().saturating_sub(MAX_EDGES)..]
         .iter()
         .map(|d| PeerEdge {

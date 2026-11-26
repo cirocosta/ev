@@ -750,7 +750,7 @@ fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
         owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .any(|d| d.child == id && !d.terminal() && d.status != status)
     }

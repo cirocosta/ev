@@ -345,7 +345,7 @@ fn delivered(parent: &Session) -> usize {
     lock(&parent.inner)
         .state
         .view
-        .delegations
+        .delegations()
         .iter()
         .filter(|d| d.delivered)
         .count()
@@ -518,7 +518,7 @@ fn a_fence_with_launches_queued_does_not_stall_other_results() {
     until(Duration::from_secs(10), "launches queued", || {
         blocked
             .iter()
-            .all(|p| lock(&p.inner).state.view.delegations.len() == 20)
+            .all(|p| lock(&p.inner).state.view.delegations().len() == 20)
     });
     thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
@@ -677,7 +677,7 @@ fn launches_pending_at_shutdown_finish_after_a_reopen() {
     parent.submit("client", input("fan out")).unwrap();
     let id = text(&parent.info(), "id").to_owned();
     until(Duration::from_secs(10), "launches queued", || {
-        lock(&parent.inner).state.view.delegations.len() == 5
+        lock(&parent.inner).state.view.delegations().len() == 5
     });
     drop(parent);
     let manager = f.manager.clone();

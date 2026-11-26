@@ -92,7 +92,7 @@ fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
     combined["remote_launch"] = json!("admitting");
     reject(&mut root, combined);
     apply(&mut root, "delegation", ready.clone());
-    assert!(root.delegations[0].remote_reservation_ready);
+    assert!(root.delegations()[0].remote_reservation_ready);
     reject(&mut root, ready.clone());
 
     let mut stopped = root.clone();
@@ -105,14 +105,14 @@ fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
         &mut stopped,
         json!({"action":"update","child":child,"status":"interrupted","remote_launch":"admitting"}),
     );
-    assert!(stopped.delegations[0].remote_reservation_ready);
+    assert!(stopped.delegations()[0].remote_reservation_ready);
 
     apply(&mut root, "delegation", claim);
     assert_eq!(
-        root.delegations[0].remote_launch,
+        root.delegations()[0].remote_launch,
         Some(RemoteLaunch::Admitting)
     );
-    assert!(!root.delegations[0].remote_reservation_ready);
+    assert!(!root.delegations()[0].remote_reservation_ready);
     reject(&mut root, ready.clone());
 
     let mut nested = State::default();
@@ -338,7 +338,7 @@ fn a_delegation_start_admits_each_permission_mode_and_no_other() {
         assert_eq!(state.validate_event(&start).is_ok(), admitted, "{mode:?}");
         assert_eq!(state.apply(&start).is_ok(), admitted, "{mode:?}");
         if admitted {
-            assert_eq!(state.delegations[0].permissions, mode);
+            assert_eq!(state.delegations()[0].permissions, mode);
         }
     }
 }

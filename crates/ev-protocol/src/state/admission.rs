@@ -198,10 +198,7 @@ impl State {
             return Err("message outside a turn".into());
         }
         if !message.delegation.is_empty() {
-            let child = self
-                .delegations
-                .iter()
-                .find(|child| child.child == message.delegation);
+            let child = self.delegation(&message.delegation);
             let copied = child.is_none() && self.session.fork.is_some();
             if message.role != crate::ROLE_USER
                 || !message.input.is_empty()
@@ -329,10 +326,8 @@ impl State {
                             || change.machine.is_empty()
                             || phase != crate::RemoteLaunch::Pending
                     })
-                    || self
-                        .delegations
-                        .iter()
-                        .any(|old| old.child == change.child || old.call == change.call)
+                    || self.delegation_children.contains_key(&change.child)
+                    || self.delegation_calls.contains(&change.call)
                 {
                     Err("invalid delegation start".into())
                 } else {
@@ -351,11 +346,7 @@ impl State {
                 ) {
                     return Err("invalid delegation status".into());
                 }
-                let old = self
-                    .delegations
-                    .iter()
-                    .find(|old| old.child == change.child)
-                    .ok_or("unknown delegation")?;
+                let old = self.delegation(&change.child).ok_or("unknown delegation")?;
                 if old.terminal() {
                     Err("delegation already terminal".into())
                 } else if (change.remote_reservation_ready || change.remote_launch.is_some())

@@ -37,7 +37,7 @@ fn idle_result_updates_original_spawn_without_child_connection() {
         "delegation",
         json!({"action":"update","child":child,"status":"unreachable","text":"offline"}),
     );
-    assert!(!t.state.delegations[0].terminal());
+    assert!(!t.state.delegations()[0].terminal());
     apply(
         &mut t,
         "delegation",
@@ -57,7 +57,7 @@ fn idle_result_updates_original_spawn_without_child_connection() {
         "message",
         json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nresult")}),
     );
-    assert!(t.state.delegations[0].delivered);
+    assert!(t.state.delegations()[0].delivered);
     assert!(
         !t.turns()
             .last()
@@ -112,10 +112,10 @@ fn invalid_delivery_is_atomic_and_pause_only_affects_existing_children() {
         "message",
         json!({"role":"user","delegation":child,"text":"too early"}),
     );
-    assert!(!t.state.delegations[0].delivered);
+    assert!(!t.state.delegations()[0].delivered);
     assert_eq!(t.state.messages, 2);
     apply(&mut t, "delegation", json!({"action":"pause"}));
-    assert!(t.state.delegations[0].paused);
+    assert!(t.state.delegations()[0].paused);
 }
 
 #[test]
@@ -136,31 +136,31 @@ fn accepted_input_resumes_paused_unfinished_delegations() {
         .unwrap();
         assert!(t.state.apply(&duplicate).is_err());
         assert_eq!(t.state.last_seq, seq);
-        assert!(t.state.delegations[0].paused);
+        assert!(t.state.delegations()[0].paused);
         assert!(!t.state.can_stop());
         apply(
             &mut t,
             "input",
             json!({"id":"resume","mode":mode,"text":"continue"}),
         );
-        assert!(!t.state.delegations[0].paused);
-        assert!(!t.state.delegations[0].terminal());
+        assert!(!t.state.delegations()[0].paused);
+        assert!(!t.state.delegations()[0].terminal());
         assert!(t.state.can_stop());
         apply(
             &mut t,
             "delegation",
             json!({"action":"update","child":child,"status":"done","text":"result"}),
         );
-        assert!(t.state.delegations[0].terminal());
-        assert!(!t.state.delegations[0].delivered);
-        assert!(!t.state.delegations[0].paused);
+        assert!(t.state.delegations()[0].terminal());
+        assert!(!t.state.delegations()[0].delivered);
+        assert!(!t.state.delegations()[0].paused);
         apply(&mut t, "turn.start", json!({"id":"next"}));
         apply(
             &mut t,
             "message",
             json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nresult")}),
         );
-        assert!(t.state.delegations[0].delivered);
+        assert!(t.state.delegations()[0].delivered);
     }
 }
 
@@ -169,7 +169,7 @@ fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
     for mode in ["steer", "queue"] {
         let (mut t, child) = setup();
         apply(&mut t, "delegation", json!({"action":"pause"}));
-        assert!(t.state.delegations[0].paused);
+        assert!(t.state.delegations()[0].paused);
         apply(
             &mut t,
             "input",
@@ -177,7 +177,7 @@ fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
                 "voice":{"request":"voice-request","human":"run the tests","revision":1}}),
         );
         assert_eq!(t.state.title, "run the tests");
-        assert!(!t.state.delegations[0].paused);
+        assert!(!t.state.delegations()[0].paused);
         assert!(t.state.can_stop());
         apply(
             &mut t,
@@ -195,7 +195,7 @@ fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
             "message",
             json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nchild finished")}),
         );
-        assert!(t.state.delegations[0].delivered);
+        assert!(t.state.delegations()[0].delivered);
         assert_eq!(t.turns().last().unwrap().items.len(), 0);
         apply(
             &mut t,
@@ -301,7 +301,7 @@ fn a_delivery_holds_the_whole_report_as_an_older_fold_checks_it() {
             "message",
             json!({"role":"user","delegation":child,"text":delivery(&child, report)}),
         );
-        t.state.delegations[0].delivered
+        t.state.delegations()[0].delivered
     };
     assert!(deliver(&report));
     // a fold built before the clip refuses anything else, so the journal
@@ -345,13 +345,13 @@ fn a_compaction_request_leaves_paused_delegations_paused() {
         "input",
         json!({"id":"compact","mode":"queue","compact":true}),
     );
-    assert!(t.state.delegations[0].paused);
+    assert!(t.state.delegations()[0].paused);
     apply(
         &mut t,
         "input",
         json!({"id":"other","mode":"queue","text":"work"}),
     );
-    assert!(!t.state.delegations[0].paused);
+    assert!(!t.state.delegations()[0].paused);
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn a_stop_marker_survives_later_status_updates() {
     let mut stop = update;
     stop["stop"] = json!(true);
     apply(&mut marked, "delegation", stop);
-    assert_eq!(marked.state.delegations[0].status, "unreachable");
+    assert_eq!(marked.state.delegations()[0].status, "unreachable");
     for t in [&mut marked, &mut plain] {
         apply(
             t,
@@ -374,10 +374,10 @@ fn a_stop_marker_survives_later_status_updates() {
             json!({"action":"update","child":child,"status":"running"}),
         );
     }
-    let mut expected = plain.state.delegations;
+    let mut expected = plain.state.delegations().to_vec();
     assert!(!expected[0].stop_requested);
     expected[0].stop_requested = true;
-    assert_eq!(marked.state.delegations, expected);
+    assert_eq!(marked.state.delegations(), expected);
 }
 
 #[test]

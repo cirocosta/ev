@@ -501,7 +501,7 @@ fn root_independent_reconciliation_releases_only_the_actual_first_accepted_task(
             text: "first outcome".into()
         }
     );
-    assert!(!lock(&fixture.root.inner).state.view.delegations[0].terminal());
+    assert!(!lock(&fixture.root.inner).state.view.delegations()[0].terminal());
     let status = fixture.root.reconciled_subagent_budget(&cancel()).unwrap();
     assert_eq!(status.active, 0);
     assert!(status.available);

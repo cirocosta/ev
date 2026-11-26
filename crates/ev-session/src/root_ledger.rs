@@ -98,7 +98,7 @@ impl Session {
         // launch in between, before it acquired any right to change the budget.
         if request.parent.machine.is_empty()
             && request.parent.session == owner.state.view.session.id
-            && owner.state.view.delegations.iter().any(|child| {
+            && owner.state.view.delegations().iter().any(|child| {
                 child.child == request.child.session
                     && child.call == request.call
                     && child.remote_reservation_ready
@@ -181,7 +181,7 @@ impl Session {
         let pending: Vec<_> = owner
             .state
             .view
-            .delegations
+            .delegations()
             .iter()
             .filter(|binding| {
                 !binding.tree_budget
@@ -278,7 +278,7 @@ pub(crate) fn binding_from_journal(
             "binding lookup needs a full child ID, route and call",
         ));
     }
-    let Some(binding) = state.delegations.iter().find(|binding| {
+    let Some(binding) = state.delegations().iter().find(|binding| {
         binding.child == child.session
             && binding.call == call
             && crate::coordination::normalize_machine(&binding.machine, machine)

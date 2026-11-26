@@ -161,7 +161,7 @@ fn tool_status(tool: &ToolCallItem, ended: bool, state: &State) -> &'static str 
     // what came of the child, as the transcript's result for it says.
     let child_runs = tool.child.is_some()
         && state
-            .delegations
+            .delegations()
             .iter()
             .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
     if child_runs {
@@ -537,6 +537,52 @@ mod tests {
         assert_eq!(turns[0]["input"], "first\nsecond");
         assert_eq!(turns[1].get("input"), None);
         assert_eq!(history.text(), "> first\n> second\nanswer\n\nmore\n");
+    }
+
+    #[test]
+    fn delegation_replay_preserves_ordered_show_output() {
+        let mut events = Vec::new();
+        for (call, status) in [
+            ("first", ev_protocol::TURN_FAILED),
+            ("second", ev_protocol::TURN_DONE),
+        ] {
+            let child = ev_protocol::child_id("abc", call);
+            let report = ev_protocol::DelegationState {
+                child: child.clone(),
+                status: status.into(),
+                ..Default::default()
+            }
+            .result_text();
+            events.extend([
+                input(call, call),
+                start(call),
+                user(call, call),
+                calls(call, "subagent"),
+                json!({"type":"delegation","delegation":{"action":"start","call":call,
+                    "child":child,"task":"test","permissions":"ask","status":"starting"}}),
+                result(call, ""),
+                json!({"type":"delegation","delegation":{"action":"update","child":child,"status":status}}),
+                message(&json!({"role":"user","delegation":child,"text":report})),
+                says(call),
+                end(call, "done", ""),
+            ]);
+        }
+        let history = history(&events);
+        assert_eq!(
+            history.text(),
+            "> first\ntool subagent: failed\nfirst\n\n> second\ntool subagent: done\nsecond\n"
+        );
+        assert_eq!(
+            turns(&history),
+            json!([
+                {"session":"abc","turn":"first","answer":"first","status":"done","input":"first",
+                    "usage":ev_protocol::Usage::default(),"tools":[{"name":"subagent","status":"failed"}]},
+                {"session":"abc","turn":"second","answer":"second","status":"done","input":"second",
+                    "usage":ev_protocol::Usage::default(),"tools":[{"name":"subagent","status":"done"}]}
+            ])
+        );
+        assert_eq!(history.last_answer().unwrap().printed(), Some("second"));
+        assert!(!history.running());
     }
 
     /// A reader's `/compact` is a turn of its own that says nothing.

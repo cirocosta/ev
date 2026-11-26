@@ -1527,7 +1527,7 @@ impl Transcript {
         let Some(change) = e.delegation.as_deref() else {
             return;
         };
-        let last = self.state.delegations.len().wrapping_sub(1);
+        let last = self.state.delegations().len().wrapping_sub(1);
         match change.action.as_str() {
             "start" => {
                 self.delegation_calls.insert(change.call.clone(), last);
@@ -1561,7 +1561,7 @@ impl Transcript {
 
     /// The delegations whose calls show whether they are paused.
     fn undelivered(&self) -> Vec<usize> {
-        let delegations = self.state.delegations.iter();
+        let delegations = self.state.delegations().iter();
         delegations
             .enumerate()
             .filter_map(|(k, d)| (!d.delivered).then_some(k))
@@ -1571,7 +1571,7 @@ impl Transcript {
     /// Binds delegation `k` to the calls that wait for it, and
     /// drops the link of each unowned call whose child it starts with.
     fn start_delegation(&mut self, k: usize) {
-        let d = &self.state.delegations[k];
+        let d = &self.state.delegations()[k];
         for &s in self.spawn_calls.get(&d.call).into_iter().flatten() {
             self.spawns[s].delegation.get_or_insert(k);
         }
@@ -1594,7 +1594,7 @@ impl Transcript {
     /// times.
     fn overlay_delegations(&mut self, changed: &[usize], time: Time, relabel: bool) {
         for &k in changed {
-            let d = &self.state.delegations[k];
+            let d = &self.state.delegations()[k];
             for &s in self.spawn_calls.get(&d.call).into_iter().flatten() {
                 let spawn = &self.spawns[s];
                 if spawn.delegation == Some(k)
@@ -1618,7 +1618,7 @@ impl Transcript {
             };
             if let Some(&k) = self.delegation_calls.get(&tool.call.id) {
                 spawn.delegation = Some(k);
-                if overlay_spawn(&self.state.delegations[k], tool, time, false) {
+                if overlay_spawn(&self.state.delegations()[k], tool, time, false) {
                     self.changes.mark(spawn.entry, Some(spawn.item));
                 }
             } else if let Some(child) = &tool.child {
@@ -2509,7 +2509,7 @@ mod tests {
             // the walk stamps the event's time; the spawns keep the time
             // of the child's last change.
             let mut walked = t.entries.clone();
-            walk_all(&mut walked, &t.state.delegations, e.time);
+            walk_all(&mut walked, t.state.delegations(), e.time);
             assert_eq!(untimed(&walked), untimed(&t.entries), "seq {}", e.seq);
         }
         let errors = |entries: &[Entry]| {
