@@ -11,7 +11,6 @@ struct WriteSheet: View {
     let target: GitHub.DraftTarget
     var base: GitHub.Expect?
     var defaultBranch: String?
-    var supportsImages = false
     var completed: ((GitHub.OperationStatus) -> Void)?
     let done: (GitHub.OperationStatus) -> Void
     var drafts = Drafts.shared
@@ -182,9 +181,7 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
-            if supportsImages {
-                imageFields
-            }
+            imageFields
         }
     }
 
