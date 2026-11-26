@@ -106,6 +106,8 @@ final class SessionModel {
     /// What the person chose and wrote for the waiting question, kept
     /// while it waits (#1547).
     private(set) var questionDraft: QuestionDraft?
+    /// The draft's journal life, while a replay decides whether it stays (#1681).
+    @ObservationIgnored private var draftLineage: String?
     var claiming = false // a Take Control on its way: one at a time (#1500).
 
     enum Connection: Equatable {
@@ -287,10 +289,14 @@ final class SessionModel {
         next.planning = transcript.planning
         next.proposal = transcript.plan.proposal
         (next.checklist, next.milestones) = (transcript.checklist, transcript.milestones)
-        // a draft is of one question: another one, or none, starts anew.
-        if next.pendingQuestion?.id != questionDraft?.question {
+        // a draft is of one question: another one, or none, starts anew;
+        // after a reset, only the same question asked in the same life.
+        let same = draftLineage.map { $0 == lineage && next.pendingQuestion == questionDraft?.asked }
+            ?? (next.pendingQuestion?.id == questionDraft?.question)
+        if !same {
             questionDraft = next.pendingQuestion.map(QuestionDraft.init)
         }
+        draftLineage = nil
         if next != state {
             FrameMeter.note("state")
             state = next
@@ -458,6 +464,8 @@ extension SessionModel {
             caughtUp = false
         case let .named(named): lineage = named
         case .reset:
+            // the draft waits for the replay, in a named life only (#1681).
+            let held = (draftLineage ?? lineage).flatMap { life in questionDraft.map { ($0, life) } }
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
@@ -465,6 +473,7 @@ extension SessionModel {
             caughtUp = false
             ToolSummaries.shared.startedOver(phraseScope)
             publish(rows: true)
+            (questionDraft, draftLineage) = (held?.0, held?.1)
         case let .event(e):
             apply(e)
         case let .events(kept):

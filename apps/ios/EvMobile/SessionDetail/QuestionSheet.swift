@@ -27,9 +27,10 @@ struct QuestionSheet: View {
 
     /// Answered or withdrawn by another client, or by the model's turn
     /// ending, while the sheet was open; or the session's history started
-    /// over, and this draft is no longer the session's, even for the same
-    /// question asked again. Not while this sheet's own send is out: its
-    /// answer closes the sheet, its refusal shows this.
+    /// over in another life, or asked something else, and this draft is
+    /// no longer the session's, even for the same id. Not while this
+    /// sheet's own send is out: its answer closes the sheet, its refusal
+    /// shows this.
     private var settled: Bool {
         waited && model.questionDraft !== draft && !draft.sending && !draft.taken
     }
@@ -175,10 +176,14 @@ struct QuestionSheet: View {
 /// of its send. The session holds it, not the sheet, so closing the sheet
 /// by its button or a swipe loses nothing (#1547). It lives in memory
 /// only, and only while its question waits: another question gets a new
-/// one, and an answer recorded ends it.
+/// one, and an answer recorded ends it. A journal that starts over keeps
+/// it when its replay asks the same question in the same life (#1681).
 @MainActor @Observable
 final class QuestionDraft {
     let question: String
+    /// The question as asked: a replay that asks it again under its id
+    /// but says something else is another question.
+    let asked: Question
     var chosen: [Set<Int>]
     var notes: [String]
     /// An answer or a decline on its way: one at a time.
@@ -190,6 +195,7 @@ final class QuestionDraft {
 
     init(_ question: Question) {
         self.question = question.id
+        asked = question
         chosen = Array(repeating: [], count: question.questions.count)
         notes = Array(repeating: "", count: question.questions.count)
     }

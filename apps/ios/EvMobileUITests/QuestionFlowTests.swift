@@ -132,6 +132,37 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons.containing(.staticText, identifier: "Answer").firstMatch.exists)
     }
 
+    /// #1681: the journal starts over while the sheet is open, and its
+    /// replay, of the same life, asks the same question again. The sheet
+    /// stays the person's form, and the choice and words are there when
+    /// it opens again.
+    func testAReplayOfTheSameQuestionKeepsTheAnswer() {
+        let app = launch("replay")
+        let banner = app.buttons.containing(.staticText, identifier: "Answer").firstMatch
+        banner.tap()
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        // the stand-in starts over and replays as soon as a choice is made.
+        app.buttons["Blue"].firstMatch.tap()
+        let words = app.textViews["own-words-0"].exists ? app.textViews["own-words-0"] : app.textFields["own-words-0"]
+        words.tap()
+        words.typeText("see /tmp/b2/log")
+        XCTAssertFalse(app.staticTexts["No Longer Waiting"].exists, "the replay took the form away")
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected, "the replay lost the choice")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5), "Close did not close")
+        XCTAssertEqual(stage(app, "replays"), "replays: 1", "the journal did not start over")
+        XCTAssertEqual(stage(app, "question"), "question waits")
+
+        banner.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected, "the choice was lost on the replay")
+        XCTAssertEqual(words.value as? String, "see /tmp/b2/log", "the words were lost on the replay")
+        keep("1681-replayed", of: app)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
+    }
+
     /// An answer on its way is frozen: the options and words cannot change
     /// while it is out, closed and opened again too, and Close still
     /// works; the taken answer then closes the sheet.
