@@ -405,7 +405,10 @@ fn cmd_p_recovers_from_a_full_background_queue() {
     let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
     rig.desk().open_files_view();
     rig.settle("root held", |_| bus.dir_calls() == [""]);
-    bus.answer_dir(0, Ok(&["src/", "README"]));
+    let names: Vec<_> = (0..10_000).map(|i| format!("file-{i:05}.rs")).collect();
+    let mut entries: Vec<_> = names.iter().map(String::as_str).collect();
+    entries.extend(["src/", "README"]);
+    bus.answer_dir(0, Ok(&entries));
     rig.settle("root cached", |desk| desk.listings_consumed() == 1);
     let key = rig.desk().active_key().unwrap().clone();
     for i in 0..FILE_REQUESTS + FILE_WAITING {
@@ -447,6 +450,7 @@ fn cmd_p_recovers_from_a_full_background_queue() {
     rig.settle("a queued background read takes the freed slot", |_| {
         bus.dir_polled.lock().unwrap().len() >= FILE_REQUESTS
     });
+    let projections = rig.desk().picker_projection_count();
     rig.script.advance(std::time::Duration::from_secs(1));
     rig.settle("the refused directory was reissued", |_| {
         bus.dir_calls()
@@ -455,6 +459,7 @@ fn cmd_p_recovers_from_a_full_background_queue() {
             .count()
             == 2
     });
+    assert_eq!(rig.desk().picker_projection_count(), projections);
     // Complete held reads until that retry gets its turn.
     let retry = bus.dir_calls().len() - 1;
     for i in 1..retry {

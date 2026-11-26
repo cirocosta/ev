@@ -37,6 +37,8 @@ pub(crate) struct Crawl {
     folders: usize,
     retry_at: Option<Time>,
     retries: usize,
+    #[cfg(feature = "probe")]
+    projections: usize,
 }
 
 impl Crawl {
@@ -116,6 +118,12 @@ impl Desk {
     /// The palette, when it is open.
     pub fn palette(&self) -> Option<&Palette> {
         self.palette.as_ref()
+    }
+
+    /// Counts full filename projections, including results discarded before ranking.
+    #[cfg(feature = "probe")]
+    pub fn picker_projection_count(&self) -> usize {
+        self.picker_crawl.projections
     }
 
     /// The palette's query field and list, for a test that types.
@@ -257,7 +265,11 @@ impl Desk {
         let paused = self.picker_crawl.retry_at.is_some() || self.picker_crawl.retries > RETRIES;
         let more = match tree.root() {
             Some(Ok(())) => {
-                let (files, more, partial) = tree.picker_paths();
+                let (files, more, partial) = tree.picker_paths(changed);
+                #[cfg(feature = "probe")]
+                {
+                    self.picker_crawl.projections += usize::from(changed);
+                }
                 if changed {
                     palette.set_file_paths(Ok(files));
                 }

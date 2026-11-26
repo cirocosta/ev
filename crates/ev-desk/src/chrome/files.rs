@@ -719,21 +719,21 @@ impl Tree {
 
     /// The picker paths, unasked folders, and truncation from the current
     /// root-reachable listings, independent of which folders are expanded.
-    pub(crate) fn picker_paths(&self) -> (Vec<String>, Vec<String>, bool) {
+    pub(crate) fn picker_paths(&self, project_files: bool) -> (Vec<String>, Vec<String>, bool) {
         let (mut files, mut folders, mut partial) = (Vec::new(), Vec::new(), false);
         let mut pending = vec![String::new()];
         while let Some(path) = pending.pop() {
             if let Some(Dir::Loaded { entries, .. }) = self.dirs.get(&path) {
                 partial |= entries.truncated;
                 for entry in &entries.entries {
-                    let child = join(&path, &entry.name);
                     if entry.directory {
+                        let child = join(&path, &entry.name);
                         if entry.name != ".git" && !self.asked.contains_key(&child) {
                             folders.push(child.clone());
                         }
                         pending.push(child);
-                    } else {
-                        files.push(child);
+                    } else if project_files {
+                        files.push(join(&path, &entry.name));
                     }
                 }
             } else if matches!(self.dirs.get(&path), Some(Dir::Failed(_))) {
@@ -1363,7 +1363,10 @@ mod tests {
         tree.set_listing("", Ok(Arc::clone(&root)));
         let (first, _) = tree.ask("old", false).unwrap();
         tree.set_listing("", Ok(Arc::clone(&cut)));
-        assert_eq!(tree.picker_paths(), (vec![], vec!["older".into()], true));
+        assert_eq!(
+            tree.picker_paths(true),
+            (vec![], vec!["older".into()], true)
+        );
         assert_eq!(
             tree.listed(
                 "old",
@@ -1374,7 +1377,7 @@ mod tests {
             Listed::Applied
         );
         tree.set_listing("", Ok(Arc::clone(&root)));
-        assert_eq!(tree.picker_paths().0, ["old/gone.rs"]);
+        assert_eq!(tree.picker_paths(true).0, ["old/gone.rs"]);
 
         let (late, _) = tree.ask("old", true).unwrap();
         let (sibling, _) = tree.ask("older", false).unwrap();
@@ -1389,7 +1392,7 @@ mod tests {
             tree.listed("older", sibling, None, Ok(listing(&[], false))),
             Listed::Applied
         );
-        assert_eq!(tree.picker_paths(), (vec![], vec!["old".into()], false));
+        assert_eq!(tree.picker_paths(true), (vec![], vec!["old".into()], false));
 
         let (replaced, _) = tree.ask("old", false).unwrap();
         tree.set_listing("", Ok(listing(&[("old", false, "")], true)));
