@@ -2279,6 +2279,21 @@ async fn github_pull_files_pages_and_bounds_patches() {
     app.sessions.shutdown().unwrap();
 }
 
+#[tokio::test]
+async fn github_warm_pulls_disabled_has_a_fallback_reason() {
+    let (_root, app) = fixture(true);
+    private_file(
+        &app.config.config_dir.join("github.json"),
+        &json!({"repositories":["o/r"], "warm_pull_requests_per_hour":0}),
+    );
+    let response = request(app.clone(), "GET", "/v1/github/repos/o/r/pulls?warm=1", "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = value(response).await;
+    assert_eq!(body["code"], "unavailable");
+    assert_eq!(body["reason"], "github_warm_pulls_disabled");
+    app.sessions.shutdown().unwrap();
+}
+
 pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(

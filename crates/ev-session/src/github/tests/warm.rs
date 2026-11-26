@@ -14,6 +14,9 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
     if phase == "denied" {
         return Reply::Json(404, json!({}));
     }
+    if phase == "short" {
+        return Reply::Json(200, json!([{"id": 1, "number": 1}]));
+    }
     let (tag, numbers) = match (phase, page) {
         ("promoted", "1") => ("promoted", [3, 1]),
         ("promoted", _) => ("tail", [2, 4]),
@@ -56,11 +59,28 @@ fn warm_read_does_not_call_upstream() {
         let second = svc.warm_pulls(OWNER, REPO, 1, false, None).await.unwrap();
         assert_eq!(fixture.count("GET", PULLS), 1);
         assert_eq!(second["source"], "warm");
+        assert_eq!(second["has_more"], true);
+        assert_eq!(second.get("next"), Some(&Value::Null));
+        assert!(second.get("paging").is_none());
         assert_eq!(second["stale"], false);
         assert_eq!(second["fetched_at"], first["fetched_at"]);
         assert!(second["fetched_at"].is_string());
         assert!(second["revision"].is_string());
         assert_eq!(second["revision"], first["revision"]);
+    });
+}
+
+#[test]
+fn warm_short_page_has_no_more() {
+    let fixture = Fixture::start(route);
+    crate::lock(&fixture.world).extra = json!("short");
+    let home = home();
+    let svc = Arc::new(service(&fixture, home.path(), "token"));
+    run(async {
+        let page = svc.warm_pulls(OWNER, REPO, 1, false, None).await.unwrap();
+        assert_eq!(page["source"], "warm");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["has_more"], false);
     });
 }
 

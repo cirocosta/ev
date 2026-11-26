@@ -3,6 +3,15 @@ use crate::github::tests::{Fixture, Reply, Request, World, home, run};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+#[test]
+fn loading_reports_unknown_continuation() {
+    let page = render_first("o/r", None, true, false);
+    assert_eq!(page["source"], "loading");
+    assert_eq!(page.get("has_more"), Some(&Value::Null));
+    assert_eq!(page.get("next"), Some(&Value::Null));
+    assert!(page.get("paging").is_none());
+}
+
 fn lists(_: &mut World, request: &Request, _: &str) -> Reply {
     let rows = if request.path == "/repos/o/maximal/pulls" {
         (1..=30)

@@ -199,6 +199,11 @@ GitHub configuration or access. On the selected EV server, add `warm=1` to
 Unflagged lists and other filters are unchanged. Opt-in list replies are
 `Cache-Control: no-store`.
 
+If the capability is absent, use the unflagged list. A server with
+`warm_pull_requests_per_hour: 0` still advertises the contract but returns
+HTTP `503` with `code: "unavailable"` and `reason: "github_warm_pulls_disabled"`.
+Use the unflagged list on that reason, not on other `503` responses.
+
 | Field | Meaning |
 | --- | --- |
 | `source` | `warm` is a saved first page; `live` is a revalidated first page or a live tail; `loading` means there are no servable rows yet and the initial check is still running. Do not treat loading as an empty repository. |
@@ -206,6 +211,7 @@ Unflagged lists and other filters are unchanged. Opt-in list replies are
 | `revision` | Opaque version of the first page's ordered rows and continuation. Unchanged checks advance `fetched_at` without changing this version. Live tails echo it. |
 | `stale` | On page 1 with a snapshot: the last check failed or the last success is at least six minutes old. |
 | `checking` | On page 1: a check is in flight. If `source` is `loading`, retry the first page. A cold or explicit refresh wait is capped at five seconds. |
+| `has_more` | On a warm reply, `true` if the saved page had a continuation, otherwise `false`. On a loading reply, `null` because there is no servable saved page. This hint does not authorize paging. |
 | `next`, `paging` | A warm or loading first page has `next: null` and no `paging`. Only a successful live first page can start a paging run. Pass its `paging` unchanged with `warm=1&page=<next>` for each following page. |
 
 Before paging or on pull-to-refresh, request page 1 with `warm=1&refresh=1`.
