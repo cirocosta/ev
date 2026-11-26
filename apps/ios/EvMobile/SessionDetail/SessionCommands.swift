@@ -124,15 +124,21 @@ extension SessionModel {
         (draft.sending, draft.queued) = (true, true)
         draft.failure = nil
         Task {
-            if let why = await respond(draft, sending: command) {
-                draft.failure = why
-                draft.sending = false
-            } else {
+            switch await respond(draft, sending: command) {
+            case .accepted:
                 // still sending, to a sheet opened again before the
                 // journal shows the answer: nothing to send twice.
                 draft.taken = true
+            case let .unconfirmed(message):
+                draft.failure = message
+                draft.sending = false
             }
         }
+    }
+
+    private enum AnswerReceipt {
+        case accepted
+        case unconfirmed(String?)
     }
 
     private static let notWaiting = "This question is no longer waiting."
@@ -148,17 +154,20 @@ extension SessionModel {
     /// for the same question in the same life of the journal, so
     /// identity also pins the journal's lineage. Nothing suspends
     /// between these checks and the send.
-    private func respond(_ draft: QuestionDraft, sending command: Command) async -> String? {
-        guard caughtUp else { return Self.notSent }
-        guard draft === questionDraft, transcript.pendingQuestion?.id == draft.question else { return Self.notWaiting }
+    private func respond(_ draft: QuestionDraft, sending command: Command) async -> AnswerReceipt {
+        guard caughtUp else { return .unconfirmed(Self.notSent) }
+        guard draft === questionDraft, transcript.pendingQuestion?.id == draft.question else {
+            return .unconfirmed(Self.notWaiting)
+        }
         // a reset since the tap: see `holdForReplay`.
-        guard draft.queued else { return Self.notSent }
+        guard draft.queued else { return .unconfirmed(Self.notSent) }
         draft.queued = false
         do {
             try await submit(command)
-            return nil
+            return .accepted
         } catch {
-            return Self.saying(error)?.summary
+            // cancellation has no display text, but it gives no receipt.
+            return .unconfirmed(Self.saying(error)?.summary)
         }
     }
 
