@@ -5,10 +5,8 @@ struct QuestionSheet: View {
     let question: Question
     let model: SessionModel
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: [Set<Int>]
-    @State private var notes: [String]
-    @State private var sending = false
-    @State private var failure: String?
+    /// The session's draft for this question: closing the sheet keeps it.
+    @State private var draft: QuestionDraft
     @State private var detent: PresentationDetent
 
     init(question: Question, model: SessionModel) {
@@ -17,20 +15,22 @@ struct QuestionSheet: View {
         // tall: more room for the options and less to scroll; a person
         // can pull it down to see the feed (#1551).
         _detent = State(initialValue: .large)
-        _chosen = State(initialValue: Array(repeating: [], count: question.questions.count))
-        _notes = State(initialValue: Array(repeating: "", count: question.questions.count))
+        // a question the session no longer holds gets a draft of its own.
+        let kept = model.questionDraft.flatMap { $0.question == question.id ? $0 : nil }
+        _draft = State(initialValue: kept ?? QuestionDraft(question))
     }
 
     var body: some View {
-        NavigationStack {
+        @Bindable var draft = draft
+        return NavigationStack {
             Form {
-                if let failure {
+                if let failure = draft.failure {
                     Label(failure, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Theme.failed)
                     // control is the person's to take: then they answer again.
                     if failure == SessionModel.controlRefusal {
                         Button("Take Control") {
-                            Task { self.failure = await model.takeControl() }
+                            Task { draft.failure = await model.takeControl() }
                         }
                         .disabled(model.claiming)
                         .accessibilityIdentifier("take-control")
@@ -42,11 +42,11 @@ struct QuestionSheet: View {
                             Button {
                                 toggle(i, j, multiple: q.multiple)
                             } label: {
-                                OptionLabel(option: option, multiple: q.multiple, selected: chosen[i].contains(j))
+                                OptionLabel(option: option, multiple: q.multiple, selected: draft.chosen[i].contains(j))
                             }
-                            .accessibilityAddTraits(chosen[i].contains(j) ? .isSelected : [])
+                            .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
                         }
-                        TextField("Your own words", text: $notes[i], axis: .vertical)
+                        TextField("Your own words", text: $draft.notes[i], axis: .vertical)
                             .accessibilityIdentifier("own-words-\(i)")
                     } header: {
                         Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
@@ -62,9 +62,9 @@ struct QuestionSheet: View {
                 // close button, which costs nothing.
                 Section {
                     Button("Decline to Answer", role: .destructive) {
-                        submit { await model.withdraw(question) }
+                        model.decline(draft)
                     }
-                    .disabled(sending)
+                    .disabled(draft.sending)
                 }
                 .listRowBackground(Theme.raised)
             }
@@ -76,7 +76,7 @@ struct QuestionSheet: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             // once per change, not once per option that watches it.
-            .sensoryFeedback(.selection, trigger: chosen)
+            .sensoryFeedback(.selection, trigger: draft.chosen)
             .navigationTitle("Question")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -90,16 +90,15 @@ struct QuestionSheet: View {
             // system's own sheets put their one action.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Button {
-                    let sent = replies
-                    submit { await model.answer(question, replies: sent) }
+                    model.answer(draft)
                 } label: {
-                    Text(sending ? "Sending" : "Send Answer")
+                    Text(draft.sending ? "Sending" : "Send Answer")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, Space.tight)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(sending || !answeredAll)
+                .disabled(draft.sending || !draft.answeredAll)
                 .accessibilityIdentifier("send-answer")
                 .padding(.horizontal, Space.card)
                 .padding(.top, Space.close)
@@ -110,43 +109,59 @@ struct QuestionSheet: View {
             }
         }
         .presentationDetents([.medium, .large], selection: $detent)
-    }
-
-    /// Sends, and dismisses only once the server accepted: on a failure
-    /// the choices stay and the error shows here.
-    private func submit(_ send: @escaping () async -> String?) {
-        sending = true
-        failure = nil
-        Task {
-            if let why = await send() {
-                failure = why
-                sending = false
-            } else {
+        // the server took this question's answer or decline. a reply of
+        // another question's draft never closes this one.
+        .onChange(of: draft.taken, initial: true) { _, taken in
+            if taken {
                 dismiss()
             }
         }
     }
 
-    private var replies: [Reply] {
-        question.questions.indices.map { Reply(chosen: chosen[$0], note: notes[$0]) }
-    }
-
-    /// By the replies that would be sent, so the button turns on only for
-    /// an answer that says something.
-    private var answeredAll: Bool {
-        replies.allSatisfy(\.answers)
-    }
-
     private func toggle(_ i: Int, _ j: Int, multiple: Bool) {
         if multiple {
-            if chosen[i].contains(j) {
-                chosen[i].remove(j)
+            if draft.chosen[i].contains(j) {
+                draft.chosen[i].remove(j)
             } else {
-                chosen[i].insert(j)
+                draft.chosen[i].insert(j)
             }
         } else {
-            chosen[i] = chosen[i].contains(j) ? [] : [j]
+            draft.chosen[i] = draft.chosen[i].contains(j) ? [] : [j]
         }
+    }
+}
+
+/// What a person chose and wrote for one waiting question, and the state
+/// of its send. The session holds it, not the sheet, so closing the sheet
+/// by its button or a swipe loses nothing (#1547). It lives in memory
+/// only, and only while its question waits: another question gets a new
+/// one, and an answer recorded ends it.
+@MainActor @Observable
+final class QuestionDraft {
+    let question: String
+    var chosen: [Set<Int>]
+    var notes: [String]
+    /// An answer or a decline on its way: one at a time.
+    var sending = false
+    /// Why the last one was refused; the edits stay for a retry.
+    var failure: String?
+    /// The server took an answer or a decline.
+    var taken = false
+
+    init(_ question: Question) {
+        self.question = question.id
+        chosen = Array(repeating: [], count: question.questions.count)
+        notes = Array(repeating: "", count: question.questions.count)
+    }
+
+    var replies: [Reply] {
+        chosen.indices.map { Reply(chosen: chosen[$0], note: notes[$0]) }
+    }
+
+    /// By the replies that would be sent, so Send turns on only for an
+    /// answer that says something.
+    var answeredAll: Bool {
+        replies.allSatisfy(\.answers)
     }
 }
 
