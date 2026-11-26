@@ -3769,29 +3769,29 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
         StatusCode::OK
     );
     claim(&app, id).await;
-    let get = |url: String| {
+    let get = |url: String, status| {
         let app = app.clone();
         async move {
             let response = request(app, "GET", &url, "").await;
-            assert_eq!(response.status(), StatusCode::OK, "{url}");
+            assert_eq!(response.status(), status, "{url}");
             value(response).await
         }
     };
     let url = format!("/v1/sessions/{id}/file");
-    let head = |path, file: &Value| {
-        get(format!(
-            "{url}/head?path={path}&version={}",
-            file["head_version"].as_str().unwrap()
-        ))
+    let read = |query| get(format!("{url}?{query}"), StatusCode::OK);
+    let read_head = |path, file: &Value, status| {
+        let version = file["head_version"].as_str().unwrap();
+        get(format!("{url}/head?path={path}&version={version}"), status)
     };
+    let head = |path, file: &Value| read_head(path, file, StatusCode::OK);
     let _budget = crate::files::RelaxedHeadBudget::for_root(&repo);
     let calls = || GIT_CALLS.lock().unwrap()[&repo];
     GIT_CALLS.lock().unwrap().insert(repo.clone(), 0);
-    let working = get(format!("{url}?path=alias&git_head=defer")).await;
+    let working = read("path=alias&git_head=defer").await;
     assert_eq!(calls(), 0, "deferred read ran Git");
     assert_eq!(working["content"], "working");
     assert!(working.get("git_head").is_none());
-    let combined = get(format!("{url}?path=alias")).await;
+    let combined = read("path=alias").await;
     assert!(calls() > 0, "the counter must see combined reads");
     assert_eq!(working["version"], combined["version"]);
     assert!(combined.get("head_version").is_none());
@@ -3806,7 +3806,7 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     let before = calls();
     assert_eq!(head("alias", &working).await, json!({"git_head": null}));
     assert_eq!(calls(), before, "version mismatch ran Git");
-    let retargeted = get(format!("{url}?path=alias")).await;
+    let retargeted = read("path=alias").await;
     assert_eq!(retargeted["content"], working["content"]);
     assert_ne!(retargeted["version"], working["version"]);
     assert_eq!(retargeted["git_head"], "second");
@@ -3814,13 +3814,13 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     // Git keys its baseline by path, even when the working inode is shared.
     std::fs::remove_file(repo.join("b")).unwrap();
     std::fs::hard_link(repo.join("a"), repo.join("b")).unwrap();
-    let linked = get(format!("{url}?path=alias&git_head=defer")).await;
+    let linked = read("path=alias&git_head=defer").await;
     assert_eq!(linked["version"], working["version"]);
     let before = calls();
     assert_eq!(head("alias", &working).await, json!({"git_head": null}));
     assert_eq!(calls(), before, "resolved path mismatch ran Git");
 
-    let untracked = get(format!("{url}?path=untracked&git_head=defer")).await;
+    let untracked = read("path=untracked&git_head=defer").await;
     assert_eq!(head("untracked", &untracked).await, json!({"git_head": ""}));
     let before = calls();
     // keep the inode, length, and mtime so only the content can invalidate HEAD.
@@ -3831,31 +3831,15 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     );
     assert_eq!(calls(), before, "same-length edit ran Git");
 
-    let valid = get(format!("{url}?path=untracked&git_head=defer")).await;
+    let valid = read("path=untracked&git_head=defer").await;
     let before = calls();
     rewrite_preserving_mtime(&repo.join("untracked"), b"o\xffd");
-    let version = valid["head_version"].as_str().unwrap();
-    let response = request(
-        app.clone(),
-        "GET",
-        &format!("{url}/head?path=untracked&version={version}"),
-        "",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    read_head("untracked", &valid, StatusCode::BAD_REQUEST).await;
     assert_eq!(calls(), before, "invalid UTF-8 ran Git");
 
     std::fs::remove_file(repo.join("untracked")).unwrap();
     let before = calls();
-    let version = untracked["head_version"].as_str().unwrap();
-    let response = request(
-        app,
-        "GET",
-        &format!("{url}/head?path=untracked&version={version}"),
-        "",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    read_head("untracked", &untracked, StatusCode::NOT_FOUND).await;
     assert_eq!(calls(), before, "missing file ran Git");
     GIT_CALLS.lock().unwrap().remove(&repo);
 }
