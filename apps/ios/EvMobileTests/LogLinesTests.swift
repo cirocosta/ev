@@ -29,6 +29,10 @@ struct LogLinesTests {
         let long = (1 ... 20).map { "step \($0)" }
         check("")
         check("\n\nplain\n\n")
+        check("café\r\nwarning…\r\n")
+        check("e\u{301} and 🇨🇦\nlast\r")
+        check("##[warning]a warning stays plain\n")
+        check("prepare\r\n##[er\u{200D}ror]encoded\n")
         check(long.joined(separator: "\n"))
         check((long + ["##[error]boom"] + long).joined(separator: "\n"))
         check((["", ""] + long + ["##[error]one", "x", "##[error]two", ""]).joined(separator: "\n"))

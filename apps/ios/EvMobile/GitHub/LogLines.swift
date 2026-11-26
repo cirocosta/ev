@@ -1,4 +1,5 @@
 import EvKit
+import Foundation
 import SwiftUI
 
 /// A log segment made ready to show: split once, its error lines colored,
@@ -15,15 +16,27 @@ struct LogLines: Sendable {
 
     /// The lines shown above the first error, for context.
     static let context = 6
+    private static let errorMarker = "##[error]"
 
     init(_ text: String) {
+        // preserve canonical marker matching in logs with non-ASCII text.
+        let hasMarker = text.range(of: Self.errorMarker, options: .literal) != nil
+            || (text.utf8.contains { $0 >= 0x80 } && text.contains(Self.errorMarker))
+        if !hasMarker {
+            // splitting and rejoining a plain segment adds one final break.
+            let plain = AttributedString(text + "\n")
+            whole = plain
+            focused = plain
+            hidden = 0
+            return
+        }
         var whole = AttributedString()
         var firstError: Int?
         var starts: [AttributedString.Index] = []
         for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             starts.append(whole.endIndex)
             var part = AttributedString(line + "\n")
-            if line.contains("##[error]") {
+            if line.contains(Self.errorMarker) {
                 firstError = firstError ?? n
                 part.foregroundColor = Theme.failed
                 part.font = .caption2.monospaced().bold()
