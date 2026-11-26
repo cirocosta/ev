@@ -85,6 +85,9 @@ public extension GitHub {
         public var target: DraftTarget
         public var title: String
         public var body: String
+        public var pullHead: String?
+        public var pullBase: String?
+        public var pullIsDraft: Bool?
         public var revision = 0
         /// For an edit: the values it began from.
         public var base: Expect?
@@ -104,6 +107,21 @@ public extension GitHub {
             }
             if let body, body != self.body {
                 self.body = body
+                revision += 1
+            }
+        }
+
+        public mutating func editPull(head: String? = nil, base: String? = nil, isDraft: Bool? = nil) {
+            if let head, head != pullHead {
+                pullHead = head
+                revision += 1
+            }
+            if let base, base != pullBase {
+                pullBase = base
+                revision += 1
+            }
+            if let isDraft, isDraft != pullIsDraft {
+                pullIsDraft = isDraft
                 revision += 1
             }
         }

@@ -29,7 +29,7 @@ HEAD = "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912"
 BASE = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 REPO = "/repos/fixture/app"
 
-state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0, "drop": False}
+state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0, "drop": False, "pulls": {}}
 lock = threading.Lock()
 
 
@@ -126,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         with lock:
             made = [c for c in state["comments"][number] if now - c["_at"] >= state["lag"]]
-        return FIRST_COMMENTS[number] + [{k: v for k, v in c.items() if k != "_at"} for c in made]
+        return FIRST_COMMENTS.get(number, []) + [{k: v for k, v in c.items() if k != "_at"} for c in made]
 
     def do_GET(self):
         url = urlparse(self.path)
@@ -143,7 +143,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, rows)
         if path == REPO + "/pulls":
             wanted = query.get("state", ["open"])[0]
-            rows = [p for p in PULLS if wanted == "all" or (p["state"] == "open") == (wanted == "open")]
+            with lock:
+                pulls = list(reversed(state["pulls"].values())) + PULLS
+            rows = [p for p in pulls if wanted == "all" or (p["state"] == "open") == (wanted == "open")]
             return self.reply(200, rows)
         m = re.fullmatch(REPO + r"/issues/(\d+)", path)
         if m and int(m.group(1)) in (5, 7):
@@ -159,6 +161,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, REVIEWS)
         if path == REPO + "/pulls/42/comments":
             return self.reply(200, INLINE)
+        m = re.fullmatch(REPO + r"/pulls/(\d+)(?:/(reviews|comments))?", path)
+        if m:
+            with lock:
+                created = state["pulls"].get(int(m.group(1)))
+            if created:
+                return self.reply(200, [] if m.group(2) else created)
         if path == REPO + f"/commits/{HEAD}/check-runs":
             return self.reply(200, {"check_runs": [
                 {"id": 502, "name": "lint", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"},
@@ -200,6 +208,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if path == REPO + "/pulls":
+            if not all(body.get(key) for key in ("head", "base", "title")):
+                return self.reply(422, {"message": "A title, head and base are required"})
+            with lock:
+                number = 44 + len(state["pulls"])
+                head = body["head"].split(":", 1)[-1]
+                pull = {
+                    **PULL,
+                    "id": 10000 + number, "number": number, "title": body["title"],
+                    "html_url": f"https://github.com/fixture/app/pull/{number}",
+                    "body": body.get("body", ""), "user": user("fixture-bot"),
+                    "draft": body.get("draft", False), "comments": 0,
+                    "head": {**PULL["head"], "ref": head, "label": body["head"] if ":" in body["head"] else f"fixture:{head}"},
+                    "base": {**PULL["base"], "ref": body["base"], "label": f"fixture:{body['base']}"},
+                }
+                state["pulls"][number] = pull
+                state["comments"][number] = []
+            return self.reply(201, pull)
         if path == "/graphql":
             if body.get("query", "").startswith("query OpenCounts"):
                 return self.reply(200, {"data": {"repository": {

@@ -15,21 +15,17 @@ struct ItemListPage: View {
     var start: ((URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void)?
     /// Reads a page in place of the server: the gallery's fixtures.
     var read: ((GitHub.ListTicket) async -> Result<GitHub.Page, Error>?)?
+    /// Lets a gallery fixture trigger the same refresh as a pull gesture.
+    var refreshRequest: Int?
     @State private var list = GitHub.ListModel()
     @State private var state = "open"
     @State private var visible = VisibleRows()
     @State private var selecting = false
     @State private var picked: Set<EvClient.GitHubIssueInput> = []
-    @State private var preparing = false
-    @State private var selectionError: String?
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                if let selectionError {
-                    Text(selectionError).font(.footnote).foregroundStyle(Theme.failed)
-                        .listRowBackground(Color.clear)
-                }
                 if let freshness = list.freshness {
                     // a header, not a row: the rows' card keeps its corners.
                     Section {
@@ -70,12 +66,12 @@ struct ItemListPage: View {
             .background { Theme.background.ignoresSafeArea() }
             .overlay { placeholder }
             .navigationTitle(kind == .issue ? "Issues" : "Pull Requests")
-            .navigationSubtitle(repository.fullName)
+            .navigationSubtitle(listSubtitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if selecting {
-                        Button("Done") { endSelection() }.disabled(preparing)
+                        Button("Done") { endSelection() }
                     } else {
                         Picker("State", selection: $state) {
                             Text("Open").tag("open")
@@ -90,14 +86,13 @@ struct ItemListPage: View {
                     ToolbarItem(placement: .bottomBar) {
                         if selecting {
                             Button(
-                                preparing ? "Preparing…" : picked
-                                    .isEmpty ? "Plan Selected Issues" :
+                                picked.isEmpty ? "Plan Selected Issues" :
                                     "Plan \(picked.count) \(picked.count == 1 ? "Issue" : "Issues")",
                                 systemImage: "checklist"
                             ) {
-                                preparing = true
+                                startPicked()
                             }
-                            .disabled(picked.isEmpty || preparing)
+                            .disabled(picked.isEmpty)
                             .accessibilityIdentifier("plan-selected-issues")
                         } else {
                             Button("Select Issues", systemImage: "checkmark.circle") { selecting = true }
@@ -107,6 +102,7 @@ struct ItemListPage: View {
                 }
             }
             .refreshable { list.refresh() }
+            .onChange(of: refreshRequest) { list.refresh() }
             .task(id: query) {
                 let displayed = query
                 guard list.show(displayed) == nil, read == nil,
@@ -114,11 +110,6 @@ struct ItemListPage: View {
                       !Task.isCancelled, list.query == displayed
                 else { return }
                 list.refresh(keepingTail: true)
-            }
-            .task(id: preparing) {
-                if preparing {
-                    await startPicked()
-                }
             }
             // the read in flight lives with the view: leaving the list
             // or its filter cancels it, a paced retry included.
@@ -134,16 +125,14 @@ struct ItemListPage: View {
                     proxy.scrollTo(anchor.id, anchor: .top)
                 }
             }
-            .onChange(of: list.phase) { _, phase in
-                if case .failed = phase, list.rows.isEmpty {
-                    endSelection()
-                }
-            }
-            .onChange(of: list.rows.map(\.number)) { _, numbers in
-                let listed = Set(numbers)
-                picked = picked.filter { listed.contains($0.number) }
-            }
         }
+    }
+
+    private var listSubtitle: String {
+        guard selecting, !picked.isEmpty else { return repository.fullName }
+        let displayed = Set(list.rows.map(\.number))
+        let outside = picked.count { !displayed.contains($0.number) }
+        return outside == 0 ? "\(picked.count) selected" : "\(picked.count) selected · \(outside) outside loaded pages"
     }
 
     private var rows: some View {
@@ -152,7 +141,7 @@ struct ItemListPage: View {
                 .accessibilityIdentifier("item-\(item.number)")
                 .navigationLinkIndicatorVisibility(.hidden)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: Space.card, bottom: 8, trailing: Space.card))
+                .summaryRowInsets()
                 .listRowSeparator(.hidden, edges: .top)
                 .listRowSeparatorTint(Theme.border, edges: .bottom)
                 .onAppear {
@@ -186,7 +175,7 @@ struct ItemListPage: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(input == nil || preparing)
+            .disabled(input == nil)
             .accessibilityAddTraits(checked ? .isSelected : [])
         } else {
             NavigationLink(value: GitHubRoute.item(server, repository, kind, item.number)) {
@@ -198,35 +187,16 @@ struct ItemListPage: View {
     private func endSelection() {
         selecting = false
         picked = []
-        selectionError = nil
     }
 
-    private func startPicked() async {
-        defer { preparing = false }
+    private func startPicked() {
         guard let start, !picked.isEmpty else { return }
         let chosen = picked.sorted { $0.number < $1.number }
-        let first = chosen[0]
-        selectionError = nil
-        do {
-            let branch: String? = if let defaultBranch {
-                defaultBranch
-            } else {
-                try await client.githubRepository(repository).viewer?.defaultBranch
-            }
-            guard !Task.isCancelled, picked == Set(chosen) else { return }
-            guard let branch, !branch.isEmpty else {
-                selectionError = "GitHub did not provide the repository’s default branch."
-                return
-            }
-            let checkout = EvClient.Repository(url: first.repositoryURL.absoluteString, branch: branch)
-            let links = chosen.map { "- \($0.url.absoluteString)" }.joined(separator: "\n")
-            let prompt = "/plan\nPlan how to address the selected issues:\n\n\(links)"
-            endSelection()
-            start(server, checkout, prompt, chosen)
-        } catch {
-            guard !Task.isCancelled else { return }
-            selectionError = ErrorText(error)?.summary ?? error.localizedDescription
-        }
+        let checkout = EvClient.Repository(url: chosen[0].repositoryURL.absoluteString, branch: defaultBranch ?? "")
+        let links = chosen.map { "- \($0.url.absoluteString)" }.joined(separator: "\n")
+        let prompt = "/plan\nPlan how to address the selected issues:\n\n\(links)"
+        endSelection()
+        start(server, checkout, prompt, chosen)
     }
 
     @ViewBuilder
@@ -324,26 +294,14 @@ struct WarmFreshness: View {
 struct ItemRow: View {
     let item: GitHub.Item
     let showsState: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(item.title)
-                .font(.body.weight(.medium))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-            layout {
-                Text("#\(String(item.number)) · \(item.author?.login ?? "someone")\(comments)")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkDim)
-                if showsState {
-                    StateChip(state: item.state)
-                }
+        let metadata = "#\(item.number) · \(item.author?.login ?? "someone")\(comments)"
+        WorkItemRow(title: item.title, metadata: metadata) {
+            if showsState {
+                StateChip(state: item.state)
             }
         }
-        .padding(.vertical, 2)
     }
 
     private var comments: String {

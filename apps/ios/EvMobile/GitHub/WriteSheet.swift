@@ -1,4 +1,5 @@
 import EvKit
+import PhotosUI
 import SwiftUI
 
 /// Writes one thing to GitHub: a comment, a reply, an edit, a state
@@ -9,6 +10,9 @@ struct WriteSheet: View {
     let repository: GitHub.Repository
     let target: GitHub.DraftTarget
     var base: GitHub.Expect?
+    var defaultBranch: String?
+    var supportsImages = false
+    var completed: ((GitHub.OperationStatus) -> Void)?
     /// Called with the receipt once GitHub has it.
     let done: (GitHub.OperationStatus) -> Void
     /// Every sheet shares the app's drafts; a fixture brings its own.
@@ -17,7 +21,11 @@ struct WriteSheet: View {
     @State private var confirmingResend = false
     /// Why the last Send sent nothing, or the last check found nothing.
     @State private var notSent: ErrorText?
-    @FocusState private var typing: Bool
+    @State private var image: PhotosPickerItem?
+    @State private var imageRetry = 0
+    @State private var uploadingImage = false
+    @State private var imageError: ErrorText?
+    @FocusState private var typing: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -81,7 +89,7 @@ struct WriteSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button(isStateChange ? "Cancel" : "Close") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(sendTitle) { Task { await send() } }
@@ -107,6 +115,11 @@ struct WriteSheet: View {
             // a write in flight when the app last stopped: observe it.
             if draft?.submission != nil {
                 await resume()
+            }
+        }
+        .task(id: PhotoAttempt(item: image, retry: imageRetry)) {
+            if let image {
+                await upload(image)
             }
         }
         .onDisappear {
@@ -135,15 +148,26 @@ struct WriteSheet: View {
             }
             .listRowBackground(Theme.raised)
         } else {
+            if isNewPull {
+                pullFields
+            }
             Section {
                 if takesTitle {
                     TextField("Title", text: binding(\.title))
                         .accessibilityIdentifier("composer-title")
+                        .focused($typing, equals: .title)
                 }
-                TextEditor(text: binding(\.body))
-                    .frame(minHeight: 160)
-                    .accessibilityIdentifier("composer-text")
-                    .focused($typing)
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text(takesTitle ? "Description" : "Comment")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.inkDim)
+                        .accessibilityHidden(true)
+                    TextEditor(text: binding(\.body))
+                        .frame(minHeight: 160)
+                        .accessibilityLabel(takesTitle ? "Description" : "Comment")
+                        .accessibilityIdentifier("composer-text")
+                        .focused($typing, equals: .body)
+                }
             } footer: {
                 VStack(alignment: .leading, spacing: Space.tight) {
                     Text("Sent with the server's GitHub account.")
@@ -160,6 +184,9 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
+            if supportsImages {
+                imageFields
+            }
         }
     }
 
@@ -212,38 +239,26 @@ struct WriteSheet: View {
         }
     }
 
-    private var title: String {
-        switch target.purpose {
-        case "comment": "Comment"
-        case "reply": "Reply"
-        case "line-comment": target.anchor.map { "Comment on Line \($0.line)" } ?? "Comment"
-        case "edit-comment": "Edit Comment"
-        case "edit-item": "Edit"
-        case "new-issue": "New Issue"
-        case "state-closed": "Close"
-        default: "Reopen"
-        }
-    }
-
-    private var sendTitle: String {
-        isStateChange ? title : target.purpose.hasPrefix("edit") ? "Save" : "Send"
-    }
-
     private var isStateChange: Bool {
         target.purpose.hasPrefix("state-")
     }
 
     private var takesTitle: Bool {
-        target.purpose == "edit-item" || target.purpose == "new-issue"
+        target.purpose == "edit-item" || target.purpose == "new-issue" || isNewPull
+    }
+
+    private var isNewPull: Bool {
+        target.purpose == "new-pull"
     }
 
     private var canSend: Bool {
-        guard let draft, !busy else { return false }
-        if draft.isUnknown {
-            return false
-        }
+        guard let draft, !busy, image == nil, !draft.isUnknown else { return false }
         if isStateChange {
             return true
+        }
+        if isNewPull {
+            let (head, base) = pullBranches(draft)
+            guard !head.isEmpty, !base.isEmpty, head != base else { return false }
         }
         let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
         return takesTitle ? !draft.title.trimmingCharacters(in: .whitespaces).isEmpty : !body.isEmpty
@@ -265,7 +280,7 @@ struct WriteSheet: View {
 
     private func send() async {
         // the outcome shows below the text; the keyboard would cover it.
-        typing = false
+        typing = nil
         // the draft as kept, which this sheet's edits were saved to.
         let snapshot = drafts.draft(target, base: base)
         notSent = nil
@@ -324,6 +339,7 @@ struct WriteSheet: View {
         // posted, but the sent draft is still on disk: the sheet stays to
         // say so and to retry the cleanup, rather than closing as if done.
         if finished, !drafts.cleanupPending(target) {
+            completed?(status)
             dismiss()
         }
     }
@@ -387,6 +403,129 @@ private struct PostedNotCleared: View {
 }
 
 private extension WriteSheet {
+    enum Field: Hashable {
+        case title, body, head, base
+    }
+
+    struct PhotoAttempt: Equatable {
+        let item: PhotosPickerItem?
+        let retry: Int
+    }
+
+    var imageFields: some View {
+        Section {
+            PhotosPicker(selection: $image, matching: .images) {
+                Label("Upload Photo", systemImage: "photo")
+            }
+            .disabled(uploadingImage || busy)
+            .accessibilityIdentifier("github-upload-photo")
+            if uploadingImage {
+                ProgressView("Uploading Photo")
+            }
+            if let imageError, image != nil {
+                Text(imageError.summary)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.failed)
+                    .errorDetail(imageError)
+                Button("Try Again") { imageRetry += 1 }
+                    .disabled(uploadingImage || busy)
+                Button("Remove Photo", role: .destructive) {
+                    self.image = nil
+                    self.imageError = nil
+                }
+            }
+        }
+        .listRowBackground(Theme.raised)
+    }
+
+    func upload(_ item: PhotosPickerItem) async {
+        guard !uploadingImage else { return }
+        uploadingImage = true
+        imageError = nil
+        defer { uploadingImage = false }
+        do {
+            guard let bytes = try await item.loadTransferable(type: Data.self) else {
+                imageError = "The selected photo could not be read."
+                return
+            }
+            let photo = try await Composer.prepare(bytes, byteLimit: 10 << 20)
+            try Task.checkCancellation()
+            let sent = try await client.githubUploadImage(repository, bytes: photo.bytes)
+            try Task.checkCancellation()
+            change { kept in
+                let gap = kept.body.isEmpty ? "" : "\n\n"
+                kept.edit(body: kept.body + gap + "![Photo](<\(sent.url.absoluteString)>)")
+            }
+            image = nil
+        } catch {
+            if !Task.isCancelled {
+                imageError = ErrorText(error)
+            }
+        }
+    }
+
+    var title: String {
+        switch target.purpose {
+        case "comment": "Comment"
+        case "reply": "Reply"
+        case "line-comment": target.anchor.map { "Comment on Line \($0.line)" } ?? "Comment"
+        case "edit-comment": "Edit Comment"
+        case "edit-item": "Edit"
+        case "new-issue": "New Issue"
+        case "new-pull": "New Pull Request"
+        case "state-closed": "Close"
+        default: "Reopen"
+        }
+    }
+
+    var sendTitle: String {
+        if isNewPull {
+            return draft?.pullIsDraft == false ? "Create Pull Request" : "Create Draft"
+        }
+        if isStateChange {
+            return "\(title) \(target.kind == .pull ? "Pull Request" : "Issue")"
+        }
+        return target.purpose.hasPrefix("edit") ? "Save" : "Send"
+    }
+
+    var pullFields: some View {
+        Section {
+            branchField(
+                "Compare Branch", field: .head, value: { draft?.pullHead ?? "" },
+                set: { value in change(typing: true) { $0.editPull(head: value) } }
+            )
+            branchField(
+                "Base Branch", field: .base, value: { draft?.pullBase ?? defaultBranch ?? "" },
+                set: { value in change(typing: true) { $0.editPull(base: value) } }
+            )
+            Toggle("Draft Pull Request", isOn: Binding {
+                draft?.pullIsDraft ?? true
+            } set: { value in
+                change { $0.editPull(isDraft: value) }
+            })
+        } footer: {
+            Text("The compare branch must already be on GitHub.")
+        }
+        .listRowBackground(Theme.raised)
+    }
+
+    private func branchField(
+        _ label: String, field: Field, value: @escaping () -> String, set: @escaping (String) -> Void
+    ) -> some View {
+        TextField(label, text: Binding(get: value, set: set))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($typing, equals: field)
+            .accessibilityIdentifier(field == .head ? "composer-head" : "composer-base")
+    }
+
+    func pullBranches(_ draft: GitHub.Draft) -> (String, String) {
+        (
+            (draft.pullHead ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            (draft.pullBase ?? defaultBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
     /// The write a draft asks for, under `id`.
     func operation(_ id: String, _ draft: GitHub.Draft) -> GitHub.Operation {
         let item = target.kind == .pull ? "pull" : "issue"
@@ -424,6 +563,12 @@ private extension WriteSheet {
             o = GitHub.Operation(id: id, kind: "issue.create")
             o.title = draft.title
             o.body = draft.body
+        case "new-pull":
+            o = GitHub.Operation(id: id, kind: "pull.create")
+            o.title = draft.title
+            o.body = draft.body
+            (o.head, o.base) = pullBranches(draft)
+            o.draft = draft.pullIsDraft ?? true
         default:
             o = GitHub.Operation(id: id, kind: "\(item).update")
             o.number = target.number

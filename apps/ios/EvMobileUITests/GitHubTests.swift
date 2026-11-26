@@ -13,6 +13,64 @@ import XCTest
 /// Pass them with the `TEST_RUNNER_` prefix. Screenshots are attached.
 @MainActor
 final class GitHubTests: XCTestCase {
+    func testCreatingADraftPullRequestRestoresBranchEditsAndOpensTheReceipt() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        open(app, repository: "app")
+        let new = app.buttons["github-new-pull"]
+        new.tap()
+        let head = app.textFields["composer-head"]
+        let base = app.textFields["composer-base"]
+        let title = app.textFields["composer-title"]
+        XCTAssertTrue(head.waitForExistence(timeout: 5))
+        head.tap()
+        head.typeText("ios/simulator")
+        let oldBase = base.value as? String ?? ""
+        base.tap()
+        if oldBase == "main" {
+            base.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: oldBase.count))
+        }
+        base.typeText("release")
+        title.tap()
+        title.typeText("Verify native PR creation")
+        app.buttons["Close"].firstMatch.tap()
+
+        new.tap()
+        XCTAssertEqual(head.value as? String, "ios/simulator")
+        XCTAssertEqual(base.value as? String, "release")
+        XCTAssertEqual(title.value as? String, "Verify native PR creation")
+        let create = app.buttons["composer-send"]
+        XCTAssertEqual(create.label, "Create Draft")
+        keep("native-pull-draft", of: app)
+        title.tap()
+        create.tap()
+        XCTAssertTrue(app.buttons["start-session"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.staticTexts["github-item-title"].label, "Verify native PR creation")
+        XCTAssertTrue(app.staticTexts["fixture:ios/simulator into release"].exists)
+        keep("native-pull-receipt", of: app)
+    }
+
+    func testIssueTitleAndDescriptionShareAReadingColumn() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        open(app, repository: "app")
+        app.buttons["github-issues"].firstMatch.tap()
+        let issue = app.buttons["item-7"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 15))
+        issue.tap()
+        let title = app.staticTexts["github-item-title"]
+        let description = app.otherElements["github-description-block-0"]
+        XCTAssertTrue(description.waitForExistence(timeout: 15))
+        keep("issue-reading-column", of: app)
+        XCTAssertFalse(description.frame.isEmpty)
+        XCTAssertEqual(title.frame.minX, description.frame.minX, accuracy: 2)
+        let metadata = app.staticTexts["by maria"]
+        XCTAssertTrue(metadata.exists)
+        XCTAssertLessThanOrEqual(description.frame.minY - metadata.frame.maxY, 36)
+
+        assertLastCommentClearsToolbar(in: app)
+    }
+
     /// lint failed; the job page shows the latest attempt's log. Attempt 1,
     /// whose log the fixture answers four seconds late, is chosen, then the
     /// rerun again at once: when attempt 1's answer lands, attempt 2 stays.
@@ -27,6 +85,7 @@ final class GitHubTests: XCTestCase {
         pull.tap()
         let checks = app.buttons["checks-row"].firstMatch
         XCTAssertTrue(checks.waitForExistence(timeout: 15))
+        XCTAssertGreaterThanOrEqual(checks.frame.height, 44)
         keep("fixture-3-pull-request", of: app)
         checks.tap()
         let summary = app.staticTexts["checks-summary"].firstMatch
@@ -290,4 +349,16 @@ final class GitHubTests: XCTestCase {
     private func logLine(_ app: XCUIApplication, _ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
+}
+
+@MainActor
+private func assertLastCommentClearsToolbar(in app: XCUIApplication) {
+    let comment = app.otherElements["comment-8001"]
+    let toolbar = app.buttons["comment-button"].firstMatch
+    for _ in 0 ..< 4 where !comment.exists || comment.frame.maxY > toolbar.frame.minY {
+        app.swipeUp()
+    }
+    XCTAssertTrue(comment.exists)
+    XCTAssertFalse(comment.frame.isEmpty)
+    XCTAssertLessThanOrEqual(comment.frame.maxY, toolbar.frame.minY, "The last comment clears the toolbar")
 }

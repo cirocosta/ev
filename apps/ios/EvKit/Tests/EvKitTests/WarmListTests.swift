@@ -395,7 +395,7 @@ struct WarmListTests {
         #expect(model.phase.failure == "No access.")
     }
 
-    @Test func aLegacyServerIsUnchanged() throws {
+    @Test func aLegacyServerKeepsItsFirstPageWhileItRefreshes() throws {
         var model = GitHub.ListModel()
         let first = model.open(pulls(warm: false))
         #expect(!first.query.warm && !first.refresh && first.paging == nil)
@@ -403,11 +403,13 @@ struct WarmListTests {
         #expect(model.freshness == nil)
         let second = try model.paged()
         #expect(second.cursor == 2 && !second.refresh && second.paging == nil)
-        model.apply(second, .failure(EvError(status: 404, code: "not_found", message: "gone")))
-        #expect(model.rows.map(\.id) == [a, b], "only a 403 clears a legacy list")
+        model.apply(second, .failure(URLError(.timedOut)))
+        #expect(model.rows.map(\.id) == [a, b])
         let again = try model.revalidated()
-        #expect(again.cursor == 1 && !again.refresh)
-        #expect(model.rows.isEmpty, "a legacy refresh starts over")
+        #expect(again.cursor == 1 && again.refresh && again.paging == nil && !again.query.warm)
+        #expect(model.rows.map(\.id) == [a, b])
+        model.apply(again, .success(reply([b], "live")))
+        #expect(model.rows.map(\.id) == [b])
     }
 
     @Test func onlyOpenPullRequestsAreWarm() {

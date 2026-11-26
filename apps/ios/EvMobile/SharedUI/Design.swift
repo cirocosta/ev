@@ -41,6 +41,10 @@ extension Theme {
 
 /// Type, by role. Body prose sets no font and is the system's body.
 extension Font {
+    /// A detail heading or setup prompt.
+    static let detailTitle = Font.title3.weight(.semibold)
+    /// A result in a list of sessions or work items.
+    static let summaryTitle = Font.body.weight(.medium)
     /// A quiet line about what the session does or did: its status, a
     /// summary of tool calls, a notice. One size, so steps share a shape.
     static let aside = Font.subheadline
@@ -237,8 +241,7 @@ struct Flow: Layout {
         var y = bounds.minY
         for line in lines(of: subviews, in: bounds.width) {
             var x = bounds.midX - line.width / 2
-            for index in line.items {
-                let size = subviews[index].sizeThatFits(.unspecified)
+            for (index, size) in line.items {
                 subviews[index].place(
                     at: CGPoint(x: x, y: y + (line.height - size.height) / 2), proposal: ProposedViewSize(size)
                 )
@@ -249,7 +252,7 @@ struct Flow: Layout {
     }
 
     private struct Line {
-        var items: [Int] = []
+        var items: [(Int, CGSize)] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
     }
@@ -257,7 +260,11 @@ struct Flow: Layout {
     private func lines(of subviews: Subviews, in width: CGFloat) -> [Line] {
         var lines = [Line()]
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            let view = subviews[index]
+            let ideal = view.sizeThatFits(.unspecified)
+            let size = ideal.width > width
+                ? view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+                : ideal
             let grown = lines[lines.count - 1].width + (lines[lines.count - 1].items.isEmpty ? 0 : spacing) + size.width
             if grown > width, !lines[lines.count - 1].items.isEmpty {
                 lines.append(Line())
@@ -265,7 +272,7 @@ struct Flow: Layout {
             var line = lines[lines.count - 1]
             line.width += (line.items.isEmpty ? 0 : spacing) + size.width
             line.height = max(line.height, size.height)
-            line.items.append(index)
+            line.items.append((index, size))
             lines[lines.count - 1] = line
         }
         return lines

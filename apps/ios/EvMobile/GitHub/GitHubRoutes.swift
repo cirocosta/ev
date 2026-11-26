@@ -36,6 +36,7 @@ struct JobRoute: Hashable {
 struct GitHubDestination: View {
     let route: GitHubRoute
     let model: SessionsModel
+    let open: (GitHubRoute) -> Void
     /// Opens the new session page with a repository input and optional draft.
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
 
@@ -43,14 +44,19 @@ struct GitHubDestination: View {
         switch route {
         case let .repository(server, repository):
             if let client = model.client(for: server) {
-                RepositoryPage(client: client, server: server, repository: repository)
+                RepositoryPage(
+                    client: client, server: server, repository: repository, warmPulls: warmPulls(on: server),
+                    supportsImages: supportsImages(on: server),
+                    splitRepositoryRead: model.machines.first { $0.id == server }?.info?.capabilities
+                        .contains(GitHub.repositoryViewsCapability) == true,
+                    open: open
+                )
             }
         case let .list(server, repository, kind, branch):
             if let client = model.client(for: server) {
                 ItemListPage(
                     client: client, server: server, repository: repository, kind: kind,
-                    warm: model.machines.first { $0.id == server }?.info?.capabilities
-                        .contains(GitHub.warmPullsCapability) == true,
+                    warm: warmPulls(on: server),
                     defaultBranch: branch, start: start
                 )
             }
@@ -60,6 +66,7 @@ struct GitHubDestination: View {
                     client: client, server: server, repository: repository, kind: kind, number: number,
                     issueInputsSupported: model.machines.first { $0.id == server }?.info?.capabilities
                         .contains(GitHub.issueInputCapability) == true,
+                    supportsImages: supportsImages(on: server),
                     start: start
                 )
             }
@@ -69,13 +76,23 @@ struct GitHubDestination: View {
             }
         case let .changes(server, repository, pull):
             if let client = model.client(for: server) {
-                PullChangesPage(client: client, repository: repository, number: pull)
+                PullChangesPage(
+                    client: client, repository: repository, number: pull, supportsImages: supportsImages(on: server)
+                )
             }
         case let .job(job):
             if let client = model.client(for: job.server) {
                 JobPage(client: client, route: job)
             }
         }
+    }
+
+    private func warmPulls(on server: URL) -> Bool {
+        model.machines.first { $0.id == server }?.info?.capabilities.contains(GitHub.warmPullsCapability) == true
+    }
+
+    private func supportsImages(on server: URL) -> Bool {
+        model.machines.first { $0.id == server }?.info?.capabilities.contains(GitHub.imageUploadCapability) == true
     }
 }
 
@@ -84,11 +101,55 @@ struct GitHubDestination: View {
 @MainActor @Observable
 final class GitHubCatalog {
     private(set) var found: [URL: [GitHub.Repository]] = [:]
+    @ObservationIgnored private var checked: [URL: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var generation = 0
+
+    private struct Read: Sendable {
+        let machine: URL
+        let result: Result<[GitHub.Repository], Error>
+    }
 
     func load(_ machines: [Machine]) async {
-        for machine in machines {
-            found[machine.id] = await (try? machine.client.githubConnection())?.repositories ?? []
+        generation += 1
+        let mine = generation
+        let active = Set(machines.map(\.id))
+        found = found.filter { active.contains($0.key) }
+        checked = checked.filter { active.contains($0.key) }
+        await withTaskGroup(of: Read.self) { pending in
+            for machine in machines where shouldCheck(machine.id) {
+                let (id, client) = (machine.id, machine.client)
+                pending.addTask {
+                    let result: Result<[GitHub.Repository], Error>
+                    do {
+                        result = try await .success(client.githubConnection().repositories)
+                    } catch {
+                        result = .failure(error)
+                    }
+                    return Read(machine: id, result: result)
+                }
+            }
+            for await read in pending {
+                guard !Task.isCancelled, generation == mine else {
+                    pending.cancelAll()
+                    return
+                }
+                switch read.result {
+                case let .success(repositories):
+                    found[read.machine] = repositories
+                    checked[read.machine] = .now
+                case let .failure(error) where GitHub.Retained<GitHub.Page>.loses(error):
+                    found[read.machine] = nil
+                    checked[read.machine] = .now
+                case .failure:
+                    break
+                }
+            }
         }
+    }
+
+    private func shouldCheck(_ machine: URL) -> Bool {
+        guard let time = checked[machine] else { return true }
+        return time.duration(to: .now) >= .seconds(15)
     }
 }
 
@@ -107,10 +168,10 @@ struct GitHubSection: View {
                     ForEach(catalog.found[machine.id] ?? []) { repository in
                         NavigationLink(value: GitHubRoute.repository(machine.id, repository)) {
                             Label {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: Space.hair) {
                                     Text(repository.fullName)
                                     if machines.count > 1 {
-                                        Text(machine.name).font(.caption).foregroundStyle(Theme.inkDim)
+                                        Text(machine.name).font(.footnote).foregroundStyle(Theme.inkDim)
                                     }
                                 }
                             } icon: {
@@ -118,7 +179,8 @@ struct GitHubSection: View {
                             }
                         }
                         .accessibilityIdentifier("github-repo-\(repository.name)")
-                        .listRowBackground(Theme.raised)
+                        .workItemInsets(top: Space.close, bottom: Space.close)
+                        .listRowBackground(Color.clear)
                     }
                 }
             }
@@ -131,8 +193,30 @@ struct RepositoryPage: View {
     let client: EvClient
     let server: URL
     let repository: GitHub.Repository
-    @State private var creating = false
+    let warmPulls: Bool
+    let supportsImages: Bool
+    let splitRepositoryRead: Bool
+    let open: (GitHubRoute) -> Void
+    @State private var creating: NewItem?
+    @State private var created: GitHubRoute?
     @State private var details = GitHub.Retained<GitHub.RepositoryInfo>()
+    @State private var metadata = GitHub.Retained<GitHub.RepositoryInfo>()
+
+    private var defaultBranch: String? {
+        (splitRepositoryRead ? metadata : details).value?.viewer?.defaultBranch
+    }
+
+    private enum NewItem: String, Identifiable {
+        case issue, pull
+
+        var id: String {
+            rawValue
+        }
+
+        var kind: GitHub.Kind {
+            self == .issue ? .issue : .pull
+        }
+    }
 
     var body: some View {
         List {
@@ -141,37 +225,56 @@ struct RepositoryPage: View {
                     server,
                     repository,
                     .issue,
-                    defaultBranch: details.value?.viewer?.defaultBranch
+                    defaultBranch: defaultBranch
                 )) {
                     row("Issues", symbol: "smallcircle.filled.circle", count: details.value?.openIssues)
                 }
                 .accessibilityIdentifier("github-issues")
+                .workItemInsets(top: Space.close, bottom: Space.close)
                 NavigationLink(value: GitHubRoute.list(server, repository, .pull)) {
                     row("Pull Requests", symbol: "arrow.triangle.pull", count: details.value?.openPulls)
                 }
                 .accessibilityIdentifier("github-pulls")
+                .workItemInsets(top: Space.close, bottom: Space.close)
             }
-            .listRowBackground(Theme.raised)
+            .listRowBackground(Color.clear)
             Section {
-                Button("New Issue", systemImage: "square.and.pencil") { creating = true }
+                Button("New Issue", systemImage: "square.and.pencil") { creating = .issue }
                     .accessibilityIdentifier("github-new-issue")
+                    .workItemInsets()
+                Button("New Pull Request", systemImage: "arrow.triangle.pull") { creating = .pull }
+                    .accessibilityIdentifier("github-new-pull")
+                    .workItemInsets()
             }
-            .listRowBackground(Theme.raised)
+            .listRowBackground(Color.clear)
         }
+        .listStyle(.plain)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadCounts() }
+        .task(id: splitRepositoryRead) { await reloadRepository() }
         .task(id: issues) { await client.prefetchGitHubOpen(issues) }
-        .refreshable { await loadCounts() }
-        .sheet(isPresented: $creating) {
+        .task(id: pulls) { await client.prefetchGitHubOpen(pulls) }
+        .refreshable { await reloadRepository() }
+        .sheet(item: $creating, onDismiss: openCreated) { item in
             WriteSheet(
                 client: client, repository: repository,
-                target: GitHub.DraftTarget(server: server, repository: repository, purpose: "new-issue"),
+                target: GitHub.DraftTarget(
+                    server: server, repository: repository, purpose: "new-\(item.rawValue)",
+                    kind: item == .issue ? nil : .pull
+                ),
+                defaultBranch: defaultBranch,
+                supportsImages: supportsImages,
+                completed: { status in
+                    if let number = status.receipt?.number {
+                        created = .item(server, repository, item.kind, number)
+                    }
+                },
                 done: { _ in
                     Task {
-                        await client.forgetGitHubOpen(issues)
+                        await client.forgetGitHubOpen(item == .issue ? issues : pulls)
                         await loadCounts()
                     }
                 }
@@ -181,6 +284,17 @@ struct RepositoryPage: View {
 
     private var issues: GitHub.ListQuery {
         GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
+    }
+
+    private var pulls: GitHub.ListQuery {
+        GitHub.ListQuery(server: server, repository: repository, kind: .pull, state: "open", warm: warmPulls)
+    }
+
+    private func openCreated() {
+        if let created {
+            self.created = nil
+            open(created)
+        }
     }
 
     private func row(_ title: LocalizedStringKey, symbol: String, count: Int?) -> some View {
@@ -198,14 +312,29 @@ struct RepositoryPage: View {
 
     private func loadCounts() async {
         let generation = details.begin()
-        let result: Result<GitHub.RepositoryInfo, Error>
-        do {
-            result = try await .success(client.githubRepository(repository))
-        } catch {
-            result = .failure(error)
-        }
+        let result = await read(splitRepositoryRead ? .counts : nil)
         guard !Task.isCancelled else { return }
         details.apply(generation, result)
+    }
+
+    private func reloadRepository() async {
+        async let counts: Void = loadCounts()
+        if splitRepositoryRead {
+            let generation = metadata.begin()
+            let result = await read(.viewer)
+            if !Task.isCancelled {
+                metadata.apply(generation, result)
+            }
+        }
+        await counts
+    }
+
+    private func read(_ view: GitHub.RepositoryView?) async -> Result<GitHub.RepositoryInfo, Error> {
+        do {
+            return try await .success(client.githubRepository(repository, view: view))
+        } catch {
+            return .failure(error)
+        }
     }
 }
 
@@ -215,19 +344,14 @@ struct StateChip: View {
     let state: String
 
     var body: some View {
-        Text(state.capitalized)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .foregroundStyle(color)
-            .background(color.opacity(0.14), in: .capsule)
+        WorkItemStatus(title: state.capitalized, tint: color)
             .accessibilityIdentifier("state-\(state)")
     }
 
     private var color: Color {
         switch state {
         case "open": Theme.running
-        case "merged": .purple
+        case "merged": Theme.planMode
         case "draft": Theme.inkDim
         default: Theme.failed
         }
