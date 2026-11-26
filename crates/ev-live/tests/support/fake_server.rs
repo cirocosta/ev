@@ -921,23 +921,7 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    let scripted = {
-        let path = request.path.split('?').next().unwrap_or_default();
-        let path = if path == "/v1/git/review"
-            && serde_json::from_slice::<Value>(&request.body)
-                .is_ok_and(|body| body["operation"]["kind"] == "git_hub_repository")
-        {
-            "/v1/git/review#github"
-        } else {
-            path
-        };
-        shared
-            .state
-            .lock()
-            .routes
-            .get(&(request.method.clone(), path.to_owned()))
-            .cloned()
-    };
+    let scripted = scripted_response(&shared, &request);
     let streamed = {
         let path = request.path.split('?').next().unwrap_or_default();
         let mut state = shared.state.lock();
@@ -975,6 +959,24 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
         return;
     }
     let _ = route(&shared, &mut stream, &request).await;
+}
+
+fn scripted_response(shared: &Shared, request: &Request) -> Option<(u16, Value)> {
+    let path = request.path.split('?').next().unwrap_or_default();
+    let path = if path == "/v1/git/review"
+        && serde_json::from_slice::<Value>(&request.body)
+            .is_ok_and(|body| body["operation"]["kind"] == "git_hub_repository")
+    {
+        "/v1/git/review#github"
+    } else {
+        path
+    };
+    shared
+        .state
+        .lock()
+        .routes
+        .get(&(request.method.clone(), path.to_owned()))
+        .cloned()
 }
 
 async fn release_scripted_response(shared: &Shared, target: &str) -> bool {

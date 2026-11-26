@@ -307,6 +307,16 @@ fn a_cold_page_checks_again_without_a_click() {
 
 #[test]
 fn selection_does_not_retire_the_inflight_tail() {
+    check_parallel_replies(false, false);
+}
+
+#[test]
+fn failure_in_one_lane_keeps_the_other_result() {
+    check_parallel_replies(true, false);
+    check_parallel_replies(false, true);
+}
+
+fn check_parallel_replies(page_fails: bool, detail_fails: bool) {
     for page_first in [false, true] {
         let server = FakeServer::start("alpha");
         let pulls = repo(&server, "paging");
@@ -315,6 +325,28 @@ fn selection_does_not_retire_the_inflight_tail() {
         let mut rig = open_pulls(&server);
         wait_label(&mut rig, "#42 Fix paging");
         server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":2,"source":"live","items":[{"number":41,"title":"From the tail","state":"open","author":{"login":"eli"}}]}));
+        let page_label = if page_fails {
+            server.set_route(
+                "GET",
+                &pulls,
+                502,
+                json!({"code":"unavailable","error":"Tail read failed"}),
+            );
+            "Tail read failed"
+        } else {
+            "#41 From the tail"
+        };
+        let detail_label = if detail_fails {
+            server.set_route(
+                "GET",
+                &detail,
+                502,
+                json!({"code":"unavailable","error":"Conversation read failed"}),
+            );
+            "Conversation read failed"
+        } else {
+            "Discussion on paging"
+        };
         let mut tail = server.hold_next_route(&pulls);
         let mut conversation = server.hold_next_route(&detail);
         rig.click_label("Load More");
@@ -325,16 +357,18 @@ fn selection_does_not_retire_the_inflight_tail() {
         });
         if page_first {
             tail.release.send(()).unwrap();
-            wait_label(&mut rig, "#41 From the tail");
+            wait_label(&mut rig, page_label);
             conversation.release.send(()).unwrap();
         } else {
             conversation.release.send(()).unwrap();
-            wait_label(&mut rig, "Discussion on paging");
+            wait_label(&mut rig, detail_label);
             tail.release.send(()).unwrap();
         }
-        wait_label(&mut rig, "#41 From the tail");
-        wait_label(&mut rig, "Discussion on paging");
+        wait_label(&mut rig, page_label);
+        wait_label(&mut rig, detail_label);
         assert!(rig.center_of("#42 Fix paging").is_some());
+        assert!(rig.center_of(page_label).is_some());
+        assert!(rig.center_of(detail_label).is_some());
     }
 }
 
