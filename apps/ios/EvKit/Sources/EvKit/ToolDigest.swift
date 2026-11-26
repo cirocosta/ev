@@ -44,8 +44,12 @@ public struct ToolDigest: Sendable, Equatable {
     /// `scope` names the server and the session: a fork copies its
     /// source's call ids, and its own results for them, and two servers
     /// can hand out the same ids.
+    ///
+    /// Nil too for a run the working model labelled with its preamble:
+    /// the row shows that, and the device's model is not asked.
     public static func key(of tools: [ToolItem], after: String?, record: UInt64 = 0, scope: String) -> String? {
-        guard after != nil, tools.count >= least, let first = tools.first, let last = tools.last,
+        guard after != nil, tools.count >= least, tools.first?.preamble == nil, let first = tools.first,
+              let last = tools.last,
               !tools.contains(where: \.isRunning)
         else { return nil }
         let run = "\(scope) \(first.call.id)-\(last.call.id)-\(tools.count)"

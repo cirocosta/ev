@@ -234,7 +234,8 @@ public extension ToolItem {
 
 /// What the feed shows: messages as they are, and each run of
 /// consecutive tool calls folded into one group. A call that waits for a
-/// decision stands alone so it is never hidden.
+/// decision stands alone so it is never hidden. A run is the calls of one
+/// preamble: calls with another, or with none, start the next run.
 public enum FeedBlock: Identifiable, Sendable {
     case item(FeedItem)
     case tools(id: String, [ToolItem])
@@ -260,6 +261,9 @@ public extension Transcript {
         }
         for item in items {
             if case let .tool(t) = item.kind, !t.awaitsDecision {
+                if let first = run.first, first.preamble != t.preamble {
+                    flush()
+                }
                 if run.isEmpty {
                     runID = "tools-" + item.id
                 }

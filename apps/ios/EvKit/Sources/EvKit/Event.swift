@@ -276,6 +276,9 @@ public struct ToolCall: Decodable, Hashable, Sendable {
 
 public struct Message: Decodable, Sendable {
     public var role: String
+    /// The provider's phase of an assistant message, such as `commentary`
+    /// for a line before tool calls; empty when none was recorded.
+    public var phase: String
     public var text: String
     public var toolCalls: [ToolCall]
     public var toolCallID: String
@@ -305,6 +308,7 @@ public struct Message: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         role = c.lenient(.role, "")
+        phase = c.lenient(.phase, "")
         text = c.lenient(.text, "")
         toolCalls = c.lenient(.toolCalls, [])
         toolCallID = c.lenient(.toolCallID, "")
@@ -323,7 +327,7 @@ public struct Message: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case role, text, input, failed, interrupted, skipped, attachments, mail, delegation, facts
+        case role, phase, text, input, failed, interrupted, skipped, attachments, mail, delegation, facts
         case toolCalls = "tool_calls"
         case toolCallID = "tool_call_id"
     }

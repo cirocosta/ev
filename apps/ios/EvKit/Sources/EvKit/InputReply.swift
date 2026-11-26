@@ -25,7 +25,7 @@ public extension Transcript {
         var prose: String?
         for item in items[start...] {
             switch item.kind {
-            case let .assistant(text): prose = text
+            case let .assistant(text) where !item.isPreamble: prose = text
             case let .turnEnd(summary):
                 return summary.end.status == "done" ? prose.map(InputReply.text) ?? .none : .none
             default: break
