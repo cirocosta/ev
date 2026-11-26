@@ -120,8 +120,11 @@ fn configure(session: &Session, model: &str, effort: &str) {
 }
 
 fn turn(session: &Arc<Session>, prompt: &str) {
-    session.submit("client", input(prompt)).unwrap();
-    done(session);
+    let request = input(prompt);
+    let id = request.id.clone();
+    session.submit("client", request).unwrap();
+    let end = wait_for_input_turn(session, &id);
+    assert_eq!(end["turn_end"]["status"], "done", "{end}");
 }
 
 fn updates(request: &Value) -> Vec<&str> {
@@ -240,30 +243,44 @@ fn reasoning_effort_resume_and_model_switch_keep_durable_milestones() {
 #[test]
 fn reasoning_effort_retires_only_after_a_durable_compaction() {
     let (capture, root, manager, session) = fixture();
-    let compact = || {
+    let compact = |status: &str| {
+        let id = new_id();
         session
             .submit(
                 "client",
                 Input {
-                    id: new_id(),
+                    id: id.clone(),
                     mode: "queue".into(),
                     compact: true,
                     ..Input::default()
                 },
             )
             .unwrap();
-        done(&session);
+        let end = wait_for_input_turn(&session, &id);
+        assert_eq!(end["turn_end"]["status"], status, "{end}");
+        if status == "error" {
+            assert!(text(&end["turn_end"], "error").contains("fixture compaction failure"));
+        }
+        let checkpoints = session
+            .events()
+            .iter()
+            .rev()
+            .skip_while(|event| event["seq"] != end["seq"])
+            .take_while(|event| event["type"] != "turn.start")
+            .filter(|event| event["type"] == "compact")
+            .count();
+        assert_eq!(checkpoints, usize::from(status == "done"));
     };
     turn(&session, "first");
     turn(&session, "second");
     capture.fail_compaction.store(true, Ordering::Release);
     configure(&session, "gpt-6.2-astra", "max");
-    compact();
+    compact("error");
     configure(&session, SOL, "high");
-    compact();
+    compact("error");
     turn(&session, "keep the pin after failed compaction");
     capture.fail_compaction.store(false, Ordering::Release);
-    compact();
+    compact("done");
     turn(&session, "start a new pin");
 
     let compactions = lock(&capture.compactions);
