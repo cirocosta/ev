@@ -16,6 +16,8 @@
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
+            case githubStaleChecks = "github-stale-checks", githubStaleItem = "github-stale-item"
+            case githubGone = "github-gone", githubDraftUnsaved = "github-draft-unsaved"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
             var id: String {
@@ -38,6 +40,10 @@
                 case .jiraStale: "Jira, Refresh Failed"
                 case .jiraDenied: "Jira, Access Denied"
                 case .jiraTree: "Jira, Story to Epic to Sibling"
+                case .githubStaleChecks: "GitHub Checks, Refresh Failed"
+                case .githubStaleItem: "GitHub Pull Request, Refresh Failed"
+                case .githubGone: "GitHub Pull Request, Access Lost"
+                case .githubDraftUnsaved: "GitHub Draft, Not Saved"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
@@ -105,6 +111,8 @@
                 if let part = JiraGallery.Part(rawValue: section.rawValue) {
                     JiraGallery(part: part)
                 }
+            case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved:
+                GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 if let part = QuestionGallery.Part(rawValue: section.rawValue) {
                     QuestionGallery(part: part)
