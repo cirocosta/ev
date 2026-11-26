@@ -191,8 +191,7 @@ impl Desk {
                     && !self.expansion.blocked()
                     && !self.restore_focus =>
             {
-                self.restore_to = Some(node);
-                self.restore_focus = true;
+                self.palette_return = palette.origin.map(|origin| (origin, node));
             }
             Return::Control(_) | Return::Nowhere => {}
         }
@@ -325,6 +324,23 @@ impl Desk {
         }
     }
 
+    // Escape is read after declaring the modal. Wait for the next underlay
+    // rather than using the declaration still covered by the palette.
+    pub(crate) fn restore_palette_focus(&mut self, ui: &mut Ui) {
+        if let Some((origin, node)) = self.palette_return.take()
+            && self.palette.is_none()
+            && origin == (self.panes.command(), self.command_resource())
+            && self.canvas.is_none()
+            && !self.expansion.blocked()
+            && !self.restore_focus
+            && !ui.restore_control(node)
+            && !self.covered()
+        {
+            self.focus_selected();
+            self.again = true;
+        }
+    }
+
     /// Declares the palette for one frame and carries out what the reader
     /// did.
     pub(crate) fn declare_palette(&mut self, ui: &mut Ui) {
@@ -346,12 +362,11 @@ impl Desk {
         let Some(palette) = &mut self.palette else {
             return;
         };
-        // a native browser stop is focusable without being a Desk control.
+        // Native Browser focus is granted by the host, not a Desk return.
         if let Return::Control(id) = palette.back
-            && ui
-                .geometry()
-                .get(id)
-                .is_none_or(|node| !node.focusable() || !node.interactive())
+            && ui.geometry().get(id).is_some_and(|node| {
+                node.role() == ev_ui::Role::Group && node.focusable() && !node.interactive()
+            })
         {
             palette.back = Return::Nowhere;
         }

@@ -103,6 +103,44 @@ fn escape_from_the_palette_returns_focus_to_its_chrome_invoker() {
 }
 
 #[test]
+fn palette_falls_back_when_its_invoker_loses_focusability_on_close() {
+    struct Invoker(bool);
+
+    impl ev_desk::meter::Script for Invoker {
+        fn frame(
+            &mut self,
+            desk: &mut ev_desk::app::Desk,
+            ui: &mut ev_ui::Ui,
+            _: Option<&ev_desk::meter::FrameSample>,
+        ) {
+            let id = ev_ui::Id::new("test-palette-invoker");
+            let style =
+                ev_ui::Style::row().size(ev_ui::Sizing::Fixed(40.0), ev_ui::Sizing::Fixed(24.0));
+            if self.0 && desk.palette().is_none() {
+                ui.container(id, &style, |_| {});
+            } else {
+                ui.clickable(id, ev_ui::Role::Button, "Invoker", &style, |_, _| {});
+                if desk.palette().is_some() {
+                    self.0 = true;
+                } else {
+                    ui.focus(id);
+                }
+            }
+        }
+    }
+
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    rig.desk().set_script(Box::new(Invoker(false)));
+    rig.nudge();
+    open(&mut rig);
+    press(&mut rig, Key::Escape);
+    assert!(rig.desk().palette().is_none());
+    rig.type_text("fallback");
+    assert_eq!(composer_text(&mut rig), "fallback");
+}
+
+#[test]
 fn the_palette_is_modal_and_a_click_outside_closes_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();

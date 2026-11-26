@@ -826,6 +826,23 @@ impl Ui<'_> {
         true
     }
 
+    /// Returns focus to a control already declared in this build. A newer
+    /// focus request wins, and focus-only stops such as native viewports
+    /// cannot be restored through this path.
+    pub fn restore_control(&mut self, node: Id) -> bool {
+        if self.core.focus_requests_suppressed || self.core.inter.pending_focus.is_some() {
+            return true;
+        }
+        let table = &self.core.table;
+        if !table.find(node).is_some_and(|at| {
+            table.has(at, flag::FOCUS) && table.has(at, flag::HIT)
+        }) {
+            return false;
+        }
+        self.core.inter.pending_focus = Some((node, 0));
+        true
+    }
+
     /// What the frame before did: counters for a status bar. They lag the
     /// frame being built by one.
     pub fn stats(&self) -> &crate::FrameStats {
