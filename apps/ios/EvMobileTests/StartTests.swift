@@ -3,6 +3,16 @@ import EvKit
 import Foundation
 import Testing
 
+@Test func planningDraftSeparatesTheDirectiveFromTheFirstMessage() {
+    let draft = Draft(text: "/plan\n  Plan a fix for #7.  ", revision: 1)
+    #expect(draft.plans)
+    #expect(draft.message == "Plan a fix for #7.")
+    #expect(Draft(text: "/plan\n  ", revision: 1).message.isEmpty)
+    let literal = Draft(text: "/plan/notes", revision: 1)
+    #expect(!literal.plans)
+    #expect(literal.message == "/plan/notes")
+}
+
 private let ev = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
 private let a = URL(string: "http://a:7448")!
 private let b = URL(string: "http://b:7448")!
@@ -50,6 +60,18 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     #expect(quiet && same.settings == router)
 }
 
+@Test func aRetryKeepsPlanningWithTheOriginalDraft() {
+    var attempt = next(after: nil, [ev], target: a)
+    let plan = Draft(text: "/plan\nPlan a fix.", revision: 0)
+    let edit = Draft(text: "Fix it now.", revision: 1)
+    let sent = attempt.confirms(router, projectID: nil, permissions: nil, prompt: plan)
+    let warned = !attempt.confirms(router, projectID: nil, permissions: nil, prompt: edit)
+    #expect(attempt.sentAs.contains("Plan mode"))
+    let resumed = attempt.confirms(router, projectID: nil, permissions: nil, prompt: edit)
+    #expect(sent && warned && resumed)
+    #expect(attempt.prompt == plan)
+}
+
 /// What goes on the wire names the provider, except the server's usual.
 @Test
 func aStartNamesTheProviderOfItsModel() {
@@ -91,7 +113,7 @@ func anAnswerIsSpokenAsProse() {
     #expect(LiveVoice.spoken(answer) == "Done\nI fixed two tests in store.\none\ntwo\nThere is code on screen.")
 }
 
-/// A plain start, into its own folder or a directory, keeps one identity
+/// A start into its own folder keeps one identity
 /// across a lost reply, as a repository start does: the retry goes to the
 /// same machine under the same id, though another machine now ranks
 /// first. Another place or project is another start (#1499).
@@ -101,7 +123,6 @@ func aPlainStartKeepsOneIdentityAcrossALostReply() {
     #expect(first.confirms(router) && first.settings == router)
     let retry = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: b)
     #expect(retry == first && retry.machine == a)
-    #expect(Attempt.next(after: first, place: .directory("/w"), project: nil, chosen: nil, target: a).id != first.id)
     #expect(Attempt.next(after: first, place: .ownFolder, project: "p", chosen: nil, target: a).id != first.id)
     // picking another machine by hand is a new start, not a failover.
     #expect(Attempt.next(after: first, place: .ownFolder, project: nil, chosen: b, target: b).id != first.id)
@@ -196,10 +217,10 @@ func resumeIsOnlyForTheIntentKept() {
     _ = kept.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "A", revision: 1))
     #expect(kept.matches(place: .ownFolder, project: "App", live: false, chosen: nil), "same intent: Resume")
     #expect(!kept.matches(place: .ownFolder, project: "Other", live: false, chosen: nil), "another project")
-    #expect(!kept.matches(place: .directory("/w"), project: "App", live: false, chosen: nil), "another place")
+    #expect(!kept.matches(place: .repositories([ev]), project: "App", live: false, chosen: nil), "another place")
     #expect(!kept.matches(place: .ownFolder, project: "App", live: true, chosen: nil), "a voice start")
     // changed intent with new words: a new attempt, which sends those words.
-    var fresh = Attempt.next(after: kept, place: .directory("/w"), project: "App", chosen: nil, target: a)
+    var fresh = Attempt.next(after: kept, place: .repositories([ev]), project: "App", chosen: nil, target: a)
     _ = fresh.confirms(router, projectID: "pA", permissions: "ask", prompt: Draft(text: "B", revision: 4))
     #expect(fresh.id != kept.id && fresh.prompt?.text == "B")
 }

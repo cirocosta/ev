@@ -89,7 +89,6 @@ final class AccessibilityTests: XCTestCase {
         let found = audit(app, page: "home")
         XCTAssertTrue(found.contains { !$0.hasSuffix(" (in bar)") }, "the audit let a 12-point unnamed button pass")
         XCTAssertTrue(found.contains { $0.hasSuffix(" (in bar)") }, "the audit let a broken button of the bar pass")
-        XCTAssertFalse(found.contains { $0.contains("Actions Menu") }, "the system's title menu is the system's")
     }
 
     /// Findings that are the system's own and not the app's to fix, each
@@ -97,16 +96,14 @@ final class AccessibilityTests: XCTestCase {
     private func isTheSystems(_ issue: XCUIAccessibilityAuditIssue, page: String, in app: XCUIApplication) -> Bool {
         guard let element = issue.element else { return false }
         let bar = app.navigationBars.firstMatch
-        // the title is named for the bar's title, with its menu after it
-        // ("gpt-6.1-terra, Actions Menu"); the app's own buttons in the bar
-        // are audited as any other (#1542).
+        // the system labels a title's menu with the bar title followed by
+        // "Actions Menu". the app's own buttons are still audited (#1542).
         let title = bar.identifier
         let isTitle = bar.frame.contains(element.frame) && !title.isEmpty
             && (element.label == title || element.label.hasPrefix(title + ","))
         switch issue.auditType {
         // the navigation bar's title with its menu, which the system
-        // sizes and labels from the model's name.
-        // the same on a session, whose title opens its details.
+        // sizes and labels. a session's title opens its details.
         case .hitRegion, .sufficientElementDescription:
             return page != "list" && isTitle && element.elementType == .button
         default:

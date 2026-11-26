@@ -38,14 +38,14 @@
                 frame("A pull request whose refresh failed") {
                     ItemPage(
                         client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
-                        number: 42, start: { _, _ in }, fetch: { throw Self.busy }, shown: Self.seeded(Self.pull)
+                        number: 42, start: { _, _, _ in }, fetch: { throw Self.busy }, shown: Self.seeded(Self.pull)
                     )
                 }
             case .gone:
                 frame("A pull request the credential may no longer read") {
                     ItemPage(
                         client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
-                        number: 42, start: { _, _ in },
+                        number: 42, start: { _, _, _ in },
                         fetch: {
                             throw EvError(
                                 status: 403, code: "forbidden",

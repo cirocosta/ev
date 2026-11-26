@@ -14,25 +14,25 @@ enum Route: Hashable {
     case sessions(Scope)
     /// The new session page, its defaults from where it was opened.
     case new(Scope)
-    /// The new session page on a machine, with a pull request as its input.
-    case pull(URL, String)
+    /// The new session page with an input and an optional starting draft.
+    case prepared(URL, EvClient.Repository, draft: String?)
 
     /// The route is a new session page, which a widget launch leaves as
     /// it is, with its draft.
     var composes: Bool {
         switch self {
         case .sessions: false
-        case .new, .pull: true
+        case .new, .prepared: true
         }
     }
 
     /// How the page opens when the route is pushed, given the opening a
     /// launch left pending. A capture request belongs to the launch that
     /// asked for it, which leads to the new session page: a page started
-    /// from a pull request begins typing.
+    /// from a GitHub item begins typing.
     func opening(pending: Launch.Opening) -> Launch.Opening {
         switch self {
-        case .pull: .typing
+        case .prepared: .typing
         case .sessions, .new: pending
         }
     }
@@ -100,10 +100,10 @@ struct Board: View {
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
                     on(route.server) { _ in
-                        GitHubDestination(route: route, model: model) { server, url in
-                            let pull = Route.pull(server, url)
-                            opening = pull.opening(pending: opening)
-                            path.append(pull)
+                        GitHubDestination(route: route, model: model) { server, input, draft in
+                            let page = Route.prepared(server, input, draft: draft)
+                            opening = page.opening(pending: opening)
+                            path.append(page)
                         }
                     }
                 }
@@ -255,13 +255,13 @@ struct Board: View {
                 open: { path.append($0) },
                 showSessions: { path.removeLast() }
             )
-        case let .pull(server, url):
+        case let .prepared(server, input, draft):
             NewSessionView(
                 opening: $opening,
                 model: model, scope: .machine(server),
                 open: { path.append($0) },
                 showSessions: { path.removeLast() },
-                preset: EvClient.Repository(pullRequest: url)
+                preset: input, prefill: draft
             )
         }
     }

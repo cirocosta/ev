@@ -88,7 +88,7 @@ struct ReconcileTests {
     }
 
     /// The new session page's machine choice: kept while its machine is
-    /// paired, none once it is removed, so the chip reads Least busy.
+    /// paired, none once it is removed.
     @Test func aRemovedMachineIsNoLongerAChoice() {
         let model = SessionsModel(clients: [client(a), client(b)], fetch: Lists().fetch)
         #expect(model.present(b) == b)

@@ -27,10 +27,19 @@ struct StartSettings: Equatable {
 struct Draft: Equatable {
     var text: String
     var revision: Int
+
+    var plans: Bool {
+        text == "/plan" || text.hasPrefix("/plan\n")
+    }
+
+    var message: String {
+        let body = plans ? text.dropFirst("/plan".count) : text[...]
+        return body.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// A start that may or may not have reached the server: from a
-/// repository, or into a folder or directory. Its intent, what the person
+/// repository, or into its own folder. Its intent, what the person
 /// asked for, decides whether a start is this one again; its request, what
 /// it first sent, is what every try sends (#1387, #1499).
 struct Attempt: Equatable {
@@ -58,6 +67,7 @@ struct Attempt: Equatable {
     struct Shown: Equatable {
         var settings: StartSettings
         var permissions: String?
+        var plans: Bool
     }
 
     /// A try's outcome was not known: the server may hold the session.
@@ -106,13 +116,14 @@ struct Attempt: Equatable {
         }
         // other permissions are a change like another model: a retry never
         // runs with other access than the page now asks without saying so.
-        if settings == now, self.permissions == permissions {
+        let plans = prompt?.plans == true
+        if settings == now, self.permissions == permissions, (self.prompt?.plans == true) == plans {
             warnedAt = nil
             return true
         }
         // a warning answers for what it was shown over, once: a change
         // since, or another try after this one, is warned of again.
-        let shown = Shown(settings: now, permissions: permissions)
+        let shown = Shown(settings: now, permissions: permissions, plans: plans)
         if warnedAt == shown {
             warnedAt = nil
             return true
@@ -128,7 +139,7 @@ struct Attempt: Equatable {
     /// The first request as the person can check it, for the warning that
     /// a resume goes as it was sent.
     var sentAs: String {
-        let model = settings?.model ?? "its model"
+        let model = (settings?.model ?? "its model") + (prompt?.plans == true ? " in Plan mode" : "")
         return permissions.map { "\(model), with \($0) permissions" } ?? model
     }
 
@@ -167,8 +178,6 @@ struct StartRefusal: LocalizedError {
 enum Workplace: Hashable {
     /// A folder of its own that the server makes.
     case ownFolder
-    /// A directory already on the machine.
-    case directory(String)
     /// Checkouts of repositories, side by side in a volume of the
     /// session's own; never empty.
     case repositories([EvClient.Repository])
@@ -192,8 +201,12 @@ enum Workplace: Hashable {
 /// bumps in the same step, so a start can tell the draft it sent from
 /// newer typing, even typing that came back to the same words (#1499).
 struct DraftField: Equatable {
-    private(set) var text = ""
+    private(set) var text: String
     private(set) var revision = 0
+
+    init(text: String = "") {
+        self.text = text
+    }
 
     var draft: Draft {
         Draft(text: text, revision: revision)
@@ -212,14 +225,5 @@ struct DraftField: Equatable {
         guard let sent, sent.revision == revision else { return false }
         edit("")
         return true
-    }
-}
-
-extension Directory {
-    /// A folder by its name; with the folder it is in when two of `all` share one.
-    func label(among all: [Directory]) -> String {
-        guard all.count(where: { $0.name == name }) > 1 else { return name }
-        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
-        return parent.isEmpty ? name : "\(parent)/\(name)"
     }
 }

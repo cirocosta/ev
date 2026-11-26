@@ -175,7 +175,7 @@ To start a session with a model and follow it:
 
 ```sh
 send "shot home"
-send "at 0.5 0.09"
+send "id model-picker"
 send "tap gpt-6.2-sol"
 send "type Reply with the single word ok."
 send "button Start"
@@ -184,7 +184,7 @@ send "shot end"
 send "quit"
 ```
 
-`at 0.5 0.09` opens the model menu under the title. To start in a
+`id model-picker` opens the model menu on the new-session page. To start in a
 repository, add `tap Repository`, then `tap` with the repository's label
 as the menu shows it, then `at 0.5 0.3` to close the menu, which stays
 open for more choices. `quit` ends the test; without it the driver waits
@@ -229,6 +229,9 @@ pull requests, read the discussion, comment, reply to a review thread,
 edit, close or reopen, and follow a failed check to its job's attempt and
 log. Pasting a pull request's address in the repository sheet, or
 **Start Session** on its page, starts a session with it as the input.
+On an issue, **Actions → Plan a fix** opens New Session with the
+repository selected and an editable draft. A first line of `/plan`
+enables Plan mode when you tap **Start**.
 Drafts and the id of a write in flight are kept on disk, so a lost reply
 or a relaunch observes the write instead of sending it again.
 

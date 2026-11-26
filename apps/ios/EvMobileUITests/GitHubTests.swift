@@ -84,6 +84,34 @@ final class GitHubTests: XCTestCase {
         keep("fixture-10-found", of: app)
     }
 
+    func testIssueOpensAnEditablePlanDraft() throws {
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        let computer = app.descendants(matching: .any)["computer-assigned"].firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["computer-assigned"].exists)
+        XCTAssertFalse(app.buttons["Least busy"].exists)
+        open(app, repository: "app")
+        app.buttons["github-issues"].firstMatch.tap()
+        let issue = app.buttons["item-7"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 15))
+        issue.tap()
+        let actions = app.buttons["item-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 15))
+        actions.tap()
+        let plan = app.buttons["plan-issue-fix"].firstMatch
+        XCTAssertTrue(plan.waitForExistence(timeout: 5))
+        plan.tap()
+        let draft = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["app · main"].firstMatch.exists)
+        XCTAssertEqual(draft.value as? String, "/plan\nPlan how to address https://github.com/fixture/app/issues/7.")
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
+        draft.tap()
+        draft.typeText(" Include a test.")
+        XCTAssertTrue((draft.value as? String)?.contains("Include a test.") == true)
+        keep("fixture-issue-plan-draft", of: app)
+    }
+
     /// Reads the real repository: issues, the evidence issue, pull requests
     /// and one pull request's detail, then starts the new session page with
     /// it chosen, without starting a session.
