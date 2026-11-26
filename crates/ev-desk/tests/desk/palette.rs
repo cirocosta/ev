@@ -947,11 +947,11 @@ fn a_change_the_palette_does_not_draw_requests_no_frame() {
 fn toggle_compact_is_a_palette_command_with_no_key() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    assert!(!rig.desk().compact());
+    assert!(rig.desk().compact());
     open(&mut rig);
     rig.type_text("toggle compact");
     assert_eq!(labels(&mut rig)[0], "Toggle Compact");
     assert_eq!(palette(&mut rig).row(0).expect("a row").detail, "");
     rig.enter(false);
-    assert!(rig.desk().compact(), "the row folds every group");
+    assert!(!rig.desk().compact(), "the row opens every group");
 }

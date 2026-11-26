@@ -109,6 +109,14 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
     // level a group's header is
     let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
     let lone = painted(&mut rig, calls[0].1);
+    assert!(
+        screen::shown(&mut rig)
+            .iter()
+            .all(|r| !r.has("pwd") && !r.has("whoami"))
+    );
+    let first = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
+    click_on(&mut rig, first, Hit::Fold);
+    assert!(screen::shown(&mut rig).iter().all(|r| !r.has("whoami")));
     let grouped = painted(&mut rig, calls[1].1);
     assert!(lone.has("ls") && grouped.has("pwd"));
     assert!(

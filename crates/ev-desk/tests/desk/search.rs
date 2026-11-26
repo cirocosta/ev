@@ -230,8 +230,10 @@ fn a_match_in_the_hidden_part_of_a_cut_prompt_opens_the_prompt() {
 fn a_match_in_a_collapsed_group_opens_the_group_and_keeps_compact_on() {
     let mut rig = Rig::new_paused(common::calm(), 1);
     rig.ready();
-    rig.desk().set_compact(true);
-    rig.pump();
+    assert!(
+        rig.desk().compact(),
+        "fresh Desk starts with groups collapsed"
+    );
     // a result inside a group: the first output under a group's header
     let (text, group, output) = {
         let feed = rig.desk().feed().expect("feed");

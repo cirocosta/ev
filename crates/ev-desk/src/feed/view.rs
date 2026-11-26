@@ -70,6 +70,10 @@ pub struct Restore {
     pub draft_unavailable: bool,
     /// Compact was on when the folds were chosen.
     pub compact: bool,
+    /// The bulk preference generation at the time of the save.
+    pub group_fold_epoch: u64,
+    /// Folds that have yet to be checked against the replayed row kind.
+    pub pending_group_reset: FxHashSet<u64>,
     /// The images that were above the box.
     pub attachments: Vec<crate::record::workbench::SavedChip>,
 }
@@ -192,7 +196,7 @@ impl FeedTab {
         pictures: &Arc<Pictures>,
         key: &SessionKey,
         restore: &Restore,
-        compact: bool,
+        compact: crate::record::Compact,
     ) -> Self {
         let slot = hub.open(key.clone());
         // one read of the pair: a publish between a load and a separate
@@ -212,20 +216,13 @@ impl FeedTab {
             expanded: restore.expanded.iter().copied().collect(),
             collapsed: restore.collapsed.iter().copied().collect(),
         };
-        let stale: FxHashSet<u64> = if restore.compact == compact {
-            FxHashSet::default()
-        } else {
-            folds
-                .expanded
-                .iter()
-                .chain(&folds.collapsed)
-                .copied()
-                .collect()
-        };
-        let mut stale = stale;
+        let mut stale = restore.pending_group_reset.clone();
+        if (restore.compact, restore.group_fold_epoch) != compact.stamp() {
+            stale.extend(folds.expanded.iter().chain(&folds.collapsed).copied());
+        }
         let live_seen = opened_live(&snap);
         let mut list = FeedList::new(snap.rows.clone(), Arc::new(folds))
-            .with_compact(compact)
+            .with_compact(compact.on())
             .with_history_folded(!live_seen && snap.closed);
         list = drop_stale(&list, &mut stale, std::iter::once(0..list.rows().len())).unwrap_or(list);
         let prepare = Arc::new(FeedPrepare {
@@ -753,18 +750,20 @@ impl FeedTab {
     /// Shows the row `id` (a call a list of the details panel names):
     /// scrolls the minimum that reveals it, unfolding the rows above it,
     /// and leaves a place the feed was waiting to restore. Nothing
-    /// happens for a row the feed does not have.
-    pub fn jump_to_row(&mut self, id: u64, cx: &mut impl FrameRequest) {
+    /// happens for a row the feed does not have. Returns whether a fold opened.
+    pub fn jump_to_row(&mut self, id: u64, cx: &mut impl FrameRequest) -> bool {
         self.restore = None;
         self.placing = false;
         // the folds that hide it open through the reader's folds, as
         // clicks would: the list stays what says what is open, so a
         // catch-up built meanwhile is dropped and one built later keeps
         // them open
+        let before = self.folds();
         if let Some(index) = self.view.surface().row_index(id) {
             self.open_to(index);
         }
         self.view.reveal(cx, id);
+        !Arc::ptr_eq(&before, self.list.folds())
     }
 
     /// Opens every folded row above the row at `index` that hides it (the
@@ -907,49 +906,28 @@ impl FeedTab {
         super::paint::message::source(self.list.rows(), range, role)
     }
 
-    /// Whether the row at `index` is an activity group that is closed.
-    pub fn is_closed_group(&self, index: usize) -> bool {
-        self.list.fold_at(index).is_some_and(|fold| {
-            !fold.open
-                && self
-                    .list
-                    .rows()
-                    .get(index)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Group(_)))
-        })
-    }
-
     /// Compact changed: every group follows the new default and the
-    /// reader's folds of groups are dropped.
+    /// reader's folds of groups are dropped, including groups still replaying.
     pub fn set_compact(&mut self, compact: bool) {
-        self.regroup(compact, |_, _| {});
-    }
-
-    /// The reader opened the group `opened` while Compact was on, which
-    /// turns Compact off: every other group stays as collapsed as it was.
-    pub fn release_compact(&mut self, opened: Option<u64>) {
-        self.regroup(false, |folds, id| {
-            if Some(id) != opened {
-                folds.collapsed.insert(id);
-            }
-        });
-    }
-
-    /// Gives every group of the snapshot shown `edit` over cleared folds
-    /// and the new Compact default, and tells the surface.
-    fn regroup(&mut self, compact: bool, mut edit: impl FnMut(&mut Folds, u64)) {
-        let mut folds = (**self.list.folds()).clone();
-        let mut changes = Vec::new();
-        for (at, row) in self.list.rows().iter().enumerate() {
-            if matches!(&*row.body, RowBody::Group(_)) {
-                folds.expanded.remove(&row.id.0);
-                folds.collapsed.remove(&row.id.0);
-                edit(&mut folds, row.id.0);
-                changes.push(one(at));
-            }
-        }
-        self.stale.clear();
-        self.list = self.list.with_compact(compact).with_folds(folds);
+        let folds = self.list.folds();
+        self.stale
+            .extend(folds.expanded.iter().chain(&folds.collapsed).copied());
+        let changes: Vec<_> = self
+            .list
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(&*row.body, RowBody::Group(_)))
+            .map(|(at, _)| one(at))
+            .collect();
+        let list = self.list.with_compact(compact);
+        self.list = drop_stale(
+            &list,
+            &mut self.stale,
+            std::iter::once(0..list.rows().len()),
+        )
+        // also invalidate a catch-up across two toggles to the same mode
+        .unwrap_or_else(|| list.with_folds((**list.folds()).clone()));
         if !changes.is_empty() {
             self.view
                 .surface_mut()
@@ -961,6 +939,10 @@ impl FeedTab {
     /// What the reader chose to open or close.
     pub fn folds(&self) -> Arc<Folds> {
         Arc::clone(self.list.folds())
+    }
+
+    pub(crate) fn pending_group_reset(&self) -> &FxHashSet<u64> {
+        &self.stale
     }
 
     /// Toggles the fold of the row at `index` when it can fold; returns
@@ -1055,7 +1037,7 @@ fn drop_stale(
             let Some(row) = list.rows().get(at) else {
                 continue;
             };
-            if matches!(&*row.body, RowBody::Group(_)) && stale.remove(&row.id.0) {
+            if stale.remove(&row.id.0) && matches!(&*row.body, RowBody::Group(_)) {
                 changed |= folds.expanded.remove(&row.id.0);
                 changed |= folds.collapsed.remove(&row.id.0);
             }

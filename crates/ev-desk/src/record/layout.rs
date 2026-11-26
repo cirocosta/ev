@@ -1,6 +1,6 @@
 //! `view-layout.json`: the widths and visibility of the side panes.
 //!
-//! Format (the old viewer's, unchanged):
+//! The old viewer's layout still reads:
 //!
 //! ```json
 //! {"sidebar":272.0,"sidebar_open":true,"inspector":280.0,
@@ -30,37 +30,37 @@ pub const SIDEBAR: f32 = 272.;
 /// The narrowest and widest sidebar.
 pub const SIDEBAR_RANGE: (f32, f32) = (200., 480.);
 
-/// Whether activity groups start collapsed in every session. The file
-/// holds a boolean, so `Released` (off by a manual expansion) reads back as
-/// `Off`, as it did in the old viewer.
+/// Viewer-wide activity group disclosure and its saved fold baseline.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "bool", into = "bool")]
-pub enum Compact {
-    /// Groups start expanded.
-    #[default]
-    Off,
-    /// Groups start collapsed.
-    On,
-    /// Off because the reader expanded one, not because of the toggle.
-    Released,
+pub struct Compact {
+    baseline: bool,
+    // zero marks a legacy baseline, not a deliberate open-all choice
+    epoch: u64,
+}
+
+pub(super) fn is_zero(epoch: &u64) -> bool {
+    *epoch == 0
 }
 
 impl Compact {
     /// Whether groups start collapsed.
     pub fn on(self) -> bool {
-        self == Self::On
+        self.epoch == 0 || self.baseline
     }
-}
 
-impl From<bool> for Compact {
-    fn from(on: bool) -> Self {
-        if on { Self::On } else { Self::Off }
+    pub(crate) fn legacy(baseline: bool) -> Self {
+        Self { baseline, epoch: 0 }
     }
-}
 
-impl From<Compact> for bool {
-    fn from(compact: Compact) -> Self {
-        compact.on()
+    pub(crate) fn toggled(self, on: bool) -> Self {
+        Self {
+            baseline: on,
+            epoch: self.epoch.wrapping_add(1).max(1),
+        }
+    }
+
+    pub(crate) fn stamp(self) -> (bool, u64) {
+        (self.baseline, self.epoch)
     }
 }
 
@@ -76,8 +76,8 @@ pub struct Layout {
     pub inspector: f32,
     /// Whether the inspector shows.
     pub inspector_open: bool,
-    /// Whether activity groups start collapsed.
-    pub compact: Compact,
+    /// The legacy activity group baseline, not the current preference.
+    pub compact: bool,
     /// Fields this version does not know, kept for a rewrite.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -90,7 +90,7 @@ impl Default for Layout {
             sidebar_open: false,
             inspector: INSPECTOR,
             inspector_open: true,
-            compact: Compact::Off,
+            compact: false,
             extra: BTreeMap::new(),
         }
     }
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(layout.sidebar, 300.5);
         assert!(!layout.sidebar_open);
         assert_eq!(layout.inspector, 333.0);
-        assert_eq!(layout.compact, Compact::On);
+        assert!(layout.compact);
         assert!(layout.extra.is_empty());
     }
 
@@ -166,14 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn released_compact_is_written_as_off() {
-        let layout = Layout {
-            compact: Compact::Released,
-            ..Layout::default()
-        };
-        let written = serde_json::to_value(&layout).unwrap();
-        assert_eq!(written["compact"], false);
-        assert!(!layout.compact.on());
+    fn only_an_explicit_toggle_persists_open_all() {
+        assert!(Compact::legacy(parse(r#"{"compact":false}"#).compact).on());
+        assert!(Compact::legacy(parse("{}").compact).on());
+        let explicit = Compact::default().toggled(false);
+        let written = serde_json::to_string(&explicit).unwrap();
+        let read: Compact = serde_json::from_str(&written).unwrap();
+        assert!(!read.on());
+        assert_eq!(read.stamp(), (false, 1));
     }
 
     #[test]

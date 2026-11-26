@@ -38,6 +38,9 @@ fn paused_world() -> (Rig, Notifications) {
 #[test]
 fn an_actions_key_is_never_marked() {
     let (mut rig, notifications) = paused_world();
+    // this geometry fixture needs enough feed ink behind the palette
+    rig.desk().set_compact(false);
+    rig.pump();
     // leave more than the later alignment delta below the viewport;
     // a taller feed must not clamp the glyph alignment at its end.
     let feed = rig.desk().feed().expect("feed");
@@ -101,8 +104,8 @@ fn an_actions_key_is_never_marked() {
                 && i.fill_paint() == text
                 && x >= r.x
                 && x <= r.x + r.w
-                && y >= panel.y
-                && y <= panel.y + panel.h)
+                && y >= 80.0
+                && y <= 570.0)
                 .then_some(y)
         })
         .min_by(|a, b| {
@@ -110,7 +113,7 @@ fn an_actions_key_is_never_marked() {
                 .abs()
                 .total_cmp(&(b - r.y - r.h / 2.0).abs())
         })
-        .expect("a feed glyph behind the panel");
+        .expect("a visible feed glyph in the key column");
     let feed = rig.desk().feed().expect("feed");
     feed.reader_scrolled();
     feed.view().surface_mut().scroll_by(y - (r.y + r.h / 2.0));

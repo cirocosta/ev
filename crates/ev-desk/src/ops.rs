@@ -94,7 +94,7 @@ impl Desk {
         self.ever_opened = true;
         let restore: Restore = self.restored.session(key);
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
-        let (compact, pictures) = (self.compact.on(), &self.pictures);
+        let (compact, pictures) = (self.compact, &self.pictures);
         // one rule for "this conversation may not be evicted": local work
         // or a live shell
         let views = &self.views;
@@ -115,6 +115,8 @@ impl Desk {
             },
         );
         if let Some(mut evicted) = opened.evicted {
+            self.restored
+                .remember_folds(&evicted.key, &evicted.data, self.compact);
             self.panes
                 .remove(crate::panes::Resource::Session(evicted.serial));
             self.drop_chips(&mut evicted.data);
@@ -334,6 +336,8 @@ impl Desk {
                     persist.chips(&tab.key, chips);
                 }
             }
+            self.restored
+                .remember_folds(&tab.key, &tab.data, self.compact);
             self.restored.leave(
                 &tab.key,
                 tab.data.composer.field.text(),

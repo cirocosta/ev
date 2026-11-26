@@ -202,10 +202,22 @@ The header icon shows running work while any item in the group is live,
 and a failure when a call failed, so a folded group still tells you its
 state.
 
-Groups start open. Click a header to fold or open one group. A fold does
-not change which call results you opened inside it.
+In Desk, groups start collapsed. Click a header to open just that group.
+Closing it does not change which call results you opened inside. A search
+or transcript jump can open the group that contains its target without
+changing the default for other groups.
 
-The **Compact** toggle in the session bar above the feed collapses every
+Use **Toggle Compact** in Desk's palette to open all groups or collapse
+all groups again. This bulk action resets individual group choices, not
+whole-turn or call-result folds. Desk remembers the bulk setting and
+individual choices across launches. When upgrading, legacy Compact On,
+Off, and missing preferences all start collapsed; valid saved group
+choices still apply.
+
+In the classic viewer, groups start open. Click a header to fold or open
+one group without changing which call results you opened inside it.
+
+The classic viewer's **Compact** toggle in the session bar collapses every
 activity group in every turn, and shows as selected while it is on. While
 Compact is on, groups that appear later start collapsed: groups of the
 running turn, of new turns, of conversations you open, and of loaded

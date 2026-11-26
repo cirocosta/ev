@@ -770,9 +770,8 @@ impl Desk {
 
     /// Hands the records the folds of the session whose input changed them.
     pub(crate) fn remember_folds_at(&mut self, tab_index: usize) {
-        let compact = self.compact.on();
         if let (Some(persist), Some(tab)) = (&self.persist, self.tabs.get(tab_index)) {
-            persist.folds(&tab.key, &tab.data.folds(), compact);
+            persist.folds(&tab.key, &tab.data, self.compact);
         }
     }
 

@@ -38,11 +38,12 @@ fn world() -> Rig {
 }
 
 #[test]
-fn groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one() {
+fn groups_start_closed_and_only_bulk_toggles_reset_overrides() {
     let mut rig = world();
     let all = groups(&mut rig);
+    assert!(all.iter().all(|&(_, id)| folded(&mut rig, id)));
+    rig.desk().set_compact(false);
     assert!(all.iter().all(|&(_, id)| !folded(&mut rig, id)));
-    // the reader closes one: Compact drops that choice
     let (first_at, first) = all[0];
     rig.desk().toggle_fold(first_at);
     assert!(folded(&mut rig, first));
@@ -54,7 +55,9 @@ fn groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one() {
     }
     let feed = rig.desk().feed().expect("feed");
     assert!(feed.folds().collapsed.is_empty() && feed.folds().expanded.is_empty());
-    // the reader opens one; turning Compact off opens every group
+    rig.desk().toggle_fold(first_at);
+    rig.desk().set_compact(true); // same preference, not a bulk toggle
+    assert!(!folded(&mut rig, first));
     rig.desk().set_compact(false);
     rig.pump();
     for &(_, id) in &all {
@@ -65,7 +68,8 @@ fn groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one() {
 #[test]
 fn compact_never_folds_a_turn_and_later_groups_start_collapsed() {
     let mut rig = world();
-    rig.desk().set_compact(true);
+    let (at, opened) = groups(&mut rig)[0];
+    rig.desk().toggle_fold(at);
     rig.pump();
     let turns: Vec<u64> = {
         let feed = rig.desk().feed().expect("feed");
@@ -95,26 +99,89 @@ fn compact_never_folds_a_turn_and_later_groups_start_collapsed() {
     });
     for (_, id) in groups(&mut rig) {
         assert!(
-            folded(&mut rig, id),
-            "every group, new ones too, is collapsed"
+            folded(&mut rig, id) == (id != opened),
+            "only the group explicitly opened stays open, including after streaming"
         );
     }
 }
 
 #[test]
-fn opening_a_group_with_compact_on_turns_it_off_and_the_others_stay_collapsed() {
+fn opening_one_group_survives_a_tab_reopen_without_opening_its_neighbors() {
     let mut rig = world();
-    rig.desk().set_compact(true);
-    rig.pump();
+    let key = key_of(&rig, 0);
     let all = groups(&mut rig);
     let (at, opened) = all[1];
     rig.desk().toggle_fold(at);
     rig.pump();
-    assert!(!rig.desk().compact(), "Compact turned off");
+    rig.desk().close_tab(0);
+    rig.desk().open_session(&key);
+    rig.ready();
+    assert!(rig.desk().compact(), "Compact stays on");
     assert!(!folded(&mut rig, opened), "the group opened");
     for &(_, id) in all.iter().filter(|&&(_, id)| id != opened) {
         assert!(folded(&mut rig, id), "the others stay collapsed");
     }
+}
+
+fn persisted_world(records: &Records, key: Option<ev_live::SessionKey>) -> Rig {
+    let (persist, restored) = Persist::open(records.clone()).expect("open");
+    let (mut setup, firehose) = showcase::setup(calm(), usize::from(key.is_none()));
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    if let Some(key) = key {
+        setup.open = vec![key];
+    }
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    rig
+}
+
+#[test]
+fn legacy_on_keeps_a_saved_expansion_even_if_the_tab_was_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Records::new(dir.path());
+    std::fs::write(records.layout(), r#"{"compact":true}"#).unwrap();
+    let mut rig = persisted_world(&records, None);
+    let key = key_of(&rig, 0);
+    let (at, id) = groups(&mut rig)[0];
+    rig.desk().toggle_fold(at);
+    rig.desk().close_tab(0);
+    rig.desk().shutdown();
+    drop(rig);
+
+    let mut rig = persisted_world(&records, Some(key));
+    assert!(rig.desk().compact());
+    assert!(!folded(&mut rig, id));
+}
+
+#[test]
+fn bulk_toggles_reset_closed_tabs_and_explicit_open_all_survives_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Records::new(dir.path());
+    let mut rig = persisted_world(&records, None);
+    let key = key_of(&rig, 0);
+    let (at, id) = groups(&mut rig)[0];
+    rig.desk().toggle_fold(at);
+    rig.desk().close_tab(0);
+    rig.desk().set_compact(false);
+    rig.desk().set_compact(true);
+    rig.desk().shutdown();
+    drop(rig);
+
+    let mut rig = persisted_world(&records, Some(key.clone()));
+    assert!(folded(&mut rig, id));
+    rig.desk().set_compact(false);
+    rig.desk().shutdown();
+    drop(rig);
+
+    let mut rig = persisted_world(&records, Some(key));
+    assert!(!rig.desk().compact());
+    assert!(
+        groups(&mut rig)
+            .iter()
+            .all(|&(_, id)| !folded(&mut rig, id))
+    );
 }
 
 #[test]
