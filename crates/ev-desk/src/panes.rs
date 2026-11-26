@@ -3,6 +3,12 @@
 //! Serials name owners, never positions in their registries. Moving or merging
 //! changes only this arrangement; the caller releases an owner only on close.
 
+mod tree;
+
+use ev_draw::geom::Size;
+use serde::{Deserialize, Serialize};
+pub(crate) use tree::{Axis, Divider, Layout, MAX_DEPTH, SplitTree};
+
 /// A runtime resource in the window's session tabs or view registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Resource {
@@ -11,7 +17,7 @@ pub enum Resource {
 }
 
 /// A pane's identity, stable when its position changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PaneId(u64);
 
 impl PaneId {
@@ -32,7 +38,7 @@ pub const DEFAULT_WIDTH: f32 = 560.0;
 pub const MAX_WIDTH: f32 = 1600.0;
 
 /// One pane, including its selection even when it is outside the viewport.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Pane {
     id: PaneId,
     tabs: Vec<Resource>,
@@ -73,11 +79,13 @@ impl Pane {
 
 /// The sole authority for tab membership, selection and command targeting.
 /// There is one placement per resource and one empty pane when none remain.
+#[derive(Clone)]
 pub struct Arrangement {
     panes: Vec<Pane>,
     command: PaneId,
     next_id: u64,
     reserved: Vec<u64>,
+    tree: SplitTree,
 }
 
 impl Default for Arrangement {
@@ -92,51 +100,87 @@ impl Default for Arrangement {
             command: PaneId(1),
             next_id: 2,
             reserved: Vec::new(),
+            tree: SplitTree::Leaf(PaneId(1)),
         }
     }
 }
 
 impl Arrangement {
-    /// Solves full column widths; the caller keeps the output buffer.
-    #[allow(clippy::cast_precision_loss)] // live pane counts fit exactly in f32
-    pub fn widths(&self, available: f32, out: &mut Vec<f32>) -> f32 {
-        out.clear();
-        if self.panes.len() == 1 {
-            out.push(available.max(0.0));
-            return available.max(0.0);
+    pub(crate) fn layout(&self, viewport: Size, scale: f32, out: &mut Layout) {
+        self.tree.solve(viewport, scale, out);
+    }
+
+    pub(crate) fn freeze(&mut self, layout: &Layout) -> bool {
+        if !self.tree.matches(&layout.cells, 0) {
+            return false;
         }
-        out.extend(self.panes.iter().map(Pane::width));
-        let count = out.len() as f32;
-        let minimum = MIN_WIDTH * count;
-        let preferred: f32 = out.iter().sum();
-        if available <= minimum {
-            out.fill(MIN_WIDTH);
-        } else if available < preferred {
-            let fraction = (available - minimum) / (preferred - minimum);
-            for width in out.iter_mut() {
-                *width = MIN_WIDTH + (*width - MIN_WIDTH) * fraction;
-            }
-        } else {
-            let mut extra = available - preferred;
-            loop {
-                let free = out.iter().filter(|width| **width < MAX_WIDTH).count();
-                if free == 0 || extra <= 0.0 {
-                    break;
-                }
-                let share = extra / free as f32;
-                let mut capped = false;
-                for width in out.iter_mut().filter(|width| **width < MAX_WIDTH) {
-                    let growth = share.min(MAX_WIDTH - *width);
-                    capped |= growth < share;
-                    *width += growth;
-                    extra -= growth;
-                }
-                if !capped {
-                    break;
-                }
+        self.tree.freeze(&layout.cells, 0);
+        self.sync_widths();
+        true
+    }
+
+    pub(crate) fn resize(&mut self, divider: Divider, delta: f32) -> bool {
+        let changed = self.tree.resize(divider.key, divider.sizes(delta));
+        if changed {
+            self.sync_widths();
+        }
+        changed
+    }
+
+    pub(crate) fn tree(&self) -> &SplitTree {
+        &self.tree
+    }
+
+    pub(crate) fn restore_tree(&mut self, mut tree: SplitTree, restored: &[(u64, PaneId)]) {
+        let mut order = Vec::new();
+        if !tree.retain(&mut |id| {
+            let (_, id) = restored
+                .iter()
+                .find(|(original, _)| *original == id.serial())?;
+            order.push(*id);
+            Some(*id)
+        }) {
+            return;
+        }
+        // A fallback column that used to contain only opaque tabs has no
+        // leaf. Put it beside the known tree, not in place of that tree.
+        let mut fallback = Vec::new();
+        for pane in &self.panes {
+            if !order.contains(&pane.id) {
+                order.push(pane.id);
+                fallback.push((pane.width, SplitTree::Leaf(pane.id)));
             }
         }
-        out.iter().sum()
+        if !fallback.is_empty() {
+            if let SplitTree::Split {
+                axis: Axis::Horizontal,
+                children,
+            } = &mut tree
+            {
+                children.extend(fallback);
+            } else {
+                let width = self.pane(order[0]).expect("restored leaf").width;
+                fallback.insert(0, (width, tree));
+                tree = SplitTree::Split {
+                    axis: Axis::Horizontal,
+                    children: fallback,
+                };
+            }
+        }
+        self.panes
+            .sort_by_key(|pane| order.iter().position(|id| *id == pane.id));
+        self.tree = tree;
+        self.sync_widths();
+    }
+
+    fn prune(&mut self) {
+        self.tree
+            .retain(&mut |id| self.panes.iter().any(|pane| pane.id == id).then_some(id));
+        self.sync_widths();
+    }
+
+    fn sync_widths(&mut self) {
+        self.tree.leaf_widths(&mut self.panes);
     }
 
     /// Restores validated columns; unresolved resources stay outside this model.
@@ -145,7 +189,8 @@ impl Arrangement {
         columns: Vec<(u64, Vec<Resource>, Option<Resource>, f32)>,
         focused: Option<Resource>,
         reserved: Vec<u64>,
-    ) {
+    ) -> Vec<(u64, PaneId)> {
+        let mut restored = Vec::new();
         let mut panes = Vec::new();
         let mut used = Vec::new();
         let mut next = 1;
@@ -172,6 +217,7 @@ impl Arrangement {
             if tabs.is_empty() {
                 continue;
             }
+            let original = id;
             let id = if id > 0 && id < u64::MAX && !panes.iter().any(|pane: &Pane| pane.id.0 == id)
             {
                 id
@@ -182,6 +228,7 @@ impl Arrangement {
             let selected = selected
                 .filter(|resource| tabs.contains(resource))
                 .or_else(|| tabs.first().copied());
+            restored.push((original, PaneId(id)));
             panes.push(Pane {
                 id: PaneId(id),
                 tabs,
@@ -199,6 +246,7 @@ impl Arrangement {
         } else {
             self.panes = panes;
         }
+        self.tree = SplitTree::row(&self.panes);
         self.next_id = next;
         self.reserved = reserved;
         self.command = focused
@@ -207,6 +255,7 @@ impl Arrangement {
         if let Some(resource) = focused {
             self.select(resource);
         }
+        restored
     }
 
     /// Moves within the current strip, clamping at either edge.
@@ -339,6 +388,7 @@ impl Arrangement {
         self.panes[at].tabs.push(resource);
         self.panes[at].selected = Some(resource);
         self.panes.retain(|pane| !pane.tabs.is_empty());
+        self.prune();
         self.command = target;
         true
     }
@@ -350,7 +400,7 @@ impl Arrangement {
         let target = if at + 1 < self.panes.len() {
             self.panes[at + 1].id
         } else {
-            self.insert(at + 1, DEFAULT_WIDTH)
+            self.insert(origin, Axis::Horizontal, Direction::Next, None)?
         };
         self.place(target, resource);
         Some(target)
@@ -370,7 +420,9 @@ impl Arrangement {
             if let Some(pane) = self.panes.get(at + 1) {
                 pane.id
             } else {
-                self.insert(at + 1, DEFAULT_WIDTH)
+                let origin = self.panes[at].id;
+                self.insert(origin, Axis::Horizontal, Direction::Next, None)
+                    .unwrap_or(origin)
             }
         } else {
             self.command
@@ -381,19 +433,39 @@ impl Arrangement {
         }
     }
 
-    /// Places at a new left/right edge, halving both width preferences. The
-    /// layout caller freezes rendered widths as preferences before a drop.
-    pub fn split(&mut self, origin: PaneId, resource: Resource, side: Direction) -> Option<PaneId> {
-        let at = self.index(origin)?;
+    /// Splits a leaf, using the extent of the presentation that received Up.
+    pub(crate) fn split_on(
+        &mut self,
+        origin: PaneId,
+        resource: Resource,
+        axis: Axis,
+        side: Direction,
+        extent: f32,
+    ) -> Option<PaneId> {
+        if !self.can_split(origin, resource, axis) {
+            return None;
+        }
+        let target = self.insert(origin, axis, side, Some(extent * 0.5))?;
+        self.place(target, resource);
+        Some(target)
+    }
+
+    pub(crate) fn can_split(&self, origin: PaneId, resource: Resource, axis: Axis) -> bool {
+        !self.lone_tab(origin, resource) && self.tree.can_insert(origin, axis, 0)
+    }
+
+    #[cfg(test)]
+    fn split(&mut self, origin: PaneId, resource: Resource, side: Direction) -> Option<PaneId> {
         if self.lone_tab(origin, resource) {
             return Some(origin);
         }
-        let width = self.panes[at].width / 2.0;
-        self.panes[at].width = width.clamp(MIN_WIDTH, MAX_WIDTH);
-        let insert = at + usize::from(side == Direction::Next);
-        let target = self.insert(insert, width);
-        self.place(target, resource);
-        Some(target)
+        self.split_on(
+            origin,
+            resource,
+            Axis::Horizontal,
+            side,
+            self.pane(origin)?.width,
+        )
     }
 
     /// Moves a tab one pane over, wrapping at the ends. With one pane, creates
@@ -402,8 +474,7 @@ impl Arrangement {
         let origin = self.placement(resource)?;
         let at = self.index(origin)?;
         let target = if self.panes.len() == 1 {
-            let insert = usize::from(direction == Direction::Next);
-            self.insert(insert, DEFAULT_WIDTH)
+            self.insert(origin, Axis::Horizontal, direction, None)?
         } else {
             self.panes[self.neighbor(at, direction)].id
         };
@@ -448,7 +519,9 @@ impl Arrangement {
             return false;
         };
         let next = self.neighbor(at, direction);
+        self.tree.swap(origin, self.panes[next].id);
         self.panes.swap(at, next);
+        self.sync_widths();
         true
     }
 
@@ -469,6 +542,7 @@ impl Arrangement {
         let next = self.index(target).expect("neighbor remains");
         self.panes[next].tabs.append(&mut source.tabs);
         self.panes[next].selected = source.selected.or(self.panes[next].selected);
+        self.prune();
         self.command = target;
         Some(target)
     }
@@ -482,8 +556,8 @@ impl Arrangement {
         true
     }
 
-    /// Rejects non-finite input and clamps preferences to pane limits.
-    pub fn set_width(&mut self, id: PaneId, width: f32) -> bool {
+    #[cfg(test)]
+    fn set_width(&mut self, id: PaneId, width: f32) -> bool {
         let Some(at) = self.index(id) else {
             return false;
         };
@@ -491,6 +565,7 @@ impl Arrangement {
             return false;
         }
         self.panes[at].width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.tree.set_leaf_width(id, self.panes[at].width);
         true
     }
 
@@ -510,7 +585,17 @@ impl Arrangement {
             .is_some_and(|pane| pane.tabs == [resource])
     }
 
-    fn insert(&mut self, at: usize, width: f32) -> PaneId {
+    fn insert(
+        &mut self,
+        origin: PaneId,
+        axis: Axis,
+        side: Direction,
+        half: Option<f32>,
+    ) -> Option<PaneId> {
+        let at = self.index(origin)?;
+        if !self.tree.can_insert(origin, axis, 0) {
+            return None;
+        }
         while self.reserved.contains(&self.next_id)
             || self.panes.iter().any(|pane| pane.id.0 == self.next_id)
         {
@@ -518,16 +603,23 @@ impl Arrangement {
         }
         let id = PaneId(self.next_id);
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        let existing = self.panes[at].width;
+        self.tree.insert(origin, id, axis, side, half, existing);
         self.panes.insert(
-            at,
+            at + usize::from(side == Direction::Next),
             Pane {
                 id,
                 tabs: Vec::new(),
                 selected: None,
-                width: width.clamp(MIN_WIDTH, MAX_WIDTH),
+                width: if axis == Axis::Horizontal {
+                    DEFAULT_WIDTH
+                } else {
+                    existing
+                },
             },
         );
-        id
+        self.sync_widths();
+        Some(id)
     }
 
     fn detach(&mut self, resource: Resource) {
@@ -538,6 +630,7 @@ impl Arrangement {
         self.panes[at].remove(resource);
         if self.panes[at].tabs.is_empty() && self.panes.len() > 1 {
             self.panes.remove(at);
+            self.prune();
             if self.command == origin {
                 self.command = self.panes[at.min(self.panes.len() - 1)].id;
             }
@@ -548,6 +641,52 @@ impl Arrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_tree_resizes_only_siblings_then_prunes_the_stack() {
+        let mut panes = Arrangement::default();
+        let left = panes.command();
+        let [a, b, c, d] = [1, 2, 3, 4].map(Resource::Session);
+        panes.open(left, a);
+        panes.open(left, b);
+        panes.open(left, c);
+        let right = panes
+            .split_on(left, c, Axis::Horizontal, Direction::Next, 1200.0)
+            .unwrap();
+        let bottom = panes
+            .split_on(left, b, Axis::Vertical, Direction::Next, 800.0)
+            .unwrap();
+        let last = panes
+            .split_on(bottom, d, Axis::Vertical, Direction::Next, 480.0)
+            .unwrap();
+        let mut layout = Layout::default();
+        let size = Size::new(1200.0, 1000.0);
+        panes.layout(size, 2.0, &mut layout);
+        let right_before = layout.pane(right).unwrap();
+        let last_before = layout.pane(last).unwrap();
+        let divider = *layout
+            .dividers
+            .iter()
+            .find(|split| split.key.before == left && split.key.after == bottom)
+            .unwrap();
+        assert!(panes.freeze(&layout));
+        assert!(panes.resize(divider, 40.0));
+        panes.layout(size, 2.0, &mut layout);
+        assert_eq!(layout.pane(left).unwrap().h, divider.before + 40.0);
+        assert_eq!(layout.pane(right), Some(right_before));
+        assert_eq!(layout.pane(last), Some(last_before));
+        panes.focus(left);
+        panes.focus_step(Direction::Next);
+        assert_eq!(panes.command(), bottom);
+        panes.remove(b);
+        panes.remove(d);
+        panes.layout(Size::new(550.0, 320.0), 2.0, &mut layout);
+        assert_eq!(layout.size, Size::new(800.0, 320.0));
+        assert_eq!(panes.placement(a), Some(left));
+        assert_eq!(panes.placement(c), Some(right));
+        assert_eq!(layout.dividers.len(), 1);
+        assert_eq!(layout.dividers[0].key.axis, Axis::Horizontal);
+    }
 
     #[test]
     fn fork_opens_on_the_right_without_replacing_the_keyboard_target() {

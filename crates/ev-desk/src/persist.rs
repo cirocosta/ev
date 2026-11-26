@@ -181,6 +181,7 @@ struct Model {
     seen_dirty: bool,
     file: WorkbenchFile,
     placement: Option<workbench::Workbench>,
+    placement_changed: bool,
     claimed: Vec<Tab>,
     tabs: Vec<SessionKey>,
     active: Option<usize>,
@@ -350,6 +351,7 @@ impl Persist {
             seen_dirty: false,
             file,
             placement: None,
+            placement_changed: false,
             claimed: Vec::new(),
             tabs: restored.tabs.clone(),
             active: restored.active,
@@ -456,11 +458,17 @@ impl Persist {
         }
     }
 
+    /// Remember the projection without replacing the on-disk layout on startup.
+    pub(crate) fn placement_baseline(&self, placement: workbench::Workbench) {
+        lock(&self.shared.model).placement = Some(placement);
+    }
+
     /// Projects live placement once per arrangement change, never per frame.
     pub(crate) fn arrangement(&self, placement: workbench::Workbench) {
         let mut model = lock(&self.shared.model);
         if model.placement.as_ref() != Some(&placement) {
             model.placement = Some(placement);
+            model.placement_changed = true;
             self.touch(model);
         }
     }
@@ -870,11 +878,13 @@ fn merged(model: &Model) -> WorkbenchFile {
         })
         .collect();
     if let Some(placement) = &model.placement {
-        state.workbench = merge_placement(
-            &model.file.content.state.workbench,
-            placement,
-            &model.claimed,
-        );
+        if model.placement_changed {
+            state.workbench = merge_placement(
+                &model.file.content.state.workbench,
+                placement,
+                &model.claimed,
+            );
+        }
     } else {
         merge_legacy_placement(model, &mut state.workbench);
     }
@@ -1120,6 +1130,9 @@ fn merge_placement(
             bench.columns.insert(at.min(bench.columns.len()), column);
         }
     }
+    if !original.has_unknown_topology() {
+        bench.stamp_topology(live.topology());
+    }
     bench
 }
 
@@ -1241,6 +1254,49 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topology_is_stamped_after_opaque_column_merge_and_rejects_legacy_rewrites() {
+        use crate::panes::SplitTree;
+        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
+            "columns": [
+                {"id": 1, "tabs": [["mac", "a"]], "width": 600},
+                {"id": 99, "tabs": [{"future": 1}], "width": 512, "color": "red"},
+                {"id": 2, "tabs": [["mac", "b"]], "width": 600},
+                {"id": 3, "tabs": [["mac", "c"]], "width": 600}
+            ], "next_id": 100, "foreign": "preserved"
+        }))
+        .unwrap();
+        assert!(original.topology().is_none());
+        let mut live = original.clone();
+        live.columns.remove(1);
+        let tree: SplitTree = serde_json::from_value(serde_json::json!({"split": {"axis": "horizontal", "children": [
+            [600, {"split": {"axis": "vertical", "children": [[260, {"leaf": 1}], [300, {"leaf": 2}]]}}],
+            [600, {"leaf": 3}]
+        ]}})).unwrap();
+        live.stamp_topology(Some(tree.clone()));
+        let merged = merge_placement(&original, &live, &[]);
+        assert_eq!(merged.columns, original.columns);
+        assert_eq!(merged.extra["foreign"], original.extra["foreign"]);
+        assert_eq!(merged.topology(), Some(tree.clone()));
+        let data = serde_json::to_string(&merged).unwrap();
+        let restored: workbench::Workbench = serde_json::from_str(&data).unwrap();
+        assert_eq!(restored.topology(), Some(tree));
+        for reordered in [false, true] {
+            let mut old_reader = restored.clone();
+            if reordered {
+                old_reader.columns.swap(0, 2);
+            } else {
+                old_reader.columns[1].width += 1.0;
+            }
+            assert!(old_reader.extra.contains_key("pane_topology"));
+            assert!(old_reader.topology().is_none());
+        }
+        let mut malformed = restored;
+        malformed.extra.get_mut("pane_topology").unwrap()["tree"]["split"]["children"][1][1]["leaf"] =
+            serde_json::json!(1);
+        assert!(malformed.topology().is_none());
+    }
 
     #[test]
     fn rewriting_keeps_opaque_tabs_around_surviving_known_tabs() {

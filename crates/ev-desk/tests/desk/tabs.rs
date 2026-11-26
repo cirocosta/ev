@@ -247,7 +247,7 @@ fn pane_repairs_tab_crossing_changes_the_command_owner_before_search() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // one gesture scenario across paint, release and input
-fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopening() {
+fn dragging_an_inactive_tab_previews_the_constrained_split_and_appends_without_reopening() {
     use ev_desk::panes::Resource;
     use ev_desk::theme::role;
     use ev_draw::{color::Paint, geom::Rect};
@@ -293,6 +293,8 @@ fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopen
             time: Time::default(),
         })
     };
+    let sidebar = rig.desk().sidebar_width();
+    rig.resize(sidebar + 600.0, 720.0);
     let source = tab_rect(&rig);
     let pane = rig.desk().panes().command();
     let pane_id = Id::within(Id::new("pane").with(pane.serial()), Id::new("pane-root"));
@@ -304,12 +306,7 @@ fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopen
     ));
     rig.send(pointer(PointerKind::Moved, drop));
     rig.pump();
-    let expected = Rect::new(
-        body.x + body.w / 2.0,
-        body.y + 36.0,
-        body.w / 2.0,
-        body.h - 36.0,
-    );
+    let expected = Rect::new(body.x + 400.0, body.y, 400.0, body.h - 12.0);
     assert!(
         rig.script
             .handler()
@@ -319,7 +316,7 @@ fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopen
             .any(|(instance, _)| instance.rect() == expected
                 && instance.fill_paint() == Paint::indexed(role::FILL_2)
                 && instance.border_paint() == Paint::indexed(role::LINE_STRONG)),
-        "the active drag paints its exact half-body rectangle"
+        "the cue uses the minimum width, full pane and scrollbar inset"
     );
     assert!(
         rig.script
@@ -353,6 +350,7 @@ fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopen
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
     assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
     // release-only motion also crosses Core's threshold and appends to a strip.
+    rig.resize(sidebar + 1000.0, 720.0);
     let source = tab_rect(&rig);
     rig.send(pointer(
         PointerKind::Down,
@@ -484,7 +482,8 @@ fn overflow_and_dividers_keep_the_hidden_composer_and_reveal_keyboard_input() {
     let hidden = pane_rect(&rig, panes[0]);
     assert!(
         hidden.x + hidden.w <= rig.desk().sidebar_width(),
-        "A is entirely outside the viewport"
+        "A is entirely outside the viewport: {hidden:?}, sidebar {}",
+        rig.desk().sidebar_width()
     );
     assert_eq!(
         rig.script.window(rig.window).unwrap().composition_ends(),
@@ -706,6 +705,227 @@ fn overflow_and_dividers_keep_the_hidden_composer_and_reveal_keyboard_input() {
     let island = geometry.hit(ev_draw::geom::Point::new(20.0, 18.0)).unwrap();
     assert!(island.in_float());
     assert_eq!(island.rect().w, 116.0);
+}
+
+#[test]
+#[allow(clippy::float_cmp, clippy::too_many_lines)] // one gesture through resize, focus and relaunch
+fn stacked_drag_preserves_draft_and_reveals_through_both_scrollbars() {
+    use ev_desk::{
+        panes::{PaneId, Resource},
+        persist::Persist,
+        record::Records,
+        showcase,
+    };
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    use ev_ui::{Id, Role};
+    for above in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path());
+        let (mut setup, firehose) = showcase::setup(calm(), 0);
+        let (persist, mut restored) = Persist::open(records.clone()).unwrap();
+        restored.sidebar_open = true;
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        firehose.pause_live();
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.ready();
+        let a = key_of(&rig, 0);
+        let b = key_of(&rig, 1);
+        let c = key_of(&rig, 2);
+        rig.desk().open_session(&a);
+        rig.nudge();
+        rig.ready();
+        rig.type_text("draft");
+        let field = rig.desk().feed().unwrap().composer.field_id;
+        let caption = rig.desk().feed().unwrap().label().to_owned();
+        let serial = rig.desk().tabs().active_tab().unwrap().serial;
+        let left = rig.desk().panes().command();
+        rig.desk().open_session(&b);
+        rig.desk().open_session_beside(left, &c);
+        rig.nudge();
+        rig.ready();
+        let right = rig.desk().panes().command();
+        let pane_node =
+            |pane: PaneId| Id::within(Id::new("pane").with(pane.serial()), Id::new("pane-root"));
+        let geometry = rig.script.handler().geometry();
+        let tab = geometry
+            .iter()
+            .find(|n| n.role() == Role::Tab && n.label() == caption)
+            .unwrap()
+            .rect();
+        let origin = geometry.rect(pane_node(left)).unwrap();
+        let right_before = geometry.rect(pane_node(right)).unwrap();
+        let drop = (
+            origin.x + origin.w * 0.5,
+            if above {
+                origin.y + 65.0
+            } else {
+                origin.y + origin.h - 30.0
+            },
+        );
+        let pointer = |kind, position| {
+            Event::Pointer(Pointer {
+                kind,
+                position,
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: Time::default(),
+            })
+        };
+        rig.send(pointer(
+            PointerKind::Down,
+            (tab.x + 20.0, tab.y + tab.h * 0.5),
+        ));
+        rig.send(pointer(PointerKind::Moved, drop));
+        rig.pump();
+        let cue = rig
+            .script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .find_map(|(instance, _)| {
+                use ev_desk::theme::role;
+                use ev_draw::color::Paint;
+                (instance.fill_paint() == Paint::indexed(role::FILL_2)
+                    && instance.border_paint() == Paint::indexed(role::LINE_STRONG))
+                .then(|| instance.rect())
+            })
+            .expect("the stacked split cue");
+        rig.send(pointer(PointerKind::Up, drop));
+        // motion after release must not change its edge
+        rig.send(pointer(
+            PointerKind::Moved,
+            (drop.0, origin.y + origin.h * 0.5),
+        ));
+        rig.pump();
+        let new = rig
+            .desk()
+            .panes()
+            .placement(Resource::Session(serial))
+            .unwrap();
+        assert_ne!(left, new);
+        assert_eq!(rig.desk().panes().panes().len(), 3);
+        let geometry = rig.script.handler().geometry();
+        let new_rect = geometry.rect(pane_node(new)).unwrap();
+        assert_eq!(
+            cue, new_rect,
+            "the vertical preview matches the full settled pane"
+        );
+        let left_rect = geometry.rect(pane_node(left)).unwrap();
+        assert_eq!(geometry.rect(pane_node(right)), Some(right_before));
+        assert_eq!((new_rect.x, new_rect.w), (left_rect.x, left_rect.w));
+        assert_eq!(new_rect.y < left_rect.y, above);
+        let edge = new_rect.y.max(left_rect.y);
+        let handle = (new_rect.x + new_rect.w * 0.5, edge);
+        rig.send(pointer(PointerKind::Down, handle));
+        rig.send(pointer(PointerKind::Moved, (handle.0, handle.1 + 35.0)));
+        rig.pump();
+        rig.send(pointer(PointerKind::Up, (handle.0, handle.1 + 35.0)));
+        rig.pump();
+        let geometry = rig.script.handler().geometry();
+        assert_eq!(geometry.rect(pane_node(right)), Some(right_before));
+        let top = if above { new } else { left };
+        assert_eq!(geometry.rect(pane_node(top)).unwrap().h, edge + 35.0);
+        // The unstacked conversation is as tall as both stack members.
+        // Its composer is visible only at the bottom of the workbench.
+        rig.desk().open_session(&c);
+        rig.resize(1200.0, 300.0);
+        rig.ready();
+        let bar = rig
+            .script
+            .handler()
+            .geometry()
+            .rect(Id::within(
+                Id::new("workbench"),
+                Id::new("vertical-scrollbar"),
+            ))
+            .unwrap();
+        rig.click(bar.x + bar.w / 2.0, bar.y + bar.h - 10.0);
+        let tall_field = rig.desk().feed().unwrap().composer.field_id.unwrap();
+        let geometry = rig.script.handler().geometry();
+        let node = geometry.get(tall_field).unwrap();
+        let visible = node.rect().intersect(node.clip());
+        assert!(!visible.is_empty());
+        rig.click(visible.x + 8.0, visible.y + visible.h * 0.5);
+        let before = rig.script.handler().geometry().rect(tall_field).unwrap();
+        rig.type_text("visible");
+        assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "visible");
+        assert_eq!(
+            rig.script.handler().geometry().rect(tall_field),
+            Some(before)
+        );
+
+        rig.resize(900.0, 300.0);
+        let geometry = rig.script.handler().geometry();
+        let bench = Id::new("workbench");
+        assert!(
+            geometry
+                .rect(Id::within(bench, Id::new("scrollbar")))
+                .is_some()
+        );
+        assert!(
+            geometry
+                .rect(Id::within(bench, Id::new("vertical-scrollbar")))
+                .is_some()
+        );
+        // Activate the other stack member, then retarget the original draft.
+        rig.desk().open_session(&b);
+        rig.nudge();
+        rig.ready();
+        let geometry = rig.script.handler().geometry();
+        let rect = geometry.rect(pane_node(left)).unwrap();
+        let node = geometry.get(pane_node(left)).unwrap();
+        assert_eq!(rect.intersect(node.clip()), rect);
+        rig.desk().open_session(&a);
+        rig.nudge();
+        rig.ready();
+        rig.type_text("!");
+        assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "draft!");
+        assert_eq!(rig.desk().feed().unwrap().composer.field_id, field);
+        rig.desk().shutdown();
+        std::mem::drop(rig);
+        let (mut setup, firehose) = showcase::setup(calm(), 0);
+        // A formerly opaque-only fallback column now contains a resolvable view.
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(records.workbench()).unwrap()).unwrap();
+        let bench = &mut file["content"]["state"]["workbench"];
+        let view =
+            serde_json::json!({"view": {"kind": "details", "session": [&*c.machine, &*c.id]}});
+        bench["columns"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({"id": 99, "tabs": [view], "width": 420}),
+        );
+        bench["pane_topology"]["basis"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, serde_json::json!([99, 420]));
+        std::fs::write(records.workbench(), file.to_string()).unwrap();
+        let (persist, restored) = Persist::open(records).unwrap();
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        firehose.pause_live();
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.ready();
+        assert_eq!(rig.desk().active_key(), Some(&a));
+        assert_eq!(rig.desk().panes().command(), new);
+        let geometry = rig.script.handler().geometry();
+        let top_rect = geometry.rect(pane_node(top)).unwrap();
+        let stack_neighbor = if above { left } else { new };
+        let bottom_rect = geometry.rect(pane_node(stack_neighbor)).unwrap();
+        assert_eq!((top_rect.x, top_rect.w), (bottom_rect.x, bottom_rect.w));
+        assert_eq!(bottom_rect.y, top_rect.y + top_rect.h);
+        assert!(
+            top_rect.h > bottom_rect.h,
+            "the resized stack survives restore"
+        );
+        let panes = rig.desk().panes().panes();
+        assert_eq!(panes.len(), 4);
+        assert_eq!(panes[2].id(), right);
+        assert_eq!(panes[3].id().serial(), 99);
+        assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "draft!");
+    }
 }
 
 #[test]

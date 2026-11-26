@@ -182,6 +182,103 @@ fn native_inline_draft_captures() {
 }
 
 #[test]
+#[ignore = "explicit Metal capture; EV_PANE_CAPTURE names the output directory"]
+fn native_mixed_pane_captures() {
+    use crate::pane_ops::pane_node;
+    use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+
+    let output = std::env::var_os("EV_PANE_CAPTURE").expect("capture directory");
+    let directory = Path::new(&output);
+    std::fs::create_dir_all(directory).unwrap();
+    for (width, height, dark) in [(1080, 640, false), (820, 500, true)] {
+        let (source, firehose, keys) = super::CALM.build();
+        firehose.pause_live();
+        let mut setup = Setup::new(source);
+        setup.open = keys[..2].to_vec();
+        setup.firehose = Some(firehose);
+        setup.clock = crate::showcase::clock();
+        let mut window = Window::new(setup, width, height, dark);
+        let left = window.desk().panes.command();
+        window.desk().open_session_beside(left, &keys[2]);
+        let right = window.desk().panes.command();
+        window.desk().open_session(&keys[0]);
+        wait_for(&mut window, "left feed ready", |w| {
+            w.desk().feed().is_some_and(|f| f.snapshot().events > 0)
+        });
+        let serial = window.desk().tabs.active_tab().unwrap().serial;
+        let title = window.desk().feed().unwrap().label().to_owned();
+        window
+            .desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .set_text("Keep this draft in the short pane.");
+        window.draw();
+        let geometry = window.script.handler().geometry();
+        let tab = geometry
+            .iter()
+            .find(|n| n.role() == Role::Tab && n.label() == title)
+            .unwrap()
+            .rect();
+        let old_left = geometry.rect(pane_node(left)).unwrap();
+        let old_right = geometry.rect(pane_node(right)).unwrap();
+        let prefix = format!(
+            "mixed-{width}x{height}-{}",
+            if dark { "dark" } else { "light" }
+        );
+        window.save(directory, &format!("{prefix}-before"));
+        let pointer = |kind, position| {
+            Event::Pointer(Pointer {
+                kind,
+                position,
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        let drop = (
+            old_left.x + old_left.w * 0.5,
+            old_left.y + old_left.h - 36.0,
+        );
+        window.send(pointer(
+            PointerKind::Down,
+            (tab.x + 18.0, tab.y + tab.h * 0.5),
+        ));
+        window.send(pointer(PointerKind::Moved, drop));
+        window.save(directory, &format!("{prefix}-cue"));
+        window.send(pointer(PointerKind::Up, drop));
+        window.draw();
+        let bottom = window
+            .desk()
+            .panes
+            .placement(crate::panes::Resource::Session(serial))
+            .unwrap();
+        assert_ne!(bottom, left);
+        let geometry = window.script.handler().geometry();
+        let bottom = geometry.rect(pane_node(bottom)).unwrap();
+        let top = geometry.rect(pane_node(left)).unwrap();
+        assert_eq!(top.y + top.h, bottom.y);
+        assert_eq!(geometry.rect(pane_node(right)), Some(old_right));
+        window.save(directory, &format!("{prefix}-settled"));
+        window.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('g'))
+                .with_modifiers(Modifiers::CTRL)
+                .with_code(code::G),
+        ));
+        wait_for(&mut window, "Vim takes focus in the stack", |w| {
+            w.desk().keyboard_in_draft()
+        });
+        assert_eq!(
+            window.desk().feed().unwrap().composer.field.text(),
+            "Keep this draft in the short pane."
+        );
+        window.save(directory, &format!("{prefix}-draft"));
+    }
+}
+
+#[test]
 #[ignore = "explicit Metal capture; EV_COMPOSER_CAPTURE names the output directory"]
 fn native_fork_captures() {
     use crate::persist::Persist;

@@ -14,13 +14,46 @@ use ev_ui::{EventCx, Geometry, Id, PaintCx, Role, Ui};
 use crate::app::Desk;
 use crate::chrome::titlebar;
 use crate::pane_ops::{pane_node, pane_scope};
-use crate::panes::{Arrangement, Direction, PaneId, Resource};
+use crate::panes::{Arrangement, Axis, Direction, Layout, PaneId, Resource};
 use crate::theme::{height, role};
+use crate::workbench::solve_viewport;
 
 #[derive(Clone, Copy)]
 enum Destination {
     Append(PaneId, bool),
-    Split(PaneId, Direction),
+    Split(Split),
+}
+
+#[derive(Clone, Copy)]
+struct Split {
+    pane: PaneId,
+    axis: Axis,
+    side: Direction,
+    extent: f32,
+}
+
+impl Split {
+    fn apply(self, panes: &mut Arrangement, layout: &Layout, resource: Resource) -> Option<PaneId> {
+        if !panes.can_split(self.pane, resource, self.axis) || !panes.freeze(layout) {
+            return None;
+        }
+        panes.split_on(self.pane, resource, self.axis, self.side, self.extent)
+    }
+
+    fn preview(
+        self,
+        panes: &Arrangement,
+        layout: &Layout,
+        resource: Resource,
+        size: Size,
+        scale: f32,
+    ) -> Option<Rect> {
+        let mut panes = panes.clone();
+        let new = self.apply(&mut panes, layout, resource)?;
+        let mut after = Layout::default();
+        let _ = solve_viewport(&panes, size, scale, &mut after);
+        after.pane(new)
+    }
 }
 
 pub(crate) struct TabDrag {
@@ -79,23 +112,49 @@ fn destination(
             if point.y < rect.y + height::STRIP {
                 return (pane.id() != source).then_some(Destination::Append(pane.id(), true));
             }
-            let fraction = (point.x - rect.x) / rect.w;
-            let side = if fraction < 1.0 / 3.0 {
-                Some(Direction::Previous)
-            } else if fraction > 2.0 / 3.0 {
-                Some(Direction::Next)
-            } else {
-                None
-            };
-            return if let Some(side) = side {
-                (!(pane.tabs().len() == 1 && pane.tabs()[0] == resource))
-                    .then_some(Destination::Split(pane.id(), side))
+            let body = body_rect(rect);
+            return if let Some((axis, side)) = split_edge(body, point) {
+                panes
+                    .can_split(pane.id(), resource, axis)
+                    .then_some(Destination::Split(Split {
+                        pane: pane.id(),
+                        axis,
+                        side,
+                        extent: axis.extent(rect),
+                    }))
             } else {
                 (pane.id() != source).then_some(Destination::Append(pane.id(), false))
             };
         }
         node = geometry.node(node.parent()?)?;
     }
+}
+
+fn body_rect(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x,
+        rect.y + height::STRIP,
+        rect.w,
+        (rect.h - height::STRIP).max(0.0),
+    )
+}
+
+fn split_edge(body: Rect, point: Point) -> Option<(Axis, Direction)> {
+    let mut best = None;
+    let mut nearest = 1.0 / 3.0;
+    for axis in Axis::BOTH {
+        let fraction = (axis.position(point) - axis.start(body)) / axis.extent(body);
+        // Measure from each actual edge to keep exact corner ties horizontal.
+        let trailing =
+            (axis.start(body) + axis.extent(body) - axis.position(point)) / axis.extent(body);
+        for (distance, side) in [(fraction, Direction::Previous), (trailing, Direction::Next)] {
+            if distance < nearest {
+                nearest = distance;
+                best = Some((axis, side));
+            }
+        }
+    }
+    best
 }
 
 impl Desk {
@@ -202,26 +261,22 @@ impl Desk {
             if native.ended {
                 if let Some(target) = drag.target.filter(|_| drag.released) {
                     let pane = match target {
-                        Destination::Append(pane, _) | Destination::Split(pane, _) => pane,
+                        Destination::Append(pane, _) | Destination::Split(Split { pane, .. }) => {
+                            pane
+                        }
                     };
                     if self.panes.pane(pane).is_none() {
                         return;
                     }
-                    for at in 0..self.panes.panes().len() {
-                        let pane = self.panes.panes()[at].id();
-                        if let Some(rect) = ui.geometry().rect(pane_node(pane)) {
-                            self.panes.set_width(pane, rect.w);
-                        }
+                    let changed = match target {
+                        Destination::Append(pane, _) => self.panes.place(pane, drag.resource),
+                        Destination::Split(split) => split
+                            .apply(&mut self.panes, &self.workbench.layout, drag.resource)
+                            .is_some(),
+                    };
+                    if changed {
+                        self.tabs_changed();
                     }
-                    match target {
-                        Destination::Append(pane, _) => {
-                            self.panes.place(pane, drag.resource);
-                        }
-                        Destination::Split(pane, side) => {
-                            self.panes.split(pane, drag.resource, side);
-                        }
-                    }
-                    self.tabs_changed();
                 }
                 self.restore_selected_focus();
                 return;
@@ -243,51 +298,87 @@ impl Desk {
         }
         if drag.active && self.can_drag_pane() {
             cx.frame().layer();
-            if let Some(target) = destination(
-                &self.panes,
-                cx.geometry(),
-                drag.pointer,
-                drag.source,
-                drag.resource,
-            ) {
-                let (pane, strip, side) = match target {
-                    Destination::Append(pane, strip) => (pane, strip, None),
-                    Destination::Split(pane, side) => (pane, false, Some(side)),
-                };
-                if let Some(node) = cx.geometry().get(pane_node(pane)) {
-                    let mut rect = node.rect();
-                    if strip {
-                        rect.h = height::STRIP;
-                    } else {
-                        rect.y += height::STRIP;
-                        rect.h = (rect.h - height::STRIP).max(0.0);
-                    }
-                    if let Some(side) = side {
-                        rect.w /= 2.0;
-                        if side == Direction::Next {
-                            rect.x += rect.w;
-                        }
-                    }
-                    let clip = rect.intersect(node.clip());
-                    if !clip.is_empty() {
-                        let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
-                        cx.frame().over(
-                            Instance::quad(rect, Paint::indexed(role::FILL_2))
-                                .border(1.0, Paint::indexed(role::LINE_STRONG)),
-                            slot,
-                        );
-                    }
+            let target = if drag.released {
+                drag.target
+            } else {
+                destination(
+                    &self.panes,
+                    cx.geometry(),
+                    drag.pointer,
+                    drag.source,
+                    drag.resource,
+                )
+            };
+            if let Some((rect, clip)) =
+                target.and_then(|target| self.drag_cue(cx, target, drag.resource))
+            {
+                let clip = rect.intersect(clip);
+                if !clip.is_empty() {
+                    let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
+                    cx.frame().over(
+                        Instance::quad(rect, Paint::indexed(role::FILL_2))
+                            .border(1.0, Paint::indexed(role::LINE_STRONG)),
+                        slot,
+                    );
                 }
             }
-            self.paint_drag_caption(cx, &mut drag);
+            let label = match target {
+                Some(Destination::Split(Split {
+                    axis: Axis::Vertical,
+                    side: Direction::Previous,
+                    ..
+                })) => Some("Split above"),
+                Some(Destination::Split(Split {
+                    axis: Axis::Vertical,
+                    side: Direction::Next,
+                    ..
+                })) => Some("Split below"),
+                _ => None,
+            };
+            self.paint_drag_caption(cx, &mut drag, label);
         }
         self.tab_drag = Some(drag);
     }
 
-    fn paint_drag_caption(&self, cx: &mut PaintCx, drag: &mut TabDrag) {
+    fn drag_cue(
+        &self,
+        cx: &mut PaintCx,
+        target: Destination,
+        resource: Resource,
+    ) -> Option<(Rect, Rect)> {
+        match target {
+            Destination::Append(pane, strip) => {
+                let node = cx.geometry().get(pane_node(pane))?;
+                let mut rect = node.rect();
+                if strip {
+                    rect.h = height::STRIP;
+                } else {
+                    rect = body_rect(rect);
+                }
+                Some((rect, node.clip()))
+            }
+            Destination::Split(split) => {
+                let viewport = self.workbench.viewport;
+                let size = cx.frame().size();
+                let scale = cx.scale().0;
+                let snap = |value: f32| (value * scale).round() / scale;
+                let rect = split.preview(
+                    &self.panes,
+                    &self.workbench.layout,
+                    resource,
+                    Size::new((snap(size.w) - viewport.x).max(0.0), snap(size.h)),
+                    scale,
+                )?;
+                Some((self.workbench.translated(rect), viewport))
+            }
+        }
+    }
+
+    fn paint_drag_caption(&self, cx: &mut PaintCx, drag: &mut TabDrag, label: Option<&str>) {
         let Some((_, title)) = titlebar::drag_tab(&self.tabs, &self.views, drag.resource) else {
             return;
         };
+        let title = label.unwrap_or(title);
         let size = cx.frame().size();
         let width = 200.0_f32.min(size.w - 24.0);
         if width < 48.0 {
@@ -357,5 +448,24 @@ impl Desk {
         let slot = cx.frame().slot(Slot::new(at, clip, 1.0));
         cx.frame().layer();
         cx.frame().draw(&caption.chunk, slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalized_edges_choose_one_side_and_horizontal_wins_corner_ties() {
+        let body = Rect::new(80.0, 40.0, 400.0, 200.0);
+        for (point, expected) in [
+            ((120.0, 60.0), Some((Axis::Horizontal, Direction::Previous))),
+            ((440.0, 220.0), Some((Axis::Horizontal, Direction::Next))),
+            ((120.0, 50.0), Some((Axis::Vertical, Direction::Previous))),
+            ((440.0, 230.0), Some((Axis::Vertical, Direction::Next))),
+            ((280.0, 140.0), None),
+        ] {
+            assert_eq!(split_edge(body, Point::new(point.0, point.1)), expected);
+        }
     }
 }

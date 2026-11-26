@@ -51,6 +51,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::atomic;
+use crate::panes::{Axis, MAX_DEPTH, SplitTree};
 
 /// The envelope version.
 pub const VERSION: u32 = 1;
@@ -357,6 +358,112 @@ pub struct Workbench {
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+// Keep the optional extension opaque to the envelope reader. A malformed or
+// future topology must not make the legacy columns unreadable.
+const TOPOLOGY: &str = "pane_topology";
+const TOPOLOGY_VERSION: u32 = 1;
+const MAX_TOPOLOGY_NODES: usize = 2048;
+
+#[derive(Serialize, Deserialize)]
+struct Topology {
+    version: u32,
+    basis: Vec<(u64, f32)>,
+    tree: SplitTree,
+}
+
+impl Workbench {
+    fn basis(&self) -> Vec<(u64, f32)> {
+        self.columns
+            .iter()
+            .map(|column| (column.id, column.width))
+            .collect()
+    }
+
+    pub(crate) fn has_unknown_topology(&self) -> bool {
+        self.extra.get(TOPOLOGY).is_some_and(|saved| {
+            saved.get("version").and_then(Value::as_u64) != Some(u64::from(TOPOLOGY_VERSION))
+        })
+    }
+
+    pub(crate) fn topology(&self) -> Option<SplitTree> {
+        let saved = self.extra.get(TOPOLOGY)?;
+        let topology = Topology::deserialize(saved).ok()?;
+        if topology.version != TOPOLOGY_VERSION
+            || topology.basis != self.basis()
+            || !valid_topology(&topology.tree, &topology.basis)
+        {
+            return None;
+        }
+        Some(topology.tree)
+    }
+
+    /// Stamp against the final columns, including opaque-only columns brought
+    /// back by compatibility merge. Those columns need not have live leaves.
+    pub(crate) fn stamp_topology(&mut self, tree: Option<SplitTree>) {
+        self.extra.remove(TOPOLOGY);
+        if let Some(tree) = tree.filter(needs_topology) {
+            let basis = self.basis();
+            if valid_topology(&tree, &basis)
+                && let Ok(encoded) = serde_json::to_value(Topology {
+                    version: TOPOLOGY_VERSION,
+                    basis,
+                    tree,
+                })
+            {
+                self.extra.insert(TOPOLOGY.to_owned(), encoded);
+            }
+        }
+    }
+}
+
+fn needs_topology(tree: &SplitTree) -> bool {
+    match tree {
+        SplitTree::Leaf(_) => false,
+        SplitTree::Split { axis, children } => {
+            *axis != Axis::Horizontal
+                || children
+                    .iter()
+                    .any(|(_, child)| !matches!(child, SplitTree::Leaf(_)))
+        }
+    }
+}
+
+fn valid_topology(tree: &SplitTree, basis: &[(u64, f32)]) -> bool {
+    fn walk(
+        tree: &SplitTree,
+        depth: usize,
+        remaining: &mut usize,
+        basis: &mut impl Iterator<Item = u64>,
+    ) -> bool {
+        if depth > MAX_DEPTH || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        match tree {
+            SplitTree::Leaf(id) => basis.any(|expected| expected == id.serial()),
+            SplitTree::Split { children, .. } => {
+                children.len() >= 2
+                    && children.iter().all(|(extent, node)| {
+                        extent.is_finite()
+                            && *extent > 0.0
+                            && *extent <= 4_000_000.0
+                            && walk(node, depth + 1, remaining, basis)
+                    })
+            }
+        }
+    }
+    let mut unique = BTreeSet::new();
+    basis
+        .iter()
+        .all(|(id, width)| width.is_finite() && unique.insert(*id))
+        && walk(
+            tree,
+            0,
+            &mut MAX_TOPOLOGY_NODES.clone(),
+            &mut basis.iter().map(|(id, _)| *id),
+        )
 }
 
 /// Where a session's feed was scrolled to.

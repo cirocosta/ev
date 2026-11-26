@@ -3,7 +3,7 @@
 use ev_live::SessionKey;
 
 use crate::app::Desk;
-use crate::panes::{Arrangement, MAX_WIDTH, MIN_WIDTH, Pane, PaneId, Resource};
+use crate::panes::{Arrangement, Axis, Pane, PaneId, Resource};
 use crate::views::Body;
 use ev_ui::{EventCx, Geometry, Id};
 
@@ -253,34 +253,33 @@ impl Desk {
                 self.panes.swap(origin, Direction::Next);
             }
             PaneAction::Widen | PaneAction::Narrow => {
-                let count = self.panes.panes().len();
-                if count > 1
-                    && let Some(at) = self
-                        .panes
-                        .panes()
-                        .iter()
-                        .position(|pane| pane.id() == origin)
-                {
-                    self.panes
-                        .widths(self.workbench.viewport.w, &mut self.workbench.widths);
-                    for index in 0..count {
-                        let id = self.panes.panes()[index].id();
-                        self.panes.set_width(id, self.workbench.widths[index]);
-                    }
-                    let neighbor = if at + 1 < count { at + 1 } else { at - 1 };
-                    let other = self.panes.panes()[neighbor].id();
-                    let width = self.workbench.widths[at];
-                    let total = width + self.workbench.widths[neighbor];
-                    let min = MIN_WIDTH.max(total - MAX_WIDTH);
-                    let max = MAX_WIDTH.min(total - MIN_WIDTH).max(min);
-                    let step = if action == PaneAction::Widen {
-                        40.0
-                    } else {
-                        -40.0
+                let step = if action == PaneAction::Widen {
+                    40.0
+                } else {
+                    -40.0
+                };
+                let layout = &self.workbench.layout;
+                if let Some(rect) = layout.pane(origin) {
+                    let horizontal = || {
+                        layout.dividers.iter().filter(|divider| {
+                            divider.key.axis == Axis::Horizontal
+                                && divider.line.y < rect.y + rect.h
+                                && divider.line.y + divider.line.h > rect.y
+                        })
                     };
-                    let width = (width + step).clamp(min, max);
-                    self.panes.set_width(origin, width);
-                    self.panes.set_width(other, total - width);
+                    let adjacent = horizontal()
+                        .find(|divider| (divider.line.x - (rect.x + rect.w)).abs() < 0.01)
+                        .map(|divider| (*divider, step))
+                        .or_else(|| {
+                            horizontal()
+                                .find(|divider| (divider.line.x - rect.x).abs() < 0.01)
+                                .map(|divider| (*divider, -step))
+                        });
+                    if let Some((split, delta)) = adjacent
+                        && self.panes.freeze(layout)
+                    {
+                        self.panes.resize(split, delta);
+                    }
                 }
             }
         }
