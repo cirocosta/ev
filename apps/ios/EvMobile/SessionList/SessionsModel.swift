@@ -100,6 +100,11 @@ final class SessionsModel {
         machines.first { $0.id == server }?.client
     }
 
+    func planFeedback(on endpoint: Endpoint) -> Bool? {
+        guard let owner = machines.first(where: { $0.client.endpoint == endpoint }) else { return false }
+        return owner.info?.capabilities.contains(Command.planFeedbackCapability)
+    }
+
     func session(_ ref: SessionRef) -> SessionInfo? {
         sessions.first { $0.ref == ref }
     }

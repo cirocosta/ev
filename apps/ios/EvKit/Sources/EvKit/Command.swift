@@ -4,6 +4,8 @@ import Foundation
 /// crates/ev-protocol/src/command.rs. The server refuses unknown fields,
 /// so each case encodes exactly the fields it sets.
 public enum Command: Encodable, Sendable {
+    public static let planFeedbackCapability = "plan-feedback-v1"
+
     case claimControl
     /// `turn` names the running turn a steering input is for; the server
     /// refuses it with `409` once that turn has ended.

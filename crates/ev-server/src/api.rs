@@ -193,6 +193,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         "github-image-uploads-v1",
         "github-repository-views-v1",
         ev_protocol::GITHUB_ISSUE_INPUT,
+        ev_protocol::PLAN_FEEDBACK,
     ];
     let jira = app
         .sessions

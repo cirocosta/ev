@@ -10,6 +10,7 @@ struct MarkdownText: View {
     var streaming = false
     /// Numbers a streaming text that only grows (see `GrowingMarkdown`).
     var stream: Int?
+    var selectable = false
     var comment: ((String) -> Void)?
     /// The parse of a streaming text, kept across tokens so that each one
     /// parses only what is not yet settled.
@@ -38,8 +39,8 @@ struct MarkdownText: View {
     /// out whole in the frame it scrolls into view, which a frame has no
     /// room for; block by block, the work per frame stays small however
     /// long the answer.
-    static func row(_ block: MarkdownBlock, comment: ((String) -> Void)? = nil) -> some View {
-        MarkdownText(source: "", comment: comment).view(block, settled: true)
+    static func row(_ block: MarkdownBlock, selectable: Bool = false, comment: ((String) -> Void)? = nil) -> some View {
+        MarkdownText(source: "", selectable: selectable, comment: comment).view(block, settled: true)
     }
 
     @ViewBuilder
@@ -55,7 +56,7 @@ struct MarkdownText: View {
         case let .list(items):
             VStack(alignment: .leading, spacing: Space.item) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: comment == nil ? .firstTextBaseline : .top, spacing: 8) {
+                    HStack(alignment: selectable ? .top : .firstTextBaseline, spacing: 8) {
                         Text(item.marker)
                             .foregroundStyle(Theme.inkDim)
                             .monospacedDigit()
@@ -90,10 +91,12 @@ struct MarkdownText: View {
     private func prose(_ text: String, settled: Bool, style: PlanSelectableText.Style = .body) -> some View {
         if streaming {
             RevealText(text: Text(Inline.styled(text, cache: settled)), key: text)
-        } else if let comment {
+        } else if selectable {
             PlanSelectableText(text: text, style: style, comment: comment)
-                .accessibilityAction(named: Text("Comment on Passage")) {
-                    comment(String(Self.styled(text).characters))
+                .accessibilityActions {
+                    if let comment {
+                        Button("Comment on Passage") { comment(String(Self.styled(text).characters)) }
+                    }
                 }
         } else {
             Text(Inline.styled(text, cache: true))

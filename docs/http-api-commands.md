@@ -105,7 +105,7 @@ been copied back can be claimed so that a client can close it again.
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
-| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. |
+| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. Use only when the session owner's `GET /v1/info` advertises `plan-feedback-v1`. |
 | `voice` | No | Marks input that a voice conversation delegated. |
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |

@@ -14,6 +14,9 @@ pub const POD_IMAGE_HINT: &str = "pod-image-hint-v1";
 /// The server accepts a GitHub issue as a volume session input.
 pub const GITHUB_ISSUE_INPUT: &str = "github-issue-input-v1";
 
+/// The server accepts plan feedback guarded by the presented revision.
+pub const PLAN_FEEDBACK: &str = "plan-feedback-v1";
+
 /// The server accepts a turn precondition on session archive requests.
 pub const ARCHIVE_TURN_PRECONDITION: &str = "archive-turn-precondition-v1";
 

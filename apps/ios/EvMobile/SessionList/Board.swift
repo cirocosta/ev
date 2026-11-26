@@ -117,7 +117,8 @@ struct Board: View {
                         let once = started.opening(on: client.endpoint)
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
-                            first: once.message, firstID: once.input, planning: once.planning, live: once.live
+                            first: once.message, firstID: once.input, planning: once.planning, live: once.live,
+                            cachedPlanFeedback: { model.planFeedback(on: client.endpoint) }
                         )
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
@@ -134,9 +135,12 @@ struct Board: View {
                 .navigationDestination(for: SessionRef.self) { ref in
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
-                        SessionView(client: client, id: ref.id, initial: model.session(ref), recovers: true)
-                            .onAppear { opened(ref) }
-                            .onDisappear { closed(ref) }
+                        SessionView(
+                            client: client, id: ref.id, initial: model.session(ref), recovers: true,
+                            cachedPlanFeedback: { model.planFeedback(on: client.endpoint) }
+                        )
+                        .onAppear { opened(ref) }
+                        .onDisappear { closed(ref) }
                     }
                 }
         }
