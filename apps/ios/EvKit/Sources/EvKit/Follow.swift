@@ -176,11 +176,13 @@ public extension EvClient {
         var unkeptBytes = 0
         let generation = position.generation
         let lineage = position.lineage
+        let decoder = JSONDecoder()
         defer { log?.keep(key, unkept, in: generation, lineage: lineage) }
         for try await line in bytes.lines where !line.isEmpty {
             // an unreadable line may be a record: stop here rather than let
             // the next record's seq skip it. unknown types decode as .other.
-            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
+            let encoded = Data(line.utf8)
+            guard let event = try? decoder.decode(Event.self, from: encoded) else {
                 position.undecodable += 1
                 throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
             }
@@ -194,8 +196,8 @@ public extension EvClient {
             if event.seq > 0 {
                 position.cursor = max(position.cursor, event.seq)
                 if log != nil {
-                    unkept.append((event.seq, Data(line.utf8)))
-                    unkeptBytes += line.utf8.count
+                    unkept.append((event.seq, encoded))
+                    unkeptBytes += encoded.count
                 }
             }
             if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
