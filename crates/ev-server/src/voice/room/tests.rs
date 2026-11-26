@@ -661,6 +661,15 @@ async fn status_revision_omits_an_unchanged_transcript_window() {
         unchanged.to_string().len()
     );
     assert_eq!(call(&endpoint.app, "GET", &room, Value::Null).await.1, full);
+    let (status, malformed) = call(
+        &endpoint.app,
+        "GET",
+        &format!("{room}?since=not-a-revision"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(malformed, full);
     assert_eq!(
         call_as(&endpoint.app, "GET", &since, Value::Null, "other", ATTEMPT)
             .await
@@ -950,11 +959,24 @@ async fn media_heartbeat_loss_is_named_media_lost() {
 async fn media_eof_without_close_is_an_error() {
     let provider = Transport::start().await;
     let (endpoint, room, _, socket) = joined(&provider).await;
+    let (status, healthy) = call(&endpoint.app, "GET", &room, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
     drop(socket);
     let status = endpoint.until(&room, |s| s["state"] == "error").await;
     assert_eq!(status["error"], "voice media disconnected without Close");
     // a dropped media socket is named as such, for a client to rejoin.
     assert_eq!(status["cause"], "media_lost");
+    let changed = changed_since(&endpoint, &room, &healthy).await;
+    assert_eq!(changed, status);
+    let (status, unchanged) = call(
+        &endpoint.app,
+        "GET",
+        &format!("{room}?since={}", changed["revision"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, json!({"unchanged":true}));
     endpoint.close().await;
     provider.close().await;
 }
