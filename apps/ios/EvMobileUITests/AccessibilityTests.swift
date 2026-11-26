@@ -73,8 +73,10 @@ final class AccessibilityTests: XCTestCase {
     }
 
     /// The audit's own control: with a small, unnamed button put on the home
-    /// page, away from the bar, the same audit and the same exemptions have
-    /// to report it. A green audit means something only if this is red.
+    /// page, away from the bar, and another in its bar, the same audit and
+    /// the same exemptions have to report both. A green audit means
+    /// something only if this is red: the bar's exemption is for the
+    /// system's title menu, not for a button of the app's (#1542).
     func testTheAuditCatchesABrokenControl() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"] else {
@@ -85,20 +87,28 @@ final class AccessibilityTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["What would you like to do?"].waitForExistence(timeout: 30), "not the home page")
         let found = audit(app, page: "home")
-        XCTAssertFalse(found.isEmpty, "the audit let a 12-point unnamed button pass")
+        XCTAssertTrue(found.contains { !$0.hasSuffix(" (in bar)") }, "the audit let a 12-point unnamed button pass")
+        XCTAssertTrue(found.contains { $0.hasSuffix(" (in bar)") }, "the audit let a broken button of the bar pass")
+        XCTAssertFalse(found.contains { $0.contains("Actions Menu") }, "the system's title menu is the system's")
     }
 
     /// Findings that are the system's own and not the app's to fix, each
     /// named by page, kind and element.
     private func isTheSystems(_ issue: XCUIAccessibilityAuditIssue, page: String, in app: XCUIApplication) -> Bool {
         guard let element = issue.element else { return false }
-        let inBar = app.navigationBars.firstMatch.frame.contains(element.frame)
+        let bar = app.navigationBars.firstMatch
+        // the title is named for the bar's title, with its menu after it
+        // ("gpt-6.1-terra, Actions Menu"); the app's own buttons in the bar
+        // are audited as any other (#1542).
+        let title = bar.identifier
+        let isTitle = bar.frame.contains(element.frame) && !title.isEmpty
+            && (element.label == title || element.label.hasPrefix(title + ","))
         switch issue.auditType {
         // the navigation bar's title with its menu, which the system
         // sizes and labels from the model's name.
         // the same on a session, whose title opens its details.
         case .hitRegion, .sufficientElementDescription:
-            return page != "list" && inBar && element.elementType == .button
+            return page != "list" && isTitle && element.elementType == .button
         default:
             return false
         }
@@ -111,7 +121,8 @@ final class AccessibilityTests: XCTestCase {
             try app.performAccessibilityAudit { issue in
                 let what = issue.element.map { "\($0.elementType.rawValue) '\($0.label)' \($0.frame)" }
                     ?? "no element: \(issue.detailedDescription)"
-                let line = "AUDIT \(page): \(issue.compactDescription) | \(what)"
+                let inBar = issue.element.map { app.navigationBars.firstMatch.frame.contains($0.frame) } ?? false
+                let line = "AUDIT \(page): \(issue.compactDescription) | \(what)" + (inBar ? " (in bar)" : "")
                 // a row of the list shows two lines of what a session did
                 // and cuts the rest, as a row of Mail does: by design.
                 // and on a session it is said of message bubbles, which
