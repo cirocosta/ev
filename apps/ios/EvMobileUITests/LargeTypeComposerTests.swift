@@ -81,6 +81,32 @@ final class LargeTypeComposerTests: XCTestCase {
         size.map { String($0.dropFirst("UICTContentSizeCategory".count)) } ?? "default"
     }
 
+    func testLargestNewSessionCanFindStartWithAnInwardSwipe() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("new-session", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        field.typeText(Self.draft)
+
+        let start = app.buttons["Start"].firstMatch
+        let page = app.scrollViews["new-session-page"]
+        let model = app.buttons["model-picker"]
+        XCTAssertTrue(model.exists)
+        XCTAssertGreaterThanOrEqual(model.frame.minX, page.frame.minX)
+        XCTAssertLessThanOrEqual(model.frame.maxX, page.frame.maxX)
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let before = start.frame
+        let touch = origin.withOffset(CGVector(dx: page.frame.minX + 30, dy: keyboard.frame.minY - 110))
+        touch.press(forDuration: 0.1, thenDragTo: touch.withOffset(CGVector(dx: 0, dy: -240)))
+        print("KEYBOARD inward swipe: \(before) -> \(start.frame), page \(page.frame), top \(keyboard.frame.minY)")
+        keep("largest-new-session-after-inward-swipe")
+        XCTAssertTrue(start.isHittable)
+        XCTAssertLessThanOrEqual(start.frame.maxY, keyboard.frame.minY + 1)
+    }
+
     func testANewSessionFitsWithTheKeyboardUp() {
         defer { XCUIDevice.shared.orientation = .portrait }
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {

@@ -33,7 +33,8 @@ struct Library: View {
                         )
                         .foregroundStyle(Theme.ink)
                     }
-                    .listRowBackground(Theme.raised)
+                    .workItemInsets(top: Space.close, bottom: Space.close)
+                    .listRowBackground(Color.clear)
                 }
             }
         }
@@ -48,10 +49,12 @@ struct Library: View {
                         // a project the catalog knows and no session has: none.
                         ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
                     }
-                    .listRowBackground(Theme.raised)
+                    .workItemInsets(top: Space.close, bottom: Space.close)
+                    .listRowBackground(Color.clear)
                 }
                 Button("New Project", systemImage: "plus") { addingProject = true }
-                    .listRowBackground(Theme.raised)
+                    .workItemInsets(top: Space.close, bottom: Space.close)
+                    .listRowBackground(Color.clear)
             }
             GitHubSection(model: model, catalog: github)
             jira
@@ -60,7 +63,8 @@ struct Library: View {
                     NavigationLink(value: Route.sessions(.machine(machine.id))) {
                         MachineCard(machine: machine, name: model.label(i), showsMetrics: false)
                     }
-                    .listRowBackground(Theme.raised)
+                    .summaryRowInsets()
+                    .listRowBackground(Color.clear)
                     // pairing again can need the token, so removal is never one
                     // gesture: no full swipe, and a confirmation either way.
                     .swipeActions(allowsFullSwipe: false) {
@@ -73,9 +77,12 @@ struct Library: View {
                     }
                 }
                 Button("Add Machine", systemImage: "plus") { adding = true }
-                    .listRowBackground(Theme.raised)
+                    .workItemInsets(top: Space.close, bottom: Space.close)
+                    .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .listSectionSpacing(Space.block)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle("Library")
@@ -134,7 +141,7 @@ struct MachineCard: View {
             : AnyLayout(HStackLayout(spacing: 12))
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.body.weight(.medium))
+                Text(name).font(.summaryTitle).foregroundStyle(Theme.ink)
                 Spacer()
                 reachability.font(.subheadline)
             }
@@ -152,7 +159,6 @@ struct MachineCard: View {
                 .monospacedDigit()
             }
         }
-        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 

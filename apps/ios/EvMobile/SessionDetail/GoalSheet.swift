@@ -10,6 +10,8 @@ struct GoalSheet: View {
     let goal: Goal
     let model: SessionModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Every milestone is listed, not only the latest few.
     @State private var all = false
 
@@ -72,12 +74,17 @@ struct GoalSheet: View {
     /// once. No count of turns: the turns a goal may take are a limit on
     /// work that gets nowhere, not a distance to its end.
     private var standing: some View {
-        VStack(alignment: .leading, spacing: Space.item) {
-            HStack(alignment: .firstTextBaseline) {
+        let statusLine = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.close))
+        return VStack(alignment: .leading, spacing: Space.item) {
+            statusLine {
                 Label(Self.word(now.status), systemImage: GoalBar.symbol(now.status))
                     .font(.headline)
                     .foregroundStyle(GoalBar.tint(now.status))
-                Spacer(minLength: Space.close)
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 0)
+                }
                 if now.milestones > 0 {
                     Text(Self.reached(now.milestones))
                         .font(.aside)
@@ -128,7 +135,7 @@ struct GoalSheet: View {
                 }
             }
             if !all, reached.count > Self.shown {
-                Button("Show All \(now.milestones)") { withAnimation(.snappy) { all = true } }
+                Button("Show All \(now.milestones)") { withAnimation(Motion.toggle(reduceMotion)) { all = true } }
                     .font(.callout)
                     .padding(.vertical, 14)
                     .contentShape(.rect)
@@ -149,6 +156,7 @@ struct GoalSheet: View {
             Text(title)
                 .font(.eyebrow)
                 .foregroundStyle(Theme.inkDim)
+                .accessibilityAddTraits(.isHeader)
             content()
         }
     }
@@ -173,8 +181,10 @@ struct GoalSheet: View {
                     Button { act(.pauseGoal) } label: { wide("Pause Goal") }
                         .buttonStyle(.glass)
                 case .paused, .blocked:
-                    Button { act(.resumeGoal) } label: { wide("Resume Goal") }
-                        .buttonStyle(.glassProminent)
+                    Button { act(.resumeGoal) } label: {
+                        wide("Resume Goal").foregroundStyle(Theme.onAccent)
+                    }
+                    .buttonStyle(.glassProminent)
                 case .done, .spent:
                     Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)

@@ -62,7 +62,7 @@
             }
         }
 
-        private static func row(
+        static func row(
             _ id: String, _ title: String, cwd: String, status: String = "idle", minutes: Double
         ) -> SessionInfo {
             let when = Date.now.addingTimeInterval(-minutes * 60).ISO8601Format()
@@ -81,5 +81,42 @@
             row("4", "Reflow the composer at large text", cwd: "/work/ev-mobile-accessibility", minutes: 60 * 80),
         ]
         private static let lisbonRow = row("9", "Profile the list poll", cwd: "/work/lisbon", minutes: 90)
+    }
+
+    /// The real browse rows on one canvas with the same title length.
+    struct BrowseRowsGallery: View {
+        private static let title = "Keep the title and details readable at accessibility sizes"
+        private static let session = SessionsGallery.row(
+            "compare", title, cwd: "/work/ev", status: "idle", minutes: 3
+        )
+        private static let issue = GitHub.Item(id: 42, number: 42, kind: .issue, title: title, state: "open")
+        private static let ticket = Jira.Item(
+            key: "MOB-42", summary: title, status: .init(name: "In Review", category: "indeterminate"),
+            type: .init(name: "Story", hierarchyLevel: 0), priority: "Normal"
+        )
+
+        var body: some View {
+            List {
+                Section("Sessions") {
+                    SessionRow(session: Self.session)
+                        .summaryRowInsets()
+                        .listRowBackground(Color.clear)
+                }
+                Section("GitHub") {
+                    ItemRow(item: Self.issue, showsState: true)
+                        .summaryRowInsets()
+                        .listRowBackground(Color.clear)
+                }
+                Section("Jira") {
+                    JiraRow(item: Self.ticket, showsStatus: true)
+                        .summaryRowInsets()
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .listSectionSpacing(Space.block)
+            .scrollContentBackground(.hidden)
+            .background { Theme.background.ignoresSafeArea() }
+        }
     }
 #endif

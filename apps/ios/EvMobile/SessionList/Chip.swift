@@ -6,6 +6,7 @@ struct Chip: View {
     let title: String
     let symbol: String
     let showsMenu: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, symbol: String, showsMenu: Bool = true) {
         self.title = title
@@ -19,11 +20,11 @@ struct Chip: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.inkDim)
             Text(title)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             if showsMenu {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.faint)
+                    .foregroundStyle(Theme.inkDim)
             }
         }
         .font(.footnote)

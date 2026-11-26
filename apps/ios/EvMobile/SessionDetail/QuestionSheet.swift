@@ -151,6 +151,7 @@ struct QuestionSheet: View {
                 // the answer can go once it is.
                 Text(draft.sending ? "Sending" : model.caughtUp ? "Send Answer" : "Reconnecting…")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Space.tight)
             }

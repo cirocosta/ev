@@ -13,5 +13,5 @@ using namespace metal;
     float x = mix(-band, bounds.z + band, min(phase / 0.75, 1.0));
     float d = abs(position.x - bounds.x - x) / band;
     float glow = 1.0 - smoothstep(0.0, 1.0, d);
-    return color * half(0.55 + 0.45 * glow);
+    return color * half(0.90 + 0.10 * glow);
 }

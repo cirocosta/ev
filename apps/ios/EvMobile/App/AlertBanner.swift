@@ -33,19 +33,20 @@ struct AlertBanner: View {
                         if let machine {
                             Text(machine)
                                 .font(.meta)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.inkDim)
                         }
                     }
                     if !alert.notice.detail.isEmpty {
                         Text(alert.notice.detail)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.inkDim)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .foregroundStyle(Theme.ink)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, Space.card)
             .padding(.vertical, Space.block)
