@@ -103,6 +103,9 @@ final class SessionModel {
     @ObservationIgnored private var recorded: Set<String> = []
     private var infoDirty = false
     var error: String?
+    /// What the person chose and wrote for the waiting question, kept
+    /// while it waits (#1547).
+    private(set) var questionDraft: QuestionDraft?
     var claiming = false // a Take Control on its way: one at a time (#1500).
 
     enum Connection: Equatable {
@@ -284,6 +287,10 @@ final class SessionModel {
         next.planning = transcript.planning
         next.proposal = transcript.plan.proposal
         (next.checklist, next.milestones) = (transcript.checklist, transcript.milestones)
+        // a draft is of one question: another one, or none, starts anew.
+        if next.pendingQuestion?.id != questionDraft?.question {
+            questionDraft = next.pendingQuestion.map(QuestionDraft.init)
+        }
         if next != state {
             FrameMeter.note("state")
             state = next

@@ -68,26 +68,41 @@ extension SessionModel {
 /// The commands a session takes that are not a message: answers, a
 /// withdrawn input, an upload.
 extension SessionModel {
-    /// Answers a question. Nil when the server took it; otherwise why not,
-    /// for the sheet that asked to show: the failure is the sheet's alone
-    /// and is not left in the session's bar after it closes.
-    @discardableResult
-    func answer(_ question: Question, replies: [Reply]) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: replies))
+    /// Answers the question `draft` is of with what it says. The result
+    /// lands in the draft, so a sheet closed meanwhile shows it when it
+    /// opens again; one send at a time, so no answer goes twice.
+    func answer(_ draft: QuestionDraft) {
+        respond(draft, .answer(question: draft.question, answers: draft.replies))
     }
 
-    func withdraw(_ question: Question) async -> String? {
-        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+    func decline(_ draft: QuestionDraft) {
+        respond(draft, .answer(question: draft.question, answers: [], reason: "declined from ev mobile"))
+    }
+
+    private func respond(_ draft: QuestionDraft, _ command: Command) {
+        guard !draft.sending, !draft.taken else { return }
+        draft.sending = true
+        draft.failure = nil
+        Task {
+            if let why = await respond(to: draft.question, command) {
+                draft.failure = why
+                draft.sending = false
+            } else {
+                // still sending, to a sheet opened again before the
+                // journal shows the answer: nothing to send twice.
+                draft.taken = true
+            }
+        }
     }
 
     /// A sheet opened earlier may outlive its question: another client
     /// answered it or the stream dropped. Checked before anything is
     /// sent, the control claim included.
-    private func respond(to question: Question, _ command: Command) async -> String? {
+    private func respond(to question: String, _ command: Command) async -> String? {
         guard caughtUp else { return "Reconnecting; try again in a moment." }
-        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
+        guard transcript.pendingQuestion?.id == question else { return "This question is no longer waiting." }
         do {
-            try await client.commandClaiming(id, command)
+            try await submit(command)
             return nil
         } catch {
             return Self.saying(error)
