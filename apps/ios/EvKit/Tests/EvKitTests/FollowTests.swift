@@ -64,6 +64,50 @@ private func open(
     #expect(fourth.seqs == [1, 2, 3] && fourth.after == "3")
 }
 
+/// The unreadable record and the valid line after it never reach the
+/// cache. Reconnect asks after the accepted prefix and gets both records.
+@Test func anUnreadableRecordLeavesTheBytesAndCursorAtTheLastGoodRecord() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = EventLog(directory: dir)
+    let key = try EventLog.key(base: #require(URL(string: "http://stub.test")), session: "s")
+    let file = dir.appending(path: key + ".ndjson")
+    let prefix = ["  " + record(1), record(2)]
+    let suffix = [record(3), record(4)]
+    let prefixBytes = Data((prefix.joined(separator: "\n") + "\n").utf8)
+
+    let client = ServerStub.client(log: log, pause: { _ in }, script: { n, _ in
+        switch n {
+        case 0:
+            return .lines(prefix + [#"{"seq":3,"type":"#, stale(4), live])
+        case 1:
+            #expect((try? Data(contentsOf: file)) == prefixBytes)
+            #expect(log.kept(key).cursor == 2)
+            return .lines(suffix + [live])
+        default:
+            return ServerStub.Answer(status: 404)
+        }
+    })
+
+    var turns: [String] = []
+    for await element in client.follow("s") {
+        guard case let .event(event) = element else { continue }
+        if case .live = event.payload {
+            break
+        }
+        if case let .turnStart(turn) = event.payload {
+            turns.append(turn.id)
+        }
+    }
+    let after = ServerStub.requests(of: client).prefix(2).compactMap { request in
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "after" }?.value
+    }
+    #expect(after == ["0", "2"])
+    #expect(turns == ["t1", "t2", "t3", "t4"])
+    #expect(try Data(contentsOf: file) == Data(((prefix + suffix).joined(separator: "\n") + "\n").utf8))
+}
+
 /// A record of the journal as it was before it started over.
 private func stale(_ seq: UInt64) -> String {
     #"{"seq":\#(seq),"type":"turn.start","turn_start":{"id":"old\#(seq)"}}"#
@@ -94,6 +138,7 @@ private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws 
     for seq in 1 ... view {
         try transcript.apply(JSONDecoder().decode(Event.self, from: Data(stale(seq).utf8)))
     }
+    let connections = 3
     var (connected, resets) = (0, 0)
     following: for await element in client.follow("s", after: transcript.cursor) {
         switch element {
@@ -102,13 +147,15 @@ private func reopen(view: UInt64, disk: UInt64, journal: [UInt64]) async throws 
         case let .events(kept): kept.forEach { transcript.apply($0) }
         case let .event(e):
             transcript.apply(e)
-            if case .live = e.payload, connected >= 3 {
+            if case .live = e.payload, connected >= connections {
                 break following
             }
         default: break
         }
     }
-    let asked = ServerStub.requests(of: client).compactMap { request in
+    // the stub closes each reply, so a reconnect may already have been
+    // sent before the consumer leaves the third replay.
+    let asked = ServerStub.requests(of: client).prefix(connections).compactMap { request in
         request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
             .queryItems?.first { $0.name == "after" }?.value
     }
