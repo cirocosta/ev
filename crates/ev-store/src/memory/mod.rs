@@ -180,7 +180,7 @@ impl Drop for Store {
     }
 }
 
-type LiveWatchers = Mutex<HashMap<u64, SyncSender<Version>>>;
+type LiveWatchers = Mutex<HashMap<u64, SyncSender<Arc<Version>>>>;
 
 #[derive(Default)]
 struct Inner {
@@ -202,7 +202,8 @@ struct Inner {
     failed: bool,
 }
 pub struct Watcher {
-    pub receiver: Receiver<Version>,
+    /// Live versions with payloads shared across watcher queues.
+    pub receiver: Receiver<Arc<Version>>,
     replay: Option<Replay>,
     id: u64,
     owner: Weak<LiveWatchers>,
@@ -713,13 +714,14 @@ impl Inner {
         }
         self.versions.push(version.clone());
         self.replay.push_back(location);
-        self.watchers
-            .lock()
-            .expect("live watcher registry")
-            .retain(|_, sender| match sender.try_send(version.clone()) {
+        let mut watchers = self.watchers.lock().expect("live watcher registry");
+        if !watchers.is_empty() {
+            let shared = Arc::new(version.clone());
+            watchers.retain(|_, sender| match sender.try_send(Arc::clone(&shared)) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
             });
+        }
         version
     }
     fn facts(&self, level: &str, scope: &str, all: bool) -> Vec<Fact> {
@@ -887,6 +889,8 @@ mod watcher_tests {
         assert_eq!(first.last().unwrap().seq, REPLAY_PAGE_RECORDS as u64);
         assert!(first.iter().map(replay_record_bytes).sum::<usize>() <= REPLAY_PAGE_BYTES);
 
+        let current = store.watch(u64::MAX).unwrap();
+        assert!(!current.has_replay());
         let live = seed(&store, &mut store.lock().unwrap(), Version::default());
         for offset in 1..=3 {
             let page = watcher.next_replay_page().unwrap();
@@ -894,8 +898,10 @@ mod watcher_tests {
             assert_eq!(page[0].seq, REPLAY_PAGE_RECORDS as u64 + offset);
         }
         assert_eq!(watcher.next_replay_page().unwrap(), []);
-        assert_eq!(watcher.receiver.try_recv().unwrap(), live);
-        assert!(!store.watch(u64::MAX).unwrap().has_replay());
+        let received = watcher.receiver.try_recv().unwrap();
+        assert_eq!(received.as_ref(), &live);
+        let current_received = current.receiver.try_recv().unwrap();
+        assert!(Arc::ptr_eq(&received, &current_received));
     }
 
     #[test]

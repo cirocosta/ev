@@ -38,7 +38,7 @@ impl Source {
         match self {
             Self::Memory(watcher) => {
                 let event = watcher.receiver.recv_async().await.map_err(|_| ())?;
-                line(&event).map(Bytes::from).map_err(|_| ())
+                line(event.as_ref()).map(Bytes::from).map_err(|_| ())
             }
             Self::Notifications(subscription) => {
                 let event = subscription.receiver.recv_async().await.map_err(|_| ())?;
