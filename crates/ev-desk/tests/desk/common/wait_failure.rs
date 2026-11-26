@@ -5,6 +5,13 @@ use ev_ui::surface::{Row, SurfaceHit};
 
 use super::Rig;
 
+fn child_approval(snap: &ev_live::SessionSnap) -> Option<ev_live::RowId> {
+    snap.rows.iter().find_map(|row| {
+        (Some(row.id) != snap.approval_row && matches!(&*row.body, ev_live::RowBody::Approval(_)))
+            .then_some(row.id)
+    })
+}
+
 pub fn report(rig: &mut Rig, drawn: u32) {
     eprintln!(
         "wait failure: pump_frames={drawn} cap=400 requested_frame={:?} pool_queued={} cause={:?}",
@@ -61,6 +68,11 @@ pub fn report(rig: &mut Rig, drawn: u32) {
     eprintln!(
         "wait failure: shown_target={target:?} source_target={:?}",
         source.approval_row
+    );
+    eprintln!(
+        "wait failure: child approval source={:?} adopted={:?}",
+        child_approval(&source),
+        child_approval(snap),
     );
     let view = feed.view();
     let surface = view.surface();

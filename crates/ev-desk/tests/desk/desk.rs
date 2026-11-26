@@ -13,6 +13,7 @@ use ev_desk::showcase;
 use ev_desk::wiring::Mail;
 use ev_host::{Appearance, Command, Host, Key, Modifiers, code};
 use ev_live::{Fold, Row, RowBody, SessionKey};
+use ev_ui::surface::Anchor;
 
 /// A tool call that starts closed: one the reader can open.
 fn is_closed_tool(row: &Row) -> bool {
@@ -221,18 +222,23 @@ fn state_saved_is_restored_into_a_new_window() {
                 .expect("a tool that folds")
         };
         open_id = rig.desk().toggle_fold(index).expect("opened").0;
+        rig.desk().set_sidebar_width(333.0);
+        rig.desk().toggle_sidebar();
+        rig.nudge();
+        rig.ready();
         let feed = rig.desk().feed().expect("feed");
         feed.view().surface_mut().scroll_by(-2500.0);
         rig.nudge();
         anchor = rig.desk().feed().expect("feed").anchor();
-        rig.desk().set_sidebar_width(333.0);
-        rig.desk().toggle_sidebar();
-        rig.pump();
         rig.desk().shutdown();
     }
     let (persist, restored) = Persist::open(records).expect("reopen");
     assert_eq!(restored.tabs, keys);
     assert_eq!(restored.active, Some(1));
+    let Anchor::Row { id, offset } = anchor else {
+        panic!("the test must scroll away from the tail");
+    };
+    assert_eq!(restored.session(&keys[1]).anchor, Some((id, offset)));
     let (mut setup, firehose) = showcase::setup(calm(), 0);
     setup.persist = Some(persist);
     setup.restored = restored;

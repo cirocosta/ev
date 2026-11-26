@@ -927,6 +927,10 @@ fn an_old_presented_canvas_cannot_open_a_different_accepted_revision() {
     let point = body(&mut rig);
     let old = rig.desk().shown_preview().expect("preview").document().ids[0];
     let gate = rig.desk().md_gate().clone();
+    // The initial answer can be consumed before its worker counts the post.
+    let consumed = rig.desk().md_previews_consumed();
+    gate.wait_posted(consumed.checked_sub(1).expect("initial answer consumed"));
+    let posted = gate.posted();
     gate.hold(true);
     replace(
         &mut rig,
@@ -934,11 +938,16 @@ fn an_old_presented_canvas_cannot_open_a_different_accepted_revision() {
     );
     rig.send(Event::Visibility(true));
     frame(&mut rig);
-    let posted = gate.posted();
+    let asked = rig.desk().shown_preview().unwrap().preparation().unwrap();
     gate.pass(1);
     gate.wait_posted(posted);
     frame(&mut rig);
     let preview = rig.desk().shown_preview().expect("preview");
+    assert_eq!(
+        preview.shown(),
+        Some(asked.revision),
+        "replacement accepted"
+    );
     assert_ne!(preview.document().ids[0], old);
     assert_eq!(
         preview

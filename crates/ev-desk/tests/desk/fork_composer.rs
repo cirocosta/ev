@@ -157,6 +157,17 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
         "keep right typing"
     );
     confirm(&bus, 1, Err(RequestError::Uncertain("lost reply".into())));
+    rig.settle(
+        "the first-input failure was applied to the background source composer",
+        |desk| {
+            let tabs = desk.tabs();
+            tabs.find(&source)
+                .and_then(|index| tabs.get(index))
+                .and_then(|tab| tab.data.composer.notice())
+                .is_some_and(|notice| notice.contains("Retry saved fork input"))
+        },
+    );
+    assert_eq!(rig.desk().active_key(), Some(&right));
     rig.desk().open_session(&source);
     rig.nudge();
     rig.click_label("Retry saved fork input");

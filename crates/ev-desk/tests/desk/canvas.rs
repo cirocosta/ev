@@ -154,30 +154,31 @@ fn staged_image_previews_and_zooms_without_editing_the_draft() {
 
 #[test]
 fn cancel_stays_put_when_a_portrait_decodes() {
-    cancel_during_decode((800, 1200), true);
+    cancel_during_decode((800, 1200), Some((800, 1200)));
 }
 
 #[test]
 fn cancel_stays_put_when_a_wide_image_decodes() {
-    cancel_during_decode((1200, 320), true);
+    cancel_during_decode((1200, 320), Some((1200, 320)));
+}
+
+#[test]
+fn cancel_stays_put_when_decoded_size_differs() {
+    cancel_during_decode((1200, 320), Some((800, 1200)));
 }
 
 #[test]
 fn cancel_stays_put_when_decode_fails() {
-    cancel_during_decode((1200, 320), false);
+    cancel_during_decode((1200, 320), None);
 }
 
-fn cancel_during_decode(size: (u32, u32), valid: bool) {
+fn cancel_during_decode(advertised: (u32, u32), decoded: Option<(u32, u32)>) {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.cmd('l', code::L);
     let composer_focus = rig.script.handler().focused_node_id().unwrap();
     let owner = rig.desk().active_key().unwrap().clone();
-    let bytes = if valid {
-        png(size.0, size.1)
-    } else {
-        b"not a PNG".to_vec()
-    };
-    let chip = stage_chip(&mut rig, &bus, bytes.clone(), size);
+    let bytes = decoded.map_or_else(|| b"not a PNG".to_vec(), |(w, h)| png(w, h));
+    let chip = stage_chip(&mut rig, &bus, bytes.clone(), advertised);
     // withhold the canvas worker's source bytes until the pointer is down
     assert!(bus.blobs.lock().unwrap().remove(ORIGINAL).is_some());
     let revision = rig.desk().feed().unwrap().composer.attach.saved_revision();
@@ -208,9 +209,21 @@ fn cancel_during_decode(size: (u32, u32), valid: bool) {
     assert!(rig.script.frame(rig.window));
     assert!(rig.rect_of("Loading image…").is_none());
     assert!(
-        rig.rect_of(if valid { "Apply" } else { "Retry image" })
-            .is_some()
+        rig.rect_of(if decoded.is_some() {
+            "Apply"
+        } else {
+            "Retry image"
+        })
+        .is_some()
     );
+    if let Some((width, height)) = decoded {
+        let (_, _, w, h) = rig.rect_of("Drawing surface").expect("decoded surface");
+        let expected_width = f64::from(h) * f64::from(width) / f64::from(height);
+        assert!(
+            (f64::from(w) - expected_width).abs() < 1.0,
+            "decoded aspect ratio"
+        );
+    }
     let (after_footer, after_cancel) = geometry(&rig);
     let marks = segments(&rig);
 
