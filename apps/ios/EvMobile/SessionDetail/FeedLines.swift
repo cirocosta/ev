@@ -55,10 +55,11 @@ struct FeedLine: Identifiable {
 
     /// What the agent said right after block `n`: its account of the run
     /// of calls there. Nil while the run is the feed's last block; empty
-    /// when something else follows it. With its words, their record.
+    /// when something else follows it. With its words, their record. The
+    /// preamble of the next run is about that run, not this one.
     private static func said(after n: Int, in blocks: [FeedBlock]) -> (text: String?, record: UInt64) {
         guard n + 1 < blocks.count else { return (nil, 0) }
-        if case let .item(item) = blocks[n + 1], case let .assistant(text) = item.kind {
+        if case let .item(item) = blocks[n + 1], case let .assistant(text) = item.kind, !item.isPreamble {
             return (text, item.seq)
         }
         return ("", 0)
@@ -253,7 +254,9 @@ struct FeedLine: Identifiable {
                 // a turn that ended well leaves no line of its own: the
                 // feed is the words. how long it took goes beside its
                 // last line, for whoever draws the feed aside to look.
-                if mark(item, on: &out) {
+                // a preamble shows as the label of its run, not twice. its
+                // block stays, so the items each block holds still count.
+                if item.isPreamble || mark(item, on: &out) {
                     continue
                 }
                 guard case let .assistant(text) = item.kind else {

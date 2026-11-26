@@ -89,6 +89,11 @@
                 }
                 state("Running") { ToolGroupRow(tools: [Fixture.read, Fixture.shell(done: false)], scope: "gallery") }
                 state("With a failure") { ToolGroupRow(tools: [Fixture.read, Fixture.failed], scope: "gallery") }
+                // the same run, labelled by the working model's preamble
+                // and not: the label is intent, the badge the outcome.
+                state("Labelled by the model, with a failure") {
+                    ToolGroupRow(tools: Fixture.labelled([Fixture.read, Fixture.failed]), scope: "gallery")
+                }
                 state("Calls, one by one") {
                     VStack(alignment: .leading, spacing: 2) {
                         ToolLine(tool: Fixture.shell(done: true))
@@ -258,6 +263,15 @@
                   let call = try? JSONDecoder().decode(ToolCall.self, from: json)
             else { fatalError("a gallery fixture that does not decode: \(name)") }
             return call
+        }
+
+        /// `tools`, labelled as a `commentary` preamble labels its run.
+        static func labelled(_ tools: [ToolItem]) -> [ToolItem] {
+            tools.map { tool in
+                var tool = tool
+                tool.preamble = "Run the session tests after the archive change."
+                return tool
+            }
         }
 
         static func item(_ call: ToolCall, result: String?, failed: Bool = false) -> ToolItem {

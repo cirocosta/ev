@@ -29,8 +29,11 @@ struct ToolGroupRow: View {
         let failed = tools.count { $0.failed || $0.interrupted }
         let key = ToolDigest.key(of: tools, after: after, record: record, scope: scope)
         let fresh = arrived?.text(of: key)
-        // the tally, until this very run has a phrase.
-        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:)) ?? known?.text(of: key)
+        // the line the working model wrote before the run says what it set
+        // out to do, and such a run has no key: nothing is asked of the
+        // device. otherwise the tally, until this very run has a phrase.
+        let phrase = tools.first?.preamble ?? fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
+            ?? known?.text(of: key)
         let tally = ToolSummary.describe(tools)
         VStack(alignment: .leading, spacing: Space.item) {
             Button {

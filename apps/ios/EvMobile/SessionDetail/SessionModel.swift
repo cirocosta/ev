@@ -499,7 +499,8 @@ extension SessionModel {
         var sources: [String] = []
         var bytes = 0
         for item in transcript.items.reversed() {
-            guard case let .assistant(text) = item.kind else { continue }
+            // a run's label is drawn as plain text, never as Markdown.
+            guard case let .assistant(text) = item.kind, !item.isPreamble else { continue }
             sources.append(text)
             bytes += text.utf8.count
             if sources.count >= 500 || bytes >= 1 << 20 {
