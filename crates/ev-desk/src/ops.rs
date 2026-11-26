@@ -778,7 +778,14 @@ impl Desk {
                     }
                 }
                 Mail::Listing(key, path, answer) => {
+                    #[cfg(test)]
+                    let start = crate::palette_ops::refresh_test::start();
                     self.listing(&key, &path, answer);
+                    #[cfg(test)]
+                    crate::palette_ops::refresh_test::record(
+                        start,
+                        crate::palette_ops::refresh_test::Stage::Listing,
+                    );
                     self.files_consumed.0 += 1;
                     sync_picker |=
                         self.palette.as_ref().and_then(|p| p.context.as_ref()) == Some(&key.key);

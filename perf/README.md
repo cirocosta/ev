@@ -35,6 +35,23 @@ Timing and allocation traffic cover the foreground adoption call. Patch
 preparation and stack setup run outside each sample. Layout, presentation,
 network time and total resident memory need separate measurements.
 
+### Cmd-P remote-tree refresh
+
+```sh
+CARGO_BUILD_JOBS=4 flock /tmp/ev-cargo.lock cargo test --locked --release -p ev-desk \
+  --lib headless_refresh_timings -- --ignored --nocapture --test-threads=1
+```
+
+The headless run stages synthetic remote replies before each mailbox drain.
+It measures listing application, path walk/join/sort, worker-slot submission
+(including any dropped payload), and elapsed time for the whole drain. It
+compares 200 and 10,000 known files, with unchanged-name and badge-only
+controls. Each changed drain delivers two listing replies. At 10,000 files,
+B fills the pending slot and C replaces it while A is parked before publish;
+the same B and C updates also run with the worker idle and its result taken.
+The park, reply staging, and waits between drains are outside the samples.
+These are stage timings, not native frame time or input-to-present latency.
+
 ## Foundation Models research
 
 The [activity-summary probe](foundation-models/README.md) compares local

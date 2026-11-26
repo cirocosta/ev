@@ -17,6 +17,9 @@ use rustc_hash::FxHashMap;
 use crate::app::Desk;
 use crate::palette::{self, Files, Item, Palette, Return, Scope, Target};
 
+#[cfg(test)]
+pub(crate) mod refresh_test;
+
 /// The most folders the palette lists for its Files scope.
 const FOLDERS: usize = 400;
 
@@ -223,7 +226,11 @@ impl Desk {
             Some(Err(why)) => return palette.set_file_paths(Err(why.to_owned())),
             None => return,
         }
+        #[cfg(test)]
+        let start = refresh_test::start();
         let (files, more, partial) = tree.picker_paths();
+        #[cfg(test)]
+        refresh_test::record(start, refresh_test::Stage::Paths);
         palette.set_file_paths(Ok(files));
         if partial {
             palette.files = Files::Partial;

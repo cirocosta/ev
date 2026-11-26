@@ -1036,6 +1036,12 @@ impl Palette {
         }
     }
 
+    /// Counts all file submissions, including jobs replaced before they ran.
+    #[cfg(test)]
+    pub(crate) fn file_submissions(&self) -> u64 {
+        self.ranker.file_submissions()
+    }
+
     /// Calls `hook` as a job of the worker is about to publish, with its
     /// kind and number: a test parks the job there.
     #[cfg(test)]
