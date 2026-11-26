@@ -25,6 +25,7 @@ final class PairingSheetTests: XCTestCase {
     /// opened over it, as the camera opens one.
     private func draftThenLink(a: [Substring], b: [Substring]) throws -> (XCUIApplication, XCUIElement) {
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": String(a[0]), "EV_TOKEN": String(a[1])]
         app.launch()
@@ -66,6 +67,11 @@ final class PairingSheetTests: XCTestCase {
         let connect = app.buttons["Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 10), "the link did not open Add Machine")
         keep("1-add-machine", of: app)
+        XCUIDevice.shared.appearance = .dark
+        // the change of look animates: the shot waits until it is drawn.
+        Thread.sleep(forTimeInterval: 2)
+        keep("1-add-machine-dark", of: app)
+        XCUIDevice.shared.appearance = .light
         connect.tap()
         XCTAssertTrue(connect.waitForNonExistence(timeout: 20), "the sheet did not close after pairing")
 
