@@ -1,5 +1,5 @@
 //! The draft editor: the composer's draft in the same `ev-edit` editor as a
-//! file tab, in a resizable split under the feed (issue 855).
+//! file tab, replacing the compact editing surface at the bottom of the pane.
 //!
 //! The old viewer's workflow is the specification
 //! (`144c5067:crates/ev-view/src/draft_editor.rs`, `docs/ev-view/composer.md`
@@ -17,7 +17,7 @@
 //! served in the frame that made them, and its answers come back as
 //! [`Mail::Draft`](crate::wiring::Mail) through the host's ticket path.
 //!
-//! The split's size is a fraction of the room the feed and the editor share
+//! The editor's size is a fraction of the pane's usable height
 //! (the old viewer's 0.5 to start, at least 0.2). The old viewer kept it
 //! only while the editor was open; so does this one, and nothing is
 //! written to the records.
@@ -32,7 +32,16 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answer, Answered, Host, Phase, Poster, Step};
 use crate::draft_doc::DraftAdapter;
+use crate::icons::FloatMarks;
+use crate::theme::Styles;
 use crate::wiring::Mail;
+
+/// The containing pane's layout and paint state for an expanded composer.
+pub(crate) struct Slot<'a> {
+    pub pane_height: f32,
+    pub frame: u64,
+    pub marks: &'a mut FloatMarks,
+}
 
 /// What the split starts at: half of the room (the old viewer's).
 pub const FRACTION: f32 = 0.5;
@@ -74,8 +83,8 @@ impl Draft {
     }
 
     /// Draws the editor, once it holds the draft.
-    pub(crate) fn paint(&mut self, cx: &mut ev_ui::PaintCx) {
-        if *self.host.phase() == Phase::Ready {
+    pub(crate) fn paint(&mut self, cx: &mut ev_ui::PaintCx, frame: u64) {
+        if self.seen == frame && *self.host.phase() == Phase::Ready {
             self.host.editor_mut().paint(cx);
         }
     }
@@ -96,6 +105,17 @@ impl Draft {
                 self.fraction = wanted.clamp(FRACTION_RANGE.0, FRACTION_RANGE.1);
             }
         });
+    }
+
+    fn request_close(&mut self, field: &mut ev_ui::TextFieldState) -> Step {
+        if *self.host.phase() != Phase::Ready {
+            return Step::Close;
+        }
+        self.host.editor_mut().request_close();
+        self.focus = true;
+        let step = self.host.pump();
+        self.serve(field);
+        step
     }
 
     /// Whether closing now would lose the reader's edits: unsaved text, an
@@ -149,17 +169,16 @@ impl Desk {
         };
         let serial = tab.serial;
         let snapshot = std::sync::Arc::clone(tab.data.facts());
+        // A pending question owns the slot before a new Vim host can take it,
+        // including when the reader temporarily chose compact Message mode.
+        if snapshot.closed || snapshot.question.is_some() {
+            self.notify(UNAVAILABLE.to_owned());
+            return;
+        }
         let composer = &mut tab.data.composer;
         if let Some(draft) = composer.draft.as_mut() {
             draft.focus = true;
             self.again = true;
-            return;
-        }
-        // as the old viewer: no editor without a box to write back to (a
-        // closed session, the answer form in its place); the find bar
-        // floats and leaves the box where it is
-        if snapshot.closed || (snapshot.question.is_some() && !composer.form.message_mode) {
-            self.notify(UNAVAILABLE.to_owned());
             return;
         }
         if composer.field.composition().is_some() {
@@ -169,6 +188,9 @@ impl Desk {
         let post: Poster = Arc::new(move |ticket, answer| {
             inbox.push(Mail::Draft(serial, ticket, answer), &waker);
         });
+        // Taking over the editing surface is not an instruction to send a
+        // handed-off draft later. An already submitted request stays owned.
+        composer.cancel_initial();
         let mut host = Host::new(DraftAdapter::default(), Id::new("draft-editor"), env, post);
         host.editor_mut().use_draft_words();
         host.start();
@@ -201,12 +223,21 @@ impl Desk {
         else {
             return;
         };
-        let asked = ui.events().any(|e| {
+        // Let the compact widget process text (including IME replacement)
+        // before snapshotting it when the events arrive in the same frame.
+        if ui
+            .events()
+            .any(|e| e.target == Some(field) && !e.consumed() && matches!(e.event, Event::Text(..)))
+        {
+            return;
+        }
+        if let Some(event) = ui.events().find(|e| {
             e.target == Some(field)
+                && !e.consumed()
                 && matches!(&e.event, Event::Key(key)
                     if self.keys.composer_action(key) == Some(crate::keys::ComposerAction::Edit))
-        });
-        if asked {
+        }) {
+            event.consume();
             self.open_draft_at(tab_index);
         }
     }
@@ -221,25 +252,22 @@ impl Desk {
         self.close_draft_at(tab_index)
     }
 
-    pub(crate) fn close_draft_at(&mut self, tab_index: usize) -> bool {
+    fn close_draft_at(&mut self, tab_index: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(tab_index) else {
             return false;
         };
+        // Don't open an invisible save/discard prompt. A tab close still
+        // goes through the dirty draft guard.
+        let facts = tab.data.facts();
+        if facts.question.is_some() || facts.closed {
+            return false;
+        }
         let composer = &mut tab.data.composer;
         let Some(draft) = composer.draft.as_mut() else {
             return false;
         };
         self.again = true;
-        if *draft.host.phase() != Phase::Ready {
-            composer.draft = None;
-            composer.focus();
-            return true;
-        }
-        draft.host.editor_mut().request_close();
-        draft.focus = true;
-        let step = draft.host.pump();
-        draft.serve(&mut composer.field);
-        if step == Step::Close {
+        if draft.request_close(&mut composer.field) == Step::Close {
             composer.draft = None;
             composer.focus();
         }
@@ -288,51 +316,69 @@ impl Desk {
             composer.focus();
         }
     }
+}
 
-    /// Declares the split of the active session: the divider, the header
-    /// and the editor, between the feed and the box.
-    #[allow(clippy::too_many_lines)] // one declaration, top to bottom
-    pub(crate) fn draft_page(&mut self, ui: &mut Ui, tab_index: usize) {
-        let Some(tab) = self.tabs.get_mut(tab_index) else {
-            return;
-        };
-        let serial = tab.serial;
-        let composer = &mut tab.data.composer;
-        let Some(draft) = composer.draft.as_mut() else {
-            return;
-        };
-        // away since the last frame (another tab, a page over it) with the
-        // keyboard in the editor: it goes back there
-        let frame = self.draft_frames;
-        if draft.seen + 1 != frame && draft.keyboard {
-            draft.focus = true;
+impl Draft {
+    /// Drain input already routed to the editor before the answer takes
+    /// its place. The native IME loses its owner; keep those words as draft
+    /// text, without carrying a marked range into the next IME session.
+    pub(crate) fn suspend(
+        &mut self,
+        ui: &mut Ui,
+        field: &mut ev_ui::TextFieldState,
+        frame: u64,
+    ) -> Step {
+        if self.seen + 1 != frame || *self.host.phase() != Phase::Ready {
+            return Step::Stay;
         }
-        draft.seen = frame;
-        draft.keyboard = draft.focus || ui.focused() == Some(draft.host.editor().node());
-        let focus = draft.focus && *draft.host.phase() == Phase::Ready;
-        if focus {
-            draft.focus = false;
-            draft.host.editor_mut().request_focus();
+        let editor = self.host.editor_mut();
+        self.keyboard = ui.focused() == Some(editor.node());
+        let input = editor.begin_reload_frame(ui);
+        editor.document_mut().finish_composition();
+        editor.finish_hidden_frame(input);
+        let step = self.host.pump();
+        self.serve(field);
+        step
+    }
+
+    /// Declares the editor in place of the compact field. The host and the
+    /// field remain owned by the composer, including when neither is shown.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        field: &mut ev_ui::TextFieldState,
+        focus: &mut bool,
+        slot: Slot<'_>,
+    ) -> Step {
+        // a question or a hidden tab may have temporarily displaced us
+        if self.seen + 1 != slot.frame && self.keyboard {
+            self.focus = true;
         }
-        let window = ui.input().size.h;
+        self.seen = slot.frame;
+        let take_focus = ui.focus_requests_allowed() && *self.host.phase() == Phase::Ready;
+        if take_focus && (std::mem::take(focus) || self.focus) {
+            self.focus = false;
+            self.keyboard = true;
+            self.host.editor_mut().request_focus();
+        } else {
+            self.keyboard = ui.focused() == Some(self.host.editor().node());
+        }
+        let room =
+            (slot.pane_height - crate::chrome::metrics::TOP - crate::chrome::metrics::BOTTOM)
+                .max(0.0);
         let mut cancel = false;
         let mut save_close = false;
         let mut ended = false;
-        ui.scope(Id::new("tab").with(serial), |ui| {
-            // the room the feed and the editor share: what they held in
-            // the last frame
-            let feed = ui.rect(Id::new("feed")).map_or(0.0, |r| r.h);
-            let mine = ui.rect(Id::new("draft")).map_or(0.0, |r| r.h);
-            let room = if feed > 0.0 {
-                feed + mine
-            } else {
-                window * 0.6
-            };
+        {
             let t = ui.theme();
             let (surface, background, border, caption) =
                 (t.surface, t.background, t.border, t.caption);
-            draft.resize(ui, room);
-            let height = (draft.fraction * room).max(0.0);
+            self.resize(ui, room);
+            let max = FRACTION_RANGE.1 * room;
+            // reserve room for the grip, header, editor padding and mode line
+            // before giving the text body one line in a short pane
+            let height = (self.fraction * room).max(100.0).min(max);
             let style = Style::column()
                 .size(Sizing::GROW, Sizing::Fixed(height))
                 .fill(background);
@@ -368,37 +414,37 @@ impl Desk {
                 });
                 let body = Style::column().grow();
                 ui.container(Id::new("draft-body"), &body, |ui| {
-                    if *draft.host.phase() != Phase::Ready {
+                    if *self.host.phase() != Phase::Ready {
                         ui.label(Id::new("loading"), "Loading draft...", &caption, false);
                         return;
                     }
-                    save_close |= save_and_close_pressed(ui, draft.host.editor().node());
-                    ended = draft
-                        .host
-                        .show_dressed(ui, &self.styles, &mut self.float_marks)
-                        == Step::Close;
+                    save_close |= save_and_close_pressed(ui, self.host.editor().node());
+                    ended = self.host.show_dressed(ui, styles, slot.marks) == Step::Close;
                     // after the editor took this frame's keys and text: a
                     // save asked before them would send the text as it was
                     if save_close {
-                        draft.host.editor_mut().apply(Control::SaveAndClose);
-                        ended |= draft.host.pump() == Step::Close;
+                        self.host.editor_mut().apply(Control::SaveAndClose);
+                        ended |= self.host.pump() == Step::Close;
                         // what it says (Saving..., a refusal) shows next frame
                         ui.request_frame();
                     }
                 });
             });
-        });
+        }
         // what the editor asked is carried out now, with the field in reach
-        draft.serve(&mut composer.field);
+        self.serve(field);
         if ended {
-            composer.draft = None;
-            composer.focus();
-            self.again = true;
+            Step::Close
         } else if cancel {
-            self.close_draft_at(tab_index);
+            ui.request_frame();
+            self.request_close(field)
+        } else {
+            Step::Stay
         }
     }
+}
 
+impl Desk {
     /// Whether the keyboard was in the draft editor at the end of the last
     /// frame.
     pub fn keyboard_in_draft(&self) -> bool {
@@ -435,12 +481,9 @@ impl Desk {
     pub(crate) fn draft_wants_frame(&self) -> bool {
         self.tabs.iter().any(|tab| {
             self.resource_visible(crate::panes::Resource::Session(tab.serial))
-                && tab
-                    .data
-                    .composer
-                    .draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.host.editor().wants_frame())
+                && tab.data.composer.draft.as_ref().is_some_and(|draft| {
+                    draft.seen == self.draft_frames && draft.host.editor().wants_frame()
+                })
         })
     }
 }

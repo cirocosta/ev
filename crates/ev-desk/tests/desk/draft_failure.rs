@@ -86,10 +86,9 @@ fn conflicting() -> (Rig, Bus) {
     let (mut rig, bus) = session();
     opened_in(&mut rig, "abc");
     type_in(&mut rig, "X");
-    rig.cmd('l', code::L);
-    rig.type_text("!");
-    // Ctrl-G in the box brings the keyboard back to the open editor
-    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    // Model a revision change by the composer, not by a second visible field.
+    rig.desk().feed().unwrap().composer.field.set_text("abc!");
+    rig.pump();
     assert!(rig.desk().keyboard_in_draft());
     (rig, bus)
 }

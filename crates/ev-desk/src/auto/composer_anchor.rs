@@ -110,6 +110,79 @@ fn capture(width: u16, dark: bool, directory: &Path) {
 
 #[test]
 #[ignore = "explicit Metal capture; EV_COMPOSER_CAPTURE names the output directory"]
+fn native_inline_draft_captures() {
+    use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+
+    let output = std::env::var_os("EV_COMPOSER_CAPTURE").expect("capture directory");
+    let directory = Path::new(&output);
+    std::fs::create_dir_all(directory).unwrap();
+    for (width, height) in [(960, 620), (460, 300)] {
+        for dark in [false, true] {
+            let (source, firehose, keys) = super::CALM.build();
+            firehose.pause_live();
+            let mut setup = Setup::new(source);
+            setup.open = keys;
+            setup.firehose = Some(firehose);
+            setup.clock = crate::showcase::clock();
+            let mut window = Window::new(setup, width, height, dark);
+            wait_for(&mut window, "the session is ready", |w| {
+                w.desk().feed().is_some_and(|f| f.snapshot().events > 0)
+            });
+            window.desk().focus_composer();
+            window
+                .desk()
+                .feed()
+                .unwrap()
+                .composer
+                .field
+                .set_text("Review the greeting.");
+            window.draw();
+            let before = field(&window);
+            assert!(window.desk().keyboard_in_composer());
+            let compact_id = window.desk().feed().unwrap().composer.field_id.unwrap();
+            let name = format!(
+                "draft-{width}x{height}-{}",
+                if dark { "dark" } else { "light" }
+            );
+            window.save(directory, &format!("{name}-before"));
+            window.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::char('g'))
+                    .with_modifiers(Modifiers::CTRL)
+                    .with_code(code::G),
+            ));
+            wait_for(&mut window, "Vim takes focus", |w| {
+                w.desk().keyboard_in_draft()
+            });
+            let geometry = window.script.handler().geometry();
+            assert!(geometry.rect(compact_id).is_none());
+            let save = geometry
+                .iter()
+                .find(|n| n.label() == "Save and Close")
+                .unwrap()
+                .rect();
+            window.save(directory, &format!("{name}-open"));
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                window.send(Event::Pointer(Pointer {
+                    kind,
+                    position: (save.x + save.w / 2.0, save.y + save.h / 2.0),
+                    button: Some(Button::Left),
+                    clicks: 1,
+                    modifiers: Modifiers::NONE,
+                    time: ev_host::Time::default(),
+                }));
+                window.draw();
+            }
+            wait_for(&mut window, "compact takes focus", |w| {
+                w.desk().keyboard_in_composer()
+            });
+            assert_eq!(field(&window), before);
+            window.save(directory, &format!("{name}-after"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "explicit Metal capture; EV_COMPOSER_CAPTURE names the output directory"]
 fn native_fork_captures() {
     use crate::persist::Persist;
     use crate::record::Records;

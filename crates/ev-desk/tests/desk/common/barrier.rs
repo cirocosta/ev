@@ -1,6 +1,6 @@
 //! A barrier for "nothing was sent": the bus records commands off the UI
 //! thread, so reading it right after an action proves nothing. The helper
-//! sends one marker message from the box and waits until it arrived; the
+//! queues one marker through the hub and waits until it arrives; the
 //! hub keeps one session's commands in order, so a send the action caused
 //! would be recorded before the marker.
 
@@ -12,20 +12,23 @@ use ev_live::Command;
 pub fn nothing_was_sent(rig: &mut Rig, bus: &Bus) {
     let sending = rig.desk().feed().is_some_and(|f| f.composer.sending());
     assert!(!sending, "the box is sending something");
-    // the box holds a send back while an image above it is still being
-    // prepared or uploaded, and nothing sends it again: on a slow machine
-    // the marker was refused and never arrived. wait for the images first
-    rig.settle("the box's images are ready to go", |desk| {
-        desk.feed()
-            .is_none_or(|f| f.composer.attach.ready().is_ok())
+    // Don't drive the field: it may be absent, and the marker must not
+    // depend on the draft's image uploads or focus.
+    let key = rig.desk().active_key().unwrap().clone();
+    rig.desk().hub().request(
+        &key,
+        Command::Submit {
+            text: "marker".into(),
+            id: "test-no-send-barrier".into(),
+            mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
+        },
+    );
+    rig.settle("the marker reached the source", |_| {
+        bus.sent()
+            .iter()
+            .any(|c| matches!(c, Command::Submit { id, .. } if id == "test-no-send-barrier"))
     });
-    if let Some(feed) = rig.desk().feed() {
-        feed.composer.set_box("marker");
-    }
-    // a change made outside a frame needs a frame to be seen
-    rig.nudge();
-    rig.enter(false);
-    rig.settle("the marker reached the source", |_| !bus.sent().is_empty());
     let texts: Vec<String> = bus
         .sent()
         .into_iter()

@@ -1,6 +1,5 @@
-//! The Plan line and the draft editor (Ctrl-G) together: the split sits
-//! between the feed and the box, so the line stays above the box under
-//! it, the footer still names the mode, and a draft with unsaved text is
+//! The Plan line stays above the composer when Ctrl-G expands it, the
+//! composer still names its mode, and a draft with unsaved text is
 //! work of the reader's that implementing does not run over.
 
 use crate::common;
@@ -39,21 +38,21 @@ fn open_draft(rig: &mut Rig) {
 }
 
 #[test]
-fn the_line_sits_between_the_split_and_the_box_and_the_footer_names_the_mode() {
+fn the_line_remains_above_the_expanded_composer_and_the_mode_is_named() {
     let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
     rig.plan_is_ready(&bus, "# Plan", "v1");
     let before = top(&rig, "Implement until complete");
     open_draft(&mut rig);
     rig.until_shown("Save and Close");
     rig.until_shown("Implement until complete");
-    // the split is above the line, the line above the footer
+    // feedback stays above the one editing surface
     let header = top(&rig, "Save and Close");
     let line = top(&rig, "Implement until complete");
     let modes = tops(&rig, "Plan ready");
     assert_eq!(modes.len(), 1, "the line's state: {modes:?}");
     assert!(
-        header < line,
-        "the split ({header}) is above the line ({line})"
+        line < header,
+        "the Plan line ({line}) stays above the expanded editor header ({header})"
     );
     assert!(
         line <= before + 1.0,

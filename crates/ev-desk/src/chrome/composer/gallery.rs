@@ -343,12 +343,12 @@ impl Atlas {
                                 };
                                 let mut out = None;
                                 if active {
-                                    out = Some(show(ui, styles, composer, &view, marks));
+                                    out = Some(show(ui, styles, composer, &view, marks, None));
                                 } else {
                                     // initial and background specimens cannot take the
                                     // keyboard; an interacted specimen keeps normal focus.
                                     ui.without_focus_requests(|ui| {
-                                        out = Some(show(ui, styles, composer, &view, marks));
+                                        out = Some(show(ui, styles, composer, &view, marks, None));
                                     });
                                 }
                                 let out = out.expect("composer declared");

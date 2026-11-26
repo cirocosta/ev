@@ -106,6 +106,10 @@ impl Window {
         self.script.handler_mut().app_mut()
     }
 
+    pub fn send(&mut self, event: Event) {
+        self.script.send(self.id, event);
+    }
+
     pub fn draw(&mut self) {
         self.script.send(self.id, Event::Visibility(true));
         for _ in 0..64 {

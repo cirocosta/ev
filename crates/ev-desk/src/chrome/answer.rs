@@ -56,9 +56,6 @@ pub struct Form {
     pub message_mode: bool,
     /// Give the first option the keyboard at the next frame.
     focus_options: OptionFocus,
-    /// The draft editor has the keyboard: the form shows, and takes it
-    /// when the editor lets go.
-    hold: bool,
     /// The header's words for the step and count they were made for.
     head: (usize, usize, String),
     /// The titles of the suggested options, with their suffix, by step
@@ -84,12 +81,6 @@ impl Form {
             None if !self.question.is_empty() && self.sent.is_none() => *self = Self::default(),
             _ => {}
         }
-    }
-
-    /// Says whether the draft editor has the keyboard, which a form that
-    /// shows up must not take.
-    pub fn hold(&mut self, held: bool) {
-        self.hold = held;
     }
 
     /// Gives the first option the keyboard at the next frame.
@@ -211,8 +202,10 @@ pub struct View<'a> {
     pub error: Option<&'a str>,
     /// Another client controls the session.
     pub controller: Option<&'a str>,
-    /// The window's height, for the context's cap.
+    /// The available height, for the context's cap.
     pub height: f32,
+    /// A suspended Vim draft leaves the answer as the only available surface.
+    pub allow_message_mode: bool,
 }
 
 fn link(alpha: u8) -> Paint {
@@ -280,14 +273,17 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             ui.label(Id::new("title"), &form.head.2, &in_link, false);
             let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
             ui.container(Id::new("fill"), &fill, |_| {});
-            let r = ui.clickable(
-                Id::new("message-mode"),
-                Role::Button,
-                "Message mode",
-                &Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0),
-                |ui, _| ui.label(Id::new("l"), "Message mode", &muted, false),
-            );
-            out.message_mode = r.clicked();
+            if view.allow_message_mode {
+                out.message_mode = ui
+                    .clickable(
+                        Id::new("message-mode"),
+                        Role::Button,
+                        "Message mode",
+                        &Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0),
+                        |ui, _| ui.label(Id::new("l"), "Message mode", &muted, false),
+                    )
+                    .clicked();
+            }
         });
         context(ui, styles, form, view, query, &mut out);
         // a rule, then the field for the reader's own words
@@ -311,7 +307,6 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         };
         if query.options.is_empty()
             && form.focus_options != OptionFocus::None
-            && !form.hold
             && ui.focus_requests_allowed()
         {
             form.focus_options = OptionFocus::None;
@@ -453,11 +448,7 @@ fn option_row(
     });
     let title: &str = suggested.as_deref().unwrap_or_else(|| option.title.trim());
     let id = Id::new("option").with(index as u64);
-    if form.focus_options != OptionFocus::None
-        && !form.hold
-        && index == 0
-        && ui.focus_requests_allowed()
-    {
+    if form.focus_options != OptionFocus::None && index == 0 && ui.focus_requests_allowed() {
         form.focus_options = OptionFocus::None;
         ui.focus(id);
     }

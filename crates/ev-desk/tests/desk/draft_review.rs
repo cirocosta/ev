@@ -133,38 +133,58 @@ fn fixture_lines(name: &str) -> Vec<String> {
 }
 
 #[test]
-fn d2_a_question_that_arrives_does_not_take_the_keyboard_from_the_editor() {
+fn a_question_replaces_vim_and_its_answer_restores_the_dirty_editor() {
     let lines = fixture_lines("question");
     let (mut rig, bus) = Rig::with_bus(&lines[..5].join("\n"));
     open_with(&mut rig, "draft");
     assert!(rig.desk().keyboard_in_draft());
+    press(&mut rig, 'i');
+    rig.send(Event::Text(
+        ev_host::TextEvent::Compose {
+            text: "字".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
     bus.append(&lines[5]);
     rig.settle("the question shows", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().question.is_some())
     });
     rig.pump();
     assert!(rig.center_of("React").is_some(), "the form shows");
-    assert!(
-        rig.desk().keyboard_in_draft(),
-        "the editor kept the keyboard"
-    );
-    press(&mut rig, 'a');
-    assert!(
-        rig.desk()
-            .feed()
-            .unwrap()
-            .composer
-            .form
-            .picked(0)
-            .is_empty(),
-        "a letter typed in the editor picks nothing"
-    );
-    // `a` appended in the editor: leave INSERT, drop the typing, close
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    command(&mut rig, "q!");
-    rig.pump();
+    assert!(rig.center_of("Resize Draft Editor").is_none());
+    assert!(rig.center_of("Message mode").is_none());
     assert!(!rig.desk().keyboard_in_draft());
     assert!(!rig.desk().keyboard_in_composer());
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("字draft"));
+    rig.send(Event::CloseRequested);
+    rig.pump();
+    assert!(
+        !rig.script.host().quit_called,
+        "suspended edits still block quit"
+    );
+    press(&mut rig, 'a');
+    assert_eq!(rig.desk().feed().unwrap().composer.form.picked(0), &[0]);
+    rig.click_label("Next question");
+    rig.click_label("Theme");
+    rig.click_label("Send answers");
+    rig.settle("the answer is sent", |_| {
+        bus.sent()
+            .iter()
+            .any(|c| matches!(c, ev_live::Command::Answer { .. }))
+    });
+    bus.append(&lines[6]);
+    rig.settle("Vim resumes", |desk| desk.keyboard_in_draft());
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("字draft"));
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let before = rig.desk().documents_consumed();
+    command(&mut rig, "wq");
+    rig.settle("resumed text saves", |desk| {
+        desk.documents_consumed() > before
+    });
+    assert_eq!(composer_text(&mut rig), "字draft");
 }
 
 #[test]
@@ -197,6 +217,31 @@ fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does
     assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
 }
 #[test]
+fn a_text_commit_in_the_ctrl_g_frame_reaches_the_draft_without_sending() {
+    for start in ["abc", "/rename Test "] {
+        let (mut rig, bus) = session();
+        rig.cmd('l', code::L);
+        rig.type_text(start);
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('g'))
+                .with_modifiers(Modifiers::CTRL)
+                .with_code(code::G),
+        ));
+        rig.send(Event::Text(
+            ev_host::TextEvent::Commit("字".into()),
+            ev_host::Time::default(),
+        ));
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+        ));
+        ready(&mut rig);
+        assert_eq!(draft_text(&mut rig).unwrap(), format!("{start}字"));
+        assert!(rig.desk().keyboard_in_draft());
+        common::barrier::nothing_was_sent(&mut rig, &bus);
+    }
+}
+
+#[test]
 fn d5_the_editor_is_not_opened_on_a_closed_session_or_over_the_answer_form() {
     use ev_desk::keys::Action;
     let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
@@ -223,6 +268,12 @@ fn d5_the_editor_is_not_opened_on_a_closed_session_or_over_the_answer_form() {
     rig.desk().run(Action::EditDraft);
     rig.pump();
     assert!(draft_text(&mut rig).is_none(), "the form replaces the box");
+    rig.click_label("Message mode");
+    rig.type_text("keep this in the compact draft");
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    assert!(draft_text(&mut rig).is_none(), "no invisible Vim host");
+    assert!(rig.desk().keyboard_in_composer());
+    assert_eq!(composer_text(&mut rig), "keep this in the compact draft");
 }
 
 #[test]
@@ -267,9 +318,11 @@ fn d9_the_keyboard_comes_back_to_the_editor_only_if_it_was_there() {
     rig.cmd(c2, k2);
     rig.cmd(c1, k1);
     assert!(rig.desk().keyboard_in_draft(), "it was in the editor");
-    // moved to the box on purpose: it stays there
-    rig.cmd('l', code::L);
-    assert!(rig.desk().keyboard_in_composer());
+    // Move focus out of Vim without closing it.
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.desk().start_search();
+    rig.nudge();
+    assert!(!rig.desk().keyboard_in_draft());
     rig.cmd(c2, k2);
     rig.cmd(c1, k1);
     assert!(!rig.desk().keyboard_in_draft());
@@ -296,15 +349,8 @@ fn saving_back_leaves_the_attachment_chips_alone_and_chips_do_not_conflict() {
     ready(&mut rig);
     let chips = chip_names(&mut rig);
     assert_eq!(chips.len(), 1);
-    // a second image arrives in the box while the editor is open: only the
-    // chips change, not the text draft the save compares
-    rig.script.host_mut().clipboard_image = Some(common::png(48, 48));
-    rig.cmd('l', code::L);
-    rig.cmd('v', code::V);
-    let with_two = chip_names(&mut rig);
-    assert_eq!(with_two.len(), 2);
-    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
     assert!(rig.desk().keyboard_in_draft());
+    assert!(rig.desk().feed().unwrap().composer.field_id.is_none());
     type_in(&mut rig, "X");
     let before = rig.desk().documents_consumed();
     command(&mut rig, "wq");
@@ -315,7 +361,7 @@ fn saving_back_leaves_the_attachment_chips_alone_and_chips_do_not_conflict() {
         "saved and closed: no conflict"
     );
     assert_eq!(composer_text(&mut rig), "Xabc");
-    assert_eq!(chip_names(&mut rig), with_two, "the chips are untouched");
+    assert_eq!(chip_names(&mut rig), chips, "the chips are untouched");
     // the chips go with the reader's own send (the marker), and no message
     // went out before it
     common::barrier::nothing_was_sent(&mut rig, &bus);
