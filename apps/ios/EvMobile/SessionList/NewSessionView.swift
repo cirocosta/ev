@@ -40,6 +40,8 @@ struct NewSessionView: View {
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @FocusState private var focused: Bool
+    @Environment(\.verticalSizeClass) private var heightClass
+    @State private var scrollPosition = ScrollPosition()
 
     init(
         opening: Binding<Launch.Opening>, model: SessionsModel, scope: Scope,
@@ -66,11 +68,7 @@ struct NewSessionView: View {
             ScrollView {
                 VStack(spacing: 6) {
                     Spacer()
-                    // a calm empty state: one line to say, one line of where.
                     NewSessionHeading(mode: field.mode)
-                    // where it will run, right under the question, and then the
-                    // words: the page is one thing to answer, read top to bottom,
-                    // held together in the middle of the screen.
                     chips
                         .padding(.top, Space.block)
                     if !issues.isEmpty {
@@ -115,7 +113,13 @@ struct NewSessionView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .defaultScrollAnchor(focused ? .bottom : nil, for: .sizeChanges)
+            .scrollPosition($scrollPosition)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: height) { previous, current in
+                // the short editing viewport opens with the action in view.
+                guard focused, heightClass == .compact, current < previous else { return }
+                scrollPosition.scrollTo(edge: .bottom)
+            }
             .accessibilityIdentifier("new-session-page")
         }
         .background { Theme.background.ignoresSafeArea() }

@@ -138,6 +138,38 @@ final class LargeTypeComposerTests: XCTestCase {
         }
     }
 
+    func testLandscapeCanTapStartWithTheKeyboardUp() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = open("new-session", size: nil)
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        field.typeText(Self.draft)
+        let window = app.windows.firstMatch
+        let docked = NSPredicate { _, _ in
+            keyboard.exists && keyboard.frame.maxY <= window.frame.maxY + 1
+        }
+        if !docked.evaluate(with: nil) {
+            field.tap()
+        }
+        let wait = XCTNSPredicateExpectation(predicate: docked, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 5), .completed)
+        let start = app.buttons["Start"].firstMatch
+        XCTAssertTrue(start.exists)
+        keep("landscape-keyboard-before-start")
+        // Tap where the action is drawn. Tapping the accessibility element
+        // can auto-scroll it away from the keyboard before synthesizing input.
+        let frame = start.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY))
+            .tap()
+        let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'server'")).firstMatch
+        XCTAssertTrue(failed.waitForExistence(timeout: 15), "the visible Start button responds to the tap")
+    }
+
     func testASessionsBarFitsWithTheKeyboardUp() {
         defer { XCUIDevice.shared.orientation = .portrait }
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
