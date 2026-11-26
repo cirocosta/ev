@@ -268,11 +268,5 @@ func aFirstLaunchRestoresNothing() throws {
     store.hold()
     let model = AppModel(store: store, defaults: defaults, environment: [:])
     #expect(!model.restoring && model.clients.isEmpty)
-
-    // the single server of an earlier version is a saved machine.
-    defaults.set("http://a.test:7448", forKey: "server.url")
-    let migrated = AppModel(store: store, defaults: defaults, environment: [:])
-    #expect(migrated.restoring)
-    #expect(defaults.stringArray(forKey: "servers") == ["http://a.test:7448"])
     store.release()
 }

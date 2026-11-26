@@ -50,7 +50,7 @@ final class AppModel {
             // the app is built before its first page: the keychain is
             // asked for each machine's token after this returns, so a slow
             // answer holds up no frame.
-            let saved = savedAddresses()
+            let saved = defaults.stringArray(forKey: Self.listKey) ?? []
             if !saved.isEmpty {
                 restoring = true
                 restoration = Task { await restore(saved) }
@@ -134,20 +134,6 @@ final class AppModel {
     // MARK: persistence
 
     private static let listKey = "servers"
-    /// The single server of versions before several were supported.
-    private static let legacyKey = "server.url"
-
-    /// The saved machines' addresses, which say at once whether there are
-    /// any; their tokens are the keychain's to give.
-    private func savedAddresses() -> [String] {
-        var raws = defaults.stringArray(forKey: Self.listKey) ?? []
-        if raws.isEmpty, let legacy = defaults.string(forKey: Self.legacyKey) {
-            raws = [legacy]
-            defaults.set(raws, forKey: Self.listKey)
-            defaults.removeObject(forKey: Self.legacyKey)
-        }
-        return raws
-    }
 
     /// Reads the saved machines' tokens, off the main actor, and shows
     /// the machines. An unreadable credential loads as an empty token for
