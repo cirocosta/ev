@@ -231,9 +231,7 @@ final class CodexRoom {
                 await Self.receive(from: out, into: audio, through: media)
                 await self?.connectionLost(key)
             }, Task { [weak self] in await self?.watch(key) }]
-            if ProcessInfo.processInfo.environment["EV_ROOM_NOAUDIO"] == nil {
-                try await Task.detached { [audio] in try audio.start() }.value
-            }
+            try await Task.detached { [audio] in try audio.start() }.value
             HangWatch.note("room audio started")
         } catch {
             // only the server's own refusal says nothing was admitted.

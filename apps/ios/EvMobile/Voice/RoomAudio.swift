@@ -109,9 +109,7 @@ final class RoomAudio: @unchecked Sendable {
         loss = AudioLoss { [weak self] in self?.lose() }
         do {
             let input = engine.inputNode
-            if ProcessInfo.processInfo.environment["EV_ROOM_NOVP"] == nil {
-                try input.setVoiceProcessingEnabled(true)
-            }
+            try input.setVoiceProcessingEnabled(true)
             let playout = playout
             let voiced = voiced
             let tally = tally
