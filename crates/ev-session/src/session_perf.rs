@@ -552,8 +552,8 @@ impl SubscriberWalk {
 }
 
 #[test]
-#[ignore = "manual scoped performance comparison"]
-fn bench_server_subscriber_drop() {
+#[ignore = "manual two-CPU teardown latency measurement"]
+fn bench_subscriber_drop() {
     println!("\n== Subscription drop latency, with an idle registry or during its sender walk");
     println!("   watchers include the departing subscriber; timings are in nanoseconds");
     perf::scratch_note();
