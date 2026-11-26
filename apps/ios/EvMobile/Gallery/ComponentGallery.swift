@@ -30,7 +30,9 @@
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
             case sessionsStale = "sessions-stale"
             case newSession = "new-session", composer, composerArriving = "composer-arriving"
-            case githubWarm = "github-warm"
+            case githubWarm = "github-warm", githubWarmFailed = "github-warm-failed"
+            case githubWarmLoading = "github-warm-loading", githubWarmEmpty = "github-warm-empty"
+            case githubWarmSpent = "github-warm-spent", githubWarmScroll = "github-warm-scroll"
             var id: String {
                 rawValue
             }
@@ -61,6 +63,11 @@
                 case .recovered: "Recovered Message"
                 case .missedSteer: "Steer, Turn Ended"
                 case .githubWarm: "Pull Requests, Warm"
+                case .githubWarmFailed: "Pull Requests, Check Failed"
+                case .githubWarmLoading: "Pull Requests, Loading"
+                case .githubWarmEmpty: "Pull Requests, Empty"
+                case .githubWarmSpent: "Pull Requests, Still Loading"
+                case .githubWarmScroll: "Pull Requests, Checked While Scrolled"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
                 case .sessions: "Sessions"
@@ -146,10 +153,7 @@
                         ToolLine(tool: Fixture.failed)
                     }
                 }
-            case .plan:
-                state("Started") { ToolLine(tool: Fixture.plan([.working, .pending, .pending, .pending])) }
-                state("Half way") { ToolLine(tool: Fixture.plan([.done, .done, .working, .pending])) }
-                state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
+            case .plan: planStates
             case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map(JiraGallery.init)
@@ -163,7 +167,8 @@
             case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale, .newSession, .composer,
                  .composerArriving:
                 page(section).map { $0.frame(height: 480) }
-            case .githubWarm: warmStates
+            case .githubWarm, .githubWarmFailed, .githubWarmLoading, .githubWarmEmpty, .githubWarmSpent,
+                 .githubWarmScroll: WarmPullsGallery.Part(rawValue: section.rawValue).map(WarmPullsGallery.init)
             case .thinking: thinkingStates
             case .diff: diffStates
             case .changes: PullChangesGallery()
@@ -180,6 +185,13 @@
             state("The person, as they speak") {
                 SpokenRow(line: SpokenItem(mine: true, text: "Question, if I ask you to delegate"))
             }
+        }
+
+        /// A plan started, half way and done.
+        @ViewBuilder private var planStates: some View {
+            state("Started") { ToolLine(tool: Fixture.plan([.working, .pending, .pending, .pending])) }
+            state("Half way") { ToolLine(tool: Fixture.plan([.done, .done, .working, .pending])) }
+            state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
         }
 
         /// A subagent call in each state, and runs of them.
@@ -199,32 +211,6 @@
                     ToolLine(tool: Fixture.wait(done: true))
                 }
                 .environment(\.subagentPlaces, [Fixture.child: "toronto-ev-6hjf"])
-            }
-        }
-
-        /// A warm open pull request list (#1514): its rows stay while the
-        /// first page is checked, and its age shows when the check failed.
-        @ViewBuilder private var warmStates: some View {
-            state("Last check failed") {
-                VStack(alignment: .leading, spacing: Space.tight) {
-                    WarmFreshness(freshness: GitHub.Freshness(
-                        fetchedAt: Date(timeIntervalSinceNow: -720), stale: true, checking: false
-                    ))
-                    ForEach(Fixture.pulls) { ItemRow(item: $0) }
-                }
-            }
-            state("Checking, rows kept") {
-                WarmFreshness(
-                    freshness: GitHub.Freshness(
-                        fetchedAt: Date(timeIntervalSinceNow: -90),
-                        stale: false,
-                        checking: false
-                    ),
-                    checking: true
-                )
-            }
-            state("No rows yet: loading, not empty") {
-                WarmFreshness(freshness: GitHub.Freshness(fetchedAt: nil, stale: false, checking: true))
             }
         }
 
@@ -328,8 +314,6 @@
 
     /// Tool calls as a session's events give them.
     private enum Fixture {
-        static let pulls = [(1622, "server: keep a warm GitHub pull request list"), (1601, "ios: queue a missed steer")]
-            .map { GitHub.Item(id: $0.0, number: $0.0, kind: .pull, title: $0.1, state: "open") }
         /// A prompt whose last line matters, past what the card shows.
         static let recovered = """
         Fix the flaky archive test in SessionsModel.
