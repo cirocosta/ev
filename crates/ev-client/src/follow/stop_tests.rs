@@ -224,23 +224,9 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
     assert_eq!(next(&seen), "ended Ok(())");
 }
 
-/// Threads of this process waiting for a full listener to take their
-/// connect, as Linux's procfs shows them.
-#[cfg(target_os = "linux")]
-fn waiting_connects() -> usize {
-    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
-    tasks
-        .filter_map(Result::ok)
-        .filter(|task| {
-            let read = |name| std::fs::read_to_string(task.path().join(name)).unwrap_or_default();
-            read("comm").trim() == "ev-follow-conne" && read("wchan") == "unix_wait_for_peer"
-        })
-        .count()
-}
-
 /// A stop ends a connect that a listener with a full backlog holds, the
-/// attempts after it wait for the same connect rather than start more,
-/// and the next attempt once the listener has room takes it. Only Linux
+/// other attempts wait for the same connect, and a remaining waiter uses
+/// it once the listener has room. Only Linux
 /// holds a connect to a full listener; other systems refuse it at once.
 #[cfg(target_os = "linux")]
 #[test]
@@ -263,22 +249,32 @@ fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
         Client::new(Endpoint::Socket(socket.clone()), "follower"),
         stop.clone(),
     );
-    // most likely the follow now waits in its connect; a stop before it
-    // must end it all the same.
-    assert!(seen.recv_timeout(Duration::from_millis(100)).is_err());
+    let remaining = Stop::new();
+    let connecting = std::thread::spawn({
+        let (socket, remaining) = (socket.clone(), remaining.clone());
+        move || remaining.connect(&socket, WITHIN)
+    });
+    // observe both callers on the held connect before stopping the follower
+    // or freeing the slot. An abandoned connect can take the slot and close
+    // before a later caller has joined it.
+    let until = std::time::Instant::now() + WITHIN;
+    while !stop.shares_connect_with(&socket, &remaining) {
+        assert!(
+            std::time::Instant::now() < until,
+            "callers did not share a connect"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     stop.stop();
     assert_eq!(next(&seen), "ended Ok(())");
 
     for _ in 0..3 {
         let waited = Stop::new().connect(&socket, Duration::from_millis(50));
-        assert!(waited.is_err(), "{waited:?}");
+        assert_eq!(waited.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     }
-    let waiting = waiting_connects();
-    assert!(waiting <= 1, "{waiting} threads wait to connect");
 
     listener.set_nonblocking(false).unwrap();
     drop(listener.accept().unwrap());
-    let connected = Stop::new().connect(&socket, WITHIN);
+    let connected = connecting.join().unwrap();
     assert!(connected.is_ok(), "{connected:?}");
-    assert_eq!(waiting_connects(), 0);
 }

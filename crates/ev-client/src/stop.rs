@@ -102,6 +102,23 @@ impl Stop {
         }
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn shares_connect_with(&self, path: &Path, other: &Self) -> bool {
+        let connects = CONNECTS.lock().unwrap_or_else(PoisonError::into_inner);
+        connects
+            .iter()
+            .filter(|pending| pending.path == path)
+            .any(|pending| {
+                let state = pending.lock();
+                [self, other].into_iter().all(|stop| {
+                    state
+                        .waiters
+                        .iter()
+                        .any(|waiter| Arc::ptr_eq(&waiter.0, &stop.0))
+                })
+            })
+    }
+
     /// Waits for `pending` to answer, until the stop or `until`.
     fn answer(&self, pending: &Pending, until: Instant) -> Wait {
         let mut held = self.lock();
