@@ -11,10 +11,20 @@
         }
 
         let part: Part
-        private let model = SessionModel(
-            client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: "")),
-            id: "gallery", info: nil, submit: { _ in }
-        )
+        private let model = Self.caughtUp()
+
+        /// A session whose feed is in, so the sheet can send.
+        private static func caughtUp() -> SessionModel {
+            let model = SessionModel(
+                client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: "")),
+                id: "gallery", info: nil, submit: { _ in }
+            )
+            let live = #"{"type":"live","live":{"text":"","controller":""}}"#
+            if let event = try? JSONDecoder().decode(Event.self, from: Data(live.utf8)) {
+                model.receive(.event(event))
+            }
+            return model
+        }
 
         var body: some View {
             Text("The feed")

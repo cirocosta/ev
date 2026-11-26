@@ -17,7 +17,7 @@ final class SessionModel {
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
     @ObservationIgnored private var projection = FeedProjection()
-    @ObservationIgnored private var lineage: String? // the journal life `transcript` is of (#1562).
+    @ObservationIgnored private(set) var lineage: String? // the journal life `transcript` is of (#1562).
     /// A room's finished lines, shown at the feed's end until `lines` has
     /// their rows: they leave in the update that installs those.
     private(set) var spoken = LiveRoom.Tail()
@@ -107,7 +107,7 @@ final class SessionModel {
     /// while it waits (#1547).
     private(set) var questionDraft: QuestionDraft?
     /// The draft's journal life, while a replay decides whether it stays (#1681).
-    @ObservationIgnored private var draftLineage: String?
+    @ObservationIgnored private(set) var draftLineage: String?
     var claiming = false // a Take Control on its way: one at a time (#1500).
 
     enum Connection: Equatable {

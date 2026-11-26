@@ -383,3 +383,30 @@ func aSendOutAcrossAReplayOfItsLifeGoesOnce() async throws {
     await idle()
     #expect(tapped.taken)
 }
+
+/// The banner's question stays while a replay comes in, so it does not
+/// leave and come back on every reconnect: the question shown before, on
+/// a reconnect, and after a reset the one whose draft waits, until the
+/// replay names another life. A life not named keeps nothing.
+@MainActor
+@Test
+func theBannerWaitsThroughAReplayOfItsQuestion() throws {
+    let model = try waiting(Answers(), named: "L1")
+    model.receive(.disconnected)
+    model.receive(.connected)
+    #expect(!model.caughtUp && model.waitingQuestion?.id == "q1")
+
+    model.receive(.reset)
+    #expect(model.state.pendingQuestion == nil && model.waitingQuestion?.id == "q1")
+    model.receive(.connected)
+    model.receive(.named("L1"))
+    #expect(model.waitingQuestion?.id == "q1")
+    model.receive(.reset)
+    model.receive(.connected)
+    model.receive(.named("L2"))
+    #expect(model.waitingQuestion == nil)
+
+    let unnamed = try waiting(Answers())
+    unnamed.receive(.reset)
+    #expect(unnamed.waitingQuestion == nil)
+}

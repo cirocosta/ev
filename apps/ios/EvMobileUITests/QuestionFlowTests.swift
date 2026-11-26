@@ -163,6 +163,42 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
     }
 
+    /// While a replay comes in, Send and Decline say so and wait, rather
+    /// than refuse a tap; the banner stays through it, and once the replay
+    /// is in, the kept answer sends.
+    func testAReconnectSaysSoAndKeepsTheBanner() {
+        let app = launch("reconnect")
+        let banner = app.buttons.containing(.staticText, identifier: "Answer").firstMatch
+        banner.tap()
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        // the stand-in starts over as soon as a choice is made, and
+        // replays four seconds later.
+        app.buttons["Blue"].firstMatch.tap()
+        let reconnecting = NSPredicate(format: "label == %@", "Reconnecting…")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: reconnecting, evaluatedWith: send)], timeout: 3),
+            .completed
+        )
+        XCTAssertFalse(send.isEnabled, "Send could be tapped while reconnecting")
+        XCTAssertFalse(app.buttons["decline-answer"].firstMatch.isEnabled, "Decline could be tapped while reconnecting")
+        keep("reconnect-1-sheet", of: app)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5), "Close did not close")
+        XCTAssertTrue(banner.exists, "the banner left while the replay came in")
+        keep("reconnect-2-banner", of: app)
+
+        let replayed = app.staticTexts["replays: 1"]
+        XCTAssertTrue(replayed.waitForExistence(timeout: 10), "the replay did not come in")
+        XCTAssertTrue(banner.exists)
+        banner.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertEqual(send.label, "Send Answer")
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected, "the choice was lost on the replay")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
+    }
+
     /// An answer on its way is frozen: the options and words cannot change
     /// while it is out, closed and opened again too, and Close still
     /// works; the taken answer then closes the sheet.
