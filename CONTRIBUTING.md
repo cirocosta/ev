@@ -160,6 +160,18 @@ load, so repeat a flagged row before acting. A cost stated in a code
 comment names the bench case that produced it, so it can be measured
 again.
 
+Run the subscriber drop benchmark on a quiet machine with at least two
+available cores. Each `EV_FANOUT_DROP` row reports p95 and p99 teardown
+latency in nanoseconds. `during_walk` samples start while the publisher
+holds the registry lock and walks the senders. The idle control has the
+same watcher count and a queued frame. The benchmark reports misses when
+a drop starts after the sender walk.
+
+```sh
+cargo test --release -p ev-session --features perf --lib -- \
+  --ignored --nocapture --exact session_perf::bench_server_subscriber_drop
+```
+
 A new integration test of `ev-desk` is a new module of the combined binary:
 `crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
 `crates/ev-desk/tests/desk/main.rs`, in alphabetical order. The same holds for
