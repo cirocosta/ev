@@ -184,6 +184,7 @@ fn busy_layout_cache_preserves_ready_inline_detail() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // compare both Fit inputs against the same painted overview
 fn inline_pinch_keeps_pointer_clip_chunk_and_reading_anchor_then_fit_restores_overview() {
     let mut rig = Rig::with_journal(&journal(&[("draw it", WIDE)]));
     rig.resize(700.0, 700.0);
@@ -267,6 +268,28 @@ fn inline_pinch_keeps_pointer_clip_chunk_and_reading_anchor_then_fit_restores_ov
         "Fit restores inline overview"
     );
     assert_eq!(canvas(&mut rig), before);
+
+    pinch(&mut rig, point, 1.0, Phase::Began);
+    pinch(&mut rig, point, 0.0, Phase::Ended);
+    assert_ne!(images(&rig, before.1), overview);
+    let (x, y, w, h) = rig.rect_of("Fit").expect("inline Fit button");
+    let fit = Rect::new(x, y, w, h);
+    let focus = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
+    rig.desk().set_script(Box::new(PanFocus(focus.clone())));
+    for _ in 0..100 {
+        rig.key(ev_host::Key::Tab, ev_host::Modifiers::NONE, 0);
+        if *focus.load() == Some(fit) {
+            break;
+        }
+    }
+    assert_eq!(*focus.load(), Some(fit));
+    rig.key(ev_host::Key::Space, ev_host::Modifiers::NONE, 0);
+    assert_eq!(
+        images(&rig, before.1),
+        overview,
+        "keyboard Fit restores overview"
+    );
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
     assert_rests(&mut rig, "inline Fit");
 }
 

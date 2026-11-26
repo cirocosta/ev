@@ -10,7 +10,21 @@ use ev_draw::{
     geom::{Point, Rect, Size},
     image::{ImageDraw, ImageKey},
 };
-use ev_ui::{PaintCx, surface::Row};
+use ev_ui::{Id, PaintCx, surface::Row};
+
+use crate::feed::hit::{EXPAND_CONTROL, Hit};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Header {
+    id: u64,
+    index: usize,
+    origin: Point,
+    width: f32,
+    scale: ev_draw::geom::Scale,
+    buttons: [Option<Rect>; 3],
+}
+
+const HEADER_LABELS: [&str; 3] = ["Fit", "Source", "Expand"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Scene {
@@ -178,14 +192,36 @@ impl FeedTab {
         ))
     }
 
-    pub(super) fn track_pan_controls(&mut self) -> bool {
-        let mut count = 0;
+    pub(super) fn track_pan_controls(&mut self, scale: ev_draw::geom::Scale) -> bool {
+        let (mut count, mut headers) = (0, 0);
         let mut changed = false;
         for row in self.view.surface().shown_rows() {
-            let Some(local) = row
-                .chunk
-                .and_then(|chunk| self.pan_control_rect(row.id, chunk))
-            else {
+            let Some(chunk) = row.chunk else {
+                continue;
+            };
+            if let Some(source) = chunk.hit_rect(Hit::Source.id()) {
+                let header = Header {
+                    id: row.id,
+                    index: row.index,
+                    origin: Point::new(row.rect.x, row.rect.y),
+                    width: chunk.size().w,
+                    scale,
+                    buttons: [
+                        chunk.hit_rect(Hit::Fit.id()),
+                        Some(source),
+                        chunk.hit_rect(EXPAND_CONTROL),
+                    ],
+                };
+                if let Some(previous) = self.diagram_headers.get_mut(headers) {
+                    changed |= *previous != header;
+                    *previous = header;
+                } else {
+                    self.diagram_headers.push(header);
+                    changed = true;
+                }
+                headers += 1;
+            }
+            let Some(local) = self.pan_control_rect(row.id, chunk) else {
                 continue;
             };
             let shown = (row.id, local.translate(row.rect.x, row.rect.y));
@@ -198,9 +234,96 @@ impl FeedTab {
             }
             count += 1;
         }
-        changed |= self.pan_controls.len() != count;
+        changed |= self.diagram_headers.len() != headers || self.pan_controls.len() != count;
+        self.diagram_headers.truncate(headers);
         self.pan_controls.truncate(count);
         changed
+    }
+
+    pub(crate) fn diagram_expand_id(serial: u64, row: u64) -> Id {
+        let resource = crate::pane_ops::resource_node(crate::panes::Resource::Session(serial));
+        let scope = Id::within(resource, Id::new("tab").with(serial));
+        Id::within(scope, Id::new("diagram-header").with(row).with(2))
+    }
+
+    pub(crate) fn diagram_header_controls(&mut self, ui: &mut ev_ui::Ui) {
+        use ev_ui::{Align, Anchor, Sizing, Style};
+
+        let feed = Id::new("feed");
+        for n in 0..self.diagram_headers.len() {
+            let header = self.diagram_headers[n];
+            if ui.input().scale != header.scale {
+                continue;
+            }
+            let surface = self.view.surface();
+            let Some(row) = surface.row_rect(header.id) else {
+                continue;
+            };
+            let Some(area) = ui.rect(feed) else {
+                continue;
+            };
+            let mut activated = None;
+            for (action, local) in header.buttons.into_iter().enumerate() {
+                let Some(rect) = local else { continue };
+                let id = Id::new("diagram-header")
+                    .with(header.id)
+                    .with(action as u64);
+                let label = if action == 1 && header.buttons[2].is_none() {
+                    "Diagram"
+                } else {
+                    HEADER_LABELS[action]
+                };
+                let anchor = Anchor::Inside {
+                    id: feed,
+                    x: Align::Start,
+                    y: Align::Start,
+                    offset: Point::new(rect.x, row.y - area.y + rect.y),
+                };
+                let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
+                let response = ui.painted_button(id, label, anchor, (feed, header.width), &style);
+                // Expand establishes the modal barrier in pre-input, like the canvas press.
+                if action < 2
+                    && response.clicked()
+                    && self.header_is_current(ui, header, rect, response.id())
+                {
+                    activated = Some(action);
+                }
+            }
+            if let Some(action) = activated
+                && let Some(index) = self.view.surface().row_index(header.id)
+            {
+                if action == 0 {
+                    self.fit_diagram(index);
+                } else {
+                    self.toggle_source(index);
+                }
+                ui.request_frame();
+            }
+        }
+    }
+
+    fn header_is_current(&self, ui: &ev_ui::Ui, header: Header, rect: Rect, id: Id) -> bool {
+        let Some(node) = ui.geometry().get(id) else {
+            return false;
+        };
+        let painted = rect.translate(header.origin.x, header.origin.y);
+        let actual = node.rect();
+        let epsilon = 0.51 / header.scale.0;
+        node.focusable()
+            && (actual.x - painted.x).abs() < epsilon
+            && (actual.y - painted.y).abs() < epsilon
+            && (actual.x + actual.w - painted.x - painted.w).abs() < epsilon
+            && (actual.y + actual.h - painted.y - painted.h).abs() < epsilon
+            && self
+                .view
+                .surface()
+                .hit_is_current(&ev_ui::surface::SurfaceHit {
+                    index: header.index,
+                    id: header.id,
+                    present: true,
+                    hit: None,
+                    local: Point::default(),
+                })
     }
 
     pub(crate) fn pan_controls(

@@ -133,6 +133,7 @@ pub struct FeedTab {
     pans: FxHashMap<u64, pan::Pose>,
     active_pans: Vec<u64>,
     pan_controls: Vec<(u64, ev_draw::geom::Rect)>,
+    diagram_headers: Vec<pan::Header>,
     presented_tiles: Vec<(
         ev_draw::image::ImageKey,
         crate::md_preview::expanded::observe::Status,
@@ -282,6 +283,7 @@ impl FeedTab {
             reveal: None,
             end_below: false,
             pan_controls: Vec::new(),
+            diagram_headers: Vec::new(),
             code_headers: copy::CodeHeaders::default(),
             recall_controls: RecallControls::default(),
             pans: FxHashMap::default(),
@@ -641,7 +643,7 @@ impl FeedTab {
     /// What follows a paint: whether the end of the feed lies below the
     /// view, and the end of `Tail` (see the module's note). Returns
     /// whether the first changed, which the pill "Jump to latest" shows.
-    pub fn after_paint(&mut self, view: ev_draw::geom::Rect) -> bool {
+    pub fn after_paint(&mut self, view: ev_draw::geom::Rect, scale: ev_draw::geom::Scale) -> bool {
         let below = self
             .view
             .layout()
@@ -676,7 +678,7 @@ impl FeedTab {
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface());
         let recall_changed = self.recall_controls.track(self.view.surface());
-        let pan_changed = self.track_pan_controls();
+        let pan_changed = self.track_pan_controls(scale);
         self.judge_answers(view.w) || changed || headers_changed || recall_changed || pan_changed
     }
 

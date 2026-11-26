@@ -31,6 +31,7 @@ pub(crate) struct Input {
     restore: Option<Resource>,
     prior_focus: Option<Id>,
     capture_focus: bool,
+    key_opener: Option<Id>,
     events_owned: bool,
     scroll_tail: bool,
     pinch_tail: bool,
@@ -139,6 +140,9 @@ impl Desk {
         self.expansion.fence_gesture_tails();
         self.expansion.barrier = true;
         self.expansion.restore = restore.then_some(owner);
+        if !restore {
+            self.expansion.key_opener = None;
+        }
         self.again = true;
     }
 
@@ -252,6 +256,19 @@ impl Desk {
     }
 
     pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if let Event::Key(key) = event {
+            if key.state == KeyState::Down
+                && !key.repeat
+                && matches!(key.key, Key::Enter | Key::Space)
+                && !(key.modifiers.ctrl() || key.modifiers.alt() || key.modifiers.meta())
+                && let Some(id) = target
+                && self.expand_from_key(cx.geometry(), id)
+            {
+                cx.handled();
+                cx.request_frame();
+            }
+            return;
+        }
         let Event::Pointer(pointer) = event else {
             return;
         };
@@ -408,6 +425,39 @@ impl Desk {
             }
             _ => None,
         }
+    }
+
+    fn expand_from_key(&mut self, geometry: ev_ui::Geometry<'_>, opener: Id) -> bool {
+        if self.covered() || self.expansion.blocked() || self.palette.is_some() {
+            return false;
+        }
+        let Some(node) = geometry
+            .get(opener)
+            .filter(|node| node.focusable() && !node.interactive() && node.label() == "Expand")
+        else {
+            return false;
+        };
+        let rect = node.rect();
+        let point = Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        let row = self.tabs.iter_mut().find_map(|tab| {
+            if !tab.data.contains_presented(point) {
+                return None;
+            }
+            let surface = tab.data.view().surface();
+            let hit = surface.hit(point)?;
+            (hit.hit == Some(crate::feed::hit::EXPAND_CONTROL)
+                && opener == crate::feed::FeedTab::diagram_expand_id(tab.serial, hit.id)
+                && surface.hit_is_current(&hit))
+            .then_some((tab.serial, hit.id))
+        });
+        if let Some((serial, row)) = row
+            && self.resource_visible(Resource::Session(serial))
+            && self.open_ready_feed_expansion(serial, row)
+        {
+            self.expansion.key_opener = Some(opener);
+            return true;
+        }
+        false
     }
 
     fn open_ready_feed_expansion(&mut self, serial: u64, row: u64) -> bool {
@@ -595,8 +645,13 @@ impl Desk {
                     .and_then(|index| self.tabs.get(index))
                     .and_then(|tab| tab.data.presented_node),
             };
+            // a keyboard opener must still fit in the committed underlay.
+            if let Some(opener) = self.expansion.key_opener.take() {
+                if let Some(id) = node {
+                    ui.restore_painted_button(opener, id);
+                }
             // a field or Find keeps its keyboard ownership when it still exists.
-            if !self
+            } else if !self
                 .expansion
                 .prior_focus
                 .take()

@@ -557,6 +557,32 @@ impl Ui<'_> {
         self.core.close();
     }
 
+    /// Adds keyboard access to an already painted pointer target. The
+    /// button keeps its exact anchor and only accepts keys when fully visible.
+    pub fn painted_button(
+        &mut self,
+        id: Id,
+        label: &str,
+        anchor: Anchor,
+        surface: (Id, f32),
+        style: &Style,
+    ) -> Response {
+        let flags = flag::FOCUS | flag::PAINTED_BUTTON | flag::PASS_POINTER | flag::PASS_WHEEL;
+        let mut spec = Self::spec(id, Role::Button, flags, style, label);
+        spec.anchor = Some(anchor);
+        spec.clip_to = Some(surface.0);
+        let at = self.core.open(&spec);
+        self.core
+            .table
+            .floats
+            .last_mut()
+            .expect("button float")
+            .painted_width = Some(surface.1);
+        let response = self.core.response(at);
+        self.core.close();
+        response
+    }
+
     /// A button that draws its own states: a pointer target that Tab
     /// reaches, like [`Ui::clickable`], without the toolkit's hover and
     /// press overlay. Read [`Ui::hovered`] and [`Ui::pressed`] to choose
@@ -829,18 +855,33 @@ impl Ui<'_> {
     /// Returns focus to a control already declared in this build. A newer
     /// focus request wins, and focus-only stops such as native viewports
     /// cannot be restored through this path.
-    pub fn restore_control(&mut self, node: Id) -> bool {
+    pub fn restore_control(&mut self, node: Id, fallback: Option<Id>) -> bool {
         if self.core.focus_requests_suppressed || self.core.inter.pending_focus.is_some() {
             return true;
         }
         let table = &self.core.table;
-        if !table.find(node).is_some_and(|at| {
-            table.has(at, flag::FOCUS) && table.has(at, flag::HIT)
-        }) {
+        let Some(at) = table.find(node).filter(|&at| table.has(at, flag::FOCUS)) else {
+            return false;
+        };
+        if table.has(at, flag::PAINTED_BUTTON) {
+            let Some(fallback) = fallback else {
+                return false;
+            };
+            self.restore_painted_button(node, fallback);
+        } else if table.has(at, flag::HIT) {
+            self.core.inter.pending_focus = Some((node, 0));
+        } else {
             return false;
         }
-        self.core.inter.pending_focus = Some((node, 0));
         true
+    }
+
+    /// Restores a painted button after layout has resolved its visibility,
+    /// or focuses the declared fallback if the button no longer fits.
+    pub fn restore_painted_button(&mut self, node: Id, fallback: Id) {
+        if !self.core.focus_requests_suppressed {
+            self.core.inter.painted_return = Some((node, fallback));
+        }
     }
 
     /// What the frame before did: counters for a status bar. They lag the

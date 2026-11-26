@@ -58,6 +58,8 @@ pub(crate) mod flag {
     pub const TRACK_POINTER: u16 = 1 << 13;
     /// A floating decoration passes pointer hits to the surface below.
     pub const PASS_POINTER: u16 = 1 << 14;
+    /// Keyboard half of a painted pointer target; never shifted into view.
+    pub const PAINTED_BUTTON: u16 = 1 << 15;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
@@ -637,6 +639,8 @@ pub(crate) struct Float {
     pub anchor: Anchor,
     /// The node whose rectangle clips the float, in full scoped form.
     pub clip_to: Option<Id>,
+    /// A painted button only fits the surface width it was prepared for.
+    pub painted_width: Option<f32>,
     /// Input below the float is blocked and Tab stays inside it.
     pub modal: bool,
 }

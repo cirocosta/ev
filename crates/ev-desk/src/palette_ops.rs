@@ -243,7 +243,12 @@ impl Desk {
             && self.canvas.is_none()
             && !self.expansion.blocked()
             && !self.restore_focus
-            && !ui.restore_control(node)
+            && !ui.restore_control(
+                node,
+                self.tabs
+                    .active_tab()
+                    .and_then(|tab| tab.data.composer.field_id),
+            )
             && !self.covered()
         {
             self.focus_selected();

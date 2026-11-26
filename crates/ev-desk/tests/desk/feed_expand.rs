@@ -100,6 +100,81 @@ fn explicit_feed_expand_action_opens_modal_without_changing_canvas_or_anchor() {
 }
 
 #[test]
+fn inline_diagram_header_is_keyboard_accessible() {
+    let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
+    rig.settle("ready feed canvas", ready);
+    let button = |rig: &Rig, label| {
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| node.role() == ev_ui::Role::Button && node.label() == label)
+            .unwrap_or_else(|| panic!("missing inline {label} button"))
+            .id()
+    };
+    rig.desk().focus_feed();
+    rig.nudge();
+    let feed = focused(&mut rig).expect("feed has focus");
+    let fit = button(&rig, "Fit");
+    let source = button(&rig, "Source");
+    let expand = button(&rig, "Expand");
+    for _ in 0..100 {
+        rig.key(Key::Tab, ev_host::Modifiers::NONE, 0);
+        if focused(&mut rig) == Some(source) {
+            break;
+        }
+    }
+    assert_eq!(focused(&mut rig), Some(source));
+    rig.key(Key::Tab, ev_host::Modifiers::SHIFT, 0);
+    assert_eq!(focused(&mut rig), Some(fit));
+    rig.key(Key::Tab, ev_host::Modifiers::NONE, 0);
+    assert_eq!(focused(&mut rig), Some(source));
+    rig.key(Key::Enter, ev_host::Modifiers::NONE, 0);
+    rig.settle("source presented", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.view().surface().shown_rows().any(|row| {
+                row.chunk.is_some_and(|chunk| {
+                    chunk.hit_rect(Hit::Source.id()).is_some()
+                        && chunk.hit_rect(ev_ui::LINK | (16 << 32)).is_none()
+                })
+            })
+        })
+    });
+    assert_eq!(button(&rig, "Diagram"), source);
+    assert_eq!(focused(&mut rig), Some(source));
+    rig.key(Key::Space, ev_host::Modifiers::NONE, 0);
+    rig.settle("diagram presented", ready);
+    rig.key(Key::Tab, ev_host::Modifiers::NONE, 0);
+    assert_eq!(focused(&mut rig), Some(expand));
+    rig.key(Key::Space, ev_host::Modifiers::NONE, 0);
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    rig.key(Key::Escape, ev_host::Modifiers::NONE, 0);
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(focused(&mut rig), Some(expand));
+
+    for key in [Key::Enter, Key::Escape] {
+        rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
+    }
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_none(),
+        "Escape owns the next event even before a frame presents"
+    );
+    assert_eq!(focused(&mut rig), Some(expand));
+
+    rig.key(Key::Enter, ev_host::Modifiers::NONE, 0);
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    rig.send(Event::Resized {
+        size: (410.0, 700.0),
+        scale: 1.0,
+    });
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(focused(&mut rig), Some(feed));
+}
+
+#[test]
 fn dismissed_feed_horizontal_momentum_cannot_scroll_the_workbench() {
     use ev_host::{Scroll, ScrollPhase, ScrollUnit};
     use ev_live::SessionKey;
