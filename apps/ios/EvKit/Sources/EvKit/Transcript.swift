@@ -156,8 +156,8 @@ public struct Transcript: Sendable {
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
     private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
-    /// What the thread holds of its rooms' voices.
-    public private(set) var recorded = LiveRoom.Recorded()
+    /// Sequence of the latest named voice row folded into the thread.
+    public private(set) var latestNamedVoice: UInt64 = 0
 
     public init() {}
 
@@ -496,16 +496,6 @@ public struct Transcript: Sendable {
 
 /// What a live room adds to the feed.
 public extension Transcript {
-    /// How many live rooms the thread shows the start of.
-    var rooms: Int {
-        recorded.rooms
-    }
-
-    /// See `LiveRoom.Recorded.records`.
-    func records(utterance id: String, order: Int, room: Int = 0, doubt: Int = 0) -> Bool {
-        recorded.records(utterance: id, order: order, room: room, doubt: doubt)
-    }
-
     /// Whether the named line's row was installed by this publication.
     func records(_ key: LiveRoom.LineKey, through published: UInt64) -> Bool {
         guard let row = roomUtterances[key] else { return false }
@@ -520,7 +510,6 @@ public extension Transcript {
             // boundary shows, as the journal has it: nothing says that a
             // room which follows an ended one is the same room come back.
             utterances = [:]
-            recorded.opened()
             append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
             append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
@@ -540,12 +529,9 @@ public extension Transcript {
             }
             if let key {
                 roomUtterances[key] = items.count
-                recorded.latestNamed = e.seq
-            } else if v.room == nil {
-                if !v.utterance.isEmpty {
-                    utterances[v.utterance] = items.count
-                }
-                recorded.said(v.utterance, mine: line.mine)
+                latestNamedVoice = e.seq
+            } else if v.room == nil, !v.utterance.isEmpty {
+                utterances[v.utterance] = items.count
             }
             append(e, id: "voice-\(e.seq)", .spoken(line))
         default:

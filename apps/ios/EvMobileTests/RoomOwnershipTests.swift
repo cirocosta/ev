@@ -130,10 +130,6 @@ import Testing
         return false
     }
     room.ended = { reasons.append($0) }
-    // the server is never asked: no start of it can be in the journal,
-    // and the next room's place there is not in doubt (#1422).
-    var asked = 0
-    room.asking = { asked += 1 }
     let starting = Task { await room.start() }
     await settle(30)
     room.end()
@@ -143,24 +139,7 @@ import Testing
     sound.hear()
     await settle()
     #expect(link.socket.sends == 0 && sound.played == 0)
-    #expect(reasons == [nil] && asked == 0)
-}
-
-/// A room says it asks the server before it does: the phone counts it as
-/// a room that may start, whatever it hears of it after (#1422).
-@MainActor @Test func aRoomSaysItAsksTheServerFirst() async {
-    let room = CodexRoom(link: FakeLink(), session: "s", sound: FakeSound(), every: .milliseconds(20)) { true }
-    var told: [String] = []
-    room.asking = { told.append("asking") }
-    room.changed = { _, _ in
-        if told.last != "admitted" {
-            told.append("admitted")
-        }
-    }
-    await room.start()
-    room.end()
-    await settle()
-    #expect(told == ["asking", "admitted"])
+    #expect(reasons == [nil] && link.opened == 0 && !room.asked)
 }
 
 /// Runs a room whose `ended` names the room itself, as a page's identity

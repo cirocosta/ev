@@ -49,199 +49,148 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     #expect(LiveVoice.turn([]).isEmpty)
 }
 
-private func thread(_ voices: [String]) throws -> Transcript {
-    var t = Transcript()
-    for (i, voice) in voices.enumerated() {
-        let json = #"{"seq":\#(i + 1),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(voice)}}"#
-        try t.apply(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
-    return t
+private func voiceFrame(_ seq: Int, _ room: LiveRoom.Identity, _ body: String) throws -> EvClient.StreamElement {
+    let voice = #"{\#(body),"room":"\#(room.room)","generation":\#(room.generation)}"#
+    let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":\#(voice)}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
 }
 
 @Test func whatTheVoiceSaysIsInTheFeedUntilItsRecordIs() throws {
-    let start = #""action":"start""#
-    let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
-    let said = try LiveVoice.turn(window(["t1 user final:status?", "t2 assistant:All gre"]))
-    // as it is said, the feed shows it: the thread has only the question.
-    #expect(try LiveVoice.arriving(said, in: thread([start, asked]).recorded) == "All gre")
-    // recorded, the row is the line: it is not shown twice.
-    let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
-    #expect(try LiveVoice.arriving(said, in: thread([start, asked, answered]).recorded) == nil)
-    // the person alone has spoken: nothing of the voice's to show.
-    #expect(try LiveVoice.arriving(LiveVoice.turn(window(["t1 user:sta"])), in: thread([start]).recorded) == nil)
+    let room = LiveRoom.Identity(room: "a", generation: 1)
+    let key = LiveRoom.LineKey(room: room, id: "t2")
+    let other = LiveRoom.LineKey(room: LiveRoom.Identity(room: "a", generation: 2), id: "t2")
+    var said = try LiveVoice.turn(window(["t1 user final:status?", "t2 assistant:All gre"]))
+    said.identity = room
+    let tail = LiveRoom.Tail()
+    #expect(LiveVoice.arriving(said, tail: tail) { $0 == other }.map(\.text) == ["All gre"])
+    #expect(LiveVoice.arriving(said, tail: tail) { $0 == key }.isEmpty)
 }
 
-/// The journal is held back across the end of one room and the start of
-/// the next. The second room says its `t2` while the thread still stands
-/// in the first, whose own `t2` then arrives: the second room's words
-/// stay in the feed until its own record is there, and then show once.
-@Test func aRoomsWordsStayUntilItsOwnRecord() throws {
-    let start = #""action":"start""#
-    let end = #""action":"end""#
-    func line(_ id: String, _ role: String, _ text: String) -> String {
-        #""action":"utterance","role":"\#(role)","text":"\#(text)","utterance_id":"\#(id)""#
-    }
-    let journal = [
-        start, line("t1", "user", "first?"), line("t2", "assistant", "First answer."), end,
-        start, line("t1", "user", "second?"), line("t2", "assistant", "Second answer."),
-    ]
-    // the second room of the journal, as the phone numbers it on joining.
-    var said = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant:Second ans"]))
-    said.room = 2
-    for held in 2 ... 6 {
-        let shown = try LiveVoice.arriving(said, in: thread(Array(journal[..<held])).recorded)
-        #expect(shown == "Second ans", "\(held) records")
-    }
-    #expect(try LiveVoice.arriving(said, in: thread(journal).recorded) == nil)
-    // a poll of the room that comes late, with the line whole.
-    var late = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant final:Second answer."]))
-    late.room = 2
-    #expect(try LiveVoice.arriving(late, in: thread(journal).recorded) == nil)
-    // without the room, the first room's `t2` is taken for this line.
-    said.room = 0
-    #expect(try LiveVoice.arriving(said, in: thread(Array(journal[..<3])).recorded) == nil)
-}
-
-/// The voice finishes `t2`, its record is held, and the person starts
-/// `t3`: the room's turn has moved on, and `t2` is still at the feed's
-/// end, once, until its record is the row; then it is not shown twice.
-@Test func aFinishedAnswerStaysUntilItsRecord() throws {
-    let start = #""action":"start""#
-    let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
-    let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
-    var finals = LiveRoom.Finals()
-    var tail = LiveRoom.Tail()
+@Test func aFinishedAnswerStaysWhenThePersonSpeaksAgain() throws {
+    let room = LiveRoom.Identity(room: "a", generation: 1)
+    let key = LiveRoom.LineKey(room: room, id: "t2")
     let polls = try [
         window(["t1 user final:status?", "t2 assistant:All gre"]),
         window(["t1 user final:status?", "t2 assistant final:All green."]),
         window(["t1 user final:status?", "t2 assistant final:All green.", "t3 user:and the"]),
     ]
-    try tail.show(thread([start, asked]).recorded)
+    var finals = LiveRoom.Finals()
+    var tail = LiveRoom.Tail()
     for (i, poll) in polls.enumerated() {
-        tail.hold(finals.note(poll, room: 1))
+        tail.hold(finals.note(poll, room: room)) { _ in false }
         var said = LiveVoice.turn(poll)
-        said.room = 1
-        let shown = LiveVoice.arriving(said, tail: tail).map(\.text)
+        said.identity = room
+        let shown = LiveVoice.arriving(said, tail: tail) { _ in false }.map(\.text)
         #expect(shown == [i == 0 ? "All gre" : "All green."], "poll \(i + 1)")
     }
-    // the turn alone had let it go as soon as the person spoke again.
-    #expect(LiveVoice.turn(polls[2]).voice.isEmpty)
-    // rows with its record show: the row is the line, and nothing else.
-    try tail.show(thread([start, asked, answered]).recorded)
-    var said = LiveVoice.turn(polls[2])
-    said.room = 1
-    #expect(LiveVoice.arriving(said, tail: tail).isEmpty)
+    let said = LiveVoice.turn(polls[2])
+    #expect(said.voice.isEmpty)
+    tail.show(through: 3) { $0 == key }
+    #expect(LiveVoice.arriving(said, tail: tail) { $0 == key }.isEmpty)
 }
 
-/// A reconnect folds `t2`'s record before `live` publishes its row; the
-/// room ends in that gap. The session holds the line throughout, and it
-/// leaves in the publication that installs its row: one copy at every
-/// step, the tail's or the row's (#1422).
+/// A reconnect folds a keyed final before it publishes the matching row.
+/// The first final poll and the room's end can both happen in that gap.
 @MainActor
-@Test func aSpokenFinalStaysUntilItsRowIsPublished() throws {
+@Test func aSpokenFinalStaysUntilItsRowIsPublished() async throws {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil)
-    func voice(_ seq: Int, _ body: String) throws -> EvClient.StreamElement {
-        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(body)}}"#
-        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    let link = FakeLink()
+    let live = LiveVoice(listener: FakeListener(), speaker: FakeSpeaker()) { _, session, _ in
+        CodexRoom(link: link, session: session, sound: FakeSound(), every: .milliseconds(20)) { true }
     }
+    defer { live.end() }
+    let room = LiveRoom.Identity(room: "r", generation: 1)
+    let key = LiveRoom.LineKey(room: room, id: "t2")
     let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
     model.receive(.connected)
-    try model.receive(voice(1, #""action":"start""#))
+    try model.receive(voiceFrame(1, room, #""action":"start""#))
     model.receive(liveFrame())
-    func rows() -> Int {
-        model.lines.count { $0.id == "voice-2" }
+    func previews() -> [String] {
+        LiveVoice.arriving(live.said, tail: model.spoken, named: model.showsSpokenRow).map(\.text)
     }
-    var said = try LiveVoice.turn(window(["t2 assistant final:All green."]))
-    said.room = 1
-    let copies = { rows() + LiveVoice.arriving(said, tail: model.spoken).count }
-    var finals = LiveRoom.Finals()
-    try model.hold(finals.note(window(["t2 assistant final:All green."]), room: 1))
-    #expect(copies() == 1)
 
-    // a reconnect replays the record: folded, not yet published.
+    try link.captions(window(["t2 assistant:All gre"]))
+    live.start(room: client, session: "s", hold: model.hold, report: { Issue.record("\($0)") })
+    await until("the partial snapshot is visible") { previews() == ["All gre"] }
+    #expect(live.said.identity == room && model.spoken.held.isEmpty)
+
     model.receive(.disconnected)
     model.receive(.connected)
-    try model.receive(voice(2, answered))
-    #expect(model.transcript.records(utterance: "t2", order: 1, room: 1))
-    #expect(copies() == 1 && rows() == 0)
-    // the room ends: what it said is the session's, and stays.
-    said = LiveVoice.Turn()
-    #expect(copies() == 1)
+    try model.receive(voiceFrame(2, room, answered))
+    #expect(model.transcript.records(key, through: model.transcript.latestNamedVoice))
+    #expect(!model.showsSpokenRow(key))
+
+    try link.captions(window(["t2 assistant final:All green."]))
+    await until("the first final poll is held during replay") { model.spoken.held.map(\.key) == [key] }
+    #expect(previews() == ["All green."] && !model.lines.contains { $0.id == "voice-2" })
+    live.end()
+    #expect(live.said.isEmpty && previews() == ["All green."])
     model.receive(liveFrame())
-    #expect(rows() == 1 && model.spoken.held.isEmpty && copies() == 1)
+    #expect(model.lines.count { $0.id == "voice-2" } == 1)
+    #expect(model.spoken.held.isEmpty && previews().isEmpty)
 }
 
-/// A room's final is held, its room ends, and the feed starts over on
-/// another life of the journal, whose replay does not record the line.
-/// The caption of the old life does not stay at the new feed's end
-/// (#1562).
+/// An ended room's held caption is dropped when the journal starts over.
 @MainActor
 @Test func aStartOverDropsTheOldLifesCaptions() throws {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil)
-    func voice(_ seq: Int, _ body: String) throws -> EvClient.StreamElement {
-        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(body)}}"#
-        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
+    let old = LiveRoom.Identity(room: "a", generation: 1)
+    let new = LiveRoom.Identity(room: "a", generation: 2)
     model.receive(.connected)
-    try model.receive(voice(1, #""action":"start""#))
+    try model.receive(voiceFrame(1, old, #""action":"start""#))
     model.receive(liveFrame())
     var finals = LiveRoom.Finals()
-    try model.hold(finals.note(window(["t2 assistant final:All green."]), room: 1))
+    try model.hold(finals.note(window(["t2 assistant final:All green."]), room: old))
     #expect(model.spoken.held.count == 1)
-    // the room ends; the journal was replaced by another life.
     model.receive(.reset)
     model.receive(.connected)
-    try model.receive(voice(1, #""action":"start""#))
+    try model.receive(voiceFrame(1, new, #""action":"start""#))
     model.receive(liveFrame())
-    #expect(model.spoken.held.isEmpty, "no caption of the old life")
-    #expect(!model.lines.contains { $0.id == "voice-2" }, "and no row of it")
+    #expect(model.spoken.held.isEmpty)
+    #expect(!model.lines.contains { $0.id == "voice-2" })
 }
 
 @MainActor
-@Test func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine() throws {
+@Test(arguments: [false, true])
+func aDelayedRoomCannotRetireAnotherRoomsIdenticalLine(sameRoom: Bool) throws {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil)
-    func event(_ seq: Int, _ room: String, _ action: String) throws -> EvClient.StreamElement {
-        let line = action == "utterance" ? #", "utterance_id":"t1","role":"assistant","text":"Okay""# : ""
-        let voice = #"{"action":"\#(action)","room":"\#(room)","generation":1\#(line)}"#
-        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":\#(voice)}"#
-        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
-    }
-    let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: Data(#"""
-    {"room":"B","generation":1,"state":"ready","transcripts":[
-      {"id":"t1","role":"assistant","text":"Okay","final":true}
-    ]}
-    """#.utf8))
+    let old = LiveRoom.Identity(room: "a", generation: 1)
+    let new = LiveRoom.Identity(room: sameRoom ? "a" : "b", generation: sameRoom ? 2 : 1)
+    let answered = #""action":"utterance","role":"assistant","text":"Okay","utterance_id":"t1""#
+    let poll = try window(["t1 assistant final:Okay"])
     var finals = LiveRoom.Finals()
-    model.hold(finals.note(snapshot.transcripts, room: 1, identity: snapshot.identity))
-    var said = LiveVoice.turn(snapshot.transcripts)
-    said.identity = snapshot.identity
-    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+    model.hold(finals.note(poll, room: new))
+    var said = LiveVoice.turn(poll)
+    said.identity = new
+    func previews() -> [String] {
+        LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).map(\.text)
+    }
+    #expect(previews() == ["Okay"])
 
-    // A started before the phone began following B. Same line ID and words.
     model.receive(.connected)
-    try model.receive(event(1, "A", "start"))
-    try model.receive(event(2, "A", "utterance"))
-    try model.receive(event(3, "A", "end"))
-    try model.receive(event(4, "B", "start"))
+    try model.receive(voiceFrame(1, old, #""action":"start""#))
+    try model.receive(voiceFrame(2, old, answered))
+    try model.receive(voiceFrame(3, old, #""action":"end""#))
+    try model.receive(voiceFrame(4, new, #""action":"start""#))
     model.receive(liveFrame())
     #expect(model.lines.contains { $0.id == "voice-2" })
-    #expect(LiveVoice.arriving(said, tail: model.spoken).map(\.text) == ["Okay"])
+    #expect(previews() == ["Okay"])
 
     model.receive(.disconnected)
     model.receive(.connected)
-    try model.receive(event(5, "B", "utterance"))
-    let key = LiveRoom.LineKey(room: snapshot.identity, id: "t1")
-    #expect(model.transcript.records(key, through: model.transcript.recorded.latestNamed))
+    try model.receive(voiceFrame(5, new, answered))
+    let key = LiveRoom.LineKey(room: new, id: "t1")
+    #expect(model.transcript.records(key, through: model.transcript.latestNamedVoice))
     #expect(!model.showsSpokenRow(key))
     #expect(!model.lines.contains { $0.id == "voice-5" })
-    #expect(LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).map(\.text) == ["Okay"])
+    #expect(previews() == ["Okay"])
     model.receive(liveFrame())
     #expect(model.lines.contains { $0.id == "voice-5" })
     #expect(model.showsSpokenRow(key))
-    #expect(LiveVoice.arriving(said, tail: model.spoken, named: model.showsSpokenRow).isEmpty)
+    #expect(previews().isEmpty)
 }
 
 @Test func theRoomSaysOnlyWhatTheRoomDoes() {
@@ -378,4 +327,6 @@ func anOlderFinalStaysWhileANewerLineGrows() throws {
 func unnamedLinesShowNoBubble() {
     let said = LiveVoice.Turn(mine: "Okay", settled: false)
     #expect(LiveVoice.speaking(held: [], said: said, named: { _ in false }).isEmpty)
+    let voice = LiveVoice.Turn(voice: "Okay", settled: false)
+    #expect(LiveVoice.arriving(voice, tail: LiveRoom.Tail()) { _ in false }.isEmpty)
 }

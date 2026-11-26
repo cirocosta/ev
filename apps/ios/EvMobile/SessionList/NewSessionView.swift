@@ -386,8 +386,7 @@ private extension NewSessionView {
         )
     }
 
-    /// What the machine the session would run on can do; nil until it
-    /// has said.
+    /// The target's capabilities, once it has answered.
     var roomCapabilities: [String]? {
         SessionView.demoRoom
             ? [LiveRoom.capability, LiveRoom.journalIdentityCapability]
@@ -415,7 +414,7 @@ private extension NewSessionView {
             now = catalog == nil ? sent : StartSettings(selection, usual: usualName)
             projectID = attempt.projectID
         } else {
-            now = try checked(on: target)
+            now = try checked(on: target, live: live)
             projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
         }
         guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
@@ -563,9 +562,11 @@ private extension NewSessionView {
         }
     }
 
-    /// The choice as `target` takes it, checked whole against that
-    /// machine's own catalog right before it is sent.
-    func checked(on target: Machine) throws -> StartSettings {
+    /// Checks a new start against the target it will actually use.
+    func checked(on target: Machine, live: Bool) throws -> StartSettings {
+        if live, !SessionView.demoRoom, !LiveRoom.supportsNativeRoom(target.info?.capabilities ?? []) {
+            throw StartRefusal("Live Voice is not available on \(name(of: target.id)).")
+        }
         guard let catalog else {
             let message = currentCatalog == nil ? "Still reading the server’s models. Try again in a moment."
                 : "Could not load the server’s models. Open the model picker to retry."

@@ -156,7 +156,7 @@ import Testing
         ) { true }
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
-    live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+    live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     await settle()
     links[0].answers(muted: true)
     live.toggleMute()
@@ -243,7 +243,7 @@ import Testing
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
-        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+        live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     }
     start()
     await settle()
@@ -273,7 +273,7 @@ import Testing
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
-        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+        live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     }
     start()
     await settle()
@@ -305,7 +305,7 @@ import Testing
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
-        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+        live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     }
     links[0].holdsOpens = true
     start()
@@ -456,7 +456,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
         live.start(
-            room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in },
+            room: client, session: "s", hold: { _ in },
             report: { reports.append($0) }
         )
     }
@@ -492,7 +492,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
-        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+        live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     }
     start() // A: its admission answer is lost; its release is held.
     await settle()
@@ -531,7 +531,7 @@ func aReachableMediaLossInterruptsTheRoom(pollFirst: Bool) async {
     }
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let start = {
-        live.start(room: client, session: "s", after: { 0 }, journalIdentity: true, hold: { _ in }, report: { _ in })
+        live.start(room: client, session: "s", hold: { _ in }, report: { _ in })
     }
     start() // A: its admission answer is lost; its release is held.
     await settle()
