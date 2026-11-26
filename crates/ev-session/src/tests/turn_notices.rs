@@ -27,12 +27,11 @@ fn settings_changed_during_a_call_are_announced_only_on_the_next_turn() {
     }]);
     script.release.store(false, Ordering::Release);
     let (root, manager, session) = fixture(&script);
-    let first = input("first");
-    session.submit("client", first.clone()).unwrap();
+    session.submit("client", input("first")).unwrap();
     wait(|| script.requests().len() == 1);
     change(&session);
     script.release.store(true, Ordering::Release);
-    wait_for_input_turn(&session, &first.id);
+    done(&session);
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| {
@@ -50,9 +49,8 @@ fn settings_changed_during_a_call_are_announced_only_on_the_next_turn() {
         }],
         ..Default::default()
     });
-    let next = input("next");
-    session.submit("client", next.clone()).unwrap();
-    wait_for_input_turn(&session, &next.id);
+    session.submit("client", input("next")).unwrap();
+    done(&session);
     let requests = script.requests();
     assert_eq!(requests.len(), 4);
     for request in &requests[2..] {
