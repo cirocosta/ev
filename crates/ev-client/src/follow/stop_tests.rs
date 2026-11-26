@@ -254,11 +254,11 @@ fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
         let (socket, remaining) = (socket.clone(), remaining.clone());
         move || remaining.connect(&socket, WITHIN)
     });
-    // observe both callers on the held connect before stopping the follower
-    // or freeing the slot. An abandoned connect can take the slot and close
+    // observe that the follower is waiting and that both callers share
+    // the held connect. An abandoned connect can take the slot and close
     // before a later caller has joined it.
     let until = std::time::Instant::now() + WITHIN;
-    while !stop.shares_connect_with(&socket, &remaining) {
+    while !(stop.is_waiting_on_connect() && stop.joined_same_connect_as(&remaining)) {
         assert!(
             std::time::Instant::now() < until,
             "callers did not share a connect"
@@ -266,11 +266,21 @@ fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
         std::thread::sleep(Duration::from_millis(1));
     }
     stop.stop();
-    assert_eq!(next(&seen), "ended Ok(())");
+    // the follow also ends when its three-second connect timeout expires.
+    assert_eq!(
+        seen.recv_timeout(Duration::from_secs(1))
+            .expect("stop did not wake the blocked follow"),
+        "ended Ok(())"
+    );
 
     for _ in 0..3 {
-        let waited = Stop::new().connect(&socket, Duration::from_millis(50));
+        let retry = Stop::new();
+        let waited = retry.connect(&socket, Duration::from_millis(50));
         assert_eq!(waited.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            retry.joined_same_connect_as(&remaining),
+            "the retry did not join the held connect"
+        );
     }
 
     listener.set_nonblocking(false).unwrap();
