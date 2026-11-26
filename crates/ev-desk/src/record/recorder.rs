@@ -125,6 +125,17 @@ pub struct FlushError {
     pub timed_out: bool,
 }
 
+impl FlushError {
+    pub(crate) fn include_backup(&mut self, failure: Failure) {
+        // keep the backup cause even when the ordinary failure report is full
+        if self.failures.len() == MAX_FILES {
+            self.failures.pop();
+            self.omitted_failures = self.omitted_failures.saturating_add(1);
+        }
+        self.failures.push(failure);
+    }
+}
+
 impl fmt::Display for FlushError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.timed_out {
