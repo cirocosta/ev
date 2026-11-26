@@ -389,6 +389,7 @@ pub struct Desk {
     /// composer), as a popup closed.
     pub(crate) restore_focus: bool,
     pub(crate) restore_to: Option<ev_ui::Id>,
+    pub(crate) palette_return: Option<(crate::pane_ops::Origin, ev_ui::Id)>,
     /// A call of the Details view that was clicked: the row to show once
     /// the conversation's feed is declared.
     pub(crate) pending_jump: Option<(SessionKey, u64)>,
@@ -820,6 +821,7 @@ impl Desk {
             focus_feed: false,
             restore_focus: false,
             restore_to: None,
+            palette_return: None,
             pending_jump: None,
             md_previews_consumed: 0,
             expansion: crate::expand_ops::Input::default(),
