@@ -5,7 +5,7 @@
 use glow::HasContext;
 
 use crate::frame::Frame;
-use crate::image::{FrameImages, Image, ImageStore, ResolvedImage};
+use crate::image::{FrameImages, Image, ImageState, ImageStore, ResolvedImage};
 
 const MAX_TEXTURES: usize = 64;
 const MAX_TEXTURE_BYTES: usize = 32 * 1024 * 1024;
@@ -68,11 +68,12 @@ impl Images {
                     continue;
                 }
             }
-            // a sliced upload can still need its ready thumbnail this frame
+            // a sliced upload can still need its ready thumbnail this frame;
+            // checking residency must not count as use in the store
             let key = item.draw.fallback;
             if !key.is_none()
                 && key != item.image.key()
-                && let Some(fallback) = store.resolve(key)
+                && let ImageState::Ready(fallback) = store.peek(key)
                 && let Some(entry) = self
                     .textures
                     .entries
