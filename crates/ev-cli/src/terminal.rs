@@ -13,7 +13,7 @@ use composer::{Pacer, Paint};
 use editor::Draft;
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, Requests, RetryDraft};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -34,7 +34,7 @@ use crossterm::{
 use ev_client::{Client, SessionInfo, Signal};
 use ev_protocol::{
     Approval, Event, Input, Question, Reply, TYPE_APPROVAL, TYPE_CONTROL, TYPE_LIVE, TYPE_MESSAGE,
-    TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
+    TYPE_QUESTION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
 use crate::app::{App, Located};
@@ -70,6 +70,11 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    SettingsAccepted {
+        history: u64,
+        seq: u64,
+        notice: String,
+    },
     ImplementationAttempt(Box<Input>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
@@ -165,9 +170,11 @@ struct Ui<'a> {
     replies: Vec<Reply>,
     turn: String,
     planning: bool,
-    settings: ev_protocol::Settings,
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
+    // command replies can arrive ahead of the records they acknowledge.
+    settings_notices: VecDeque<(u64, String)>,
+    settings_history: u64,
     streamed: ev_protocol::Streamed,
     last_message: u64,
     fork_attempt: Option<ForkAttempt>,
@@ -344,8 +351,9 @@ impl<'a> Ui<'a> {
             question: None,
             replies: Vec::new(),
             planning: false,
-            settings: ev_protocol::Settings::default(),
             sent_provider: None,
+            settings_notices: VecDeque::new(),
+            settings_history: 0,
             streamed: ev_protocol::Streamed::default(),
             last_message: 0,
             fork_attempt: None,
@@ -645,6 +653,20 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::SettingsAccepted {
+                history,
+                seq,
+                notice,
+            } => {
+                if history != self.settings_history || seq == 0 {
+                    self.print(
+                        "ev: settings change accepted; check the current settings after replay",
+                    )?;
+                } else {
+                    self.settings_notices.push_back((seq, notice));
+                    self.acknowledge_settings()?;
+                }
+            }
             Update::Closed => {
                 self.closed = true;
                 self.done = true;
@@ -690,7 +712,10 @@ impl<'a> Ui<'a> {
                     self.retry_input = Some(*input);
                 }
             }
-            Update::Follow(Signal::Event(event)) => self.event(*event)?,
+            Update::Follow(Signal::Event(event)) => {
+                self.event(*event)?;
+                self.acknowledge_settings()?;
+            }
             Update::Follow(Signal::Lost(error)) => {
                 if !std::mem::replace(&mut self.disconnected, true) {
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
@@ -701,14 +726,39 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
                 self.state.skip(seq);
+                self.invalidate_settings_notices()?;
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
             Update::Follow(Signal::Reset) => {
+                self.invalidate_settings_notices()?;
                 self.forget_history();
                 self.print("ev: history cursor reset; replaying")?;
             }
         }
         Ok(Paint::Soon)
+    }
+
+    fn acknowledge_settings(&mut self) -> Result<()> {
+        while self
+            .settings_notices
+            .front()
+            .is_some_and(|(seq, _)| *seq <= self.state.last_seq)
+        {
+            let (_, notice) = self.settings_notices.pop_front().expect("front checked");
+            self.print(&notice)?;
+        }
+        Ok(())
+    }
+
+    fn invalidate_settings_notices(&mut self) -> Result<()> {
+        self.settings_history += 1;
+        if !self.settings_notices.is_empty() {
+            self.settings_notices.clear();
+            self.print(
+                "ev: settings change accepted; history could not confirm the current value",
+            )?;
+        }
+        Ok(())
     }
 
     /// Drops what was folded from the event stream, which replays from the start.
@@ -750,8 +800,8 @@ impl<'a> Ui<'a> {
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
         self.session = session;
-        self.settings = ev_protocol::Settings::default();
         self.sent_provider = None;
+        self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
         self.print(&format!(
             "ev session {} | {}",
@@ -881,24 +931,8 @@ impl<'a> Ui<'a> {
     fn event(&mut self, event: Event) -> Result<()> {
         self.apply_history(&event)?;
         match event.kind.as_str() {
-            TYPE_SESSION => {
-                if let Some(session) = event.session {
-                    self.settings = session.settings;
-                }
-            }
             TYPE_SETTINGS => {
-                if let Some(change) = event.settings {
-                    self.sent_provider = None;
-                    if !change.provider.is_empty() {
-                        self.settings.provider = change.provider;
-                    }
-                    if !change.model.is_empty() {
-                        self.settings.model = change.model;
-                    }
-                    if !change.effort.is_empty() {
-                        self.settings.effort = change.effort;
-                    }
-                }
+                self.sent_provider = None;
             }
             TYPE_LIVE => self.go_live(event.live.as_deref())?,
             TYPE_TURN_START => {
