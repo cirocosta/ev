@@ -88,32 +88,27 @@ pub fn prompt_clips(rows: &Tree<LiveRow>, range: Range<usize>) -> Vec<(u64, Opti
     // needed: no list of them is kept
     let blocks = |range: Range<usize>| {
         rows.range(range).filter_map(|row| match &*row.body {
-            RowBody::Text(block) => Some((row.id.0, lines_of(block))),
+            RowBody::Text(block) => Some((row.id.0, block)),
             _ => None,
         })
     };
-    let (mut count, mut lines, mut first) = (0usize, 0u32, None);
-    for (id, n) in blocks(range.clone()) {
+    let (mut count, mut total, mut first) = (0usize, 0u32, None);
+    let mut cut = (0usize, 0u32);
+    for (id, block) in blocks(range.clone()) {
+        // only a real paragraph break contributes a blank line
+        total = total.saturating_add(u32::from(count > 0 && !block.continues_paragraph));
+        if total < PROMPT_SHOWN {
+            cut = (count, PROMPT_SHOWN - total);
+        }
         first.get_or_insert(id);
         count += 1;
-        lines = lines.saturating_add(n);
+        total = total.saturating_add(lines_of(block));
     }
     let Some(head) = first else {
         return Vec::new();
     };
-    // a paragraph break is a line of its own
-    let breaks = u32::try_from(count - 1).unwrap_or(u32::MAX);
-    let total = lines.saturating_add(breaks);
     if total <= PROMPT_LONG {
         return blocks(range).map(|(id, _)| (id, None)).collect();
-    }
-    // the cut block is the last that starts within the shown lines
-    let (mut start, mut cut) = (0u32, (0usize, 0u32));
-    for (index, (_, n)) in blocks(range.clone()).enumerate() {
-        if start < PROMPT_SHOWN {
-            cut = (index, PROMPT_SHOWN - start);
-        }
-        start += n + 1;
     }
     let last = count - 1;
     blocks(range)
@@ -293,7 +288,11 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
     for (at, block) in blocks.iter().enumerate() {
         if at > 0 {
             out.push_str(if role == Role::User {
-                "\n\n"
+                if block.continues_paragraph {
+                    "\n"
+                } else {
+                    "\n\n"
+                }
             } else {
                 separator(blocks[at - 1], block)
             });

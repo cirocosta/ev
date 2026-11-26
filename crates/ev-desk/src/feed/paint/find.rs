@@ -84,6 +84,7 @@ mod tests {
             role,
             kind: BlockKind::Paragraph,
             indent: 0,
+            continues_paragraph: false,
             spans: Arc::from(Vec::new()),
             text: text.into(),
             live: false,

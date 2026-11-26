@@ -97,6 +97,28 @@ fn a_prompt_of_ten_lines_is_cut_to_six_and_one_of_nine_is_not() {
 }
 
 #[test]
+fn a_split_prompt_paragraph_counts_and_copies_the_original_line_breaks() {
+    use ev_desk::feed::clip::ClipKind;
+    let text = format!("{}\n\nlast paragraph", lines(41));
+    let mut rig = Rig::with_journal(&journal(&[(&text, "ok")]));
+    let rows = text_rows(&mut rig, Role::User);
+    assert_eq!(rows.len(), 3);
+    let feed = rig.desk().feed().expect("feed");
+    let (range, role) = feed.message(rows[0].0).expect("prompt");
+    let clip = feed.clip_of(rows[0].1).expect("cut");
+    assert_eq!(
+        (clip.kind, feed.message_source(range, role)),
+        (
+            ClipKind::Cut {
+                lines: 6,
+                hidden: 37
+            },
+            text,
+        )
+    );
+}
+
+#[test]
 fn a_prompt_of_several_paragraphs_is_cut_inside_the_block_that_holds_the_sixth_line() {
     // paragraphs of 3 lines, a blank line between: lines 1-3, 5-7, 9-11
     let text = ["a\nb\nc", "d\ne\nf", "g\nh\ni"].join("\n\n");

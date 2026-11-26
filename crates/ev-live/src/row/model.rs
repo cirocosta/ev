@@ -347,6 +347,8 @@ pub struct TextBlock {
     /// neither a list item nor a quote line (a second paragraph of an
     /// item, a code block in a quote).
     pub indent: u8,
+    /// A plain-text paragraph continued in another rendering row.
+    pub continues_paragraph: bool,
     pub spans: Arc<[Span]>,
     pub text: Arc<str>,
     /// Set on the blocks that can still change while the model streams

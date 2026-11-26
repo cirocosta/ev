@@ -53,6 +53,7 @@ pub(super) fn block(
         role,
         kind,
         indent,
+        continues_paragraph: false,
         spans: spans(list),
         text: text.into(),
         live: false,
@@ -159,7 +160,9 @@ pub(super) fn split_into(
                 target: s.target.clone(),
             })
             .collect();
-        out.push(block(role, kind.clone(), indent, &text[from..end], piece));
+        let mut row = block(role, kind.clone(), indent, &text[from..end], piece);
+        row.continues_paragraph = role == Role::User && from > 0;
+        out.push(row);
         if let BlockKind::ListItem { level, .. } = kind {
             kind = BlockKind::Paragraph;
             indent = level + 1;
