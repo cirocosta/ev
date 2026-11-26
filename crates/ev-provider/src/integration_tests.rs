@@ -466,6 +466,80 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
     assert_eq!(fs::read(temp.path().join("auth.json")).unwrap(), auth);
     handle.join().unwrap();
 }
+
+#[test]
+fn codex_omits_producer_token_counts_when_replaying_journal_items() {
+    const METADATA: &str = "internal_chat_message_metadata_passthrough";
+    let temp = tempfile::tempdir().unwrap();
+    let message = json!({
+        "type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"done"}],
+        METADATA:{"turn_id":"turn-1","content_item_kinds":["future_kind"],"content_token_count":23}
+    });
+    let streamed = event(json!({"type":"response.completed","response":{"output":[message]}}));
+    let next = event(json!({"type":"response.completed","response":{"output":[]}}));
+    let (address, handle, _) = server(vec![(200, streamed), (200, next)]);
+    let cancel = AtomicBool::new(false);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &cancel, &mut |_| {})
+        .unwrap();
+    let replay = response.message.replay.as_ref().unwrap();
+    assert_eq!(replay.provider, "codex-output");
+    assert_eq!(replay.items, [message]);
+
+    let legacy_item = json!({
+        "type":"reasoning","summary":[],"encrypted_content":"opaque",
+        METADATA:{"content_token_count":7}
+    });
+    let legacy = json!({
+        "role":"assistant","replay":{"provider":"codex","model":"m","items":[legacy_item]}
+    });
+    let journal = temp.path().join("journal.jsonl");
+    let mut file = fs::File::create(&journal).unwrap();
+    for record in [
+        json!({"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
+        json!({"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"turn"}}),
+        json!({"seq":3,"time":"2026-10-23T12:00:00Z","type":"message","message":legacy}),
+        json!({"seq":4,"time":"2026-10-23T12:00:00Z","type":"message","message":response.message}),
+        json!({"seq":5,"time":"2026-10-23T12:00:00Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+    ] {
+        writeln!(file, "{record}").unwrap();
+    }
+    drop(file);
+    let mut reopened = ev_protocol::authority::AuthoritativeState::default();
+    for line in fs::read_to_string(journal).unwrap().lines() {
+        let line = bytes::Bytes::copy_from_slice(line.as_bytes());
+        let raw = serde_json::from_slice(&line).unwrap();
+        reopened.apply_line(&raw, &line).unwrap();
+    }
+    let messages = reopened.conversation("codex", "m");
+    assert_eq!(messages[0].replay.as_ref().unwrap().items, [legacy_item]);
+    assert_eq!(*messages[1], response.message);
+    codex_fixture(&temp, &address)
+        .complete(
+            &Request {
+                messages,
+                ..Request::default()
+            },
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let requests = handle.join().unwrap();
+    let next = std::str::from_utf8(&requests[1]).unwrap();
+    let (_, next) = next.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(next).unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[],"encrypted_content":"opaque",METADATA:{}},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}],
+                METADATA:{"turn_id":"turn-1","content_item_kinds":["future_kind"]}}
+        ])
+    );
+}
+
 #[derive(Default)]
 struct ClaudeHost {
     records: Vec<(Message, bool)>,
