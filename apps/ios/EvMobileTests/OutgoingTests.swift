@@ -9,12 +9,27 @@ import Testing
 final class Receipts {
     private(set) var posted: [String] = []
     private(set) var turns: [String?] = []
+    private(set) var planRevisions: [String?] = []
+    private(set) var texts: [String] = []
     private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
 
     func submit(_ command: Command) async throws {
-        guard case let .submit(id, _, _, _, turn) = command else { return }
+        let id: String
+        switch command {
+        case let .submit(sent, text, _, _, turn):
+            id = sent
+            turns.append(turn)
+            planRevisions.append(nil)
+            texts.append(text)
+        case let .revisePlan(sent, revision, text):
+            id = sent
+            turns.append(nil)
+            planRevisions.append(revision)
+            texts.append(text)
+        default:
+            return
+        }
         posted.append(id)
-        turns.append(turn)
         try await withCheckedThrowingContinuation { waiting[id] = $0 }
     }
 

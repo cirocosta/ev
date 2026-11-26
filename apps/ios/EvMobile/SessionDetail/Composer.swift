@@ -49,16 +49,9 @@ struct Composer: View {
     @State private var mode: Command.InputMode = .steer
 
     var body: some View {
-        let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
-            // words or images: an image handed back by Edit can wait for
-            // the turn's end as well as words can. a goal is neither: it
-            // is set, not sent into the turn, so the choice is not offered.
-            if running, aim == nil,
-               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-            {
-                sendMode
-                    .transition(.rise(reduced: reduceMotion))
+            if typeSize.isAccessibilitySize, model.state.isRunning, aim == nil, !compact {
+                sendMode.transition(.opacity)
             }
             if !attachments.isEmpty || uploading {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -98,25 +91,29 @@ struct Composer: View {
         }
     }
 
-    /// When words sent during a turn arrive. Two small segments, except at
-    /// accessibility sizes, where a segment cannot hold its words: a menu
-    /// then, which says the choice in full.
-    @ViewBuilder private var sendMode: some View {
-        let picker = Picker("Send", selection: $mode) {
-            Text("Steer Now").tag(Command.InputMode.steer)
-            Text("After This Turn").tag(Command.InputMode.queue)
+    /// The chosen delivery timing, in the same row as Send.
+    private var sendMode: some View {
+        let title = mode == .steer ? "Steer now" : "After this turn"
+        return Menu {
+            Picker("Delivery", selection: $mode) {
+                Text("Steer Now").tag(Command.InputMode.steer)
+                Text("After This Turn").tag(Command.InputMode.queue)
+            }
+        } label: {
+            HStack(spacing: Space.tight) {
+                Text(title).font(.footnote.weight(.medium)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(Theme.inkDim)
+            .padding(.horizontal, Space.tight)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
         }
-        if typeSize.isAccessibilitySize {
-            picker
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("send-mode")
-                .frame(minHeight: 44)
-        } else {
-            picker
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(maxWidth: 280)
-        }
+        .tint(Theme.ink)
+        .accessibilityLabel("Delivery timing")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("send-mode")
+        .sensoryFeedback(.selection, trigger: mode)
     }
 
     /// A question waits, and the banner that says so stepped aside for
@@ -130,7 +127,7 @@ struct Composer: View {
         } label: {
             Image(systemName: "questionmark.bubble.fill")
                 .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.waiting)
+                .foregroundStyle(Theme.inkDim)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
@@ -253,6 +250,10 @@ struct Composer: View {
                 // at rest there is nothing to send: no button says so.
                 let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
                 // images still uploading would miss this message.
+                if running, aim == nil, !typeSize.isAccessibilitySize {
+                    sendMode
+                        .transition(.opacity)
+                }
                 ComposerAction(
                     title: aim == .goal ? "Set Goal" : "Send", symbol: aim == .goal ? "flag.fill" : "arrow.up",
                     look: empty || uploading ? .idle : .ready, accent: glow
@@ -399,6 +400,11 @@ struct UnsentRow: View {
     let canEdit: Bool
     let retry: () -> Void
     let edit: () -> Void
+    let dismiss: () -> Void
+
+    private var rejectedPlanComment: Bool {
+        item.rejected && item.planRevision != nil
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -407,10 +413,10 @@ struct UnsentRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.footnote.weight(.semibold))
-                Text(summary)
+                Text(rejectedPlanComment ? item.failure ?? summary : summary)
                     .font(.footnote)
                     .foregroundStyle(Theme.inkDim)
-                    .lineLimit(1)
+                    .lineLimit(rejectedPlanComment ? 3 : 1)
                 // only what is known unsent is offered back to queue.
                 if missed {
                     Text("Edit it to send After This Turn.")
@@ -422,21 +428,36 @@ struct UnsentRow: View {
             // only what the server refused can become a new message; one
             // that may have arrived is retried as itself, or left to the
             // session's record to settle.
-            if item.rejected {
+            if item.rejected, item.planRevision == nil {
                 Button(action: edit) { Text("Edit").hitTarget() }
                     .buttonStyle(.borderless)
                     .disabled(!canEdit)
             }
-            Button(action: retry) { Text("Retry").hitTarget() }
-                .buttonStyle(.borderless)
-                .fontWeight(.semibold)
+            if rejectedPlanComment {
+                Button(action: dismiss) { Text("Dismiss").hitTarget() }
+                    .buttonStyle(.borderless)
+                    .contextMenu {
+                        Button("Copy Feedback", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
+                    }
+            } else {
+                Button(action: retry) { Text("Retry").hitTarget() }
+                    .buttonStyle(.borderless)
+                    .fontWeight(.semibold)
+            }
         }
         .font(.footnote)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(missed ? "\(title): \(summary). Edit it to send After This Turn." : "\(title): \(summary)")
+        .accessibilityLabel(accessibleSummary)
+    }
+
+    private var accessibleSummary: String {
+        if missed {
+            return "\(title): \(summary). Edit it to send After This Turn."
+        }
+        return "\(title): \(rejectedPlanComment ? item.failure ?? summary : summary)"
     }
 
     /// A steer refused because its turn ended, with no doubtful attempt

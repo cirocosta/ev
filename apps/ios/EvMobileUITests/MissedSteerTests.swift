@@ -17,6 +17,9 @@ final class MissedSteerTests: XCTestCase {
         XCTAssertEqual(sent.label, "sent: steer", "only the steer went; nothing queued by itself")
         keep("1-refused", of: app)
         app.buttons["Edit"].firstMatch.tap()
+        let timing = app.buttons["send-mode"].firstMatch
+        XCTAssertTrue(timing.waitForExistence(timeout: 5))
+        timing.tap()
         let after = app.buttons["After This Turn"].firstMatch
         XCTAssertTrue(after.waitForExistence(timeout: 5), "an image-only draft can wait for the turn")
         after.tap()

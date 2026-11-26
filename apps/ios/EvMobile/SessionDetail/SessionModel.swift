@@ -78,6 +78,7 @@ final class SessionModel {
         let mode: Command.InputMode
         let attachments: [Attachment]
         let turn: String?
+        var planRevision: String?
         var failure: String?
         /// The server answered and refused it: nothing was recorded, so it
         /// can be edited and sent again as something new. A failure without
@@ -337,7 +338,9 @@ final class SessionModel {
     /// from the editable draft. A failure keeps it here to retry with the
     /// same id, so a lost receipt can never run it twice.
     @discardableResult
-    func send(_ text: String, mode: InputTarget, attachments: [Attachment] = []) -> String? {
+    func send(
+        _ text: String, mode: InputTarget, attachments: [Attachment] = [], planRevision: String? = nil
+    ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, mode.turn != "" else { return nil }
         let item = Outgoing(
@@ -345,7 +348,8 @@ final class SessionModel {
             text: trimmed,
             mode: mode.wire,
             attachments: attachments,
-            turn: mode.turn
+            turn: mode.turn,
+            planRevision: planRevision
         )
         outgoing.append(item)
         sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
@@ -382,13 +386,7 @@ final class SessionModel {
     private func deliver(_ item: Outgoing) async {
         await holdFirst(item.id, at: "send")
         do {
-            try await submit(.submit(
-                id: item.id,
-                text: item.text,
-                mode: item.mode,
-                attachments: item.attachments,
-                turn: item.turn
-            ))
+            try await submit(item.command)
             await holdFirst(item.id, at: "receipt")
             await settleFirst(item.id)
             // still here only if its record has not shown yet.
@@ -532,8 +530,9 @@ extension SessionModel {
     /// Drops a message the server refused, handing it back whole, text
     /// and attachments, for editing. One whose delivery is unknown stays:
     /// edited and sent anew it could arrive twice, once under each id.
-    func takeBack(_ item: Outgoing) -> Outgoing? {
-        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
+    func takeBack(_ item: Outgoing, forEditing: Bool = true) -> Outgoing? {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected,
+              !forEditing || outgoing[i].planRevision == nil else { return nil }
         return outgoing.remove(at: i)
     }
 

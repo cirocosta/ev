@@ -44,10 +44,10 @@ struct FeedLine: Identifiable {
 
     /// The rows of a table in one row of the feed at most: a row of a
     /// table can be a paragraph in each cell.
-    static let tableRows = 3
+    nonisolated static let tableRows = 3
 
     /// The items of a list in one row at most.
-    static let listItems = 8
+    nonisolated static let listItems = 8
 
     /// What a paragraph may weigh and still be one row, about a screen and
     /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
@@ -191,31 +191,45 @@ struct FeedLine: Identifiable {
     /// paragraph of a page or more, a long list and a long table are
     /// several, so that no row of the feed is screens tall.
     private static func pieces(of part: MarkdownBlock) -> [Piece] {
-        switch part {
-        case let .paragraph(whole) where mayBeLong(whole):
+        if case let .paragraph(whole) = part, mayBeLong(whole) {
             // parts that follow each other like lines of one paragraph.
             let some = parts(ofParagraph: whole)
-            guard some.count > 1 else { break }
-            return some.enumerated().map { j, piece in
-                Piece(suffix: "-\(j)", content: .text(piece), gap: j == 0 ? nil : 0)
+            if some.count > 1 {
+                return some.enumerated().map { j, piece in
+                    Piece(suffix: "-\(j)", content: .text(piece), gap: j == 0 ? nil : 0)
+                }
             }
+        }
+        return markdownRows(of: part).map { Piece(suffix: $0.suffix, content: .prose($0.block), gap: $0.gap) }
+    }
+
+    struct MarkdownRow: Sendable {
+        let block: MarkdownBlock
+        var suffix = ""
+        var gap: CGFloat?
+    }
+
+    /// Bounded lists and tables for both the feed and the plan reader.
+    /// Keep whole selectable paragraphs intact in the plan reader.
+    nonisolated static func markdownRows(of part: MarkdownBlock) -> [MarkdownRow] {
+        switch part {
         case let .list(items) where items.count > listItems:
             // each part as far from the last as one item is from the next.
             return stride(from: 0, to: items.count, by: listItems).map { start in
                 let some = Array(items[start ..< min(start + listItems, items.count)])
-                return Piece(suffix: "-\(start)", content: .prose(.list(some)), gap: start == 0 ? nil : Space.item)
+                return MarkdownRow(block: .list(some), suffix: "-\(start)", gap: start == 0 ? nil : Space.item)
             }
         case let .table(header, rows, _, plan) where rows.count > tableRows:
             // every part with the whole table's plan: one layout for all.
             return stride(from: 0, to: rows.count, by: tableRows).map { start in
                 let some = Array(rows[start ..< min(start + tableRows, rows.count)])
                 let part = MarkdownBlock.table(header: header, rows: some, first: start == 0, plan: plan)
-                return Piece(suffix: "-\(start)", content: .prose(part), gap: start == 0 ? nil : Space.block)
+                return MarkdownRow(block: part, suffix: "-\(start)", gap: start == 0 ? nil : Space.block)
             }
         default:
             break
         }
-        return [Piece(content: .prose(part))]
+        return [MarkdownRow(block: part)]
     }
 
     /// The rows of `blocks`, in order. The parse of an answer is cached,

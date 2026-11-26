@@ -68,7 +68,8 @@ struct SessionBar: View {
                             draft = taken.text
                             attachments = taken.attachments
                         }
-                    }
+                    },
+                    dismiss: { _ = model.takeBack(item, forEditing: false) }
                 )
                 .transition(.rise(reduced: reduceMotion))
             }
