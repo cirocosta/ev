@@ -722,6 +722,9 @@ pub struct Input {
     pub resume: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
+    /// The presented revision a queued plan comment was written against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_revision: Option<Box<str>>,
     /// Asks for one compaction of the conversation and no model answer;
     /// see [`Input::check_compact`] for the shape it requires.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3109,6 +3112,29 @@ pub const COMPACT_REQUESTED: &str = "compaction requested";
 pub const COMPACT_LABEL: &str = "/compact";
 
 impl Input {
+    /// Feedback is for one reviewed proposal and can only start a planning turn.
+    pub fn check_plan_revision(&self) -> Result<(), String> {
+        let Some(revision) = &self.plan_revision else {
+            return Ok(());
+        };
+        if revision.is_empty()
+            || self.mode != QUEUE
+            || self.text.trim().is_empty()
+            || self.resume.is_some()
+            || self.turn.is_some()
+            || self.implementation.is_some()
+            || self.review.is_some()
+            || self.voice.is_some()
+            || self.compact
+            || !self.attachments.is_empty()
+        {
+            return Err(
+                "plan feedback requires a revision, queued text, and no other metadata".into(),
+            );
+        }
+        Ok(())
+    }
+
     /// A compaction request is queued and carries nothing else: its turn
     /// sends no message, so text or metadata would be lost.
     pub fn check_compact(&self) -> Result<(), String> {
