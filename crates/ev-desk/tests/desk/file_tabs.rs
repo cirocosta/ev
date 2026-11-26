@@ -65,6 +65,37 @@ fn shown_text(rig: &mut Rig) -> Option<String> {
 }
 
 #[test]
+fn staged_file_poses_do_not_request_a_read() {
+    use ev_desk::file_tabs::Staged;
+
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
+    for pose in [
+        Staged::Normal,
+        Staged::Insert,
+        Staged::Conflict,
+        Staged::Find,
+        Staged::Binary,
+    ] {
+        rig.desk().stage_file("./notes.txt", "hello 40\n", pose);
+        rig.pump();
+        assert_eq!(bus.file_calls().len(), 0, "{pose:?} must not read");
+        assert_eq!(rig.desk().file_tabs().len(), 1);
+        match pose {
+            Staged::Normal | Staged::Find => {
+                assert_eq!(shown_text(&mut rig).as_deref(), Some("hello 40\n"));
+            }
+            Staged::Insert | Staged::Conflict => {
+                assert_eq!(
+                    shown_text(&mut rig).as_deref(),
+                    Some("// reviewed\nhello 40\n")
+                );
+            }
+            Staged::Binary => assert!(says(&rig, "file must contain UTF-8 text")),
+        }
+    }
+}
+
+#[test]
 fn a_click_on_a_file_of_the_tree_opens_it_in_a_tab() {
     let (mut rig, bus) = with_tree(&["notes.txt"]);
     open(&mut rig, &bus, "notes.txt", 1);

@@ -354,6 +354,13 @@ impl<A: Adapter> Host<A> {
         }
     }
 
+    /// Completes a synthetic first load without asking the adapter.
+    pub(crate) fn stage_load(&mut self, result: Result<Loaded, LoadFailure>) {
+        debug_assert_eq!(self.tickets, 0, "staging requires a fresh host");
+        self.tickets = 1;
+        self.loaded(result);
+    }
+
     /// Reads the document: the first time, a retry after a failure, or a
     /// reload. The load in flight, if any, is superseded.
     pub fn start(&mut self) {

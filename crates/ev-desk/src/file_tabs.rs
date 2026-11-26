@@ -30,7 +30,7 @@ use ev_live::SessionKey;
 use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
 
 use crate::app::Desk;
-use crate::document::{Answered, Host, Phase, Poster, Step};
+use crate::document::{Answered, Host, LoadFailure, Loaded, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
 use crate::md_preview::adopt::FileRevision;
 use crate::panes::Resource;
@@ -203,9 +203,16 @@ pub fn normalized(path: &str) -> String {
     }
 }
 
+enum InitialLoad {
+    Read,
+    OnShow,
+    Staged(Result<Loaded, LoadFailure>),
+}
+
 impl Desk {
     /// Opens `path` of the workspace of `session` in a file tab, or shows
     /// the tab it is already in.
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
     pub(crate) fn open_workspace_file(&mut self, session: &SessionKey, path: &str, line: u32) {
         let cwd = self.session_root(session);
         self.open_workspace_file_in(session, &cwd, path, line);
@@ -254,16 +261,7 @@ impl Desk {
             return;
         }
         let identity = identity_of(&session.machine, cwd, path);
-        // With identical native cwd and path inputs the same server resolves
-        // the same target. Do not infer equivalence from display roots,
-        // aliases, or managed and pod workspaces.
-        let shared_root = self
-            .tabs
-            .find(session)
-            .and_then(|at| self.tabs.get(at))
-            .map(|tab| &tab.data.facts().facts)
-            .filter(|facts| facts.native_file_root && facts.cwd == *cwd)
-            .map(|facts| Arc::clone(&facts.cwd));
+        let shared_root = self.shared_file_root(session, cwd);
         let found = self
             .views
             .file_iter()
@@ -293,7 +291,14 @@ impl Desk {
                 self.admit_file_route(serial);
                 serial
             }
-            None => self.make_file_tab(origin, session, identity, line, (true, shared_root)),
+            None => self.make_file_tab(
+                origin,
+                session,
+                identity,
+                line,
+                shared_root,
+                InitialLoad::Read,
+            ),
         };
         if self
             .views
@@ -353,16 +358,26 @@ impl Desk {
         self.tabs_dirty = true;
     }
 
-    /// A tab for `identity`. With `start` it reads the file now; without
-    /// (a tab restored from the records) it waits until it is shown, so a
-    /// window that opens with many remembered files asks for none.
+    fn shared_file_root(&self, session: &SessionKey, cwd: &Arc<str>) -> Option<Arc<str>> {
+        // With identical native cwd and path inputs the same server resolves
+        // the same target. Do not infer equivalence from display roots,
+        // aliases, or managed and pod workspaces.
+        self.tabs
+            .find(session)
+            .and_then(|at| self.tabs.get(at))
+            .map(|tab| &tab.data.facts().facts)
+            .filter(|facts| facts.native_file_root && facts.cwd == *cwd)
+            .map(|facts| Arc::clone(&facts.cwd))
+    }
+
     fn make_file_tab(
         &mut self,
         origin: crate::panes::PaneId,
         session: &SessionKey,
         identity: Identity,
         line: u32,
-        (start, shared_root): (bool, Option<Arc<str>>),
+        shared_root: Option<Arc<str>>,
+        initial: InitialLoad,
     ) -> u64 {
         let serial = self.views.next_serial();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -377,8 +392,11 @@ impl Desk {
         );
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
         host.set_line((line as usize).max(1));
-        if start {
-            host.start();
+        let unstarted = matches!(initial, InitialLoad::OnShow);
+        match initial {
+            InitialLoad::Read => host.start(),
+            InitialLoad::OnShow => {}
+            InitialLoad::Staged(result) => host.stage_load(result),
         }
         let label = identity
             .path
@@ -395,7 +413,7 @@ impl Desk {
             page: String::new(),
             focus: true,
             line,
-            unstarted: !start,
+            unstarted,
             mode: FileMode::Edit,
             next_mode: None,
             preview_root: None,
@@ -441,7 +459,8 @@ impl Desk {
                 &session,
                 identity,
                 record.line,
-                (false, None),
+                None,
+                InitialLoad::OnShow,
             );
             if record.shown {
                 shown = Some(serial);
@@ -856,11 +875,9 @@ pub enum Staged {
 }
 
 impl Desk {
-    /// Opens `path` of the active session in a file tab and gives it what
-    /// the data plane would, without waiting for it: a screenshot's pose.
-    /// The answer the hub sends later is out of date and is dropped.
+    /// Opens `path` of the active session with canned content for a pose,
+    /// without requesting a read.
     pub fn stage_file(&mut self, path: &str, text: &str, staged: Staged) {
-        use crate::document::{Answer, LoadFailure, Loaded};
         let Some(session) = self.tabs.active_tab().map(|tab| tab.key.clone()) else {
             return;
         };
@@ -870,25 +887,35 @@ impl Desk {
             .list
             .retain(|view| !matches!(view.body, Body::File(_)));
         self.reconcile_panes();
-        self.open_workspace_file(&session, path, 0);
-        let Some(tab) = self.views.shown_file_mut() else {
+        let path = normalized(path);
+        if path.is_empty() {
             return;
-        };
-        let answer = if staged == Staged::Binary {
-            Answer::Loaded(Err(LoadFailure::Unsupported(
+        }
+        let cwd = self.session_root(&session);
+        let identity = identity_of(&session.machine, &cwd, path);
+        let result = if staged == Staged::Binary {
+            Err(LoadFailure::Unsupported(
                 "file must contain UTF-8 text".into(),
-            )))
+            ))
         } else {
-            Answer::Loaded(Ok(Loaded {
+            Ok(Loaded {
                 text: text.to_owned(),
                 version: Some("v1".into()),
                 head: None,
-            }))
+            })
         };
-        // the load just started is the newest ticket
-        let ticket = tab.host.newest_ticket();
-        tab.host.answer(ticket, answer);
-        tab.describe();
+        let serial = self.make_file_tab(
+            self.panes.command(),
+            &session,
+            identity,
+            0,
+            self.shared_file_root(&session, &cwd),
+            InitialLoad::Staged(result),
+        );
+        self.show_file(serial);
+        let Some(tab) = self.views.shown_file_mut() else {
+            return;
+        };
         let editor = tab.host.editor_mut();
         if matches!(staged, Staged::Insert | Staged::Conflict) {
             let cx = ev_edit::doc::Cx::default();

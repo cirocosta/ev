@@ -103,7 +103,6 @@ pub fn fixture_source(source: &str) -> TimelineRig {
         desk.shown_preview()
             .is_some_and(|p| !p.asking() && p.drawn())
             && source_hit(desk).is_some()
-            && desk.documents_consumed() > 0
     });
     rig
 }
