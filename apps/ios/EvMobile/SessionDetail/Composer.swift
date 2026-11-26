@@ -12,6 +12,8 @@ struct Composer: View {
     @Binding var draft: String
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
     /// What the words being written are for, when not a message.
@@ -28,6 +30,8 @@ struct Composer: View {
     /// are held from the moment they are asked for. The bar owns the
     /// count, as Edit on a refused message must wait for them too.
     @Binding var pending: Int
+    /// Whether the field has the keyboard, for the bar to make room.
+    @Binding var typing: Bool
     private var uploading: Bool {
         pending > 0
     }
@@ -46,16 +50,13 @@ struct Composer: View {
         let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
             // words or images: an image handed back by Edit can wait for
-            // the turn's end as well as words can.
-            if running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
-                Picker("Send", selection: $mode) {
-                    Text("Steer Now").tag(Command.InputMode.steer)
-                    Text("After This Turn").tag(Command.InputMode.queue)
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(maxWidth: 280)
-                .transition(.rise(reduced: reduceMotion))
+            // the turn's end as well as words can. a goal is neither: it
+            // is set, not sent into the turn, so the choice is not offered.
+            if running, aim == nil,
+               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+            {
+                sendMode
+                    .transition(.rise(reduced: reduceMotion))
             }
             if !attachments.isEmpty || uploading {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -82,6 +83,7 @@ struct Composer: View {
             }
             card(state: model.state)
         }
+        .onChange(of: focused) { _, now in typing = now }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
@@ -94,6 +96,27 @@ struct Composer: View {
             guard !items.isEmpty else { return }
             photos = []
             Task { await add(items.map { item in { try? await item.loadTransferable(type: Data.self) } }) }
+        }
+    }
+
+    /// When words sent during a turn arrive. Two small segments, except at
+    /// accessibility sizes, where a segment cannot hold its words: a menu
+    /// then, which says the choice in full.
+    @ViewBuilder private var sendMode: some View {
+        let picker = Picker("Send", selection: $mode) {
+            Text("Steer Now").tag(Command.InputMode.steer)
+            Text("After This Turn").tag(Command.InputMode.queue)
+        }
+        if typeSize.isAccessibilitySize {
+            picker
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("send-mode")
+                .frame(minHeight: 44)
+        } else {
+            picker
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(maxWidth: 280)
         }
     }
 
@@ -141,16 +164,28 @@ struct Composer: View {
     /// line above the field, with the way back.
     private var purpose: some View {
         let goal = aim == .goal
-        return HStack(spacing: Space.item) {
-            Image(systemName: goal ? "flag" : "list.bullet.clipboard")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tint)
-            Text(goal ? "Goal: it keeps working until this is done" : "Plan mode: it drafts a plan and changes nothing")
-                .font(.meta)
-                .foregroundStyle(Theme.inkDim)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            Spacer(minLength: 0)
+        // at accessibility sizes the words take their lines and the way
+        // back goes under them, rather than shrink the words to a few
+        // letters beside it.
+        let large = typeSize.isAccessibilitySize && heightClass != .compact
+        let line = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: Space.item))
+        return line {
+            HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                Image(systemName: goal ? "flag" : "list.bullet.clipboard")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tint)
+                Text(goal ? "Goal: it keeps working until this is done" :
+                    "Plan mode: it drafts a plan and changes nothing")
+                    .font(.meta)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(1)
+                    .minimumScaleFactor(large ? 1 : 0.85)
+            }
+            if !large {
+                Spacer(minLength: 0)
+            }
             Button {
                 if goal {
                     aim = nil
@@ -165,9 +200,10 @@ struct Composer: View {
             // small words, a full finger's target: it reaches past the
             // line without moving what is around it.
             .padding(.vertical, 15)
-            .padding(.leading, Space.item)
+            .padding(.leading, large ? 0 : Space.item)
             .contentShape(.rect)
-            .padding(.vertical, -15)
+            // under the words, it takes some room of its own.
+            .padding(.vertical, large ? -4 : -15)
         }
         .padding(.horizontal, Space.card)
     }

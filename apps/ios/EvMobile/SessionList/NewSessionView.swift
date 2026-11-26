@@ -54,60 +54,69 @@ struct NewSessionView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
-            Spacer()
-            // a calm empty state: one line to say, one line of where.
-            Text("What would you like to do?")
-                .font(.title3.weight(.semibold))
-                .padding(.horizontal, 32)
-            // where it will run, right under the question, and then the
-            // words: the page is one thing to answer, read top to bottom,
-            // held together in the middle of the screen.
-            chips
-                .padding(.top, Space.block)
-            composer
-                // the page centers its lines; what is typed starts at the edge.
-                .multilineTextAlignment(.leading)
-                .padding(.top, Space.close)
-            if let progress {
-                // the slow part of starting from a repository, said as it
-                // happens: a fetch, or a copy from another machine.
-                Text(progress)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .shimmering()
-                    .contentTransition(.opacity)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("progress")
-                    .padding(.horizontal, 32)
-                    .padding(.top, Space.close)
-            }
-            if let waiting {
-                // it finished while this page was not in view: opening it
-                // then would have covered whatever was on screen.
-                Button("Open the session that started") {
-                    self.waiting = nil
-                    _ = field.consume(waitingDraft)
-                    waitingDraft = nil
-                    open(waiting)
+        // one screen while it fits; past that, at large text or over a
+        // keyboard, it scrolls, and the field keeps its focus (#1542).
+        GeometryReader { page in
+            ScrollView {
+                VStack(spacing: 6) {
+                    Spacer()
+                    // a calm empty state: one line to say, one line of where.
+                    Text("What would you like to do?")
+                        .font(.title3.weight(.semibold))
+                        .padding(.horizontal, 32)
+                    // where it will run, right under the question, and then the
+                    // words: the page is one thing to answer, read top to bottom,
+                    // held together in the middle of the screen.
+                    chips
+                        .padding(.top, Space.block)
+                    composer
+                        // the page centers its lines; what is typed starts at the edge.
+                        .multilineTextAlignment(.leading)
+                        .padding(.top, Space.close)
+                    if let progress {
+                        // the slow part of starting from a repository, said as it
+                        // happens: a fetch, or a copy from another machine.
+                        Text(progress)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                            .shimmering()
+                            .contentTransition(.opacity)
+                            .transition(.opacity)
+                            .accessibilityIdentifier("progress")
+                            .padding(.horizontal, 32)
+                            .padding(.top, Space.close)
+                    }
+                    if let waiting {
+                        // it finished while this page was not in view: opening it
+                        // then would have covered whatever was on screen.
+                        Button("Open the session that started") {
+                            self.waiting = nil
+                            _ = field.consume(waitingDraft)
+                            waitingDraft = nil
+                            open(waiting)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                    }
+                    Spacer()
+                    if let error {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.failed)
+                            .padding(.horizontal, 32)
+                            .padding(.bottom, 8)
+                    }
                 }
-                .font(.footnote.weight(.semibold))
-                .padding(.top, 4)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: page.size.height)
+                // a tap on the page's empty paper puts the keyboard away.
+                .background { Color.clear.contentShape(.rect).onTapGesture { focused = false } }
             }
-            Spacer()
-            if let error {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.failed)
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 8)
-            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("new-session-page")
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        // the page does not scroll: a tap on its empty paper puts the
-        // keyboard away.
-        .background { Theme.background.ignoresSafeArea().onTapGesture { focused = false } }
+        .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)

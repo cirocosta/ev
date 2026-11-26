@@ -20,11 +20,13 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     @ViewBuilder let speaking: Speaking
     @ViewBuilder let action: Action
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
 
     var body: some View {
         ComposerLayout(compact: compact) {
             TextField(placeholder, text: $text, axis: .vertical)
-                .lineLimit(compact ? 1 ... 1 : lines)
+                .lineLimit(compact ? 1 ... 1 : shownLines)
                 .focused(focused)
                 .accessibilityIdentifier("composer")
             HStack(spacing: 0) { leading }
@@ -41,6 +43,20 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         // one spring for the whole card: the field rises, the controls
         // part, and the corners follow, as one movement.
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: compact)
+    }
+
+    /// At accessibility sizes two lines, and fewer on a phone held
+    /// sideways, where a keyboard leaves little height; the rest scroll
+    /// inside the field. Eight lines of large type, over a keyboard, push
+    /// the card's own Send off the screen (#1542).
+    private var shownLines: ClosedRange<Int> {
+        let most = switch (typeSize.isAccessibilitySize, heightClass == .compact) {
+        case (true, true): 1
+        case (true, false): 2
+        case (false, true): 2
+        case (false, false): lines.upperBound
+        }
+        return lines.lowerBound ... min(lines.upperBound, max(lines.lowerBound, most))
     }
 }
 
