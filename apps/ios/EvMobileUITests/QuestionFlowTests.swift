@@ -112,6 +112,26 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
     }
 
+    /// A question settled elsewhere while its sheet is open says so in
+    /// place, with nothing left to send, and Done closes it; the draft
+    /// went with the question.
+    func testAQuestionSettledElsewhereSaysSo() {
+        let app = launch("elsewhere")
+        app.buttons.containing(.staticText, identifier: "Answer").firstMatch.tap()
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        // the stand-in withdraws it as soon as a choice is made.
+        app.buttons["Blue"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["No Longer Waiting"].waitForExistence(timeout: 5), "the sheet did not say so")
+        XCTAssertFalse(send.exists, "an answer could still be sent")
+        XCTAssertFalse(app.buttons["Close"].exists, "Done takes Close's place")
+        keep("settled-1-elsewhere", of: app)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["No Longer Waiting"].waitForNonExistence(timeout: 5), "Done did not close")
+        XCTAssertTrue(app.staticTexts["no question"].exists)
+        XCTAssertFalse(app.buttons.containing(.staticText, identifier: "Answer").firstMatch.exists)
+    }
+
     /// #1547: a refused answer keeps its edits and says why, closed and
     /// opened again, and is sent again from there.
     func testARefusedAnswerWaitsForARetry() {
