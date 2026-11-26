@@ -20,7 +20,7 @@ struct PlanSelectableText: UIViewRepresentable {
 
     let text: String
     let style: Style
-    let comment: (String) -> Void
+    let comment: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -112,7 +112,7 @@ struct PlanSelectableText: UIViewRepresentable {
         }
 
         @objc func tap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view as? UITextView, view.selectedRange.length == 0,
+            guard let comment, let view = gesture.view as? UITextView, view.selectedRange.length == 0,
                   let text = view.text, !text.isEmpty else { return }
             // UIKit still gets to follow links and select exact text.
             if let point = view.closestPosition(to: gesture.location(in: view)) {
@@ -123,12 +123,13 @@ struct PlanSelectableText: UIViewRepresentable {
                     return
                 }
             }
-            comment?(text)
+            comment(text)
         }
 
         func textView(
             _ textView: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
+            guard comment != nil else { return nil }
             let text = textView.text ?? ""
             let excerpt = ranges.compactMap { value -> String? in
                 guard let range = Range(value.rangeValue, in: text), !range.isEmpty else { return nil }

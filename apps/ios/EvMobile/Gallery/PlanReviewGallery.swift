@@ -10,7 +10,9 @@
             Button("Review Plan") { reviewing = true }
                 .sheet(isPresented: $reviewing) {
                     PlanSheet(
-                        model: Self.readyPlan(client: client), presented: "gallery-plan", loadDraft: Self.longPlan
+                        model: Self.readyPlan(client: client), presented: "gallery-plan",
+                        supportsFeedback: { ProcessInfo.processInfo.environment["EV_GALLERY_LEGACY_PLAN"] != "1" },
+                        loadDraft: Self.longPlan
                     )
                 }
         }

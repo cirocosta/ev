@@ -71,6 +71,33 @@ func anAnswerUnderAnOpenSessionIsDropped() async throws {
     #expect(model.sessions.map(\.displayTitle) == ["fresh"])
 }
 
+@MainActor
+@Test func planFeedbackUsesOnlyTheSessionsOwnerCapability() async throws {
+    let new = try Endpoint(baseURL: #require(URL(string: "http://new.test:7448")), token: "first")
+    let old = try Endpoint(baseURL: #require(URL(string: "http://old.test:7448")), token: "second")
+    let lists = Lists()
+    let model = SessionsModel(clients: [new, old].map { EvClient(endpoint: $0) }, fetch: lists.fetch)
+    let refresh = Task { await model.refresh() }
+    await lists.settle(requests: 2)
+    let newRequest = try #require(lists.requests.firstIndex(of: new.baseURL))
+    let oldRequest = try #require(lists.requests.firstIndex(of: old.baseURL))
+    let decoder = JSONDecoder()
+    let legacy = try decoder.decode(ServerInfo.self, from: Data(
+        #"{"api":9,"build":"old","name":"old","capabilities":[]}"#.utf8
+    ))
+    let capable = try decoder.decode(ServerInfo.self, from: Data(
+        #"{"api":9,"build":"new","name":"new","capabilities":["plan-feedback-v1"]}"#.utf8
+    ))
+    lists.answer(oldRequest, with: .init(sessions: [], info: legacy))
+    #expect(model.planFeedback(on: new) == nil)
+    #expect(model.planFeedback(on: old) != true)
+    lists.answer(newRequest, with: .init(sessions: [], info: capable))
+    await refresh.value
+    #expect(model.planFeedback(on: new) == true)
+    #expect(model.planFeedback(on: old) == false)
+    #expect(model.planFeedback(on: Endpoint(baseURL: new.baseURL, token: "changed")) == false)
+}
+
 /// A lazy stack places rows it has not built by guessing, and guesses well
 /// only when each element is one row: an answer is as many lines as it has
 /// blocks, each with an id of its own, and everything else is one line.
