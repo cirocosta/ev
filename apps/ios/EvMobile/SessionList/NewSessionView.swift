@@ -389,7 +389,9 @@ private extension NewSessionView {
     /// What the machine the session would run on can do; nil until it
     /// has said.
     var roomCapabilities: [String]? {
-        SessionView.demoRoom ? [LiveRoom.capability] : target?.info?.capabilities
+        SessionView.demoRoom
+            ? [LiveRoom.capability, LiveRoom.journalIdentityCapability]
+            : target?.info?.capabilities
     }
 
     /// A link's request for a room, while this page is in view to answer

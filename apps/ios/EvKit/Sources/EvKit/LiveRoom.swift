@@ -366,6 +366,12 @@ public extension LiveRoom {
         case ready
     }
 
+    /// Native rooms must identify their lines in both the live snapshot
+    /// and the session journal.
+    static func supportsNativeRoom(_ capabilities: [String]) -> Bool {
+        capabilities.contains(capability) && capabilities.contains(journalIdentityCapability)
+    }
+
     /// The offer for a machine that lists `capabilities`; nil is one that
     /// has not answered yet. Only a server that holds rooms is offered
     /// one: a session made for a conversation that cannot start would be
@@ -374,7 +380,7 @@ public extension LiveRoom {
     /// card is about them. `busy` is another microphone listening, or a
     /// session already on its way.
     static func offer(capabilities: [String]?, draft: String, busy: Bool) -> Offer {
-        guard capabilities?.contains(capability) == true, draft.isEmpty else { return .absent }
+        guard let capabilities, supportsNativeRoom(capabilities), draft.isEmpty else { return .absent }
         return busy ? .held : .ready
     }
 
@@ -397,7 +403,7 @@ public extension LiveRoom {
             return .refused
         }
         guard let capabilities else { return .waits }
-        return capabilities.contains(capability) ? .starts : .refused
+        return supportsNativeRoom(capabilities) ? .starts : .refused
     }
 }
 
