@@ -69,7 +69,8 @@ const MARK: &str = "EV_POD_HOME";
 /// - `alive` finds the recorded worker: the shell that `$serve` starts
 ///   records its own pid and execs the worker, so the pid names either,
 ///   by a command line that ev's own scripts never start with. A worker
-///   script, as tests place, runs through its shebang's sh.
+///   script, as tests place, runs through its shebang's sh. It leaves
+///   the sampled pid in `p` for the startup poll.
 /// - `sweep` kills every process of the account that carries the
 ///   session's mark, as orphans of a supervisor killed outright.
 /// - `start` sweeps, runs `$serve` detached in a session of its own, so
@@ -123,7 +124,7 @@ start() {
     if alive; then
       [ -x "$d/ev" ] || return 0
       [ -e "$d/sock.supervisor" ] && return 0
-    elif [ -s "$d/pid" ]; then
+    elif [ -n "$p" ]; then
       break
     fi
     i=$((i + 1))
