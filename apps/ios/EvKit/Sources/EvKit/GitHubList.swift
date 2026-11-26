@@ -12,7 +12,7 @@ public extension GitHub {
         public var repository: Repository
         public var kind: Kind
         public var state: String
-        /// Open pull requests from a server with `warmPullsCapability`.
+        /// Reads open pull requests through the warm endpoint.
         public var warm: Bool
         var keepsFirstPage: Bool {
             state == "open" && !warm

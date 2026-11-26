@@ -9,8 +9,6 @@ struct ItemListPage: View {
     let server: URL
     let repository: GitHub.Repository
     let kind: GitHub.Kind
-    /// Whether the server serves open pull requests warm.
-    var warm = false
     var defaultBranch: String?
     var start: ((URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void)?
     /// Reads a page in place of the server: the gallery's fixtures.
@@ -242,7 +240,7 @@ struct ItemListPage: View {
     }
 
     private var query: GitHub.ListQuery {
-        GitHub.ListQuery(server: server, repository: repository, kind: kind, state: state, warm: warm)
+        GitHub.ListQuery(server: server, repository: repository, kind: kind, state: state, warm: true)
     }
 }
 

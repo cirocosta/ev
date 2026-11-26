@@ -359,9 +359,6 @@ public enum GitHub {
 }
 
 public extension GitHub {
-    /// The capability of a server that serves open pull requests warm.
-    static let warmPullsCapability = "github-warm-pulls-v1"
-
     struct Page: Decodable, Sendable {
         public var repository: String
         public var kind: Kind
