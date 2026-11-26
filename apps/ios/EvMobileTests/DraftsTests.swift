@@ -222,6 +222,26 @@ struct DraftSaveFailureTests {
         #expect(effects.count == 1)
     }
 
+    /// The sheet's own steps for a composer opened and closed untouched:
+    /// it puts an empty draft on open and removes it on close.
+    @Test func anUntouchedComposerWhoseDeletionFailedReopensUsableNotPosted() throws {
+        let shelf = shelf()
+        let jam = Jam(shelf: shelf)
+        let drafts = Drafts(shelf: shelf)
+        try jam.jam()
+        drafts.put(drafts.draft(target, base: nil))
+        drafts.remove(target)
+        #expect(drafts.unsaved.contains(target), "the deletion did not reach disk")
+        #expect(!drafts.cleanupPending(target), "nothing left EV: no Posted badge")
+
+        // reopened: the sheet makes a draft again and the composer is usable.
+        drafts.put(drafts.draft(target, base: nil))
+        let reopened = try #require(drafts.all[target])
+        #expect(reopened.submission == nil)
+        #expect(reopened.revision == 0, "nothing typed, so no save warning either")
+        try jam.unjam(restoring: nil)
+    }
+
     @Test func aLaterSuccessfulSaveClearsTheWarning() throws {
         let shelf = shelf()
         let jam = Jam(shelf: shelf)

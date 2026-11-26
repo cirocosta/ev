@@ -16,6 +16,10 @@ final class Drafts {
     private(set) var unsaved: Set<GitHub.DraftTarget> = []
     /// Why the last save failed.
     private(set) var saveError: String?
+    /// Drafts removed because GitHub applied their write. Only these can
+    /// show as posted while their removal is not on disk; an untouched
+    /// draft whose removal failed was never sent.
+    private(set) var posted: Set<GitHub.DraftTarget> = []
 
     init(shelf: GitHub.DraftShelf = .standard) {
         self.shelf = shelf
@@ -33,6 +37,10 @@ final class Drafts {
 
     func put(_ draft: GitHub.Draft) {
         all[draft.target] = draft
+        // a draft again: whatever was posted for it is no longer shown.
+        if posted.contains(draft.target) {
+            posted.remove(draft.target)
+        }
         keep(draft.target)
     }
 
@@ -61,6 +69,9 @@ final class Drafts {
         }
         if saveError != nil {
             saveError = nil
+        }
+        if !posted.isEmpty {
+            posted = []
         }
     }
 
@@ -95,7 +106,7 @@ final class Drafts {
     /// The draft is gone from memory but its removal is not on disk: the
     /// write was posted, and only the local cleanup is left to do.
     func cleanupPending(_ target: GitHub.DraftTarget) -> Bool {
-        all[target] == nil && unsaved.contains(target)
+        all[target] == nil && unsaved.contains(target) && posted.contains(target)
     }
 
     /// Applies what the server said of a write to the draft as it is now,
@@ -105,6 +116,7 @@ final class Drafts {
         guard var draft = all[target] else { return false }
         let done = draft.settle(status)
         if done {
+            posted.insert(target)
             remove(target)
         } else {
             put(draft)
