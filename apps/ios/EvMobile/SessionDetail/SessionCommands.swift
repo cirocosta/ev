@@ -106,9 +106,10 @@ extension SessionModel {
     /// task may run after a reset whose replay asked the same question
     /// again. Only the session's own draft sends, by identity: one of an
     /// older history may share the question's id and the caught-up state
-    /// but answers nothing of the new one. A reset always drops the
-    /// draft, so identity also pins the journal's lineage. Nothing
-    /// suspends between these checks and the send.
+    /// but answers nothing of the new one. A reset keeps the draft only
+    /// for the same question in the same life of the journal, so
+    /// identity also pins the journal's lineage. Nothing suspends
+    /// between these checks and the send.
     private func respond(_ draft: QuestionDraft, sending command: Command) async -> String? {
         guard caughtUp else { return "Reconnecting; try again in a moment." }
         guard draft === questionDraft, transcript.pendingQuestion?.id == draft.question else { return Self.notWaiting }

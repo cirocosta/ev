@@ -11,7 +11,8 @@
     /// `refuse` refuses the first answer, and `hold` takes answers, each
     /// after five seconds, long enough to close the sheet and open it again; `elsewhere` withdraws the
     /// question, as another client would, once a choice is made in the
-    /// open sheet.
+    /// open sheet; `replay` starts the journal over in the same life once
+    /// a choice is made, and replays it, the question again (#1681).
     struct QuestionFixture: View {
         @State private var model: SessionModel?
         @State private var server: Server?
@@ -24,7 +25,7 @@
             NavigationStack {
                 Group {
                     if let model {
-                        Stages(model: model)
+                        Stages(model: model, server: server)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -47,8 +48,11 @@
                 .navigationBarTitleDisplayMode(.inline)
             }
             .onChange(of: model?.questionDraft?.chosen) { _, chosen in
-                if Self.mode == "elsewhere", chosen?.contains(where: { !$0.isEmpty }) == true {
+                guard chosen?.contains(where: { !$0.isEmpty }) == true else { return }
+                if Self.mode == "elsewhere" {
                     server?.withdrawElsewhere()
+                } else if Self.mode == "replay" {
+                    server?.replay()
                 }
             }
             .task {
@@ -64,6 +68,7 @@
         /// What the journal holds, by stage and id, for a test to read.
         private struct Stages: View {
             let model: SessionModel
+            let server: Server?
 
             var body: some View {
                 let users = model.blocks.compactMap { block -> UserItem? in
@@ -86,6 +91,10 @@
                         .accessibilityIdentifier("stage-question")
                     Text(model.state.isRunning ? "running" : "idle")
                         .accessibilityIdentifier("stage-turn")
+                    if let replays = server?.replays {
+                        Text("replays: \(replays)")
+                            .accessibilityIdentifier("stage-replays")
+                    }
                 }
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
@@ -93,10 +102,15 @@
             }
         }
 
-        /// Records commands as the server's journal would.
-        @MainActor
-        private final class Server {
+        /// Records commands as the server's journal would. Not private:
+        /// what `@Observable` adds to it names the class.
+        @MainActor @Observable
+        final class Server {
             private var seq: UInt64 = 0
+            /// The records, for a replay; how many replays there were,
+            /// once one was.
+            @ObservationIgnored private var log: [String] = []
+            private(set) var replays: Int?
             private var queued: [(id: String, text: String)] = []
             private var refusals: Int
             private let answerDelay: Duration
@@ -111,6 +125,7 @@
                 let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: ""))
                 let model = SessionModel(client: client, id: "fixture", info: nil) { [self] in try await take($0) }
                 self.model = model
+                model.receive(.named("fixture-life"))
                 record(#""type":"turn.start","turn_start":{"id":"t1"}"#)
                 record(
                     #""type":"question","question":{"id":"q1","questions":[{"question":"Red or blue?","#
@@ -118,6 +133,18 @@
                 )
                 receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
                 return model
+            }
+
+            /// The journal starts over, in the same life, and its replay
+            /// asks the same question again; once.
+            func replay() {
+                guard replays == nil, let model else { return }
+                model.receive(.reset)
+                model.receive(.connected)
+                model.receive(.named("fixture-life"))
+                log.forEach(receive)
+                receive(#"{"type":"live","live":{"text":"","controller":""}}"#)
+                replays = 1
             }
 
             /// Another client withdraws the question.
@@ -162,7 +189,9 @@
 
             private func record(_ body: String) {
                 seq += 1
-                receive(#"{"seq":\#(seq),"time":"2026-11-26T10:00:00Z",\#(body)}"#)
+                let line = #"{"seq":\#(seq),"time":"2026-11-26T10:00:00Z",\#(body)}"#
+                log.append(line)
+                receive(line)
             }
 
             private func receive(_ line: String) {

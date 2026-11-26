@@ -53,13 +53,29 @@ private func idle() async {
 }
 
 @MainActor
-private func waiting(_ answers: Answers) throws -> SessionModel {
+private func waiting(_ answers: Answers, named lineage: String? = nil) throws -> SessionModel {
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: answers.submit)
+    if let lineage {
+        model.receive(.connected)
+        model.receive(.named(lineage))
+    }
     try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
     try model.receive(asked("q1", seq: 2))
     model.receive(liveFrame())
     return model
+}
+
+/// The journal starts over in the life `lineage` names and replays
+/// the turn that asked `question`.
+@MainActor
+private func replay(_ model: SessionModel, named lineage: String?, question: EvClient.StreamElement? = nil) throws {
+    model.receive(.reset)
+    model.receive(.connected)
+    model.receive(.named(lineage))
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(question ?? asked("q1", seq: 2))
+    model.receive(liveFrame())
 }
 
 /// What a person chose and wrote for a question stays with it while it
@@ -258,4 +274,112 @@ func aSendThatStartsAfterAResetSendsNothing() async throws {
     answers.accept()
     await idle()
     #expect(current.taken)
+}
+
+/// The journal starts over and its replay, of the same life, asks the
+/// same question again: it is the question the person was answering, so
+/// the draft stays, choices and words, and the sheet keeps it through the
+/// replay and finds it when it opens again (#1681).
+@MainActor
+@Test
+func theSameQuestionReplayedInItsLifeKeepsItsDraft() async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "L1")
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [1]
+    draft.notes[0] = "the path is /tmp/x"
+
+    model.receive(.reset)
+    // an open sheet stays the person's form while the replay comes in.
+    #expect(model.questionDraft === draft)
+    model.receive(.connected)
+    model.receive(.named("L1"))
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(asked("q1", seq: 2))
+    model.receive(liveFrame())
+    // what a sheet opened now binds.
+    #expect(model.questionDraft === draft)
+    #expect(draft.chosen == [[1]] && draft.notes == ["the path is /tmp/x"])
+
+    model.answer(draft)
+    await idle()
+    #expect(answers.payloads == [[Reply(options: [1], text: "the path is /tmp/x")]])
+    answers.accept()
+    await idle()
+    #expect(draft.taken)
+}
+
+/// The same question id in another life of the journal, or the same life
+/// asking something else under the id, is another question: the draft
+/// goes, and the old one can no longer send.
+@MainActor
+@Test
+func anotherLifeOrQuestionDropsTheDraft() async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "L1")
+    let old = try #require(model.questionDraft)
+    old.chosen[0] = [1]
+    old.notes[0] = "kept?"
+    try replay(model, named: "L2")
+    let current = try #require(model.questionDraft)
+    #expect(current !== old && current.question == "q1")
+    #expect(current.chosen == [[]] && current.notes == [""])
+    model.answer(old)
+    await idle()
+    #expect(answers.sent.isEmpty && old.failure == "This question is no longer waiting.")
+
+    // a journal that names no life cannot show it is the same one.
+    let unnamed = try waiting(answers)
+    let first = try #require(unnamed.questionDraft)
+    first.chosen[0] = [0]
+    try replay(unnamed, named: nil)
+    #expect(unnamed.questionDraft !== first)
+
+    let same = try waiting(answers, named: "L1")
+    let before = try #require(same.questionDraft)
+    before.chosen[0] = [0]
+    let other = try event(
+        #"{"seq":2,"time":"2026-11-26T10:00:00Z","type":"question","question":{"id":"q1","#
+            + #""questions":[{"question":"Green or gold?","options":[{"title":"Green"},{"title":"Gold"}]}]}}"#
+    )
+    try replay(same, named: "L1", question: other)
+    #expect(same.questionDraft !== before && same.questionDraft?.chosen == [[]])
+}
+
+/// A send out when the journal starts over, replayed in the same life,
+/// stays the one send: the draft kept is still sending, so neither a tap
+/// nor a sheet opened again sends it twice, and its receipt closes it.
+/// One tapped just before the reset goes once, after the replay is in.
+@MainActor
+@Test
+func aSendOutAcrossAReplayOfItsLifeGoesOnce() async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "L1")
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [0]
+    model.answer(draft)
+    await idle()
+    #expect(answers.sent == ["q1"])
+    try replay(model, named: "L1")
+    #expect(model.questionDraft === draft && draft.sending)
+    model.answer(draft)
+    model.decline(draft)
+    await idle()
+    #expect(answers.sent == ["q1"])
+    answers.accept()
+    await idle()
+    #expect(draft.taken && answers.sent == ["q1"])
+
+    let early = try waiting(answers, named: "L1")
+    let tapped = try #require(early.questionDraft)
+    tapped.chosen[0] = [1]
+    early.answer(tapped)
+    // no suspension yet: the send's task runs after the replay is in.
+    try replay(early, named: "L1")
+    early.answer(tapped)
+    await idle()
+    #expect(answers.payloads.suffix(1) == [[Reply(options: [1])]] && answers.sent.count == 2)
+    answers.accept()
+    await idle()
+    #expect(tapped.taken)
 }
