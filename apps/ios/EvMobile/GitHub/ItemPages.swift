@@ -11,6 +11,8 @@ struct ItemListPage: View {
     let kind: GitHub.Kind
     /// Whether the server serves open pull requests warm.
     var warm = false
+    /// Reads a page in place of the server: the gallery's fixtures.
+    var read: ((GitHub.ListTicket) async -> Result<GitHub.Page, Error>?)?
     @State private var list = GitHub.ListModel()
     @State private var state = "open"
     @State private var visible = VisibleRows()
@@ -40,9 +42,12 @@ struct ItemListPage: View {
                     Button {
                         list.more()
                     } label: {
-                        Label("\(error). Tap to try again.", systemImage: "arrow.clockwise")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.failed)
+                        Label(
+                            "\(error.hasSuffix(".") ? error : error + ".") Tap to try again.",
+                            systemImage: "arrow.clockwise"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(Theme.failed)
                     }
                     .listRowBackground(Color.clear)
                 } else if list.inFlight != nil, !list.rows.isEmpty, !list.revalidating {
@@ -125,7 +130,12 @@ struct ItemListPage: View {
     /// it again.
     private func load() async {
         guard let ticket = list.inFlight else { return }
-        if let answer = await client.githubList(for: ticket) {
+        let answer = if let read {
+            await read(ticket)
+        } else {
+            await client.githubList(for: ticket)
+        }
+        if let answer {
             list.apply(ticket, answer, visible: visible.ids)
         }
     }

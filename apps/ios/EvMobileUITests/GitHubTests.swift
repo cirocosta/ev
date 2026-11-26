@@ -125,6 +125,25 @@ final class GitHubTests: XCTestCase {
         keep("live-5-new-session-from-pull", of: app)
     }
 
+    /// The open pull requests of the real repository (#1514). With
+    /// `EV_GITHUB_WARM=1` the server advertises the warm list and the
+    /// page says when GitHub was last checked; with `0`, an older server,
+    /// the list loads as before, with no such line. Read only.
+    func testLiveWarmPullRequests() throws {
+        guard let warm = ProcessInfo.processInfo.environment["EV_GITHUB_WARM"].map({ $0 == "1" }) else {
+            throw XCTSkip("set TEST_RUNNER_EV_GITHUB_WARM to 1 or 0")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_LIVE", name: warm ? "warm" : "legacy")
+        open(app, repository: "ev")
+        app.buttons["github-pulls"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'item-'")).firstMatch
+            .waitForExistence(timeout: 20))
+        let badge = app.descendants(matching: .any)["warm-freshness"]
+        XCTAssertEqual(badge.waitForExistence(timeout: 5), warm)
+        keep("live-warm-pulls-\(warm ? "warm" : "legacy")", of: app)
+    }
+
     /// Comments on the evidence issue from the app, through the server's
     /// credential. Live, and a write: it runs only with EV_GITHUB_WRITE=1.
     func testLiveCommentOnTheEvidenceIssue() throws {

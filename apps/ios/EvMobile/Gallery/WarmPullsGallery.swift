@@ -1,0 +1,106 @@
+#if DEBUG
+    import EvKit
+    import SwiftUI
+
+    /// The warm open pull request list (#1514), the real page fed by
+    /// scripted answers: cached rows while GitHub is checked, a failed
+    /// check that keeps them, a cold read that is loading and not empty,
+    /// a truly empty repository, a cold read that outlasted its retries,
+    /// and a long list checked while scrolled.
+    struct WarmPullsGallery: View {
+        /// Named as the gallery's sections are.
+        enum Part: String {
+            case checking = "github-warm", failed = "github-warm-failed", loading = "github-warm-loading"
+            case empty = "github-warm-empty", spent = "github-warm-spent", scroll = "github-warm-scroll"
+        }
+
+        let part: Part
+        private static let server = URL(string: "http://gallery.test:7448")!
+        private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Text(title.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.faint)
+                NavigationStack {
+                    ItemListPage(
+                        client: Self.client, server: Self.server,
+                        repository: GitHub.Repository(owner: "cirocosta", name: "ev"), kind: .pull, warm: true,
+                        read: { await Self.read($0, part) }
+                    )
+                }
+                .frame(height: part == .scroll ? 620 : 520)
+                .clipShape(.rect(cornerRadius: Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+            }
+        }
+
+        private var title: String {
+            switch part {
+            case .checking: "Cached rows, GitHub being checked"
+            case .failed: "The check failed: rows kept, retry"
+            case .loading: "Cold: loading, not empty"
+            case .empty: "Checked, and truly empty"
+            case .spent: "Cold, still loading after the retries"
+            case .scroll: "An unchanged check while scrolled"
+            }
+        }
+
+        private static let titles = [
+            "server: keep a warm GitHub pull request list", "ios: queue a missed steer",
+            "ios: show warm pull request freshness", "specs: model iOS session protocols",
+            "server: take row spans out of hint admission", "ios: scan journal lines without repeated slices",
+        ]
+
+        private static func rows(_ count: Int) -> [GitHub.Item] {
+            (0 ..< count).map { index in
+                let number = 1660 - index
+                return GitHub.Item(
+                    id: number, number: number, kind: .pull, title: titles[index % titles.count], state: "open"
+                )
+            }
+        }
+
+        private static func page(
+            _ items: [GitHub.Item], _ source: String, ago: TimeInterval? = 120, stale: Bool = false,
+            checking: Bool = false
+        ) -> GitHub.Page {
+            let at = ago.map { Date(timeIntervalSinceNow: -$0).formatted(.iso8601) }
+            return GitHub.Page(
+                repository: "cirocosta/ev", kind: .pull, state: "open", page: 1, next: nil, items: items,
+                source: source, fetchedAt: at, revision: source == "loading" ? nil : "r1", stale: stale,
+                checking: checking
+            )
+        }
+
+        /// Waits for good: the gallery leaves it to be cancelled.
+        private static func held() async -> Result<GitHub.Page, Error>? {
+            try? await Task.sleep(for: .seconds(3600))
+            return nil
+        }
+
+        private static func read(_ ticket: GitHub.ListTicket, _ part: Part) async -> Result<GitHub.Page, Error>? {
+            try? await Task.sleep(for: ticket.delay)
+            guard !Task.isCancelled else { return nil }
+            let loading = page([], "loading", ago: nil, checking: true)
+            switch part {
+            case .checking:
+                return ticket.refresh ? await held() : .success(page(rows(4), "warm", checking: true))
+            case .failed:
+                guard ticket.refresh else { return .success(page(rows(4), "warm")) }
+                return .failure(EvError(status: 503, code: "unavailable", message: "GitHub did not answer"))
+            case .loading:
+                return ticket.refresh ? await held() : .success(loading)
+            case .empty:
+                return .success(page([], "live", ago: 5))
+            case .spent:
+                return .success(loading)
+            case .scroll:
+                guard ticket.refresh else { return .success(page(rows(30), "warm", ago: 480, stale: true)) }
+                try? await Task.sleep(for: .seconds(15))
+                return .success(page(rows(30), "live", ago: 0))
+            }
+        }
+    }
+#endif
