@@ -91,9 +91,14 @@ struct NewSessionView: View {
                         // then would have covered whatever was on screen.
                         Button("Open the session that started") {
                             self.waiting = nil
+                            // paired again since: nothing opens, and the draft stays.
+                            let current = model.client(for: waiting.ref.server)?.endpoint
+                            guard let opened = waiting.reopened(current: current) else {
+                                return error = StartPairing.replaced
+                            }
                             _ = field.consume(waitingDraft)
                             waitingDraft = nil
-                            open(waiting)
+                            open(opened)
                         }
                         .font(.footnote.weight(.semibold))
                         .frame(minHeight: 44)
@@ -197,7 +202,7 @@ struct NewSessionView: View {
                     }
                 }
             } label: {
-                chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
+                Chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
             }
             Menu {
                 Picker("Project", selection: $project) {
@@ -205,7 +210,7 @@ struct NewSessionView: View {
                     ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
                 }
             } label: {
-                chip(project ?? "No project", symbol: Library.projectSymbol)
+                Chip(project ?? "No project", symbol: Library.projectSymbol)
             }
             // a folder on the machine and a repository are two ways to
             // say where: a pill each. a repository gives the session a
@@ -220,7 +225,7 @@ struct NewSessionView: View {
                         }
                     }
                 } label: {
-                    chip(placeName, symbol: "folder")
+                    Chip(placeName, symbol: "folder")
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
@@ -231,34 +236,13 @@ struct NewSessionView: View {
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
-                chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
+                Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
             }
             .menuActionDismissBehavior(.disabled)
         }
         .padding(.horizontal, 16)
         // menus take the accent; context stays neutral, the accent is send's.
         .tint(.primary)
-    }
-
-    private func chip(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.inkDim)
-            Text(title)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Theme.faint)
-        }
-        .font(.footnote)
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Theme.fillStrong, in: .capsule)
-        // the capsule stays small; the touch region is the 44pt a finger needs.
-        .frame(minHeight: 44)
-        .contentShape(.rect)
     }
 
     // MARK: composer
@@ -336,12 +320,17 @@ struct NewSessionView: View {
             // beneath the transition.
             let ref = SessionRef(server: machine, id: session.id)
             let (input, kept) = await FirstInputs.shared.start(message, for: ref)
+            // the pairing it was sent on, or nothing: the draft stays.
+            let start = Started(ref: ref, message: message, input: input, live: live)
+            guard let landed = start.landing(after: done, current: model.client(for: machine)?.endpoint) else {
+                return error = StartPairing.replaced
+            }
             guard showing.isOn(asked) else {
                 // this page no longer owns the screen, or left it and
                 // came back since the tap; it offers the session when it
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
-                waiting = Started(ref: ref, message: message, input: input)
+                waiting = Started(ref: ref, message: message, input: input, pairing: landed.pairing)
                 waitingDraft = kept ? sent : nil
                 return
             }
@@ -349,7 +338,7 @@ struct NewSessionView: View {
             if kept {
                 _ = field.consume(sent)
             }
-            open(Started(ref: ref, message: message, input: input, live: live))
+            open(landed)
         } catch {
             self.error = ErrorText(error)?.summary ?? error.localizedDescription
         }
@@ -433,7 +422,15 @@ private extension NewSessionView {
                     + "Start again to resume it as it was."
             )
         }
-        guard let client = model.client(for: attempt.machine) else { throw URLError(.cannotFindHost) }
+        guard let client = attempt.client(in: model) else {
+            // paired again since it was sent: its tries were the old pairing's.
+            self.attempt = nil
+            if model.client(for: attempt.machine) == nil {
+                throw URLError(.cannotFindHost)
+            }
+            throw StartRefusal(StartPairing.replaced)
+        }
+        attempt.pairing = client.endpoint
         self.attempt = attempt
         do {
             let session = try await send(on: client, attempt)

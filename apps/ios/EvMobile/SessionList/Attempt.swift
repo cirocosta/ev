@@ -62,6 +62,9 @@ struct Attempt: Equatable {
 
     /// A try's outcome was not known: the server may hold the session.
     var uncertain = false
+    /// The machine's pairing when the attempt was first sent: its tries
+    /// and its result belong to it (#1691).
+    var pairing: Endpoint?
 
     /// The attempt a start makes: the last one again when it asks for the
     /// same thing, so a session the server already made is resumed and not
