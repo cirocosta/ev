@@ -376,6 +376,8 @@ impl Desk {
             start.rev += 1;
             start.pinned = Some(scope.machine.to_string());
             let source = format!("pr=github-pr:{url}");
+            // The pinned page borrows the Home slot, not its ordinary draft.
+            self.home_sources_kept = std::mem::take(&mut start.sources);
             start.sources.restore(&source);
             start.pull = Some((scope, source));
         }
@@ -462,7 +464,7 @@ impl Desk {
         self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
-        self.home_sources_kept.clear();
+        self.home_sources_kept = sources::Draft::default();
         self.start_context_kept = (Vec::new(), None);
         self.open_home();
         if let Some(start) = &mut self.start {
@@ -555,7 +557,7 @@ impl Desk {
             }
             if kind == Kind::Home {
                 let (mentions, pinned) = &self.start_context_kept;
-                page.sources.restore(&self.home_sources_kept);
+                page.sources = std::mem::take(&mut self.home_sources_kept);
                 page.mentions.clone_from(mentions);
                 page.pinned.clone_from(pinned);
             }
@@ -581,10 +583,10 @@ impl Desk {
         let Some(start) = self.start.take() else {
             return;
         };
-        self.keep_start_text(&start);
+        self.keep_start_text(start);
     }
 
-    fn keep_start_text(&mut self, start: &Start) {
+    fn keep_start_text(&mut self, mut start: Start) {
         // Home's words are kept even while a session is made of them:
         // its answer is dropped once the page is gone, so they were not
         // sent; the directory page's path was
@@ -598,11 +600,8 @@ impl Desk {
             Kind::Home => {
                 start.message.text().clone_into(&mut self.start_kept.0);
                 if start.pull.is_none() {
-                    start
-                        .sources
-                        .field
-                        .text()
-                        .clone_into(&mut self.home_sources_kept);
+                    start.sources.hide();
+                    self.home_sources_kept = start.sources;
                     self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
                 }
             }
@@ -680,7 +679,7 @@ impl Desk {
             }
         };
         if let Some((scope, source)) = &start.pull
-            && (!scope.route.is_current() || start.sources.field.text() != source)
+            && (!scope.route.is_current() || start.sources.text() != source)
         {
             self.notify("The pull request target changed. Open it again in Changes.".into());
             return;
@@ -1353,7 +1352,7 @@ impl Desk {
         match kind {
             Kind::Home => {
                 self.start_kept.0.clear();
-                self.home_sources_kept.clear();
+                self.home_sources_kept = sources::Draft::default();
                 self.start_context_kept = (Vec::new(), None);
             }
             Kind::Directory => self.start_kept.1.clear(),
@@ -1362,8 +1361,7 @@ impl Desk {
         // the box keeps its words and takes more while the server works:
         // what it holds when the session opens is the first message
         start.prep = Some(prep);
-        start.sources.open = false;
-        start.sources.error = None;
+        start.sources.hide();
         start.retry = false;
         start.picker = None;
         start.open = None;
@@ -1474,7 +1472,7 @@ impl Desk {
         let edits = (
             start.rev,
             start.message.revision(),
-            start.sources.field.revision(),
+            start.sources.revision(),
         );
         let locked = start.locked();
         self.refresh_line(start);
@@ -1574,7 +1572,8 @@ impl Desk {
                 && (prep.is_some_and(|p| p.retry)
                     || !start.message.text().trim().is_empty()
                     || !images.is_empty()
-                    || start.sources.has_lines()),
+                    || start.sources.has_lines()
+                    || start.sources.pending()),
         };
         let mut out = empty::home(
             ui,
@@ -1628,26 +1627,11 @@ impl Desk {
                 != (
                     start.rev,
                     start.message.revision(),
-                    start.sources.field.revision(),
+                    start.sources.revision(),
                 )
         {
             start.retry = false;
             self.again = true;
-        }
-        if out.stage_sources {
-            match start.sources.inputs(&start.mentions) {
-                Ok(_) => {
-                    start.sources.open = false;
-                    start.sources.error = None;
-                    start.focus = true;
-                }
-                Err(error) => {
-                    start.sources.refuse(error);
-                    start.focus = false;
-                }
-            }
-            self.again = true;
-            return HomeDid::Nothing;
         }
         self.home_action(start, &out, start.can_retry())
     }
@@ -1686,7 +1670,9 @@ impl Desk {
                 Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty()
                     && (start.kind != Kind::Home
-                        || (self.home_images.is_empty() && !start.sources.has_lines())) =>
+                        || (self.home_images.is_empty()
+                            && !start.sources.has_lines()
+                            && !start.sources.pending())) =>
                 {
                     HomeDid::Nothing
                 }
@@ -1836,7 +1822,7 @@ impl Desk {
             self.start = Some(start);
         } else {
             // Escape in the page's own field: it goes, its words stay
-            self.keep_start_text(&start);
+            self.keep_start_text(start);
             self.leave_page();
         }
     }
