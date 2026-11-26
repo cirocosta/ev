@@ -484,7 +484,7 @@ impl Desk {
         let mut at = 0;
         while at < self.refinement_owners.len() {
             let serial = self.refinement_owners[at];
-            if !covered && self.workbench.visible.contains(&Resource::Session(serial)) {
+            if !covered && self.workbench.is_visible(Resource::Session(serial)) {
                 at += 1;
                 continue;
             }
@@ -1133,6 +1133,7 @@ impl Desk {
         );
         self.views.detach_terms();
         self.panes = crate::panes::Arrangement::default();
+        self.workbench.invalidate_layout();
         // timeline watches belong to the hub being replaced
         let timelines: Vec<u64> = self
             .views

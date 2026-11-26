@@ -1,6 +1,7 @@
 //! Ordered split geometry. Leaves refer to placement, not resource owners.
 
 use ev_draw::geom::{Point, Rect, Size};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use super::{DEFAULT_WIDTH, Direction, MAX_WIDTH, MIN_WIDTH, Pane, PaneId};
@@ -120,14 +121,12 @@ pub(crate) struct Layout {
     pub cells: Vec<Cell>,
     pub dividers: Vec<Divider>,
     pub size: Size,
+    pane_rects: FxHashMap<PaneId, Rect>,
 }
 
 impl Layout {
     pub(crate) fn pane(&self, pane: PaneId) -> Option<Rect> {
-        self.cells
-            .iter()
-            .find(|cell| cell.axis.is_none() && cell.first == pane)
-            .map(|cell| cell.rect)
+        self.pane_rects.get(&pane).copied()
     }
 }
 
@@ -385,6 +384,7 @@ impl SplitTree {
     pub(super) fn solve(&self, viewport: Size, scale: f32, out: &mut Layout) {
         out.cells.clear();
         out.dividers.clear();
+        out.pane_rects.clear();
         let root = self.measure(&mut out.cells);
         let snap = |value: f32| (value * scale).round() / scale;
         let extent = |axis: Axis| {
@@ -406,6 +406,7 @@ impl SplitTree {
     fn position(&self, at: usize, rect: Rect, snap: &impl Fn(f32) -> f32, out: &mut Layout) {
         out.cells[at].rect = rect;
         let Self::Split { axis, children } = self else {
+            out.pane_rects.insert(out.cells[at].first, rect);
             return;
         };
         let axis = *axis;
