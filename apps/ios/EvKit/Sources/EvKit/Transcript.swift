@@ -70,15 +70,15 @@ public struct TurnSummary: Sendable {
 public struct ToolItem: Sendable {
     public var call: ToolCall
 
-    public init(call: ToolCall, preamble: String? = nil) {
-        self.call = call
-        self.preamble = preamble
+    public init(call: ToolCall, preamble: String? = nil, leads: Bool = false) {
+        (self.call, self.preamble, self.leads) = (call, preamble, leads)
     }
 
-    /// What the model said it would do with this call, in its own words
-    /// (docs/tools.md, "Tool-run labels"): intent, never the outcome. Nil
-    /// without one, as from a server that records no message phase.
+    /// What the model meant this call's run for (docs/tools.md, "Tool-run
+    /// labels"): intent, never the outcome. Nil from a server with no phase.
     public var preamble: String?
+    /// The first call `preamble` labels, which shows it: see `intent`.
+    public var leads = false
     public var result: String?
     public var failed = false
     public var interrupted = false
@@ -426,19 +426,14 @@ public struct Transcript: Sendable {
                 deliveredAt[m.input] = items.count
             }
         case "assistant":
-            // a question record shows an `ask` call better than its arguments.
-            let calls = m.toolCalls.filter { $0.name != "ask" }
-            let label = prose(e, m, calls: !calls.isEmpty, asks: m.toolCalls.count > calls.count)
+            let label = prose(e, m)
             if plan.enabled {
                 plan.calls.formUnion(m.toolCalls.filter { $0.name == "present_plan" }.map(\.id))
             }
             if let written = m.toolCalls.last(where: { $0.name == "plan" }).flatMap({ Checklist($0.arguments) }) {
                 checklist = written
             }
-            for call in calls {
-                toolIndex[call.id] = items.count
-                append(e, id: "call-\(call.id)", .tool(ToolItem(call: call, preamble: label)))
-            }
+            record(e, calls: m.toolCalls, label: label)
         case "tool":
             // count an edit on the server's evidence that it happened, not
             // on the request, which may fail or be denied.
@@ -561,35 +556,40 @@ public extension Transcript {
 
 extension Transcript {
     /// Adds an assistant message's prose; returns its calls' label. A preamble
-    /// without calls or a question (`asks`) labels the turn's next calls, past
-    /// reasoning; anything else lets it go, and it stays prose.
-    private mutating func prose(_ e: Event, _ m: Message, calls: Bool, asks: Bool) -> String? {
+    /// without calls labels the turn's next calls, past reasoning; anything
+    /// else lets it go, and it stays prose. Without one, nothing is scanned.
+    private mutating func prose(_ e: Event, _ m: Message) -> String? {
         let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPreamble = m.phase == "commentary" && !m.interrupted && !text.isEmpty
-        let earlier = preamble
-        preamble = nil
         if !text.isEmpty {
             append(e, id: "msg-\(e.seq)", .assistant(m.text))
-            items[items.count - 1].isPreamble = isPreamble && calls
-            if isPreamble, !calls, !asks {
+        }
+        guard isPreamble || preamble != nil else { return nil }
+        let earlier = preamble
+        preamble = nil
+        let calls = m.toolCalls.contains { $0.name != "ask" }
+        if isPreamble { // one with only a question is about that question.
+            if calls {
+                items[items.count - 1].isPreamble = true
+            } else if m.toolCalls.isEmpty {
                 preamble = (text, items.count - 1)
             }
-        }
-        if isPreamble, calls {
-            return text
+            return calls ? text : nil
         }
         guard calls, let earlier else { return nil }
         touch(earlier.item)
         items[earlier.item].isPreamble = true
         return earlier.text
     }
-}
 
-extension ToolCall {
-    init(id: String, name: String) {
-        self.id = id
-        self.name = name
-        arguments = .null
+    /// Adds a message's calls, the first of them showing their label.
+    private mutating func record(_ e: Event, calls: [ToolCall], label: String?) {
+        var lead = label
+        // a question record shows an `ask` call better than its arguments.
+        for call in calls where call.name != "ask" {
+            toolIndex[call.id] = items.count
+            append(e, id: "call-\(call.id)", .tool(ToolItem(call: call, preamble: label, leads: lead.take() != nil)))
+        }
     }
 }
 

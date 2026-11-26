@@ -247,12 +247,23 @@ struct MessageBubble: View {
 struct ApprovalCard: View {
     let tool: ToolItem
     let model: SessionModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         // the decision itself lives in the bottom bar, always in reach;
         // here the call is a line of the record, marked by its raised
-        // hand as the one that waits.
-        ToolLine(tool: tool)
+        // hand as the one that waits. what the model meant it for goes
+        // above it, in its own words: the call and its state stay its own.
+        VStack(alignment: .leading, spacing: Space.tight) {
+            if let intent = tool.intent {
+                Text(intent)
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .accessibilityIdentifier("approval-intent")
+            }
+            ToolLine(tool: tool)
+        }
     }
 }
 

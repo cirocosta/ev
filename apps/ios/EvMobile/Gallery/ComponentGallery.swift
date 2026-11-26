@@ -7,6 +7,12 @@
     /// parts agree, in light, dark and large type. `EV_GALLERY` opens it in
     /// place of the app; `EV_GALLERY=<section>` opens one section.
     struct ComponentGallery: View {
+        /// For the approval card, which holds the session's model.
+        private let model = SessionModel(
+            client: EvClient(endpoint: Endpoint(baseURL: URL(string: "http://gallery.test:7448")!, token: "")),
+            id: "gallery", info: nil, submit: { _ in }
+        )
+
         static var isOn: Bool {
             ProcessInfo.processInfo.environment["EV_GALLERY"] != nil
         }
@@ -91,9 +97,9 @@
                 state("With a failure") { ToolGroupRow(tools: [Fixture.read, Fixture.failed], scope: "gallery") }
                 // the same run, labelled by the working model's preamble
                 // and not: the label is intent, the badge the outcome.
-                state("Labelled by the model, with a failure") {
-                    ToolGroupRow(tools: Fixture.labelled([Fixture.read, Fixture.failed]), scope: "gallery")
-                }
+                state("Labelled, with a failure") { ToolGroupRow(tools: Fixture.labelled, scope: "gallery") }
+                // a waiting call stands alone, and says what it is for.
+                state("Waiting, labelled by the model") { ApprovalCard(tool: Fixture.waiting, model: model) }
                 state("Calls, one by one") {
                     VStack(alignment: .leading, spacing: 2) {
                         ToolLine(tool: Fixture.shell(done: true))
@@ -266,12 +272,25 @@
         }
 
         /// `tools`, labelled as a `commentary` preamble labels its run.
-        static func labelled(_ tools: [ToolItem]) -> [ToolItem] {
-            tools.map { tool in
+        static var labelled: [ToolItem] {
+            label([read, failed])
+        }
+
+        static func label(_ tools: [ToolItem]) -> [ToolItem] {
+            tools.enumerated().map { n, tool in
                 var tool = tool
                 tool.preamble = "Run the session tests after the archive change."
+                tool.leads = n == 0
                 return tool
             }
+        }
+
+        /// The labelled shell call, waiting for a person's decision.
+        static var waiting: ToolItem {
+            var tool = label([shell(done: false)])[0]
+            let json = #"{"id":"ap1","call_id":"\#(tool.call.id)","tool":"shell","effect":"Runs git status"}"#
+            tool.approval = try? JSONDecoder().decode(Approval.self, from: Data(json.utf8))
+            return tool
         }
 
         static func item(_ call: ToolCall, result: String?, failed: Bool = false) -> ToolItem {
