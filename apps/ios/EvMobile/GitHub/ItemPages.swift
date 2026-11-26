@@ -233,7 +233,7 @@ struct ItemPage: View {
     let repository: GitHub.Repository
     let kind: GitHub.Kind
     let number: Int
-    let start: (URL, String) -> Void
+    let start: (URL, EvClient.Repository, String?) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
     /// The last good read and how current it is; a late answer of an
@@ -346,6 +346,12 @@ struct ItemPage: View {
                 // read that is not current offers none of them.
                 let current = shown.isCurrent
                 Menu("Actions", systemImage: "ellipsis.circle") {
+                    if current, kind == .issue, let issue = issueLink(detail) {
+                        Button("Plan a fix", systemImage: "checklist") {
+                            start(server, issue.repository, "/plan\nPlan how to address \(issue.url.absoluteString).")
+                        }
+                        .accessibilityIdentifier("plan-issue-fix")
+                    }
                     if current, detail.item.actions?.edit == true {
                         Button("Edit", systemImage: "pencil") { writing = target("edit-item") }
                     }
@@ -364,6 +370,22 @@ struct ItemPage: View {
                 .accessibilityIdentifier("item-actions")
             }
         }
+    }
+
+    private func issueLink(_ detail: GitHub.Detail) -> (url: URL, repository: EvClient.Repository)? {
+        guard let address = detail.item.htmlUrl, let url = URL(string: address), url.scheme == "https",
+              url.lastPathComponent == String(number), url.deletingLastPathComponent().lastPathComponent == "issues"
+        else { return nil }
+        let root = url.deletingLastPathComponent().deletingLastPathComponent()
+        let slug = root.pathComponents.suffix(2).joined(separator: "/")
+        guard slug.caseInsensitiveCompare(detail.repository) == .orderedSame,
+              var repository = URLComponents(url: root, resolvingAgainstBaseURL: false), repository.host != nil,
+              repository.user == nil, repository.password == nil
+        else { return nil }
+        repository.query = nil
+        repository.fragment = nil
+        guard let clone = repository.url else { return nil }
+        return (url, EvClient.Repository(url: clone.absoluteString, branch: detail.viewer.defaultBranch ?? ""))
     }
 
     private func header(_ detail: GitHub.Detail) -> some View {
@@ -396,7 +418,8 @@ struct ItemPage: View {
             }
             .accessibilityIdentifier("checks-row")
             Button("Start Session", systemImage: "play.circle") {
-                start(server, detail.item.htmlUrl ?? "https://github.com/\(repository.fullName)/pull/\(number)")
+                let url = detail.item.htmlUrl ?? "https://github.com/\(repository.fullName)/pull/\(number)"
+                start(server, EvClient.Repository(pullRequest: url), nil)
             }
             .accessibilityIdentifier("start-session")
         }

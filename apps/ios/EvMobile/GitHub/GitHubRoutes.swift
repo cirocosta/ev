@@ -36,8 +36,8 @@ struct JobRoute: Hashable {
 struct GitHubDestination: View {
     let route: GitHubRoute
     let model: SessionsModel
-    /// Opens the new session page with a pull request as its input.
-    let start: (URL, String) -> Void
+    /// Opens the new session page with a repository input and optional draft.
+    let start: (URL, EvClient.Repository, String?) -> Void
 
     var body: some View {
         switch route {

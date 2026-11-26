@@ -80,6 +80,7 @@ public enum GitHub {
     public struct Viewer: Hashable, Codable, Sendable {
         public var login: String
         public var permission: String
+        public var defaultBranch: String?
     }
 
     public struct Comment: Identifiable, Hashable, Codable, Sendable {

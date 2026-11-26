@@ -56,7 +56,7 @@ public extension EvClient {
 
         /// How a menu says it: `name · branch`, or `owner/name#number`.
         public var label: String {
-            pullName ?? "\(name) · \(branch)"
+            pullName ?? (branch.isEmpty ? name : "\(name) · \(branch)")
         }
 
         /// What the server takes as the input.

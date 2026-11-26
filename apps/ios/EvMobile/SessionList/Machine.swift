@@ -50,22 +50,4 @@ extension SessionsModel {
     func present(_ server: URL?) -> URL? {
         machines.contains { $0.id == server } ? server : nil
     }
-
-    /// Recently used checkouts, for a new session. A general chat's
-    /// directory belongs to that chat, so it is left out.
-    var recentDirectories: [Directory] {
-        var seen = Set<String>()
-        return sessions
-            .filter {
-                !$0.general && !$0.cwd.isEmpty && seen.insert("\($0.server?.absoluteString ?? "") \($0.cwd)").inserted
-            }
-            .prefix(24).map { Directory(path: $0.cwd, name: $0.place, server: $0.server) }
-    }
-}
-
-/// A recent working directory on one machine.
-struct Directory: Hashable {
-    var path: String
-    var name: String
-    var server: URL?
 }

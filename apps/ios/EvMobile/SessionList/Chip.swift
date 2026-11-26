@@ -1,14 +1,16 @@
 import SwiftUI
 
 /// One of the new session page's choices, as a small neutral capsule
-/// with its symbol and a chevron: the label of its menu.
+/// with its symbol and a chevron when it opens a menu.
 struct Chip: View {
     let title: String
     let symbol: String
+    let showsMenu: Bool
 
-    init(_ title: String, symbol: String) {
+    init(_ title: String, symbol: String, showsMenu: Bool = true) {
         self.title = title
         self.symbol = symbol
+        self.showsMenu = showsMenu
     }
 
     var body: some View {
@@ -18,9 +20,11 @@ struct Chip: View {
                 .foregroundStyle(Theme.inkDim)
             Text(title)
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Theme.faint)
+            if showsMenu {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.faint)
+            }
         }
         .font(.footnote)
         .foregroundStyle(.primary)

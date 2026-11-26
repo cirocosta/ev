@@ -14,10 +14,7 @@ struct NewSessionView: View {
     let scope: Scope
     let open: (Started) -> Void
     let showSessions: () -> Void
-    /// An input chosen where the page was opened from, such as a pull
-    /// request's page.
-    var preset: EvClient.Repository?
-
+    private let preset: EvClient.Repository?
     @State private var field = DraftField() // text and revision, edited as one.
     private var text: String {
         field.text
@@ -51,6 +48,21 @@ struct NewSessionView: View {
     @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     @FocusState private var focused: Bool
+
+    init(
+        opening: Binding<Launch.Opening>, model: SessionsModel, scope: Scope,
+        open: @escaping (Started) -> Void, showSessions: @escaping () -> Void,
+        preset: EvClient.Repository? = nil, prefill: String? = nil
+    ) {
+        _opening = opening
+        self.model = model
+        self.scope = scope
+        self.open = open
+        self.showSessions = showSessions
+        self.preset = preset
+        _place = State(initialValue: preset.map { .repositories([$0]) } ?? .ownFolder)
+        _field = State(initialValue: DraftField(text: prefill ?? ""))
+    }
 
     var body: some View {
         // one screen while it fits; past that, at large text or over a
@@ -133,14 +145,7 @@ struct NewSessionView: View {
         .modifier(LiveEntry(
             request: liveRequest, machine: target.map { name(of: $0.id) }, opening: $opening, error: $error
         ) { await start(live: true) })
-        // the model is the session's main setting, so it is the title, as
-        // chat apps put it; effort and permissions live in the title's menu.
-        // the system draws the chevron, scales the text, and speaks it.
-        .navigationTitle(selection.choice.model.isEmpty ? "New Session" : selection.choice.model)
-        .navigationSubtitle(subtitle)
         .modifier(BrokenControls())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarTitleMenu { settings }
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
@@ -162,39 +167,59 @@ struct NewSessionView: View {
             case let .project(name): project.name = project.name ?? name
             case .all: break
             }
-            if let preset, chosen.isEmpty {
-                place = .repositories([preset])
-            }
             focused = true
         }
     }
 
     // MARK: settings
 
-    /// Under the model's name: the effort, and the permissions when they
-    /// are not the usual ones. A choice made in the menu has to show
-    /// somewhere: a session that will ask before each act, or may only
-    /// read, should not look like one with full access.
-    private var subtitle: String {
+    private var modelPicker: some View {
+        let name = selection.choice.model
+        let restriction = permissions == "ask" ? "Ask" : permissions == "read-only" ? "Read only" : nil
+        let title = [name.isEmpty ? "Model" : name, restriction].compactMap(\.self).joined(separator: " · ")
         let effort = selection.effort
-        let parts = [
-            effort.isEmpty ? nil : "\(effort.capitalized) effort",
-            permissions == "ask" ? "Asks before acting" : permissions == "read-only" ? "Read only" : nil,
-        ]
-        return parts.compactMap(\.self).joined(separator: " · ")
+        return Menu { settings } label: {
+            Chip(title, symbol: "cpu")
+        }
+        .accessibilityIdentifier("model-picker")
+        .accessibilityValue(effort.isEmpty ? "" : "\(effort.capitalized) effort")
     }
 
-    /// Where it runs, as small neutral capsules above the composer: the
-    /// machine, the project, and the folder, each a menu.
-    /// Centered under the question; a second line when they do not fit
-    /// on one, so every choice is in view. Nothing is chosen for the
-    /// person: each starts at its neutral answer.
+    /// Session settings above the composer, wrapping to fit the screen.
     private var chips: some View {
         // each pill's touch region stands 6pt past its capsule: the lines
         // are drawn 8pt apart, close to what separates two pills in a line.
         Flow(spacing: 6, lineSpacing: -4) {
+            StartProjectPicker(model: model, target: target?.id, project: $project, machine: $machine)
             Menu {
-                Picker("Machine", selection: $machine) {
+                // several can be chosen: each is a checkout of its own.
+                let inputs = repositories + chosen.filter { !repositories.contains($0) }
+                ForEach(inputs + [preset].compactMap(\.self).filter { !inputs.contains($0) }, id: \.self) { r in
+                    Toggle(r.label, isOn: picked(r))
+                }
+                Button("Add Repository…", systemImage: "plus") { addingRepository = true }
+            } label: {
+                Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
+            }
+            .menuActionDismissBehavior(.disabled)
+            modelPicker
+            computerPicker
+        }
+        .padding(.horizontal, 16)
+        // menus take the accent; context stays neutral, the accent is send's.
+        .tint(.primary)
+    }
+
+    @ViewBuilder private var computerPicker: some View {
+        if model.machines.count == 1 {
+            Chip(model.label(0), symbol: "desktopcomputer", showsMenu: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Computer")
+                .accessibilityValue(model.label(0))
+                .accessibilityIdentifier("computer-assigned")
+        } else if model.machines.count > 1 {
+            Menu {
+                Picker("Computer", selection: $machine) {
                     Text("Least busy").tag(URL?.none)
                     ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
                         Text(model.label(i)).tag(Optional(m.id))
@@ -203,44 +228,13 @@ struct NewSessionView: View {
             } label: {
                 Chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
             }
-            StartProjectPicker(model: model, target: target?.id, project: $project, machine: $machine)
-            // a folder on the machine and a repository are two ways to
-            // say where: a pill each. a repository gives the session a
-            // checkout of its own, so with one chosen there is no folder
-            // to pick.
-            if chosen.isEmpty {
-                Menu {
-                    Picker("Folder", selection: $place) {
-                        Text("Own folder").tag(Workplace.ownFolder)
-                        ForEach(shortcuts, id: \.path) { d in
-                            Text(d.label(among: shortcuts)).tag(Workplace.directory(d.path))
-                        }
-                    }
-                } label: {
-                    Chip(placeName, symbol: "folder")
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
-            }
-            Menu {
-                // several can be chosen: each is a checkout of its own.
-                ForEach(repositories, id: \.self) { r in
-                    Toggle(r.label, isOn: picked(r))
-                }
-                Button("Add Repository…", systemImage: "plus") { addingRepository = true }
-            } label: {
-                Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
-            }
-            .menuActionDismissBehavior(.disabled)
         }
-        .padding(.horizontal, 16)
-        // menus take the accent; context stays neutral, the accent is send's.
-        .tint(.primary)
     }
 
     // MARK: composer
 
     private var canStart: Bool {
-        !starting && target != nil && (resumes || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !starting && target != nil && (resumes || !field.draft.message.isEmpty)
     }
 
     /// A kept text attempt the page still asks for: Start resumes it, with
@@ -266,11 +260,6 @@ struct NewSessionView: View {
 
     private func name(of url: URL?) -> String {
         model.machines.firstIndex { $0.id == url }.map(model.label) ?? "a machine"
-    }
-
-    /// Recent checkouts on the machine the session would run on.
-    private var shortcuts: [Directory] {
-        model.recentDirectories.filter { $0.server == target?.id }
     }
 
     private var repositories: [EvClient.Repository] {
@@ -306,7 +295,7 @@ struct NewSessionView: View {
         do {
             let (session, done) = try await create(on: target, live: live, draft: draft)
             let (machine, sent) = (done.machine, done.prompt)
-            let message = sent?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let message = sent?.message ?? ""
             // the session sends its first message itself, shown at once and
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
@@ -428,25 +417,33 @@ private extension NewSessionView {
         }
         attempt.pairing = client.endpoint
         self.attempt = attempt
+        let session: SessionInfo
         do {
-            let session = try await send(on: client, attempt)
-            self.attempt = nil
-            return (session, attempt)
+            session = try await send(on: client, attempt)
         } catch {
             let finished = await attempt.settle(after: error) { _ = try await client.session($0) }
             self.attempt = finished ? nil : attempt
             throw error
         }
+        if attempt.prompt?.plans == true {
+            guard attempt.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+            // keep this attempt if Plan mode fails: a retry uses the session already created.
+            try await client.command(session.id, .setPlanning(true))
+        }
+        self.attempt = nil
+        return (session, attempt)
     }
 
     /// One try of the start's request; from repositories, step by step.
     func send(on client: EvClient, _ attempt: Attempt) async throws -> SessionInfo {
         let (id, project, permissions) = (attempt.id, attempt.projectID, attempt.permissions)
         let settings = attempt.settings ?? StartSettings(selection, usual: usualName)
-        let place: EvClient.Place
         switch attempt.place {
-        case .ownFolder: place = .ownFolder
-        case let .directory(path): place = .directory(path)
+        case .ownFolder:
+            return try await client.createSession(
+                id: id, place: .ownFolder, project: project, permissions: permissions,
+                provider: settings.provider, model: settings.model, effort: settings.effort
+            )
         case let .repositories(repositories):
             let steps = client.createSession(
                 id: id, from: repositories, project: project, permissions: permissions,
@@ -461,16 +458,12 @@ private extension NewSessionView {
             // the stream throws when it ends without a session.
             throw URLError(.badServerResponse)
         }
-        return try await client.createSession(
-            id: id, place: place, project: project, permissions: permissions,
-            provider: settings.provider, model: settings.model, effort: settings.effort
-        )
     }
 }
 
 /// What the session runs on: a model by its provider, and its effort.
 private extension NewSessionView {
-    /// The title's menu: the model inline, effort and permissions beneath.
+    /// The model inline, with effort and permissions beneath it.
     /// Each row is a provider's model, so a name two providers share is
     /// two rows, and the tap says which.
     @ViewBuilder
@@ -570,13 +563,6 @@ private extension NewSessionView {
 
 /// How the place a session starts in is named and chosen.
 private extension NewSessionView {
-    var placeName: String {
-        switch place {
-        case .ownFolder, .repositories: "Own folder"
-        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
-        }
-    }
-
     var chosen: [EvClient.Repository] {
         place.chosen
     }
