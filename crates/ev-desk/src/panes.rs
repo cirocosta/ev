@@ -6,6 +6,7 @@
 mod tree;
 
 use ev_draw::geom::Size;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 pub(crate) use tree::{Axis, Divider, Layout, MAX_DEPTH, SplitTree};
 
@@ -82,10 +83,12 @@ impl Pane {
 #[derive(Clone)]
 pub struct Arrangement {
     panes: Vec<Pane>,
+    indices: FxHashMap<PaneId, usize>,
     command: PaneId,
     next_id: u64,
     reserved: Vec<u64>,
     tree: SplitTree,
+    layout_revision: u64,
 }
 
 impl Default for Arrangement {
@@ -97,15 +100,21 @@ impl Default for Arrangement {
                 selected: None,
                 width: DEFAULT_WIDTH,
             }],
+            indices: [(PaneId(1), 0)].into_iter().collect(),
             command: PaneId(1),
             next_id: 2,
             reserved: Vec::new(),
             tree: SplitTree::Leaf(PaneId(1)),
+            layout_revision: 0,
         }
     }
 }
 
 impl Arrangement {
+    pub(crate) fn layout_revision(&self) -> u64 {
+        self.layout_revision
+    }
+
     pub(crate) fn layout(&self, viewport: Size, scale: f32, out: &mut Layout) {
         self.tree.solve(viewport, scale, out);
     }
@@ -169,18 +178,31 @@ impl Arrangement {
         }
         self.panes
             .sort_by_key(|pane| order.iter().position(|id| *id == pane.id));
+        self.reindex();
         self.tree = tree;
         self.sync_widths();
     }
 
     fn prune(&mut self) {
+        self.reindex();
         self.tree
-            .retain(&mut |id| self.panes.iter().any(|pane| pane.id == id).then_some(id));
+            .retain(&mut |id| self.indices.contains_key(&id).then_some(id));
         self.sync_widths();
     }
 
     fn sync_widths(&mut self) {
         self.tree.leaf_widths(&mut self.panes);
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+    }
+
+    fn reindex(&mut self) {
+        self.indices.clear();
+        self.indices.extend(
+            self.panes
+                .iter()
+                .enumerate()
+                .map(|(index, pane)| (pane.id, index)),
+        );
     }
 
     /// Restores validated columns; unresolved resources stay outside this model.
@@ -240,6 +262,7 @@ impl Arrangement {
                 },
             });
         }
+        let layout_revision = self.layout_revision.wrapping_add(1);
         if panes.is_empty() {
             *self = Self::default();
             self.panes[0].id = PaneId(fresh(&mut next, &[]));
@@ -247,6 +270,8 @@ impl Arrangement {
             self.panes = panes;
         }
         self.tree = SplitTree::row(&self.panes);
+        self.layout_revision = layout_revision;
+        self.reindex();
         self.next_id = next;
         self.reserved = reserved;
         self.command = focused
@@ -296,7 +321,7 @@ impl Arrangement {
     }
 
     pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.panes.iter().find(|pane| pane.id == id)
+        self.index(id).map(|index| &self.panes[index])
     }
 
     pub fn placement(&self, resource: Resource) -> Option<PaneId> {
@@ -521,6 +546,7 @@ impl Arrangement {
         let next = self.neighbor(at, direction);
         self.tree.swap(origin, self.panes[next].id);
         self.panes.swap(at, next);
+        self.reindex();
         self.sync_widths();
         true
     }
@@ -539,10 +565,10 @@ impl Arrangement {
         };
         let target = self.panes[next].id;
         let mut source = self.panes.remove(at);
+        self.prune();
         let next = self.index(target).expect("neighbor remains");
         self.panes[next].tabs.append(&mut source.tabs);
         self.panes[next].selected = source.selected.or(self.panes[next].selected);
-        self.prune();
         self.command = target;
         Some(target)
     }
@@ -566,11 +592,12 @@ impl Arrangement {
         }
         self.panes[at].width = width.clamp(MIN_WIDTH, MAX_WIDTH);
         self.tree.set_leaf_width(id, self.panes[at].width);
+        self.layout_revision = self.layout_revision.wrapping_add(1);
         true
     }
 
     fn index(&self, id: PaneId) -> Option<usize> {
-        self.panes.iter().position(|pane| pane.id == id)
+        self.indices.get(&id).copied()
     }
 
     fn neighbor(&self, at: usize, direction: Direction) -> usize {
@@ -618,6 +645,7 @@ impl Arrangement {
                 },
             },
         );
+        self.reindex();
         self.sync_widths();
         Some(id)
     }

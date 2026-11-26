@@ -7,6 +7,7 @@ use ev_draw::instance::Instance;
 use ev_host::{Button, Cursor, Event, PointerKind, ScrollPhase, ScrollUnit};
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, EventCx, Id, PaintCx, Role, Sizing, Style, Ui};
+use rustc_hash::FxHashSet;
 
 use crate::app::Desk;
 use crate::chrome::controls::{IconButton, icon_button};
@@ -53,7 +54,10 @@ fn divider_node(pane: PaneId) -> Id {
 #[derive(Default)]
 pub(crate) struct Workbench {
     pub layout: Layout,
+    layout_input: Option<(Size, f32, u64)>,
+    layout_viewport: Size,
     pub visible: Vec<Resource>,
+    visible_resources: FxHashSet<Resource>,
     pub facts: Vec<SessionKey>,
     pub details: Vec<SessionKey>,
     pub viewport: Rect,
@@ -98,6 +102,23 @@ impl Scroll {
 }
 
 impl Workbench {
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.layout_input = None;
+    }
+
+    fn layout_viewport(&mut self, panes: &Arrangement, size: Size, scale: f32) -> Size {
+        let key = (size, scale, panes.layout_revision());
+        if self.layout_input != Some(key) {
+            self.layout_viewport = solve_viewport(panes, size, scale, &mut self.layout);
+            self.layout_input = Some(key);
+        }
+        self.layout_viewport
+    }
+
+    pub(crate) fn is_visible(&self, resource: Resource) -> bool {
+        self.visible_resources.contains(&resource)
+    }
+
     pub(crate) fn reveal_command(&mut self, pane: PaneId) {
         self.reveal = Some(pane);
     }
@@ -173,12 +194,9 @@ impl Desk {
         };
         let width = (snap(ui.input().size.w) - left).max(0.0);
         let height = snap(ui.input().size.h);
-        let viewport = solve_viewport(
-            &self.panes,
-            Size::new(width, height),
-            scale,
-            &mut self.workbench.layout,
-        );
+        let viewport = self
+            .workbench
+            .layout_viewport(&self.panes, Size::new(width, height), scale);
         let command = (self.panes.command(), self.command_resource());
         if self.workbench.command != Some(command)
             || viewport.w < self.workbench.viewport.w
@@ -239,6 +257,7 @@ impl Desk {
             }
         });
         self.workbench.visible.clear();
+        self.workbench.visible_resources.clear();
         self.workbench.facts.clear();
         self.workbench.details.clear();
         if !self.covered() {
@@ -250,6 +269,7 @@ impl Desk {
                     && let Some(resource) = pane.selected()
                 {
                     self.workbench.visible.push(resource);
+                    self.workbench.visible_resources.insert(resource);
                     if let Resource::View(serial) = resource
                         && let Some(view) = self.views.get(serial)
                     {
@@ -495,7 +515,7 @@ impl Desk {
             return;
         };
         let selected = pane.selected();
-        let visible = selected.is_some_and(|resource| self.workbench.visible.contains(&resource));
+        let visible = selected.is_some_and(|resource| self.workbench.is_visible(resource));
         let focused = selected.is_some() && selected == self.workbench.focused;
         let source = self.dragging_pane() == Some(id);
         let header_focus = self.workbench.focused_pane == Some(id);
