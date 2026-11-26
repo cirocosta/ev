@@ -23,6 +23,7 @@
         @State private var attachments: [Attachment] = []
         @State private var answering: Question?
         @State private var live = LiveVoice()
+        @State private var keyboardTop: CGFloat?
 
         private static let server = URL(string: "http://gallery.test:7448#toronto-ev")!
 
@@ -52,6 +53,18 @@
                         .navigationTitle("A session")
                         .navigationBarTitleDisplayMode(.inline)
                 }
+            }
+            .background(alignment: .topLeading) {
+                KeyboardBoundary(top: $keyboardTop).frame(width: 0, height: 0)
+            }
+            .overlay(alignment: .topLeading) {
+                Text("Keyboard top")
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("keyboard-top")
+                    .accessibilityValue(keyboardTop.map { String(describing: $0) } ?? "hidden")
             }
             .task {
                 switch part {
