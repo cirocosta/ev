@@ -11,6 +11,8 @@ struct GoalBar: View {
     @State private var showing = false
 
     var body: some View {
+        let title = Self.title(of: goal.objective)
+        let standing = Self.standing(goal, step: step)
         HStack(spacing: Space.close) {
             // the words open the goal whole: a bar has room for a line of
             // it, and for the turn it is on, but not for what a turn is.
@@ -24,11 +26,11 @@ struct GoalBar: View {
                         .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: Space.hair) {
-                        Text(Self.title(of: goal.objective))
+                        Text(title)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Text(Self.standing(goal, step: step))
+                        Text(standing)
                             .font(.meta)
                             .foregroundStyle(Theme.inkDim)
                             .lineLimit(2)
@@ -43,7 +45,7 @@ struct GoalBar: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Goal: \(Self.title(of: goal.objective)). \(Self.standing(goal, step: step))")
+            .accessibilityLabel("Goal: \(title). \(standing)")
             .accessibilityHint("Shows the goal")
             Menu {
                 switch goal.status {
@@ -103,10 +105,18 @@ struct GoalBar: View {
     /// The objective in a line: its first line of words, without the
     /// marks of a plan's heading.
     nonisolated static func title(of objective: String) -> String {
-        let first = objective.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#*_` \t")) }
-            .first { !$0.isEmpty }
-        return first ?? objective
+        let decoration = CharacterSet(charactersIn: "#*_` \t")
+        var remaining = objective[...]
+        while !remaining.isEmpty {
+            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
+            let title = remaining[..<end].trimmingCharacters(in: decoration)
+            if !title.isEmpty {
+                return title
+            }
+            guard end != remaining.endIndex else { break }
+            remaining = remaining[remaining.index(after: end)...]
+        }
+        return objective
     }
 
     /// The step of the session's plan that is being worked on.

@@ -261,6 +261,9 @@ private func thread(_ voices: [String]) throws -> Transcript {
     #expect(GoalBar.title(of: "# Moon note plan\n\n## Objective\nCreate a file") == "Moon note plan")
     #expect(GoalBar.title(of: "\n  ship the flag  ") == "ship the flag")
     #expect(GoalBar.title(of: "**Fix** the test") == "Fix** the test")
+    #expect(GoalBar.title(of: "\u{2028}###\u{0085} _Plan title_\r\nNext") == "Plan title")
+    let onlyDecoration = "###\r\n ** \n"
+    #expect(GoalBar.title(of: onlyDecoration) == onlyDecoration)
     let working = Goal(plan: "x")
     // the step it is on, when the session keeps a plan; never a count
     // of turns, which says how many it may take and not how far it is.
