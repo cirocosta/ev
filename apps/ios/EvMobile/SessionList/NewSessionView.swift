@@ -319,23 +319,23 @@ struct NewSessionView: View {
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
             let ref = SessionRef(server: machine, id: session.id)
-            let (input, kept) = await FirstInputs.shared.start(message, for: ref)
             // the pairing it was sent on, or nothing: the draft stays.
-            let start = Started(ref: ref, message: message, input: input, live: live)
-            guard let landed = start.landing(after: done, current: model.client(for: machine)?.endpoint) else {
-                return error = StartPairing.replaced
-            }
+            let current = { model.client(for: machine)?.endpoint }
+            guard let written = await StartPairing.keep(message, for: ref, after: done, current: current),
+                  let landed = Started(ref: ref, message: message, input: written.id, live: live)
+                      .landing(after: done, current: current())
+            else { return error = StartPairing.replaced }
             guard showing.isOn(asked) else {
                 // this page no longer owns the screen, or left it and
                 // came back since the tap; it offers the session when it
                 // is in view. without its room: a microphone opens for a
                 // tap made in front of it.
-                waiting = Started(ref: ref, message: message, input: input, pairing: landed.pairing)
-                waitingDraft = kept ? sent : nil
+                waiting = Started(ref: ref, message: message, input: written.id, pairing: landed.pairing)
+                waitingDraft = written.kept ? sent : nil
                 return
             }
             started += 1
-            if kept {
+            if written.kept {
                 _ = field.consume(sent)
             }
             open(landed)
