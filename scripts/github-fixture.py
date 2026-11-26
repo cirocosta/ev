@@ -9,6 +9,9 @@ memory; with --lag, a created comment is listed only after that many
 seconds, as GitHub's index lags, and with --drop the first one is created
 and its reply is never sent.
 
+With --hold-counts PATH, an open-counts request creates PATH.requested and
+waits for PATH before answering. Other requests proceed independently.
+
 Point an ev server at it with $EV_HOME/github.json:
 
     {"token": "fixture", "repositories": ["fixture/app"],
@@ -23,6 +26,7 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 HEAD = "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912"
@@ -228,6 +232,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(201, pull)
         if path == "/graphql":
             if body.get("query", "").startswith("query OpenCounts"):
+                gate = state.get("hold_counts")
+                if gate is not None:
+                    gate.with_name(gate.name + ".requested").touch()
+                    deadline = time.monotonic() + 25
+                    while not gate.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    if not gate.exists():
+                        gate.with_name(gate.name + ".expired").touch()
+                        return self.reply(504, {"message": "counts gate expired"})
                 return self.reply(200, {"data": {"repository": {
                     "issues": {"totalCount": sum(issue["state"] == "open" for issue in ISSUES)},
                     "pullRequests": {"totalCount": sum(pull["state"] == "open" for pull in PULLS)},
@@ -259,8 +272,10 @@ def main():
     parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
     parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
     parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
+    parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
+    state["hold_counts"] = args.hold_counts
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"fixture GitHub on http://127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
