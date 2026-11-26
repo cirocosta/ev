@@ -195,11 +195,18 @@ fn inline_header_keys_stay_with_the_second_pane_and_skip_clipped_controls() {
     rig.resize(1400.0, 700.0);
     let root = rig.desk().active_key().unwrap().clone();
     let left = rig.desk().panes().command();
-    rig.desk().open_session_beside(left, &SessionKey::new("alpha", "beta"));
+    rig.desk()
+        .open_session_beside(left, &SessionKey::new("alpha", "beta"));
     let controls = |rig: &Rig, label| {
-        rig.script.handler().geometry().iter().filter(|node| {
-            node.label() == label && node.role() == ev_ui::Role::Button && node.focusable()
-        }).map(|node| (node.id(), node.rect())).collect::<Vec<_>>()
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .filter(|node| {
+                node.label() == label && node.role() == ev_ui::Role::Button && node.focusable()
+            })
+            .map(|node| (node.id(), node.rect()))
+            .collect::<Vec<_>>()
     };
     for key in [SessionKey::new("alpha", "beta"), root] {
         rig.desk().open_session(&key);
@@ -227,11 +234,16 @@ fn inline_header_keys_stay_with_the_second_pane_and_skip_clipped_controls() {
     assert_eq!(visited.len(), 2);
     assert_eq!(focused(&mut rig), Some(sources[1].0));
     rig.key(Key::Enter, Modifiers::NONE, 0);
-    rig.settle("second pane shows source", |desk| desk.feed().is_some_and(|feed| {
-        feed.view().surface().shown_rows().any(|row| row.chunk.is_some_and(|chunk| {
-            chunk.hit_rect(Hit::Source.id()).is_some() && chunk.hit_rect(ev_ui::LINK | (16 << 32)).is_none()
-        }))
-    }));
+    rig.settle("second pane shows source", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.view().surface().shown_rows().any(|row| {
+                row.chunk.is_some_and(|chunk| {
+                    chunk.hit_rect(Hit::Source.id()).is_some()
+                        && chunk.hit_rect(ev_ui::LINK | (16 << 32)).is_none()
+                })
+            })
+        })
+    });
     assert_eq!(controls(&rig, "Source"), sources[..1]);
     assert_eq!(controls(&rig, "Diagram")[0].0, sources[1].0);
     assert_eq!(controls(&rig, "Expand"), expands[..1]);
@@ -245,10 +257,17 @@ fn inline_header_keys_stay_with_the_second_pane_and_skip_clipped_controls() {
     assert_eq!(focused(&mut rig), Some(expands[1].0));
 
     rig.resize(690.0, 700.0);
-    rig.send(Event::Scroll(Scroll::new((600.0, 0.0), ScrollUnit::Pixels)
-        .with_position((500.0, 50.0)).with_phase(ScrollPhase::Began)));
+    rig.send(Event::Scroll(
+        Scroll::new((600.0, 0.0), ScrollUnit::Pixels)
+            .with_position((500.0, 50.0))
+            .with_phase(ScrollPhase::Began),
+    ));
     rig.pump();
-    assert!(!controls(&rig, "Expand").iter().any(|(id, _)| *id == expands[1].0));
+    assert!(
+        !controls(&rig, "Expand")
+            .iter()
+            .any(|(id, _)| *id == expands[1].0)
+    );
 }
 
 #[test]
