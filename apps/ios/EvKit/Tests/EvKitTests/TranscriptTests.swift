@@ -421,14 +421,14 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
         call(
             "b",
             "shell",
-            #"{"command":"make test | tail -3; echo done"}"#,
+            #"{"command":"make test | tail -3 || true && pwd; echo done"}"#,
             result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#
         ),
         call("c", "edit_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
         call(
             "d",
             "shell",
-            #"{"command":"make test"}"#,
+            #"{"command":"make test alpha beta gamma delta epsilon zeta"}"#,
             result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
         ),
     ]
@@ -439,7 +439,7 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
         "Read EvKit/Client.swift",
         "Ran make test (exit 2)",
         "Edited EvKit/Client.swift",
-        "Ran make test",
+        "Ran make test alpha beta gamma delta",
     ])
     #expect(digest.after == "The client now retries.")
     #expect(digest.prompt.hasSuffix("What the agent said afterwards: The client now retries.\n\nAnswer:"))
