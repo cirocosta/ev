@@ -199,6 +199,22 @@ public final class EvClient: Sendable {
         try await send(request("/v1/projects"), as: [Project].self)
     }
 
+    /// Retain the ID when retrying a create whose reply may have been lost.
+    public func createProject(id: String, name: String) async throws -> Project {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "definition": ["id": id, "name": name],
+            "previous": NSNull(),
+        ])
+        do {
+            return try await send(request("/v1/projects/\(id)", method: "PUT", body: body), as: Project.self)
+        } catch let error as EvError where error.status == 409 && error.code == "conflict" {
+            if let existing = try? await projects().first(where: { $0.id == id && $0.name == name }) {
+                return existing
+            }
+            throw error
+        }
+    }
+
     public func sessions() async throws -> [SessionInfo] {
         try await send(request("/v1/sessions"), as: [SessionInfo].self)
     }
