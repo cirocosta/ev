@@ -285,7 +285,11 @@ impl Service {
             .admit(settings.warm_pull_requests_per_hour)?;
         let slot = warm.slots.get_mut(repo).expect("slot just inserted");
         slot.last_attempt = Some(Instant::now());
-        let etag = slot.snapshot.as_ref().and_then(|s| s.etag.clone());
+        let checked = slot
+            .snapshot
+            .as_ref()
+            .and_then(|s| Some((Arc::clone(&s.page), s.etag.clone()?)));
+        let etag = checked.as_ref().map(|(_, tag)| tag.clone());
         let denial = slot.denial;
         let (done, flight) = watch::channel(());
         slot.flight = Some(flight.clone());
@@ -295,7 +299,7 @@ impl Service {
             let update = service
                 .pull_page(&settings, &rate_key, &repo, 1, etag)
                 .await
-                .and_then(|answer| prepare(&repo, &answer));
+                .and_then(|answer| prepare(&repo, &answer, checked));
             let current = service.confirm_scope(&repo, &scope).await;
             drop(permit);
             let mut warm = crate::lock(&service.warm);
@@ -589,16 +593,83 @@ fn render_first(
 
 type Etag = reqwest::header::HeaderValue;
 
-fn prepare(repo: &str, answer: &Answer) -> Result<(Option<Snapshot>, Option<Etag>)> {
-    let etag = answer
+// accept the GitHub pagination format here; unsupported metadata must not
+// turn into a claim that the list ends on this page.
+fn conditional_next(headers: &reqwest::header::HeaderMap) -> Result<Option<u32>> {
+    let invalid = || SessionError::unavailable("GitHub returned unusable pull request pagination");
+    let mut next = None;
+    for field in headers.get_all(reqwest::header::LINK) {
+        for link in field.to_str().map_err(|_| invalid())?.split(',') {
+            let (target, params) = link.trim().split_once('>').ok_or_else(invalid)?;
+            let target = target.strip_prefix('<').ok_or_else(invalid)?;
+            let url = reqwest::Url::parse(target).map_err(|_| invalid())?;
+            if !matches!(url.scheme(), "https" | "http") || url.host().is_none() {
+                return Err(invalid());
+            }
+            let rel = params.trim().strip_prefix(';').ok_or_else(invalid)?.trim();
+            match rel {
+                "rel=\"first\"" | "rel=first" | "rel=\"prev\"" | "rel=prev" | "rel=\"last\""
+                | "rel=last" => (),
+                "rel=\"next\"" | "rel=next" => {
+                    if next.is_some() {
+                        return Err(invalid());
+                    }
+                    let expected = list_query("open", 1);
+                    for (key, value) in url.query_pairs() {
+                        if key == "page" && next.is_none() {
+                            next = Some(
+                                value
+                                    .parse()
+                                    .ok()
+                                    .filter(|page| *page > 1)
+                                    .ok_or_else(invalid)?,
+                            );
+                        } else if key == "page"
+                            || !expected.iter().any(|(k, v)| *k == key && *v == value)
+                        {
+                            // tails reconstruct the original list query, not an arbitrary link.
+                            return Err(invalid());
+                        }
+                    }
+                    if next.is_none() {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    Ok(next)
+}
+
+fn prepare(
+    repo: &str,
+    answer: &Answer,
+    checked: Option<(Arc<Value>, Etag)>,
+) -> Result<(Option<Snapshot>, Option<Etag>)> {
+    let mut etag = answer
         .headers
         .get("etag")
         .filter(|tag| tag.len() <= 1024)
         .cloned();
-    if answer.status == StatusCode::NOT_MODIFIED {
-        return Ok((None, etag));
-    }
-    let page = pull_reply(repo, 1, answer)?;
+    let page = if answer.status == StatusCode::NOT_MODIFIED {
+        let (old, validator) = checked.ok_or_else(|| {
+            SessionError::unavailable("GitHub returned 304 without a saved pull request page")
+        })?;
+        if !answer.headers.contains_key(reqwest::header::LINK) {
+            return Ok((None, etag));
+        }
+        let next = json!(conditional_next(&answer.headers)?);
+        if old["next"] == next {
+            return Ok((None, etag));
+        }
+        let mut page = Arc::unwrap_or_clone(old);
+        page["next"] = next;
+        etag = etag.or(Some(validator));
+        page
+    } else {
+        pull_reply(repo, 1, answer)?
+    };
     let bytes = page.to_string();
     if bytes.len() > 128 << 10 {
         return Err(SessionError::unavailable(
@@ -628,11 +699,6 @@ fn publish(slot: &mut Slot, page: &mut Option<Snapshot>, etag: Option<Etag>) {
     if !unchanged {
         // drop the displaced page after releasing the shared cache lock.
         std::mem::swap(&mut slot.snapshot, page);
-    } else if page.is_none() && slot.snapshot.as_ref().is_none_or(|s| s.etag.is_none()) {
-        slot.fail(SessionError::unavailable(
-            "GitHub returned 304 without a saved pull request page",
-        ));
-        return;
     }
     let snapshot = slot
         .snapshot

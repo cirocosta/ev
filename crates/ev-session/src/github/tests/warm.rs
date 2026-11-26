@@ -23,7 +23,18 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
     let tag = format!("\"{tag}\"");
     if request.etag.as_deref() == Some(&tag) {
         world.listed = Some(world.listed.unwrap_or_default() + 1);
-        return Reply::Headers(304, String::new(), Value::Null);
+        let headers = match phase {
+            "link-last" => format!(
+                "Link: <{url}{PULLS}?page=02>; rel=\"next\", <{url}{PULLS}?page=9>; rel=\"last\"\r\n"
+            ),
+            "link-next" => format!("Link: <{url}{PULLS}?page=3>; rel=\"next\"\r\n"),
+            "link-end" => format!("Link: <{url}{PULLS}?page=1>; rel=\"first\"\r\n"),
+            "link-cursor" => format!("Link: <{url}{PULLS}?cursor=abc>; rel=\"next\"\r\n"),
+            "link-mixed" => format!("Link: <{url}{PULLS}?page=3&cursor=abc>; rel=\"next\"\r\n"),
+            "link-malformed" => "Link: broken\r\n".into(),
+            _ => String::new(),
+        };
+        return Reply::Headers(304, headers, Value::Null);
     }
     let headers = if page == "1" {
         format!("ETag: {tag}\r\nLink: <{url}{PULLS}?page=2>; rel=\"next\"\r\n")
@@ -184,6 +195,70 @@ fn warm_prefix_cannot_be_spliced_onto_a_live_tail() {
             .collect();
         assert_eq!(numbers, [3, 1, 2, 4]);
     });
+}
+
+#[test]
+fn conditional_pull_link_updates_only_meaningful_pagination() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let svc = Arc::new(service(&fixture, home.path(), "token"));
+    run(async {
+        let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        crate::lock(&fixture.world).extra = json!("link-last");
+        let same = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        assert_eq!(same["next"], 2);
+        assert_eq!(same["revision"], first["revision"]);
+        assert_eq!(same["paging"], first["paging"]);
+        assert_ne!(same["fetched_at"], first["fetched_at"]);
+
+        crate::lock(&fixture.world).extra = json!("hold-tail");
+        let held = tokio::spawn({
+            let svc = svc.clone();
+            async move {
+                svc.warm_pulls(OWNER, REPO, 2, false, first["paging"].as_str())
+                    .await
+            }
+        });
+        wait_for_reads(&fixture, 3).await;
+        crate::lock(&fixture.world).extra = json!("link-next");
+        let next = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        fixture.open_gate();
+        assert_eq!(next["next"], 3);
+        assert_eq!(next["items"], same["items"]);
+        assert_ne!(next["revision"], same["revision"]);
+        assert_ne!(next["paging"], same["paging"]);
+        assert_eq!(held.await.unwrap().unwrap_err().code, ErrorCode::Conflict);
+
+        crate::lock(&fixture.world).extra = json!("link-end");
+        let end = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        assert_eq!(end["source"], "live");
+        assert!(end["next"].is_null());
+        assert!(end.get("paging").is_none());
+        assert_eq!(end["items"], next["items"]);
+        assert_ne!(end["revision"], next["revision"]);
+        assert_eq!(crate::lock(&fixture.world).listed, Some(3));
+    });
+}
+
+#[test]
+fn conditional_pull_link_hides_unusable_pagination_as_stale() {
+    for phase in ["link-cursor", "link-mixed", "link-malformed"] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let svc = Arc::new(service(&fixture, home.path(), "token"));
+        run(async {
+            let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            crate::lock(&fixture.world).extra = json!(phase);
+            let stale = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            assert_eq!(stale["stale"], true, "{phase}");
+            assert!(stale["next"].is_null());
+            assert!(stale.get("paging").is_none());
+            assert_eq!(stale["items"], first["items"]);
+            assert_eq!(stale["revision"], first["revision"]);
+            assert_eq!(stale["fetched_at"], first["fetched_at"]);
+            assert_eq!(fixture.count("GET", PULLS), 2);
+        });
+    }
 }
 
 async fn wait_for_reads(fixture: &Fixture, count: usize) {
