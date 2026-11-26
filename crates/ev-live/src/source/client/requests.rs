@@ -917,13 +917,17 @@ pub(super) async fn github_pulls(
                 PageRequest::First { revalidate } => (1, revalidate, None),
                 PageRequest::More { page, paging } => (page, false, paging),
             };
-            Reply::Page(
-                route
-                    .transport
-                    .github_pull_page(&scope.repository, page, revalidate, paging.as_deref())
-                    .await
-                    .map_err(client_error)?,
-            )
+            match route
+                .transport
+                .github_pull_page(&scope.repository, page, revalidate, paging.as_deref())
+                .await
+            {
+                Ok(page) => Reply::Page(page),
+                Err(error @ Error::Refused { status: 409, .. }) if paging.is_some() => {
+                    Reply::PagingConflict(client_error_text(&error).into_owned())
+                }
+                Err(error) => return Err(client_error(error)),
+            }
         }
         Request::Conversation(scope, number)
             if scope.machine == machine && scope.route == current =>

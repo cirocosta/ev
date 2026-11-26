@@ -30,5 +30,6 @@ pub enum PageRequest {
 pub enum Reply {
     Resolved(Scope),
     Page(PullPage),
+    PagingConflict(String),
     Conversation(PullConversation),
 }

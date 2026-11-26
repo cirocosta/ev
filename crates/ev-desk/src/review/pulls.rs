@@ -25,6 +25,7 @@ pub(super) struct Pulls {
     retry_at: Option<ev_host::Time>,
     retries: u32,
     page_error: Option<String>,
+    paging_conflict: bool,
     detail_error: Option<String>,
     loading_page: Option<PageRequest>,
     pub(super) start: Option<(Scope, u64)>,
@@ -104,6 +105,10 @@ impl Pulls {
             Ok(answer) => match &*answer {
                 Reply::Resolved(scope) if scope.route.is_current() => {
                     self.scope = Some(scope.clone());
+                }
+                Reply::PagingConflict(message) if page_lane => {
+                    self.page_error = Some(message.clone());
+                    self.paging_conflict = true;
                 }
                 Reply::Page(page) if valid(&page.repository) => {
                     if page.source.as_deref() == Some("loading") {
@@ -238,8 +243,13 @@ impl Pulls {
                         if let Some(error) = &self.page_error {
                             if retry(ui, styles, error, "Retry list") {
                                 self.page_error = None;
+                                let restart = PageRequest::First { revalidate: true };
                                 self.loading_page =
-                                    more.or(Some(PageRequest::First { revalidate: true }));
+                                    Some(if std::mem::take(&mut self.paging_conflict) {
+                                        restart
+                                    } else {
+                                        more.unwrap_or(restart)
+                                    });
                             }
                         } else if let Some(next) = more
                             && button(
