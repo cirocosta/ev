@@ -239,7 +239,9 @@ fn project_filter_keeps_fold_controls_and_search_only_temporarily_opens_the_bran
     let mut sessions = vec![parent];
     sessions.extend((1..=5).map(|n| changed(&format!("c{n}"), Some("p"), SessionStatus::Idle, -n)));
     let (mut rig, _later) = rig_with(sessions, 5);
-    rig.settle("the project catalog", |desk| !desk.project_choices().is_empty());
+    rig.settle("the project catalog", |desk| {
+        !desk.project_choices().is_empty()
+    });
 
     let (x, y) = fold_point(&mut rig);
     rig.click(x, y);

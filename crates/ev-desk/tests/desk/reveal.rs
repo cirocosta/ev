@@ -160,7 +160,9 @@ fn a_search_result_shows_the_project_of_its_hidden_parent() {
         summary("parent", None, Some("p1")),
         summary("worker", Some("parent"), None),
     ]);
-    rig.settle("the project catalog", |desk| !desk.project_choices().is_empty());
+    rig.settle("the project catalog", |desk| {
+        !desk.project_choices().is_empty()
+    });
     search(&mut rig, "worker");
 
     let worker = ev_desk::sidebar::row_id(&SessionKey::new("alpha", "worker"));
