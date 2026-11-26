@@ -264,7 +264,7 @@ impl Start {
     }
 
     fn can_retry(&self) -> bool {
-        self.retry
+        (self.retry && !self.sources.pending())
             || self.kind == Kind::Directory
             || self.prep.as_ref().is_some_and(|p| p.uncertain)
     }

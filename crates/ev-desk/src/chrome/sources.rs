@@ -101,7 +101,9 @@ impl Form {
         }
         let line = match self.kind {
             Kind::Git => {
-                if url.contains('#') || url.chars().any(char::is_whitespace) {
+                if url.contains('#')
+                    || (!url.starts_with('/') && url.chars().any(char::is_whitespace))
+                {
                     return Err(("Enter a Git URL without a branch or commit suffix.", URL));
                 }
                 let branch = self.branch.text().trim();
@@ -347,7 +349,7 @@ pub(crate) fn show(
         } else {
             "Add sources"
         };
-        let escaped = escape(ui, toggle);
+        let escaped = draft.open && !locked && escape(ui, toggle);
         if outline(
             ui,
             styles,
@@ -764,9 +766,11 @@ fn source_type(ui: &mut Ui, styles: &Styles, form: &mut Form) -> FieldOut {
             offset: Point::new(0.0, space::S4),
         };
         let mut picked = None;
+        let mut menu_focused = false;
         ui.floating(Id::new("menu"), anchor, &panel, |ui| {
             for (at, kind) in Kind::ALL.into_iter().enumerate() {
                 let id = Id::new("option").with(at as u64);
+                menu_focused |= ui.focused() == Some(ui.scoped(id));
                 if (pressed || down) && kind == form.kind {
                     ui.focus(id);
                 }
@@ -791,6 +795,9 @@ fn source_type(ui: &mut Ui, styles: &Styles, form: &mut Form) -> FieldOut {
             form.kind = kind;
             form.menu = false;
             ui.focus(trigger);
+            ui.request_frame();
+        } else if !pressed && !down && !menu_focused && ui.focused() != Some(ui.scoped(trigger)) {
+            form.menu = false;
             ui.request_frame();
         }
     });

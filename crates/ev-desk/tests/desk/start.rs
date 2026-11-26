@@ -301,6 +301,36 @@ fn sources_tab_in_folder_first_order_on_narrow_home_without_moving_the_message()
 }
 
 #[test]
+fn source_type_menu_closes_when_tab_leaves_the_options() {
+    let (mut rig, _) = rig();
+    rig.click_label("Add sources");
+    tab(&mut rig);
+    rig.enter(false);
+    assert!(rig.center_of("Jira ticket").is_some());
+    for _ in 0..16 {
+        if rig.center_of("Jira ticket").is_none() {
+            return;
+        }
+        tab(&mut rig);
+    }
+    panic!("the source type menu stayed open after focus left");
+}
+
+#[test]
+fn a_local_git_path_with_spaces_can_be_renamed_in_the_form() {
+    let (mut rig, ledger) = rig();
+    batch(&mut rig, "Add sources");
+    rig.type_text("code=git:/work/My Repo#main");
+    rig.click_label("Apply batch");
+    rig.click_label("Edit code");
+    rig.cmd('a', code::A);
+    rig.type_text("renamed");
+    rig.click_label("Save source");
+    assert!(rig.center_of("Edit renamed").is_some());
+    nothing_created(&ledger);
+}
+
+#[test]
 fn source_form_adds_edits_and_removes_in_order() {
     let (mut rig, ledger) = rig();
     rig.click_label("Add sources");
