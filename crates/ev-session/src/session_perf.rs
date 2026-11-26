@@ -554,8 +554,12 @@ impl SubscriberWalk {
 #[test]
 #[ignore = "manual two-CPU teardown latency measurement"]
 fn bench_subscriber_drop() {
-    println!("\n== Subscription drop latency, with an idle registry or during its sender walk");
-    println!("   watchers include the departing subscriber; timings are in nanoseconds");
+    println!("\n== Phase-sampled end-to-end subscription drop latency");
+    println!("   watcher counts include the departing subscriber and timings are in nanoseconds");
+    println!("   walk_observed reads the phase before drop attempts the registry lock");
+    println!(
+        "   idle and walk_observed use the same accepted pairs and share attempt and miss counts"
+    );
     perf::scratch_note();
     let root = perf::scratch("subscriber-drop");
     let manager = Manager::open(config(&root)).unwrap();
@@ -591,9 +595,7 @@ fn subscriber_drop(
         .collect();
     let walk = &session.subscriber_walk;
     let publish = || session.broadcast(&mut lock(&session.inner), event.clone());
-    let mut idle = Vec::with_capacity(SAMPLES);
-    let mut contended = Vec::with_capacity(SAMPLES);
-    std::thread::scope(|scope| {
+    let (attempts, mut idle, mut walk_samples) = std::thread::scope(|scope| {
         let (send, pending) = flume::bounded::<(Subscription, bool)>(0);
         let (complete, completed) = flume::bounded(0);
         scope.spawn(move || {
@@ -602,11 +604,11 @@ fn subscriber_drop(
                     walk.arm_and_wait();
                 }
                 let started = Instant::now();
-                // Read the phase after taking the timestamp. A publisher can
-                // finish before the timestamp, especially at small fanouts.
-                let overlaps = contend && walk.0.load(Ordering::Acquire) == SubscriberWalk::WALKING;
+                // sample the phase inside the timer. The walk can finish
+                // between this read and the lock attempt in Drop.
+                let observed = contend && walk.0.load(Ordering::Acquire) == SubscriberWalk::WALKING;
                 drop(subscription);
-                if complete.send((started.elapsed(), overlaps)).is_err() {
+                if complete.send((started.elapsed(), observed)).is_err() {
                     break;
                 }
             }
@@ -614,7 +616,7 @@ fn subscriber_drop(
         let trial = |contend: bool| {
             let departing = session.subscribe(cursor).unwrap();
             if !contend {
-                // Give the idle drop the same queued frame as the overlapping drop.
+                // give the idle drop the same queued frame as the phase-sampled drop.
                 publish();
             }
             send.send((departing, contend)).unwrap();
@@ -635,33 +637,64 @@ fn subscriber_drop(
             assert_eq!(lock(&session.subscribers).senders.len(), remaining.len());
             result
         };
-        for attempt in 0..WARMUP + ATTEMPTS {
-            let ((control, _), (sample, overlaps)) = if attempt.is_multiple_of(2) {
-                (trial(false), trial(true))
-            } else {
-                let during_walk = trial(true);
-                (trial(false), during_walk)
-            };
-            if attempt < WARMUP {
-                continue;
-            }
+        sample_subscriber_drops(WARMUP, SAMPLES, ATTEMPTS, trial)
+    });
+    report_subscriber_drop("idle", watchers, attempts, &mut idle);
+    report_subscriber_drop("walk_observed", watchers, attempts, &mut walk_samples);
+    assert_eq!(
+        walk_samples.len(),
+        SAMPLES,
+        "too few walk observations at {watchers} watchers; run on at least two available CPUs"
+    );
+}
+
+fn sample_subscriber_drops(
+    warmup: usize,
+    samples: usize,
+    limit: usize,
+    mut trial: impl FnMut(bool) -> (Duration, bool),
+) -> (usize, Vec<Duration>, Vec<Duration>) {
+    let mut attempts = 0;
+    let mut idle = Vec::with_capacity(samples);
+    let mut walk_samples = Vec::with_capacity(samples);
+    for attempt in 0..warmup + limit {
+        let ((control, _), (sample, observed)) = if attempt.is_multiple_of(2) {
+            (trial(false), trial(true))
+        } else {
+            let walk_sample = trial(true);
+            (trial(false), walk_sample)
+        };
+        if attempt < warmup {
+            continue;
+        }
+        attempts += 1;
+        if observed {
             idle.push(control);
-            if overlaps {
-                contended.push(sample);
-                if contended.len() == SAMPLES {
-                    break;
-                }
+            walk_samples.push(sample);
+            if walk_samples.len() == samples {
+                break;
             }
         }
+    }
+    (attempts, idle, walk_samples)
+}
+
+#[test]
+fn subscriber_drop_samples_keep_only_paired_controls() {
+    let ns = Duration::from_nanos;
+    let mut controls = [ns(1), ns(2), ns(3), ns(4)].into_iter();
+    let mut walks = [(ns(5), true), (ns(6), true), (ns(7), false), (ns(8), true)].into_iter();
+    let (attempts, idle, walk_samples) = sample_subscriber_drops(1, 2, 4, |contend| {
+        if contend {
+            walks.next().unwrap()
+        } else {
+            (controls.next().unwrap(), false)
+        }
     });
-    let attempts = idle.len();
-    report_subscriber_drop("idle", watchers, attempts, &mut idle);
-    report_subscriber_drop("during_walk", watchers, attempts, &mut contended);
-    assert_eq!(
-        contended.len(),
-        SAMPLES,
-        "too few overlapping samples at {watchers} watchers; run on at least two available cores"
-    );
+    assert_eq!(attempts, 3);
+    assert_eq!(idle, [ns(2), ns(4)]);
+    assert_eq!(walk_samples, [ns(6), ns(8)]);
+    assert_eq!(attempts - walk_samples.len(), 1);
 }
 
 fn report_subscriber_drop(mode: &str, watchers: usize, attempts: usize, times: &mut [Duration]) {
