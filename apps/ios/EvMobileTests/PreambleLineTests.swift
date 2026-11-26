@@ -32,6 +32,43 @@ struct PreambleLineTests {
             FeedLine.lines(of: transcript.blocks)
         }
 
+        mutating func wait(_ id: String) throws {
+            try apply("approval", ["id": "ap-\(id)", "call_id": id, "tool": "shell", "effect": "Runs make \(id)"])
+        }
+
+        mutating func decide(_ id: String, approved: Bool = true) throws {
+            try apply("decision", ["approval": "ap-\(id)", "approved": approved])
+        }
+
+        /// Every place the feed shows the model's intent: as a run's label,
+        /// on a waiting call's card, or as a paragraph of its own.
+        func intents(_ text: String) -> Int {
+            lines.count {
+                switch $0.content {
+                case let .tools(tools, _, _): tools.first?.intent == text
+                case let .item(item):
+                    if case let .tool(t) = item.kind {
+                        t.intent == text
+                    } else {
+                        false
+                    }
+                case let .prose(.paragraph(p)): p == text
+                default: false
+                }
+            }
+        }
+
+        /// The waiting calls, as their cards hold them.
+        var cards: [ToolItem] {
+            lines.compactMap {
+                if case let .item(item) = $0.content, case let .tool(t) = item.kind {
+                    t
+                } else {
+                    nil
+                }
+            }
+        }
+
         /// The prose lines' text, in order.
         var prose: [String] {
             lines.compactMap {
@@ -84,6 +121,66 @@ struct PreambleLineTests {
         #expect(log.prose == ["Check the logs next."])
         #expect(log.runs.first?.after == "Check the logs next.")
         #expect(log.runs.first?.tools.first?.preamble == nil)
+    }
+
+    /// A labelled call that needs approval leaves its run for a card of
+    /// its own: the intent goes with it, shown once throughout, and the
+    /// decision and outcome are the call's as without a label.
+    @Test(arguments: [false, true])
+    func theIntentStaysOnceThroughAnApproval(carried: Bool) throws {
+        let intent = "Build the app."
+        func steps(phase: String?) throws -> [Log] {
+            var log = Log()
+            var seen: [Log] = []
+            try log.apply("turn.start", ["id": "t1"])
+            if carried {
+                try log.say(intent, phase: phase)
+                try log.apply("reasoning", ["turn": "t1", "duration_ms": 1200])
+                try log.say("", calls: ["a"])
+            } else {
+                try log.say(intent, phase: phase, calls: ["a"])
+            }
+            seen.append(log)
+            try log.wait("a")
+            seen.append(log)
+            try log.decide("a")
+            seen.append(log)
+            try log.result("a", failed: true)
+            seen.append(log)
+            return seen
+        }
+        let labelled = try steps(phase: "commentary")
+        let plain = try steps(phase: nil)
+        #expect(labelled.map { $0.intents(intent) } == [1, 1, 1, 1])
+        #expect(labelled.map { $0.prose.contains(intent) } == [false, false, false, false])
+        #expect(plain.map(\.prose) == Array(repeating: [intent], count: 4), "the control keeps it as prose")
+        // the card while it waits, the decision bar's call, the outcome.
+        #expect(labelled[1].cards.map(\.call.id) == ["a"])
+        #expect(labelled[1].cards.first?.intent == intent)
+        for (l, p) in zip(labelled, plain) {
+            #expect(l.cards.map(\.call.id) == p.cards.map(\.call.id))
+            #expect(l.cards.map(\.awaitsDecision) == p.cards.map(\.awaitsDecision))
+            #expect(l.transcript.pendingApproval?.id == p.transcript.pendingApproval?.id)
+            #expect(l.runs.map { $0.tools.map(\.approved) } == p.runs.map { $0.tools.map(\.approved) })
+            #expect(l.runs.map { $0.tools.count { $0.failed } } == p.runs.map { $0.tools.count { $0.failed } })
+        }
+        #expect(labelled[1].transcript.pendingApproval?.callID == "a")
+        #expect(labelled[3].runs.first?.tools.first?.failed == true)
+    }
+
+    /// A run that a waiting call splits says its intent once, at its start.
+    @Test func aSplitRunSaysItsIntentOnce() throws {
+        var log = Log()
+        try log.apply("turn.start", ["id": "t1"])
+        try log.say("Build and test.", phase: "commentary", calls: ["a", "b", "c"])
+        try log.result("a")
+        try log.wait("b")
+        #expect(log.runs.count == 2)
+        #expect(log.cards.map(\.call.id) == ["b"])
+        #expect(log.intents("Build and test.") == 1)
+        try log.decide("b")
+        #expect(log.runs.count == 1)
+        #expect(log.intents("Build and test.") == 1)
     }
 
     /// A labelled run has no phrase key, so its row never asks the model

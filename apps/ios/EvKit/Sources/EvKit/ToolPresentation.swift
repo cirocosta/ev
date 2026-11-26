@@ -230,6 +230,12 @@ public extension ToolItem {
     var awaitsDecision: Bool {
         approval != nil && approved == nil
     }
+
+    /// The model's intent as a row shows it: only on the first call its
+    /// preamble labels, so a run split around a waiting call says it once.
+    var intent: String? {
+        leads ? preamble : nil
+    }
 }
 
 /// What the feed shows: messages as they are, and each run of
@@ -324,5 +330,13 @@ public extension String {
     /// The first letter in upper case, the rest as written.
     var sentenceCased: String {
         prefix(1).uppercased() + dropFirst()
+    }
+}
+
+extension ToolCall {
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+        arguments = .null
     }
 }

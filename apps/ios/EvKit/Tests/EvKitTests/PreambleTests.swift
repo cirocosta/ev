@@ -87,6 +87,7 @@ struct PreambleTests {
         try log.turn("t1")
         try log.say("  Run the pairing tests.\n", phase: "commentary", calls: ["c1", "c2"])
         #expect(log.runs.map { $0.map(\.preamble) } == [["Run the pairing tests.", "Run the pairing tests."]])
+        #expect(log.runs.map { $0.map(\.intent) } == [["Run the pairing tests.", nil]], "shown once, at its start")
         #expect(log.prose.isEmpty, "the label is not also a message")
     }
 
@@ -99,6 +100,7 @@ struct PreambleTests {
         try log.think()
         try log.say("", calls: ["c1"])
         #expect(log.runs.map { $0.map(\.preamble) } == [["Check which files are present."]])
+        #expect(log.runs.map { $0.map(\.intent) } == [["Check which files are present."]])
         #expect(log.prose.isEmpty)
         // the thinking row between them stays where it was.
         #expect(log.transcript.blocks.contains {

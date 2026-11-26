@@ -76,6 +76,8 @@ final class GalleryTests: XCTestCase {
             Look(name: "light", appearance: .light), Look(name: "dark", appearance: .dark),
             Look(name: "large", appearance: .light, size: "UICTContentSizeCategoryAccessibilityL"),
         ]
+        // the simulator is shared: another run may have left it on its side.
+        XCUIDevice.shared.orientation = .portrait
         for look in looks {
             XCUIDevice.shared.appearance = look.appearance
             for section in sections {
