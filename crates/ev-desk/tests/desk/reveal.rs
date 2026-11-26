@@ -52,6 +52,16 @@ pub(super) fn projects() -> Vec<ev_protocol::WorkProject> {
         .into()
 }
 
+pub(super) fn projects_ready(desk: &Desk) -> bool {
+    [("p1", "Atlas"), ("p2", "Cedar")]
+        .into_iter()
+        .all(|(id, name)| {
+            desk.project_choices()
+                .iter()
+                .any(|(choice_id, choice_name)| choice_id == id && choice_name == name)
+        })
+}
+
 impl Source for Roster {
     fn work_projects(
         &self,
@@ -146,7 +156,7 @@ fn a_project_word_in_the_search_matches_the_sessions_of_that_project() {
         summary("c", None, Some("p2")),
     ]);
     rig.settle("all three and their project catalog", |desk| {
-        desk.sidebar().len() == 3 && !desk.project_choices().is_empty()
+        desk.sidebar().len() == 3 && projects_ready(desk)
     });
     search(&mut rig, "atlas");
     rig.settle("the search keeps one", |desk| desk.sidebar().len() == 1);
@@ -160,9 +170,7 @@ fn a_search_result_shows_the_project_of_its_hidden_parent() {
         summary("parent", None, Some("p1")),
         summary("worker", Some("parent"), None),
     ]);
-    rig.settle("the project catalog", |desk| {
-        !desk.project_choices().is_empty()
-    });
+    rig.settle("the project catalog", |desk| projects_ready(desk));
     search(&mut rig, "worker");
 
     let worker = ev_desk::sidebar::row_id(&SessionKey::new("alpha", "worker"));
