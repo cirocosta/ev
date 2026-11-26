@@ -25,7 +25,7 @@ struct NewSessionHeading: View {
 struct NewSessionModeMenu: View {
     let mode: Draft.Mode
     let color: Color
-    let select: (Draft.Mode?) -> Void
+    let select: @MainActor @Sendable (Draft.Mode?) -> Void
 
     var body: some View {
         Menu {

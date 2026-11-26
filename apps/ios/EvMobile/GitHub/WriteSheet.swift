@@ -527,7 +527,9 @@ private extension WriteSheet {
     }
 
     private func branchField(
-        _ label: String, field: Field, value: @escaping () -> String, set: @escaping (String) -> Void
+        _ label: String, field: Field,
+        value: @escaping @MainActor @Sendable () -> String,
+        set: @escaping @MainActor @Sendable (String) -> Void
     ) -> some View {
         TextField(label, text: Binding(get: value, set: set))
             .textInputAutocapitalization(.never)
