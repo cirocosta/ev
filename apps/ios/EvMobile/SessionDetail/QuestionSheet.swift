@@ -218,6 +218,9 @@ private struct OptionLabel: View {
     let option: QueryOption
     let multiple: Bool
     let selected: Bool
+    /// Off while an answer is out: the labels set their own colours, so
+    /// the system's dimming of a disabled button does not show.
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -250,6 +253,8 @@ private struct OptionLabel: View {
                     .opacity(selected ? 1 : 0)
             }
         }
+        // as the system dims a disabled control, the choice still legible.
+        .opacity(enabled ? 1 : 0.4)
     }
 }
 
