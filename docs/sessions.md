@@ -226,7 +226,10 @@ the session's status is STATUS; ev ask --id needs it idle; ev resume ID shows it
 `ev resume`. `--cwd` and `--permissions` are refused, so `last` always
 means the latest session of the current directory. Without `--id`,
 `ev ask` always creates a new session, and prints its ID on standard
-error as `ev: session ID`.
+error as `ev: session ID`. Plain `ev ask` also shows live status, such as
+MicroVM wake progress, when standard error is a terminal. This status
+never goes to standard output and is omitted with `--json` or redirected
+standard error.
 
 ## Read the result as JSON
 

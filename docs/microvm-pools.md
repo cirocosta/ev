@@ -106,7 +106,9 @@ A successful restart control does not replace the authenticated remote smoke
 above.
 
 A pool cannot be selected by labels or used as a default. No arbitrary OCI
-images, guest network, or direct `ev pod ID` login. Do not delete or rename
+images, guest network, or direct `ev pod ID` login. The CLI refuses pool
+logins locally; there is no server-side login check. Older clients that
+lack this guard are unsupported for MicroVM pools. Do not delete or rename
 the private state while it owns guests. To change pinned assets or slot
 geometry use a new named pool; removing old settings stops fresh admission,
 not final export and cleanup of an already owned generation. The server

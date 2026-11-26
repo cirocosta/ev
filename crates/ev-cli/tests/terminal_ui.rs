@@ -40,6 +40,108 @@ fn pty_script(script: &str, args: &[&str]) {
     );
 }
 
+#[test]
+fn ask_shows_live_wake_progress_only_on_plain_tty_stderr() {
+    pty_script(ASK_WAKE, &[&ev_protocol::API.to_string()]);
+}
+
+const ASK_WAKE: &str = r"
+import http.server, pty, queue, select, socketserver, subprocess, sys, threading, time
+binary, root, api = sys.argv[1:]
+os.makedirs(root+'/state')
+os.makedirs(root+'/home', mode=0o700)
+private_json('settings.json', {'tailscale': False})
+env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex')
+build = subprocess.check_output([binary, 'version'], env=env, text=True).split()[1]
+sid = '0123456789abcdef0123456789abcdef'
+path = '/v1/sessions/'+sid
+stamp = '2026-11-13T00:00:00Z'
+session = {'id': sid, 'cwd': '/', 'status': 'idle', 'updated': stamp}
+submitted = queue.Queue()
+release = threading.Event()
+start = 'Starting a new pod from the session\'s files'
+progress = 'Importing session files'
+class Handler(http.server.BaseHTTPRequestHandler):
+    def address_string(self):
+        return 'local fixture'
+    def reply(self, body, mime='application/json'):
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.end_headers()
+        self.wfile.write(body)
+    def frame(self, kind, seq=None, **payload):
+        event = dict(type=kind, time=stamp, **payload)
+        if seq is not None:
+            event['seq'] = seq
+        self.wfile.write(json.dumps(event).encode()+b'\n')
+    def do_GET(self):
+        if self.path.startswith(path+'/events?'):
+            self.reply(b'', 'application/x-ndjson')
+            self.frame('session', 1, session=session)
+            self.frame('live')
+            inp = submitted.get(timeout=5)
+            self.frame('input', 2, input=inp)
+            self.frame('turn.start', 3, turn_start={'id':'t1'})
+            self.frame('message', 4, message={'role':'user', 'text':inp['text'], 'input':inp['id']})
+            for activity in [start, start, progress, '', progress, '']:
+                self.frame('status', status={'activity':activity})
+            assert release.wait(10), 'ask never showed progress during wake'
+            self.frame('message', 5, message={'role':'assistant', 'text':'fixture answer'})
+            self.frame('turn.end', 6, turn_end={'id':'t1', 'status':'done'})
+        else:
+            body = {'/v1/info':{'api':int(api), 'build':build}, path:session, '/v1/sessions':[session]}[self.path]
+            self.reply(json.dumps(body).encode())
+    def do_POST(self):
+        assert self.path == path+'/commands', self.path
+        cmd = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        kind = cmd.pop('type')
+        if kind == 'input.submit':
+            submitted.put(cmd)
+        else:
+            assert kind == 'control.claim', cmd
+        self.reply(b'{}')
+server = socketserver.ThreadingUnixStreamServer(root+'/state/ev.sock', Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+for tty, as_json in [(True, False), (False, False), (True, True)]:
+    release.clear()
+    master, slave = pty.openpty()
+    args = [binary, 'ask', '--id', sid, 'wake'] + (['--json'] if as_json else [])
+    with subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=slave if tty else subprocess.PIPE) as process:
+        stderr = b''
+        try:
+            if tty and not as_json:
+                deadline = time.monotonic()+5
+                while stderr.count(progress.encode()) < 2 and time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.05)[0]:
+                        stderr += os.read(master, 4096)
+            during_wake = stderr
+            release.set()
+            stdout, piped = process.communicate(timeout=5)
+            if tty:
+                while select.select([master], [], [], 0)[0]:
+                    stderr += os.read(master, 4096)
+            else:
+                stderr = piped
+            assert process.returncode == 0, (stdout, stderr)
+            expected = [f'ev: session {sid}']
+            if tty and not as_json:
+                assert during_wake.count(progress.encode()) == 2, ('status while wake is pending', during_wake)
+                expected.extend(['ev: '+start, 'ev: '+progress, 'ev: '+progress])
+            assert stderr.decode().splitlines() == expected, stderr
+            if as_json:
+                result = json.loads(stdout)
+                assert (result['status'], result['answer']) == ('done', 'fixture answer'), result
+            else:
+                assert stdout == b'fixture answer\n', stdout
+        finally:
+            release.set()
+            if process.poll() is None:
+                process.kill()
+            os.close(slave)
+            os.close(master)
+";
+
 fn terminal_case(no_color: bool, compact: bool, detach: &str) {
     let color = if no_color { "plain" } else { "color" };
     let presentation = if compact { "compact" } else { "expanded" };
