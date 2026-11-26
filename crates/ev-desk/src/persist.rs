@@ -15,7 +15,7 @@
 //! survive a rewrite. Native column placement is resolved after resources
 //! register. Legacy flat setters remain available for older callers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
@@ -167,10 +167,19 @@ struct PerSession {
 
 #[derive(PartialEq, Clone)]
 struct SavedFolds {
-    expanded: BTreeSet<u64>,
-    collapsed: BTreeSet<u64>,
-    pending_group_reset: BTreeSet<u64>,
     compact: Compact,
+    folds: Arc<Folds>,
+    pending_group_reset: Arc<FxHashSet<u64>>,
+}
+
+impl SavedFolds {
+    fn snapshot(tab: &crate::feed::FeedTab, compact: Compact) -> Self {
+        Self {
+            compact,
+            folds: tab.folds(),
+            pending_group_reset: Arc::new(tab.pending_group_reset().clone()),
+        }
+    }
 }
 
 // independent switches of the model, not a state machine
@@ -534,30 +543,22 @@ impl Persist {
         compact: Compact,
         tabs: impl Iterator<Item = (&'a SessionKey, &'a crate::feed::FeedTab)>,
     ) {
+        let tabs: Vec<_> = tabs
+            .map(|(key, tab)| (key, SavedFolds::snapshot(tab, compact)))
+            .collect();
         let mut model = lock(&self.shared.model);
         model.file.content.state.activity_groups = Some(compact);
-        for (key, tab) in tabs {
-            save_folds(
-                &mut model,
-                key,
-                &tab.folds(),
-                tab.pending_group_reset(),
-                compact,
-            );
+        for (key, folds) in tabs {
+            save_folds(&mut model, key, folds);
         }
         self.touch(model);
     }
 
     /// Remembers the folds the reader chose in `key`.
     pub(crate) fn folds(&self, key: &SessionKey, tab: &crate::feed::FeedTab, compact: Compact) {
+        let folds = SavedFolds::snapshot(tab, compact);
         let mut model = lock(&self.shared.model);
-        if save_folds(
-            &mut model,
-            key,
-            &tab.folds(),
-            tab.pending_group_reset(),
-            compact,
-        ) {
+        if save_folds(&mut model, key, folds) {
             self.touch(model);
         }
     }
@@ -712,7 +713,7 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (layout, file, updates, seen) = {
+    let (layout, mut file, updates, seen, folds) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
@@ -724,6 +725,11 @@ fn write_now(
         model.dirty = false;
         let layout = serde_json::to_vec(&model.layout).ok();
         let file = merged(&model);
+        let folds: Vec<_> = model
+            .sessions
+            .iter()
+            .filter_map(|(key, entry)| Some((record_key(key), entry.folds.as_ref()?.clone())))
+            .collect();
         let updates = model
             .sessions
             .iter()
@@ -741,7 +747,7 @@ fn write_now(
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (layout, file, updates, seen)
+        (layout, file, updates, seen, folds)
     };
     #[cfg(test)]
     shared.gate.pass();
@@ -749,6 +755,13 @@ fn write_now(
     let destination = records.clone();
     let drafts = Arc::clone(&shared.drafts);
     let outcome = recorder.transact(&path, move || {
+        for (key, saved) in folds {
+            let state = file.content.state.sessions.entry(&key);
+            state.folds.expanded = saved.folds.expanded.iter().copied().collect();
+            state.folds.collapsed = saved.folds.collapsed.iter().copied().collect();
+            (state.compact, state.group_fold_epoch) = saved.compact.stamp();
+            state.pending_group_reset = saved.pending_group_reset.iter().copied().collect();
+        }
         lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
     });
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
@@ -892,14 +905,6 @@ fn merged(model: &Model) -> WorkbenchFile {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
         state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
         state.tail = entry.anchor.is_none();
-        if let Some(saved) = &entry.folds {
-            state.folds.expanded.clone_from(&saved.expanded);
-            state.folds.collapsed.clone_from(&saved.collapsed);
-            (state.compact, state.group_fold_epoch) = saved.compact.stamp();
-            state
-                .pending_group_reset
-                .clone_from(&saved.pending_group_reset);
-        }
         if let Some(chips) = &entry.chips {
             state.attachments.clone_from(chips);
         }
@@ -1136,19 +1141,7 @@ fn merge_placement(
     bench
 }
 
-fn save_folds(
-    model: &mut Model,
-    key: &SessionKey,
-    folds: &Folds,
-    pending: &FxHashSet<u64>,
-    compact: Compact,
-) -> bool {
-    let saved = SavedFolds {
-        expanded: folds.expanded.iter().copied().collect(),
-        collapsed: folds.collapsed.iter().copied().collect(),
-        pending_group_reset: pending.iter().copied().collect(),
-        compact,
-    };
+fn save_folds(model: &mut Model, key: &SessionKey, saved: SavedFolds) -> bool {
     let entry = model.sessions.entry(key.clone()).or_default();
     if entry.folds.as_ref() == Some(&saved) {
         return false;
@@ -1566,9 +1559,11 @@ mod tests {
             assert!(save_folds(
                 &mut model,
                 &key(2),
-                &folds,
-                &FxHashSet::default(),
-                Compact::default()
+                SavedFolds {
+                    compact: Compact::default(),
+                    folds: Arc::new(folds),
+                    pending_group_reset: Arc::default(),
+                }
             ));
             persist.touch(model);
             persist.draft(&key(2), "half a thought");
