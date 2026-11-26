@@ -898,7 +898,13 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
                 return None;
             }
             if placed(table, j) {
-                return Some((table.rect(j), table.clip[j]));
+                let rect = table.rect(j);
+                let rect = if table.has(at, flag::PAINTED_BUTTON) {
+                    snap_rect(rect, env.scale)
+                } else {
+                    rect
+                };
+                return Some((rect, table.clip[j]));
             }
             used_prev.set(true);
             let j = prev.find(id)?;
@@ -907,6 +913,11 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
         // the clip and rect belong to the same presentation, including fallback.
         let clip = match table.floats[k].clip_to {
             Some(id) => lookup(id)
+                .filter(|(rect, _)| {
+                    table.floats[k]
+                        .painted_width
+                        .is_none_or(|width| (width - rect.w).abs() < 0.01)
+                })
                 .map(|(rect, clip)| rect.intersect(clip).intersect(full))
                 .filter(|clip| !clip.is_empty()),
             None => Some(full),
@@ -918,14 +929,26 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
             // the anchor's node is gone: the float is not shown this frame
             table.pos[at] = [0.0, 0.0];
             table.clip[at] = Rect::default();
+            if table.has(at, flag::PAINTED_BUTTON) {
+                table.hot[at].flags &= !flag::FOCUS;
+            }
             position_tree(table, at, env.scale);
             continue;
         };
         // keep the far edges in the window when the float fits, then the
         // near edges in regardless
-        let x = p.x.min(env.window.w - own.w).max(0.0);
-        let y = p.y.min(env.window.h - own.h).max(0.0);
-        table.pos[at] = [x, y];
+        if table.has(at, flag::PAINTED_BUTTON) {
+            table.pos[at] = [p.x, p.y];
+            let button = snap_rect(table.rect(at), env.scale);
+            let clip = snap_rect(clip, env.scale);
+            if button.is_empty() || button.intersect(clip) != button {
+                table.hot[at].flags &= !flag::FOCUS;
+            }
+        } else {
+            let x = p.x.min(env.window.w - own.w).max(0.0);
+            let y = p.y.min(env.window.h - own.h).max(0.0);
+            table.pos[at] = [x, y];
+        }
         table.clip[at] = if table.hot[at].flags & flag::CLIP != 0 {
             clip.intersect(table.rect(at))
         } else {

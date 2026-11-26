@@ -737,6 +737,7 @@ impl Core {
             node: index,
             anchor,
             clip_to,
+            painted_width: None,
             modal,
         });
     }
