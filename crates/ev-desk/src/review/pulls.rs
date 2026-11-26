@@ -1,5 +1,5 @@
 //! The read-only pull request mode of Changes.
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use ev_live::{
     RequestError,
@@ -20,7 +20,10 @@ pub(super) struct Pulls {
     pages: Vec<Arc<Reply>>,
     detail: Option<Arc<Reply>>,
     selected: Option<u64>,
-    pending: Option<u64>,
+    pending_page: Option<u64>,
+    pending_detail: Option<u64>,
+    retry_at: Option<ev_host::Time>,
+    retries: u32,
     error: Option<String>,
     loading_page: Option<PageRequest>,
     pub(super) start: Option<(Scope, u64)>,
@@ -34,40 +37,61 @@ impl Pulls {
         };
     }
 
-    pub(super) fn request(&mut self, root: &str, ticket: u64) -> Option<Request> {
-        if self.pending.is_some() || self.error.is_some() {
+    pub(super) fn request(&mut self, ui: &mut Ui, root: &str, ticket: u64) -> Option<Request> {
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|scope| !scope.route.is_current())
+        {
+            *self = Self::default();
+        }
+        if self.error.is_some() {
             return None;
         }
-        let request = match &self.scope {
-            None => Request::Resolve(root.to_owned()),
-            Some(scope) if !scope.route.is_current() => {
-                *self = Self::default();
-                Request::Resolve(root.to_owned())
-            }
-            Some(scope) => {
-                if let Some(page) = self.loading_page.take().or_else(|| {
-                    self.pages
-                        .is_empty()
-                        .then_some(PageRequest::First { revalidate: false })
-                }) {
-                    Request::Page(scope.clone(), page)
-                } else {
-                    Request::Conversation(
-                        scope.clone(),
-                        self.selected.filter(|_| self.detail.is_none())?,
-                    )
+        if self.pending_page.is_none() {
+            if let Some(at) = self.retry_at.filter(|at| *at > ui.now()) {
+                ui.request_frame_at(at);
+            } else {
+                self.retry_at = None;
+                let request = match &self.scope {
+                    None => Some(Request::Resolve(root.to_owned())),
+                    Some(scope) => self
+                        .loading_page
+                        .take()
+                        .or_else(|| {
+                            self.pages
+                                .is_empty()
+                                .then_some(PageRequest::First { revalidate: false })
+                        })
+                        .map(|page| Request::Page(scope.clone(), page)),
+                };
+                if let Some(request) = request {
+                    self.pending_page = Some(ticket);
+                    return Some(request);
                 }
             }
-        };
-        self.pending = Some(ticket);
-        Some(request)
+        }
+        let scope = self.scope.as_ref()?;
+        let number = self
+            .selected
+            .filter(|_| self.pending_detail.is_none() && self.detail.is_none())?;
+        self.pending_detail = Some(ticket);
+        Some(Request::Conversation(scope.clone(), number))
     }
 
-    pub(super) fn answer(&mut self, ticket: u64, answer: Result<Arc<Reply>, RequestError>) {
-        if self.pending != Some(ticket) {
+    pub(super) fn answer(
+        &mut self,
+        now: ev_host::Time,
+        ticket: u64,
+        answer: Result<Arc<Reply>, RequestError>,
+    ) {
+        if self.pending_page == Some(ticket) {
+            self.pending_page = None;
+        } else if self.pending_detail == Some(ticket) {
+            self.pending_detail = None;
+        } else {
             return;
         }
-        self.pending = None;
         let valid = |repository: &str| {
             self.scope.as_ref().is_some_and(|scope| {
                 scope.route.is_current()
@@ -83,6 +107,17 @@ impl Pulls {
                     self.scope = Some(scope.clone());
                 }
                 Reply::Page(page) if valid(&page.repository) => {
+                    if page.source.as_deref() == Some("loading") {
+                        if self.retries == 3 {
+                            self.error = Some("GitHub has not answered yet.".into());
+                        } else {
+                            self.retry_at = Some(now + Duration::from_millis(250 << self.retries));
+                            self.retries += 1;
+                            self.loading_page = Some(PageRequest::First { revalidate: false });
+                        }
+                        return;
+                    }
+                    self.retries = 0;
                     if page.page.unwrap_or(1) == 1 {
                         self.pages.clear();
                     }
@@ -132,25 +167,28 @@ impl Pulls {
         }
         let shown = self.pages.last();
         let Some(Reply::Page(page)) = shown.map(AsRef::as_ref) else {
-            state(ui, styles, "Loading pull requests…");
+            state(
+                ui,
+                styles,
+                if self.retries > 0 {
+                    "GitHub is loading pull requests…"
+                } else {
+                    "Loading pull requests…"
+                },
+            );
             return;
         };
         let more = match page.has_more {
             Some(true) => Some(PageRequest::First { revalidate: true }),
             Some(false) => None,
+            None if page.source.as_deref() == Some("warm") && !page.items.is_empty() => {
+                Some(PageRequest::First { revalidate: true })
+            }
             None => page.next.map(|page_number| PageRequest::More {
                 page: page_number,
                 paging: page.paging.clone(),
             }),
         };
-        if page.source.as_deref() == Some("loading") {
-            state(
-                ui,
-                styles,
-                "GitHub is loading pull requests. Refresh to check again.",
-            );
-            return;
-        }
         if self.pages.len() == 1 && page.items.is_empty() && more.is_none() {
             state(ui, styles, "No open pull requests.");
             return;
@@ -202,13 +240,12 @@ impl Pulls {
                                 styles,
                                 None,
                                 Id::new("more"),
-                                Button::new(Kind::Secondary, "Load More")
-                                    .enabled(self.pending.is_none()),
+                                Button::new(Kind::Secondary, "Load More").enabled(
+                                    self.pending_page.is_none() && self.loading_page.is_none(),
+                                ),
                             )
                         {
                             self.loading_page = Some(next);
-                            self.pending = None;
-                            picked = None;
                         }
                     });
                 }
@@ -266,7 +303,7 @@ impl Pulls {
         if picked != self.selected {
             self.selected = picked;
             self.detail = None;
-            self.pending = None;
+            self.pending_detail = None;
             ui.request_frame();
         }
     }

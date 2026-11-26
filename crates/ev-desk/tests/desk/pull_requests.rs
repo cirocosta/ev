@@ -76,7 +76,7 @@ fn late_same_number_detail_does_not_cross_worktrees() {
     let pulls_b = repo(&b, "beta-only");
     let detail_a = format!("{pulls_a}/42");
     let detail_b = format!("{pulls_b}/42");
-    let held = a.hold_route("GET", &detail_a);
+    let held = a.hold_next_route(&detail_a);
     let local = SessionKey::new("alpha", ID);
     let remote = SessionKey::new("ssh:beta", ID);
     let mut config = ClientConfig::new("pull-requests-fixture");
@@ -226,4 +226,137 @@ fn changes_has_a_pull_requests_mode() {
     rig.resize(1100.0, 720.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     assert!(rig.center_of("Pull Requests").is_some());
+}
+
+#[test]
+fn a_warm_page_without_a_hint_offers_explicit_revalidation() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "warm");
+    server.set_route(
+        "GET",
+        &pulls,
+        200,
+        json!({
+            "repository":"example/warm","source":"warm","next":null,
+            "items":[{"number":42,"title":"Fix warm","state":"open","author":{"login":"maya"}}],
+        }),
+    );
+    let key = SessionKey::new("alpha", ID);
+    let config = ClientConfig::new("pull-no-hint").socket(server.path());
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1280.0, 720.0);
+    rig.settle("fixture is live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    rig.click_label("Pull Requests");
+    wait_label(&mut rig, "#42 Fix warm");
+    assert_eq!(server.seen_where("GET", &pulls).len(), 1);
+    rig.click_label("Load More");
+    rig.settle("Load More revalidates page one", |_| {
+        server.seen_where("GET", &pulls).len() == 2
+    });
+    assert_eq!(
+        server.seen_where("GET", &pulls)[1].path,
+        format!("{pulls}?page=1&warm=1&refresh=1")
+    );
+}
+
+fn open_pulls(server: &FakeServer) -> Rig {
+    let key = SessionKey::new("alpha", ID);
+    let mut setup = Setup::new(Arc::new(ClientSource::new(
+        ClientConfig::new("pull-paging").socket(server.path()),
+    )));
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1280.0, 720.0);
+    rig.settle("fixture is live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    rig.click_label("Pull Requests");
+    rig
+}
+
+#[test]
+fn a_cold_page_checks_again_without_a_click() {
+    let server = FakeServer::start("alpha");
+    let pulls = repo(&server, "cold");
+    server.set_route(
+        "GET",
+        &pulls,
+        200,
+        json!({"repository":"example/cold","page":1,"source":"loading","items":[]}),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "GitHub is loading pull requests…");
+    assert_eq!(server.seen_where("GET", &pulls).len(), 1);
+    repo(&server, "cold");
+    rig.script.advance(Duration::from_secs(1));
+    wait_label(&mut rig, "#42 Fix cold");
+    assert_eq!(server.seen_where("GET", &pulls).len(), 2);
+}
+
+#[test]
+fn selection_does_not_retire_the_inflight_tail() {
+    for page_first in [false, true] {
+        let server = FakeServer::start("alpha");
+        let pulls = repo(&server, "paging");
+        let detail = format!("{pulls}/42");
+        server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":1,"source":"live","paging":"run","next":2,"items":[{"number":42,"title":"Fix paging","state":"open","author":{"login":"maya"}}]}));
+        let mut rig = open_pulls(&server);
+        wait_label(&mut rig, "#42 Fix paging");
+        server.set_route("GET", &pulls, 200, json!({"repository":"example/paging","page":2,"source":"live","items":[{"number":41,"title":"From the tail","state":"open","author":{"login":"eli"}}]}));
+        let mut tail = server.hold_next_route(&pulls);
+        let mut conversation = server.hold_next_route(&detail);
+        rig.click_label("Load More");
+        rig.settle("tail held", |_| tail.entered.try_recv().is_ok());
+        rig.click_label("#42 Fix paging");
+        rig.settle("conversation held", |_| {
+            conversation.entered.try_recv().is_ok()
+        });
+        if page_first {
+            tail.release.send(()).unwrap();
+            wait_label(&mut rig, "#41 From the tail");
+            conversation.release.send(()).unwrap();
+        } else {
+            conversation.release.send(()).unwrap();
+            wait_label(&mut rig, "Discussion on paging");
+            tail.release.send(()).unwrap();
+        }
+        wait_label(&mut rig, "#41 From the tail");
+        wait_label(&mut rig, "Discussion on paging");
+        assert!(rig.center_of("#42 Fix paging").is_some());
+    }
+}
+
+#[test]
+fn changing_checkouts_retires_the_old_cold_page_timer() {
+    let server = FakeServer::start("alpha");
+    let old = repo(&server, "cold");
+    server.set_route(
+        "GET",
+        &old,
+        200,
+        json!({"repository":"example/cold","page":1,"source":"loading","items":[]}),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "GitHub is loading pull requests…");
+    let new = repo(&server, "new-checkout");
+    rig.click_label("cold");
+    rig.type_text("/new-checkout");
+    rig.enter(false);
+    wait_label(&mut rig, "#42 Fix new-checkout");
+    rig.script.advance(Duration::from_secs(5));
+    rig.pump();
+    assert_eq!(server.seen_where("GET", &old).len(), 1);
+    assert_eq!(server.seen_where("GET", &new).len(), 1);
 }
