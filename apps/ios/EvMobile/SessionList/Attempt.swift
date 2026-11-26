@@ -1,6 +1,23 @@
 import EvKit
 import Foundation
 
+/// A model catalog belongs to one client and the defaults read with it.
+struct StartCatalogKey: Equatable {
+    var client: UUID
+    var model: String?
+    var provider: String?
+    var effort: String?
+    var retry: Int
+
+    init(_ machine: Machine, retry: Int) {
+        client = machine.client.cacheScope
+        model = machine.info?.defaults.model
+        provider = machine.info?.defaults.provider
+        effort = machine.info?.defaults.effort
+        self.retry = retry
+    }
+}
+
 /// What a start asks the server to run the session on, as it goes on the
 /// wire: the provider is empty for the server's usual one.
 struct StartSettings: Equatable {
