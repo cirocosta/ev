@@ -265,7 +265,11 @@ impl Desk {
         let paused = self.picker_crawl.retry_at.is_some() || self.picker_crawl.retries > RETRIES;
         let more = match tree.root() {
             Some(Ok(())) => {
+                #[cfg(test)]
+                let start = if changed { refresh_test::start() } else { None };
                 let (files, more, partial) = tree.picker_paths(changed);
+                #[cfg(test)]
+                refresh_test::record(start, refresh_test::Stage::Paths);
                 #[cfg(feature = "probe")]
                 {
                     self.picker_crawl.projections += usize::from(changed);
