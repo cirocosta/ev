@@ -212,6 +212,7 @@ final class LargeTypeComposerTests: XCTestCase {
             XCTAssertTrue(setGoal.waitForNonExistence(timeout: 5))
             reach(send, in: app, "Send after cancelling the goal, \(label)", typing: true)
             XCTAssertEqual(field.value as? String, Self.draft, "cancelling keeps the entire draft")
+            keep("composer-\(label)-send-after-cancel")
         } else {
             reach(app.buttons["Cancel"].firstMatch, in: app, "Cancel the goal, \(label)", size: false)
         }
