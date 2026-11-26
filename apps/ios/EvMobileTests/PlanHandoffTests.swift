@@ -115,7 +115,7 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     handoffs.answer(EvError(status: 401, code: "unauthorized", message: "missing or wrong token"))
     try await task.value
     #expect(model.handoff?.phase == .unconfirmed)
-    #expect(model.handoff?.refusal == "missing or wrong token")
+    #expect(model.handoff?.refusal == "Missing or wrong token.")
 
     task = Task { try await model.accept(plan: plan("v2", "# Newer")) }
     await handoffs.settle(posts: 3)
@@ -149,7 +149,7 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     await handoffs.settle(posts: 3)
     handoffs.answer(EvError(status: 409, code: "conflict", message: "the plan changed"))
     try await task.value
-    #expect(model.handoff?.phase == .refused("the plan changed"))
+    #expect(model.handoff?.phase == .refused("The plan changed."))
     task = Task { try await model.accept(plan: plan("v3", "# Fresh")) }
     await handoffs.settle(posts: 4)
     #expect(try handoffs.id(3) != handoffs.id(2))

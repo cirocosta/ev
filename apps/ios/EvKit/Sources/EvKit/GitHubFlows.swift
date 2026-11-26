@@ -236,7 +236,7 @@ public extension GitHub {
         case idle, loading
         case readable(Segment)
         case notYet, inaccessible, unavailable, tooLarge
-        case failed(String)
+        case failed(ErrorText)
     }
 
     /// The log on screen. Selecting another job or attempt, a new head, or
@@ -297,7 +297,7 @@ public extension GitHub {
                 default: state = .failed("GitHub did not serve the log; try again")
                 }
             case let .failure(error):
-                state = .failed(ErrorText(error)?.summary ?? error.localizedDescription)
+                state = .failed(ErrorText(error) ?? ErrorText(summary: error.localizedDescription))
             }
             return true
         }

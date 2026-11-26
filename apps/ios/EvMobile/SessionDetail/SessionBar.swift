@@ -215,7 +215,7 @@ struct SessionErrorLine: View {
             Button("Keep", role: .cancel) {}
         } message: {
             // the whole message, and the raw error under it.
-            Text([text.summary, text.detail].compactMap(\.self).joined(separator: "\n\n"))
+            Text(text.whole)
         }
     }
 }

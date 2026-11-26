@@ -43,7 +43,7 @@ public extension GitHub {
 
     enum ListPhase: Equatable, Sendable {
         case idle, loading, ready, empty
-        case failed(String)
+        case failed(ErrorText)
     }
 
     /// When a warm list's page 1 was last checked with GitHub.
@@ -83,7 +83,7 @@ public extension GitHub {
         public private(set) var next: Int?
         public private(set) var phase = ListPhase.idle
         /// The error of a next page; the rows before it stay.
-        public private(set) var pageError: String?
+        public private(set) var pageError: ErrorText?
         public private(set) var inFlight: ListTicket?
         /// Pull requests seen merged, which a later row cannot demote.
         public private(set) var merges = MergeEvidence()
@@ -361,7 +361,7 @@ public extension GitHub {
         }
 
         private mutating func fail(_ ticket: ListTicket, _ error: Error) {
-            let message = ErrorText(error)?.summary ?? error.localizedDescription
+            let message = ErrorText(error) ?? ErrorText(summary: error.localizedDescription)
             let status = (error as? EvError)?.status
             // a warm list's 404 is the server's known denial too.
             if ticket.query.warm, status == 503, (error as? EvError)?.reason == "github_warm_pulls_disabled" {

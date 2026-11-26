@@ -91,7 +91,7 @@ struct WarmListHintTests {
         model.apply(first, .failure(error))
         #expect(model.inFlight == nil)
         #expect(model.query?.warm == true)
-        #expect(model.phase == .failed("busy"))
+        #expect(model.phase.failure == "Busy.")
     }
 }
 
@@ -155,7 +155,7 @@ extension GitHubClientTests {
             #expect(model.rows.map(\.id) == [1])
         } else {
             #expect(seen == ["state=open&page=1&warm=1"])
-            #expect(model.phase == .failed("unavailable"))
+            #expect(model.phase.failure == "Unavailable.")
         }
     }
 }

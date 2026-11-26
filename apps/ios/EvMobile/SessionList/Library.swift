@@ -10,7 +10,7 @@ struct Library: View {
     var showSessions: () -> Void = {}
     var open: (SessionRef) -> Void = { _ in }
     @State private var adding = false
-    @State private var removeError: String?
+    @State private var removeError: ErrorText?
     /// The machine whose removal waits for a confirmation.
     @State private var removing: URL?
     @State private var github = GitHubCatalog()
@@ -102,7 +102,7 @@ struct Library: View {
         ) { url in
             Button("Remove Machine", role: .destructive) {
                 Task {
-                    do { try await app.remove(url) } catch { removeError = error.localizedDescription }
+                    do { try await app.remove(url) } catch { removeError = ErrorText(error) }
                 }
             }
         } message: { _ in
@@ -116,7 +116,7 @@ struct Library: View {
                 }
             }
         )) {} message: {
-            Text(removeError ?? "")
+            Text(removeError?.whole ?? "")
         }
     }
 }

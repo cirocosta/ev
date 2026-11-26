@@ -172,7 +172,7 @@ struct PullChangesPage: View {
             ContentUnavailableView {
                 Label("Could Not Load Changes", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(error)
+                Text(error.summary).errorDetail(error)
             } actions: {
                 Button("Try Again") { Task { await model.load() } }
             }

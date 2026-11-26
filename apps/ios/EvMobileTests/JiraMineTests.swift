@@ -358,3 +358,40 @@ struct JiraMineTests {
         #expect(model.items.map(\.key) == ["B-1"] && model.error == nil && !model.refreshing)
     }
 }
+
+/// A load given up on says nothing (#1679): no error, and the page stays
+/// as it was before the load began.
+@MainActor
+struct JiraCancelledLoadTests {
+    private final class Answers: Sendable {
+        let cancel = OSAllocatedUnfairLock(initialState: false)
+
+        func fetch(_: String?) async throws -> Jira.Page {
+            if cancel.withLock({ $0 }) {
+                throw URLError(.cancelled)
+            }
+            return Jira.Page(items: [item("A-1")])
+        }
+    }
+
+    @Test func aCancelledFirstLoadLeavesTheSpinner() async {
+        let answers = Answers()
+        answers.cancel.withLock { $0 = true }
+        let model = JiraMineModel(fetch: answers.fetch)
+        await model.load()
+        #expect(model.error == nil, "a cancellation is not an error to show")
+        #expect(!model.loaded, "still loading, as before the load began")
+        #expect(!model.refreshing)
+    }
+
+    @Test func aCancelledRefreshKeepsTheRowsWithoutAWarning() async {
+        let answers = Answers()
+        let model = JiraMineModel(fetch: answers.fetch)
+        await model.load()
+        answers.cancel.withLock { $0 = true }
+        await model.load()
+        #expect(model.items.map(\.key) == ["A-1"])
+        #expect(model.error == nil)
+        #expect(model.loaded && !model.refreshing)
+    }
+}

@@ -367,7 +367,7 @@ struct WarmListTests {
 
         model.apply(retry, .failure(EvError(status: 503, code: "unavailable", message: "busy")))
         #expect(model.rows.map(\.id) == [a, b])
-        #expect(model.pageError == "busy")
+        #expect(model.pageError?.summary == "Busy.")
         let third = try model.paged()
         #expect(third.cursor == 1 && third.refresh)
     }
@@ -392,7 +392,7 @@ struct WarmListTests {
         model.apply(check, .failure(EvError(status: status, code: "forbidden", message: "no access")))
         #expect(model.rows.isEmpty)
         #expect(model.freshness == nil)
-        #expect(model.phase == .failed("no access"))
+        #expect(model.phase.failure == "No access.")
     }
 
     @Test func aLegacyServerIsUnchanged() throws {
@@ -509,5 +509,15 @@ extension GitHubClientTests {
         #expect(sent == nil, "a cancelled ask has no answer to apply")
         let seen = await queries.seen
         #expect(seen.count == 1, "only the first ask reached the server")
+    }
+}
+
+extension GitHub.ListPhase {
+    /// The sentence a failed list shows, without its raw detail.
+    var failure: String? {
+        if case let .failed(text) = self {
+            return text.summary
+        }
+        return nil
     }
 }

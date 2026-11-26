@@ -56,7 +56,9 @@ final class JiraMineModel {
             error = nil
             pageFailed = false
         } catch {
-            guard asked == generation else { return }
+            // a load given up on says nothing, and leaves the page as it
+            // was before it began: still loading, or the rows it had.
+            guard asked == generation, ErrorText(error) != nil else { return }
             let error = error as? EvError ?? EvError(transport: error)
             self.error = error
             // a busy or unreachable Jira keeps the last rows, with a

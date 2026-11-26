@@ -65,7 +65,7 @@ private func first() -> PlanHandoff {
     // a stale revision: refused, nothing recorded, nothing to retry.
     handoff = first()
     handoff.answered("x", error: stale)
-    #expect(handoff.phase == .refused("the plan changed") && !handoff.isPending)
+    #expect(handoff.phase == .refused("The plan changed.") && !handoff.isPending)
     let fresh = PlanHandoff.attempt(after: handoff, version: "v2", content: "# Newer", id: { "y" })
     #expect(fresh.id == "y" && fresh.version == "v2" && fresh.content == "# Newer")
     // a gateway's error is not the server's word.
@@ -91,7 +91,7 @@ private func first() -> PlanHandoff {
     handoff = PlanHandoff.attempt(after: handoff, version: "v1", content: "# Plan", id: { "y" })
     handoff.answered("x", error: EvError(status: 401, code: "unauthorized", message: "missing or wrong token"))
     #expect(handoff.phase == .unconfirmed && handoff.isPending)
-    #expect(handoff.refusal == "missing or wrong token")
+    #expect(handoff.refusal == "Missing or wrong token.")
 
     let again = PlanHandoff.attempt(after: handoff, version: "v2", content: "# Newer", id: { "y" })
     #expect(again.id == "x" && again.version == "v1" && again.content == "# Plan")
