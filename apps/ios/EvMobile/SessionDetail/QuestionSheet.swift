@@ -102,6 +102,9 @@ struct QuestionSheet: View {
                         .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
                     }
                     TextField("Your own words", text: $draft.notes[i], axis: .vertical)
+                        // a disabled field keeps its text's full contrast:
+                        // dimmed as the options are, it reads as frozen too.
+                        .opacity(draft.sending ? 0.4 : 1)
                         .accessibilityIdentifier("own-words-\(i)")
                 } header: {
                     Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
