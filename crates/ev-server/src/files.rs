@@ -66,7 +66,14 @@ fn target_git_head(target: &Path) -> Option<String> {
 
 fn git_head(root: &str, path: &str) -> Option<String> {
     const MAX_TEXT: usize = 1 << 20;
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let budget = Duration::from_secs(2);
+    #[cfg(test)]
+    let budget = if RELAXED_HEAD_ROOTS.lock().unwrap().contains(Path::new(root)) {
+        Duration::from_secs(30)
+    } else {
+        budget
+    };
+    let deadline = std::time::Instant::now() + budget;
     let run = |args: &[&str]| {
         git_with_timeout(
             root,
@@ -587,8 +594,54 @@ pub(crate) fn git_with_timeout(
 }
 
 #[cfg(test)]
+static RELAXED_HEAD_ROOTS: std::sync::Mutex<BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// Keep HEAD content assertions independent of load, only for this fixture's Git root.
+#[cfg(test)]
+pub(crate) struct RelaxedHeadBudget(PathBuf);
+
+#[cfg(test)]
+impl RelaxedHeadBudget {
+    pub(crate) fn for_root(root: &Path) -> Self {
+        assert!(RELAXED_HEAD_ROOTS.lock().unwrap().insert(root.to_owned()));
+        Self(root.to_owned())
+    }
+}
+
+#[cfg(test)]
+impl Drop for RelaxedHeadBudget {
+    fn drop(&mut self) {
+        RELAXED_HEAD_ROOTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_read_that_cannot_finish_times_out() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.path().join("input"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Git waits for a writer on this pipe, so even an idle host times out.
+        let error = git_with_timeout(
+            dir.path().to_str().unwrap(),
+            &["hash-object", "--", "input"],
+            Duration::from_millis(20),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::GATEWAY_TIMEOUT);
+    }
+
     #[test]
     fn file_load_uses_head_not_index_or_worktree_and_handles_nested_magic_paths() {
         let runtime = runtime();
@@ -599,6 +652,7 @@ mod tests {
             "git init -q && mkdir nested && printf 'HEAD text\\n' > 'nested/:note' && git add . && git -c user.name=t -c user.email=t@t commit -qm init && printf 'staged text\\n' > 'nested/:note' && git add . && printf 'disk text\\n' > 'nested/:note' && printf new > nested/untracked",
         );
         let nested = repo.path().join("nested");
+        let _budget = RelaxedHeadBudget::for_root(&nested);
         let root = nested.to_str().unwrap();
         let file = read(root, ":note").unwrap();
         assert_eq!(file["content"], "disk text\n");
@@ -614,6 +668,7 @@ mod tests {
         let _entered = runtime.enter();
         let repo = tempfile::tempdir().unwrap();
         sh(repo.path(), "git init -q && printf new > note");
+        let _budget = RelaxedHeadBudget::for_root(repo.path());
         assert_eq!(
             read(repo.path().to_str().unwrap(), "note").unwrap()["git_head"],
             ""
@@ -643,6 +698,7 @@ mod tests {
             repo.path(),
             "git init -q && printf original > regular && ln -s regular link && git add . && git -c user.name=t -c user.email=t@t commit -qm init && git config core.fsmonitor 'touch helper-ran' && git config diff.bad.textconv 'touch helper-ran' && printf '* diff=bad\\n' > .gitattributes && rm link && printf safe > link && printf safe > large && printf safe > binary",
         );
+        let _budget = RelaxedHeadBudget::for_root(repo.path());
         assert_eq!(read(root, "regular").unwrap()["git_head"], "original");
         for path in ["large", "binary", "link"] {
             assert!(

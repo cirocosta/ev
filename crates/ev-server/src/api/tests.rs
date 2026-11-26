@@ -1,4 +1,5 @@
 use super::*;
+use crate::files::GIT_CALLS;
 use crate::sessions::expand_home;
 
 mod github_discussion;
@@ -3436,6 +3437,8 @@ use std::time::Duration;
 async fn native_editor_accessible_paths_round_trip() {
     let (root, app) = fixture(true);
     let outside = tempfile::tempdir().unwrap();
+    let _budget =
+        crate::files::RelaxedHeadBudget::for_root(&outside.path().canonicalize().unwrap());
     std::fs::create_dir(root.path().join("work")).unwrap();
     std::fs::write(outside.path().join("note"), "before").unwrap();
     std::fs::write(root.path().join("parent"), "before").unwrap();
@@ -3591,9 +3594,9 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
             file["head_version"].as_str().unwrap()
         ))
     };
-    let git_calls = &crate::files::GIT_CALLS;
-    let calls = || git_calls.lock().unwrap()[&repo];
-    git_calls.lock().unwrap().insert(repo.clone(), 0);
+    let _budget = crate::files::RelaxedHeadBudget::for_root(&repo);
+    let calls = || GIT_CALLS.lock().unwrap()[&repo];
+    GIT_CALLS.lock().unwrap().insert(repo.clone(), 0);
     let working = get(format!("{url}?path=alias&git_head=defer")).await;
     assert_eq!(calls(), 0, "deferred read ran Git");
     assert_eq!(working["content"], "working");
@@ -3649,7 +3652,7 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(calls(), before, "missing file ran Git");
-    git_calls.lock().unwrap().remove(&repo);
+    GIT_CALLS.lock().unwrap().remove(&repo);
 }
 
 fn rewrite_preserving_mtime(path: &std::path::Path, content: &str) {
