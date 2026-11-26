@@ -77,6 +77,24 @@ final class WarmPullsTests: XCTestCase {
         }
     }
 
+    /// A fresh warm list does not check GitHub because its last row
+    /// shows; Load More checks page 1, then pages on.
+    func testLoadMoreChecksThenPages() {
+        check("github-warm-more") { app in
+            XCTAssertTrue(app.buttons["load-more"].waitForExistence(timeout: 5))
+            XCTAssertTrue(badge(app).hasPrefix("Checked "), badge(app))
+        }
+        XCUIDevice.shared.appearance = .light
+        let app = open("github-warm-more")
+        let more = app.buttons["load-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        app.collectionViews.firstMatch.swipeUp()
+        XCTAssertTrue(app.buttons["item-1656"].waitForExistence(timeout: 5), "page 2 came after the check")
+        keep("github-warm-more-paged-light", of: app)
+        app.terminate()
+    }
+
     /// A stale warm list is checked as soon as it shows; the check comes
     /// back unchanged fifteen seconds after it shows while the list is scrolled.
     func testAnUnchangedCheckWhileScrolledKeepsTheRowInPlace() {
