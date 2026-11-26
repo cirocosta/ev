@@ -37,8 +37,10 @@ struct RootView: View {
     var body: some View {
         Group {
             if !model.clients.isEmpty {
+                // one board for as long as there are machines: pairing or
+                // removing one is reconciled inside it, so the page on
+                // screen, its draft and its place stay (#1541).
                 Board(clients: model.clients)
-                    .id(model.endpoints)
                     .transition(.opacity)
             } else if model.restoring {
                 // while the saved machines are read, the paper alone: the

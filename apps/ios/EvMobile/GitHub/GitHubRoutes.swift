@@ -11,6 +11,15 @@ enum GitHubRoute: Hashable {
     case checks(URL, GitHub.Repository, Int)
     case changes(URL, GitHub.Repository, Int)
     case job(JobRoute)
+
+    /// The server whose page it is.
+    var server: URL {
+        switch self {
+        case let .repository(server, _), let .list(server, _, _), let .item(server, _, _, _),
+             let .checks(server, _, _), let .changes(server, _, _): server
+        case let .job(job): job.server
+        }
+    }
 }
 
 /// A job of a workflow run, from a check of a pull request's head.
