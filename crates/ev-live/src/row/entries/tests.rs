@@ -213,6 +213,7 @@ fn recall_rows_compare_only_the_piece_they_display() {
         level: "project".into(),
         source: source.into(),
         range: 5..10,
+        disclosure_offset: None,
     };
     assert_eq!(piece("old: café"), piece("new: café"));
     assert_ne!(piece("old: café"), piece("old: abced"));

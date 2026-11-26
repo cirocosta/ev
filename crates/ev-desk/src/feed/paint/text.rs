@@ -412,7 +412,7 @@ pub fn estimate(
             lines_guess(&b.text, room, per) * line
         }
         BlockKind::Quote { .. } => lines_guess(&b.text, w - QUOTE_BAR - QUOTE_PAD, per) * line,
-        BlockKind::TableRow { cells, .. } => table::estimate(cells, w, per, line),
+        BlockKind::TableRow { cells, shape, .. } => table::estimate(cells, shape, w),
         BlockKind::Rule => 1.0,
         BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line,
         BlockKind::Diagram { .. } if row.source() => {

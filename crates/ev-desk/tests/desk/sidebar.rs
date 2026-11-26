@@ -642,6 +642,70 @@ fn a_deep_fold_keeps_both_title_and_plural_failure_cue_at_minimum_width() {
 }
 
 #[test]
+fn large_folded_counts_stay_inside_their_lanes() {
+    for failures in [998, 999, 9_999, 10_000] {
+        let updated = NOW - 19 * 7 * 24 * 60 * 60 * 1000;
+        let mut sessions = vec![summary("alpha", "root", SessionStatus::Idle, updated)];
+        let mut parent = "root".to_owned();
+        for depth in 1..=6 {
+            let id = format!("depth-{depth}");
+            let mut child = child_of(&parent, &id, updated);
+            child.title = "Fix".into();
+            sessions.push(child);
+            parent = id;
+        }
+        sessions.last_mut().unwrap().last_turn = failed_child("unused", "bad").last_turn;
+        let mut ask = child_of(&parent, "ask", updated);
+        ask.status = SessionStatus::Approval;
+        sessions.push(ask);
+        sessions.extend((0..failures).map(|i| failed_child(&parent, &format!("bad-{i}"))));
+        let (mut rig, _) = rig(vec![listing("alpha", sessions)]);
+        rig.desk().set_sidebar_width(200.0);
+        rig.nudge();
+        click_fold_at(&mut rig, 6);
+        rig.settle("deep fold", |desk| desk.sidebar().len() == 7);
+        assert_eq!(rig.desk().sidebar().row(6).unwrap().hidden.failed, failures);
+        for width in [200.0, 205.0, 240.0] {
+            rig.desk().set_sidebar_width(width);
+            rig.nudge();
+            let row = rig
+                .desk()
+                .sidebar()
+                .view()
+                .surface()
+                .shown_rows()
+                .find(|row| row.index == 6)
+                .unwrap();
+            let chunk = row.chunk.unwrap();
+            let texts: Vec<_> = chunk
+                .texts()
+                .iter()
+                .map(|t| {
+                    let text: String = t
+                        .shaped
+                        .glyphs()
+                        .iter()
+                        .filter_map(|g| char::from_u32(g.glyph))
+                        .collect();
+                    (text, t.origin.x, t.origin.x + t.shaped.width())
+                })
+                .collect();
+            let find = |pick: &dyn Fn(&str) -> bool| {
+                texts
+                    .iter()
+                    .find(|(s, _, _)| pick(s))
+                    .unwrap_or_else(|| panic!("{texts:?}"))
+            };
+            let age = find(&|s| s == "19w");
+            let count = find(&|s| s == (failures + 1).to_string());
+            let cue = find(&|s| s.ends_with("failed") && s != "failed");
+            assert!(count.1 >= 0.0 && count.2 <= age.1, "{width}: {texts:?}");
+            assert!(cue.1 >= 0.0 && cue.2 <= width, "{width}: {texts:?}");
+        }
+    }
+}
+
+#[test]
 fn a_failed_parent_still_shows_its_own_failure_with_a_hidden_approval() {
     let mut parent = failed_child("unused", "p");
     parent.parent = None;
