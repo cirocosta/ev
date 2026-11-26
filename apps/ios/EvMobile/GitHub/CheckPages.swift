@@ -8,18 +8,25 @@ struct ChecksPage: View {
     let server: URL
     let repository: GitHub.Repository
     let pull: Int
-    @State private var checks: GitHub.Checks?
-    @State private var error: String?
-    @State private var generation = 0
+    /// Where the checks come from: the server, or a fixture.
+    var fetch: (() async throws -> GitHub.Checks)?
+    /// The last good read and how current it is. Given only by a fixture.
+    @State var read = GitHub.Retained<GitHub.Checks>()
 
     var body: some View {
         List {
-            if let checks {
+            if case let .stale(checked, reason) = read.phase {
+                GitHubStaleStatus(checked: checked, reason: reason) { await load() }
+            }
+            if let checks = read.value {
+                // a result not refreshed is not shown as the live one.
+                let stale = read.phase.isStale
                 Section {
                     HStack(spacing: 10) {
-                        OutcomeGlyph(outcome: summaryOutcome(checks.summary)).font(.title2)
+                        OutcomeGlyph(outcome: stale ? "unknown" : summaryOutcome(checks.summary)).font(.title2)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(summaryText(checks)).font(.headline)
+                            Text(stale ? "Last result: \(summaryText(checks))" : summaryText(checks))
+                                .font(.headline)
                                 .accessibilityIdentifier("checks-summary")
                             Text("\(checks.source == "head" ? "Head" : "Test merge") \(checks.headSha.prefix(7))")
                                 .font(.caption.monospaced())
@@ -63,7 +70,9 @@ struct ChecksPage: View {
                     }
                     .listRowBackground(Theme.raised)
                 }
-            } else if let error {
+            } else if case let .gone(reason) = read.phase {
+                GitHubGone(reason: reason) { await load() }
+            } else if case let .failed(error) = read.phase {
                 ContentUnavailableView {
                     Label("Could Not Load Checks", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -77,10 +86,11 @@ struct ChecksPage: View {
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay {
-            if checks == nil, error == nil {
+            if read.phase == .loading {
                 ProgressView()
             }
         }
+        .onChange(of: read.phase) { old, new in GitHub.Freshness.announce(from: old, to: new) }
         .navigationTitle("Checks")
         .navigationSubtitle("\(repository.fullName)#\(String(pull))")
         .navigationBarTitleDisplayMode(.inline)
@@ -149,17 +159,19 @@ struct ChecksPage: View {
     }
 
     private func load() async {
-        generation += 1
-        let mine = generation
+        let ticket = read.begin()
+        let result: Result<GitHub.Checks, Error>
         do {
-            let fresh = try await client.githubChecks(repository, pull: pull)
-            guard mine == generation else { return }
-            checks = fresh
-            error = nil
+            let fresh = if let fetch {
+                try await fetch()
+            } else {
+                try await client.githubChecks(repository, pull: pull)
+            }
+            result = .success(fresh)
         } catch {
-            guard mine == generation else { return }
-            self.error = error.localizedDescription
+            result = .failure(error)
         }
+        read.apply(ticket, result)
     }
 }
 

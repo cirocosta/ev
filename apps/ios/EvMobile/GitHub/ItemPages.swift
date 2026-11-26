@@ -138,15 +138,23 @@ struct ItemPage: View {
     let kind: GitHub.Kind
     let number: Int
     let start: (URL, String) -> Void
-    @State private var detail: GitHub.Detail?
-    @State private var error: String?
-    /// Fences a late answer of an earlier read.
-    @State private var generation = 0
+    /// Where the detail comes from: the server, or a fixture.
+    var fetch: (() async throws -> GitHub.Detail)?
+    /// The last good read and how current it is; a late answer of an
+    /// earlier read is fenced off. Given only by a fixture.
+    @State var shown = GitHub.Retained<GitHub.Detail>()
     @State private var writing: GitHub.DraftTarget?
     @State private var merges = GitHub.MergeEvidence()
 
+    private var detail: GitHub.Detail? {
+        shown.value
+    }
+
     var body: some View {
         List {
+            if case let .stale(checked, reason) = shown.phase {
+                GitHubStaleStatus(checked: checked, reason: reason) { await load() }
+            }
             if let detail {
                 header(detail)
                 if kind == .pull {
@@ -184,7 +192,8 @@ struct ItemPage: View {
                 }
                 Section(detail.comments.isEmpty ? "No comments yet" : "Conversation") {
                     ForEach(detail.comments) { comment in
-                        CommentRow(comment: comment) {
+                        // an edit starts from the text shown: only a current one.
+                        CommentRow(comment: comment, editable: shown.isCurrent) {
                             writing = target("edit-comment", commentId: comment.id)
                         }
                     }
@@ -193,7 +202,9 @@ struct ItemPage: View {
                     }
                 }
                 .listRowBackground(Theme.raised)
-            } else if let error {
+            } else if case let .gone(reason) = shown.phase {
+                GitHubGone(reason: reason) { await load() }
+            } else if case let .failed(error) = shown.phase {
                 ContentUnavailableView {
                     Label("Could Not Load", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -207,10 +218,11 @@ struct ItemPage: View {
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay {
-            if detail == nil, error == nil {
+            if shown.phase == .loading {
                 ProgressView()
             }
         }
+        .onChange(of: shown.phase) { old, new in GitHub.Freshness.announce(from: old, to: new) }
         .navigationTitle("#\(String(number))")
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
@@ -234,14 +246,17 @@ struct ItemPage: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                // edits and state changes follow from the item as read: a
+                // read that is not current offers none of them.
+                let current = shown.isCurrent
                 Menu("Actions", systemImage: "ellipsis.circle") {
-                    if detail.item.actions?.edit == true {
+                    if current, detail.item.actions?.edit == true {
                         Button("Edit", systemImage: "pencil") { writing = target("edit-item") }
                     }
-                    if detail.item.actions?.close == true {
+                    if current, detail.item.actions?.close == true {
                         Button("Close", systemImage: "xmark.circle") { writing = target("state-closed") }
                     }
-                    if detail.item.actions?.reopen == true {
+                    if current, detail.item.actions?.reopen == true {
                         Button("Reopen", systemImage: "arrow.uturn.backward.circle") {
                             writing = target("state-open")
                         }
@@ -308,23 +323,24 @@ struct ItemPage: View {
     }
 
     private func load() async {
-        generation += 1
-        let mine = generation
+        let read = shown.begin()
+        let result: Result<GitHub.Detail, Error>
         do {
-            let fresh = try await client.githubDetail(repository, kind: kind, number: number)
-            guard mine == generation, fresh.item.number == number else { return }
-            merges.observe(fresh.item)
-            var shown = fresh
-            shown.item = merges.shown(fresh.item)
-            detail = shown
-            error = nil
-        } catch {
-            guard mine == generation else { return }
-            if (error as? EvError)?.status == 403 {
-                detail = nil
+            var fresh = if let fetch {
+                try await fetch()
+            } else {
+                try await client.githubDetail(repository, kind: kind, number: number)
             }
-            self.error = error.localizedDescription
+            guard fresh.item.number == number else {
+                throw EvError(status: 0, code: "", message: "The server answered about another item")
+            }
+            merges.observe(fresh.item)
+            fresh.item = merges.shown(fresh.item)
+            result = .success(fresh)
+        } catch {
+            result = .failure(error)
         }
+        shown.apply(read, result)
     }
 }
 
@@ -336,6 +352,7 @@ extension GitHub.DraftTarget: @retroactive Identifiable {
 
 struct CommentRow: View {
     let comment: GitHub.Comment
+    var editable = true
     let edit: () -> Void
 
     var body: some View {
@@ -343,7 +360,7 @@ struct CommentRow: View {
             HStack {
                 Text(comment.author?.login ?? "someone").font(.footnote.weight(.semibold))
                 Spacer()
-                if comment.editable == true {
+                if editable, comment.editable == true {
                     Button("Edit", action: edit).font(.footnote).buttonStyle(.borderless)
                 }
             }
