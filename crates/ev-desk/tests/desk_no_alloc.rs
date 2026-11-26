@@ -976,10 +976,13 @@ fn draft_editor_open() -> Rig {
     );
     rig.settle("the draft is loaded", |desk| {
         desk.keyboard_in_draft()
-            && desk
-                .feed()
-                .and_then(|f| f.composer.draft.as_ref())
-                .is_some_and(|d| *d.host.phase() == ev_desk::document::Phase::Ready)
+            && desk.feed().is_some_and(|f| {
+                f.composer.field_id.is_none()
+                    && f.composer
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| *d.host.phase() == ev_desk::document::Phase::Ready)
+            })
     });
     rig.pump();
     rig

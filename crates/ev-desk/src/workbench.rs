@@ -327,12 +327,22 @@ impl Desk {
                             }
                             if let Some(resource) = selected.filter(|_| visible || focused) {
                                 ui.with_presentation_visible(visible, |ui| {
-                                    if self.panes.command() == id {
-                                        self.resource_page(ui, resource, width, &mut clipboard);
+                                    let pane_height =
+                                        (self.workbench.viewport.h - height::STRIP).max(0.0);
+                                    let command = self.panes.command() == id;
+                                    let mut declare = |ui: &mut Ui| {
+                                        self.resource_page(
+                                            ui,
+                                            resource,
+                                            width,
+                                            pane_height,
+                                            &mut clipboard,
+                                        );
+                                    };
+                                    if command {
+                                        declare(ui);
                                     } else {
-                                        ui.without_focus_requests(|ui| {
-                                            self.resource_page(ui, resource, width, &mut clipboard);
-                                        });
+                                        ui.without_focus_requests(declare);
                                     }
                                 });
                             }

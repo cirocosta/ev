@@ -538,6 +538,7 @@ impl Desk {
         ui: &mut Ui,
         resource: Resource,
         width: f32,
+        pane_height: f32,
         clipboard: &mut FeedClipboard,
     ) {
         ui.absolute_scope(resource_scope(resource), |ui| {
@@ -550,7 +551,7 @@ impl Desk {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             self.find_bar(ui, index);
-                            self.feed_page(ui, index, clipboard);
+                            self.feed_page(ui, index, pane_height, clipboard);
                         }
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
@@ -571,7 +572,13 @@ impl Desk {
 
     /// The active tab: the feed and the composer.
     #[allow(clippy::too_many_lines)] // one resource declaration
-    fn feed_page(&mut self, ui: &mut Ui, index: usize, clipboard: &mut FeedClipboard) {
+    fn feed_page(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        pane_height: f32,
+        clipboard: &mut FeedClipboard,
+    ) {
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
         };
@@ -705,8 +712,7 @@ impl Desk {
         };
         self.feed_keys_at(index, keys, feed_node, ui);
         self.take_edit_key_at(index, ui);
-        self.draft_page(ui, index);
-        self.composer_page(ui, index);
+        self.composer_page(ui, index, pane_height);
     }
 
     /// The find bar of the active conversation, over the feed as the
@@ -767,7 +773,7 @@ impl Desk {
 
     /// The composer of the active tab, declared in the tab's scope so its
     /// state belongs to the session.
-    fn composer_page(&mut self, ui: &mut Ui, index: usize) {
+    fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_height: f32) {
         let requests = std::sync::Arc::clone(&self.requests);
         if self.tabs.get(index).is_none() {
             return;
@@ -838,7 +844,12 @@ impl Desk {
             ) {
                 crate::chrome::statusbar::composer_notice(ui, text, styles);
             }
-            out = show(ui, styles, composer, &view, marks);
+            let slot = crate::draft_editor::Slot {
+                pane_height,
+                frame: self.draft_frames,
+                marks: &mut self.float_marks,
+            };
+            out = show(ui, styles, composer, &view, marks, Some(slot));
         });
         // a picker that opened asks for its lists in this frame
         self.fetch_models_at(index, ui);
@@ -892,7 +903,7 @@ impl Desk {
                                 tab.data
                                     .paint_panned(cx, self.md_retirement.tiles(self.wiring.hub()));
                                 if let Some(draft) = tab.data.composer.draft.as_mut() {
-                                    draft.paint(cx);
+                                    draft.paint(cx, self.draft_frames);
                                 }
                                 if let Some(rect) = tab.data.view().rect(cx)
                                     && tab.data.after_paint(rect, cx.scale())

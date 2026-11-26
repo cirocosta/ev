@@ -99,6 +99,43 @@ fn ctrl_g_opens_the_composers_text_in_the_editor_and_takes_the_keyboard() {
 }
 
 #[test]
+fn expanding_replaces_the_field_and_keeps_its_width_and_bottom_edge_in_a_short_pane() {
+    let (mut rig, _) = session();
+    rig.resize(920.0, 265.0);
+    rig.cmd('l', code::L);
+    rig.type_text("one line");
+    let compact = rig.composer_rect();
+    let (field, anchor) = {
+        let feed = rig.desk().feed().unwrap();
+        (
+            feed.composer.field_id.unwrap(),
+            feed.view().surface().anchor(),
+        )
+    };
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    rig.pump();
+    let editor = {
+        let composer = &rig.desk().feed().unwrap().composer;
+        assert!(composer.field_id.is_none());
+        composer.draft.as_ref().unwrap().host.editor().node()
+    };
+    let geometry = rig.script.handler().geometry();
+    assert!(geometry.rect(field).is_none(), "no hidden hit target");
+    let body = geometry.get(editor).unwrap();
+    let rect = geometry.rect(editor).unwrap();
+    let root = geometry.node(body.parent().unwrap()).unwrap();
+    let expanded = geometry.rect(root.id()).unwrap();
+    assert!(rect.h > 0.0 && expanded.y < compact.y);
+    assert_eq!(expanded.w, compact.w);
+    assert_eq!(expanded.y + expanded.h, compact.y + compact.h);
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    rig.click_label("Save and Close");
+    rig.settle("compact again", |desk| desk.keyboard_in_composer());
+    assert_eq!(rig.composer_rect(), compact);
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+}
+
+#[test]
 fn a_second_ctrl_g_does_not_open_another_editor() {
     let (mut rig, _bus) = opened("text");
     // unsaved edits: an editor opened afresh would hold the box's "text"

@@ -52,7 +52,7 @@
 //! a failure or an unknown outcome keeps both.
 //!
 //! Not built: the comment mode, mentions, review comments,
-//! the draft editor, and voice.
+//! and voice.
 
 pub(crate) mod decision;
 pub(crate) mod gallery;
@@ -1594,12 +1594,13 @@ pub const CLOSED: &str = "This session is closed";
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
-pub fn show(
+pub(crate) fn show(
     ui: &mut Ui,
     styles: &Styles,
     composer: &mut Composer,
     view: &View,
     marks: &mut Vec<Mark>,
+    draft_slot: Option<crate::draft_editor::Slot<'_>>,
 ) -> Outcome {
     // an editor save can change the field outside the widget's edit handling
     if composer
@@ -1610,11 +1611,17 @@ pub fn show(
         composer.confirm = None;
     }
     composer.form.track(view.question);
-    let held = composer
-        .draft
-        .as_ref()
-        .is_some_and(|d| ui.focused() == Some(d.host.editor().node()));
-    composer.form.hold(held);
+    composer.field_id = None;
+    if (view.closed || view.question.is_some())
+        && let Some(slot) = &draft_slot
+        && let Some(draft) = &mut composer.draft
+        && draft.suspend(ui, &mut composer.field, slot.frame) == crate::document::Step::Close
+    {
+        composer.draft = None;
+        composer.focus();
+        ui.request_frame();
+    }
+    let expanded = draft_slot.is_some() && composer.draft.is_some();
     let caption = ui.theme().caption;
     let mut field_style = field_style(ui);
     // the toolkit keeps a field's text its resting edge's width further
@@ -1679,7 +1686,10 @@ pub fn show(
     }
     // a question that waits takes the box's place, unless the reader asked
     // for the message box
-    if let Some(question) = view.question.filter(|_| !composer.form.message_mode) {
+    if let Some(question) = view
+        .question
+        .filter(|_| expanded || !composer.form.message_mode)
+    {
         ui.container(Id::new("composer"), &outer, |ui| {
             // the keyboard goes to the panel's options, not the message box
             if composer.focus && ui.focus_requests_allowed() {
@@ -1694,7 +1704,10 @@ pub fn show(
                         || !composer.attach.is_empty(),
                     error: composer.error.as_deref(),
                     controller: composer.other.as_deref(),
-                    height: ui.input().size.h,
+                    height: draft_slot
+                        .as_ref()
+                        .map_or(ui.input().size.h, |slot| slot.pane_height),
+                    allow_message_mode: !expanded,
                 };
                 out.answer = answer::show(ui, styles, &mut composer.form, &panel);
             });
@@ -1832,6 +1845,18 @@ pub fn show(
                     marks,
                 );
             });
+            if let Some(slot) = draft_slot
+                && let Some(draft) = composer.draft.as_mut()
+            {
+                if draft.show(ui, styles, &mut composer.field, &mut composer.focus, slot)
+                    == crate::document::Step::Close
+                {
+                    composer.draft = None;
+                    composer.focus();
+                    ui.request_frame();
+                }
+                return;
+            }
             let placeholder = if slash::fork_prompt(composer.field.text()).is_some() {
                 "Optional first prompt for the fork"
             } else if view.shell_running {
@@ -1851,10 +1876,29 @@ pub fn show(
             composer.refresh_slash(view.stand);
             // what the frame began with decides what the field's own keys
             // may do: Enter and Esc went to the chips, not to a send
-            let slash_on = composer.slash.items.is_some();
+            // When Ctrl-G shared a frame with text input, the compact field
+            // still has to take that text, but must not execute a slash pick
+            // or send before the new editor can take over.
+            let edit_requested = ui.events().any(|e| {
+                e.target == Some(field_id)
+                    && !e.consumed()
+                    && matches!(&e.event, Event::Key(key)
+                        if view.keys.composer_action(key) == Some(ComposerAction::Edit))
+            });
+            if edit_requested {
+                for event in ui.events().filter(|e| e.target == Some(field_id)) {
+                    if matches!(&event.event, Event::Key(key)
+                        if matches!(view.keys.composer_action(key),
+                            Some(ComposerAction::Send | ComposerAction::Queue)))
+                    {
+                        event.consume();
+                    }
+                }
+            }
+            let slash_on = !edit_requested && composer.slash.items.is_some();
             let mut style = field_style;
             style.wants_tabs = slash_on;
-            style.submit = if slash_on {
+            style.submit = if slash_on || edit_requested {
                 Submit::Never
             } else {
                 Submit::Enter
@@ -1866,7 +1910,11 @@ pub fn show(
             if !pressed {
                 composer.eaten = false;
             }
-            let taken = slash_keys(ui, field_id, view.keys, slash_on);
+            let taken = if edit_requested {
+                SlashKeys::default()
+            } else {
+                slash_keys(ui, field_id, view.keys, slash_on)
+            };
             let mut keyboard_pick = taken.pick;
             if slash_on {
                 let clear = clear_hint(view.keys);
@@ -1997,7 +2045,8 @@ pub fn show(
             let asked = asked_of(ui, field_id, view.keys);
             let send = field.submitted || asked.send;
             out.shell = shell.filter(|(at, _)| *at == composer.field.revision());
-            if !slash_on
+            if !edit_requested
+                && !slash_on
                 && !picked
                 && !composer.shell_draft()
                 && has_text
@@ -2028,7 +2077,7 @@ pub fn show(
                     out.escape = true;
                 }
             }
-            out.edit = asked.edit;
+            out.edit = edit_requested;
         });
     });
     out
@@ -2203,7 +2252,6 @@ fn chips(
 struct Asked {
     send: bool,
     queue: bool,
-    edit: bool,
 }
 
 /// The commands the frame's key presses in the field ask for.
@@ -2219,8 +2267,8 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
         match keys.composer_action(key) {
             Some(ComposerAction::Send) => asked.send = true,
             Some(ComposerAction::Queue) => asked.queue = true,
-            Some(ComposerAction::Edit) => asked.edit = true,
-            Some(ComposerAction::Newline | ComposerAction::Interrupt) | None => {}
+            Some(ComposerAction::Edit | ComposerAction::Newline | ComposerAction::Interrupt)
+            | None => {}
         }
     }
     asked
