@@ -13,10 +13,15 @@ struct WriteSheet: View {
     var defaultBranch: String?
     var supportsImages = false
     var completed: ((GitHub.OperationStatus) -> Void)?
-    /// Called with the receipt once GitHub has it.
     let done: (GitHub.OperationStatus) -> Void
     /// Every sheet shares the app's drafts; a fixture brings its own.
     var drafts = Drafts.shared
+    @MainActor private static let photoPreviews: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 4 << 20
+        return cache
+    }()
+
     @State private var busy = false
     @State private var confirmingResend = false
     /// Why the last Send sent nothing, or the last check found nothing.
@@ -29,8 +34,6 @@ struct WriteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    /// The draft as kept. Every sheet of a target shows and changes the
-    /// same one, so a sheet never acts on a copy another has outdated.
     private var draft: GitHub.Draft? {
         drafts.all[target]
     }
@@ -140,7 +143,7 @@ struct WriteSheet: View {
     }
 
     @ViewBuilder
-    private func fields(_: GitHub.Draft) -> some View {
+    private func fields(_ draft: GitHub.Draft) -> some View {
         if isStateChange {
             Section {
                 Text(target.purpose == "state-closed"
@@ -184,8 +187,9 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
-            if supportsImages {
-                imageFields
+            let photos = draft.photoContent.photos
+            if supportsImages || !photos.isEmpty {
+                imageFields(photos)
             }
         }
     }
@@ -262,20 +266,6 @@ struct WriteSheet: View {
         }
         let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
         return takesTitle ? !draft.title.trimmingCharacters(in: .whitespaces).isEmpty : !body.isEmpty
-    }
-
-    private func binding(_ path: WritableKeyPath<GitHub.Draft, String>) -> Binding<String> {
-        Binding {
-            draft?[keyPath: path] ?? ""
-        } set: { value in
-            change(typing: true) { kept in
-                if path == \.title {
-                    kept.edit(title: value)
-                } else {
-                    kept.edit(body: value)
-                }
-            }
-        }
     }
 
     private func send() async {
@@ -412,13 +402,45 @@ private extension WriteSheet {
         let retry: Int
     }
 
-    var imageFields: some View {
-        Section {
-            PhotosPicker(selection: $image, matching: .images) {
-                Label("Upload Photo", systemImage: "photo")
+    func binding(_ path: WritableKeyPath<GitHub.Draft, String>) -> Binding<String> {
+        Binding {
+            if path == \.body {
+                return draft?.photoContent.text ?? ""
             }
-            .disabled(uploadingImage || busy)
-            .accessibilityIdentifier("github-upload-photo")
+            return draft?[keyPath: path] ?? ""
+        } set: { value in
+            change(typing: true) { kept in
+                if path == \.title {
+                    kept.edit(title: value)
+                } else {
+                    kept.editText(value)
+                }
+            }
+        }
+    }
+
+    func imageFields(_ photos: [GitHub.DraftPhoto]) -> some View {
+        Section {
+            if !photos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.item) {
+                        ForEach(photos) { photo in
+                            Thumbnail(image: Self.photoPreviews.object(forKey: photo.url as NSURL)) {
+                                change { $0.removePhoto(id: photo.id) }
+                            }
+                            .accessibilityIdentifier("github-draft-photo")
+                        }
+                    }
+                    .padding(.top, Space.item)
+                }
+            }
+            if supportsImages {
+                PhotosPicker(selection: $image, matching: .images) {
+                    Label("Upload Photo", systemImage: "photo")
+                }
+                .disabled(uploadingImage || busy)
+                .accessibilityIdentifier("github-upload-photo")
+            }
             if uploadingImage {
                 ProgressView("Uploading Photo")
             }
@@ -452,10 +474,14 @@ private extension WriteSheet {
             try Task.checkCancellation()
             let sent = try await client.githubUploadImage(repository, bytes: photo.bytes)
             try Task.checkCancellation()
-            change { kept in
-                let gap = kept.body.isEmpty ? "" : "\n\n"
-                kept.edit(body: kept.body + gap + "![Photo](<\(sent.url.absoluteString)>)")
+            if let preview = photo.preview, let pixels = preview.cgImage {
+                Self.photoPreviews.setObject(
+                    preview,
+                    forKey: sent.url as NSURL,
+                    cost: pixels.bytesPerRow * pixels.height
+                )
             }
+            change { $0.attachPhoto(sent.url) }
             image = nil
         } catch {
             if !Task.isCancelled {
@@ -534,16 +560,13 @@ private extension WriteSheet {
         case "comment":
             o = GitHub.Operation(id: id, kind: "comment.create")
             o.number = target.number
-            o.body = draft.body
         case "reply":
             o = GitHub.Operation(id: id, kind: "review_comment.reply")
             o.number = target.number
             o.commentId = target.commentId
-            o.body = draft.body
         case "line-comment":
             o = GitHub.Operation(id: id, kind: "review_comment.create")
             o.number = target.number
-            o.body = draft.body
             o.path = target.anchor?.path
             o.side = target.anchor?.side
             o.line = target.anchor?.line
@@ -551,29 +574,27 @@ private extension WriteSheet {
         case "edit-comment":
             o = GitHub.Operation(id: id, kind: "comment.update")
             o.commentId = target.commentId
-            o.body = draft.body
             o.expect = draft.base.map { GitHub.Expect(body: $0.body) }
         case "edit-item":
             o = GitHub.Operation(id: id, kind: "\(item).update")
             o.number = target.number
             o.title = draft.title
-            o.body = draft.body
             o.expect = draft.base
         case "new-issue":
             o = GitHub.Operation(id: id, kind: "issue.create")
             o.title = draft.title
-            o.body = draft.body
         case "new-pull":
             o = GitHub.Operation(id: id, kind: "pull.create")
             o.title = draft.title
-            o.body = draft.body
             (o.head, o.base) = pullBranches(draft)
             o.draft = draft.pullIsDraft ?? true
         default:
             o = GitHub.Operation(id: id, kind: "\(item).update")
             o.number = target.number
             o.state = target.purpose == "state-closed" ? "closed" : "open"
+            return o
         }
+        o.body = draft.body
         return o
     }
 }

@@ -189,12 +189,67 @@ struct ListModelTests {
 
 struct DraftTests {
     let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "comment", kind: .issue, number: 7)
+    private let photo = URL(string: "https://github.com/user-attachments/assets/fixture")!
 
     private func comment(_ id: String, _ body: String) -> GitHub.Operation {
         var operation = GitHub.Operation(id: id, kind: "comment.create")
         operation.number = 7
         operation.body = body
         return operation
+    }
+
+    @Test func nativePhotosKeepThePreviousClientBodyAndAuthoredMarkdown() throws {
+        let imageLink = "![Photo](<\(photo.absoluteString)>)"
+        let authored = "Typed link \(imageLink)\n\r"
+        var draft = GitHub.Draft(target: target, body: authored)
+        #expect(draft.photoContent.text == authored)
+        #expect(draft.photoContent.photos.isEmpty)
+        draft.attachPhoto(photo)
+        let saved = try JSONEncoder().encode(draft)
+        var object = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        #expect(object.removeValue(forKey: "attachedPhotos") != nil)
+        let previousClient = try JSONDecoder().decode(
+            GitHub.Draft.self, from: JSONSerialization.data(withJSONObject: object)
+        )
+        #expect(Array(previousClient.body.utf8) == Array((authored + "\n\n" + imageLink).utf8))
+        #expect(previousClient.photoContent.photos.isEmpty)
+        var reopened = try JSONDecoder().decode(GitHub.Draft.self, from: saved)
+        #expect(Array(reopened.photoContent.text.utf8) == Array(authored.utf8))
+        #expect(reopened.photoContent.photos == draft.photoContent.photos)
+        reopened.editText("Revised")
+        #expect(reopened.body == "Revised\n\n" + imageLink)
+    }
+
+    @Test func changedMarkdownStopsOwningTheNativePhotos() {
+        var draft = GitHub.Draft(target: target)
+        draft.attachPhoto(photo)
+        draft.body = "An older editor moved the photo\n" + draft.body
+        let edited = draft.body
+        #expect(draft.photoContent.text == edited)
+        #expect(draft.photoContent.photos.isEmpty)
+        draft.editText("My words")
+        #expect(draft.body == "My words")
+    }
+
+    @Test func aPhotoRemovalKeepsTheOriginalSubmissionAndTheNewRevision() throws {
+        var draft = GitHub.Draft(target: target)
+        draft.attachPhoto(photo)
+        draft.attachPhoto(photo)
+        let owned = draft.photoContent.photos
+        #expect(Set(owned.map(\.id)).count == 2)
+        #expect(draft.photoContent.text.isEmpty)
+        let original = draft.body
+        let sent = draft.send { comment($0, original) }
+        try draft.removePhoto(id: #require(owned.first).id)
+        #expect(draft.revision == 3)
+        #expect(draft.photoContent.photos == Array(owned.dropFirst()))
+        let retryBody = draft.body
+        let retried = draft.send { comment($0, retryBody) }
+        #expect(retried == sent)
+        #expect(retried.body == original)
+        let cleared = draft.settle(GitHub.OperationStatus(id: sent.id, phase: "applied"))
+        #expect(!cleared)
+        #expect(draft.body == "![Photo](<\(photo.absoluteString)>)")
     }
 
     @Test func aConfirmationClearsOnlyTheRevisionItConfirms() {
