@@ -328,9 +328,20 @@ extension Attempt {
         try await client.command(session, openingCommand)
     }
 
-    mutating func pin(to client: EvClient) throws {
+    @MainActor
+    mutating func pin(to client: EvClient, in model: SessionsModel, requiresIssueSupport: Bool) throws {
         pairing = client.endpoint
         try validateOpeningCommand()
+        guard requiresIssueSupport else { return }
+        guard let owner = model.machines.firstIndex(where: { $0.client.cacheScope == client.cacheScope }) else {
+            throw StartRefusal(StartPairing.replaced)
+        }
+        guard let info = model.machines[owner].info else {
+            throw StartRefusal("Wait for \(model.label(owner)) to finish connecting, then try again.")
+        }
+        guard info.capabilities.contains(GitHubCapability.issueInputs.rawValue) else {
+            throw StartRefusal("Update ev on \(model.label(owner)) to start with GitHub issue inputs.")
+        }
     }
 
     /// One try of the start's request; from repositories, step by step.

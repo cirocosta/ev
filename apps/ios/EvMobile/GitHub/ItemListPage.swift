@@ -20,6 +20,7 @@ struct ItemListPage: View {
     @State private var visible = VisibleRows()
     @State private var selecting = false
     @State private var picked: Set<EvClient.GitHubIssueInput> = []
+    @Environment(\.githubCapabilities) private var capabilities
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -240,7 +241,9 @@ struct ItemListPage: View {
     }
 
     private var query: GitHub.ListQuery {
-        GitHub.ListQuery(server: server, repository: repository, kind: kind, state: state, warm: true)
+        GitHub.ListQuery(
+            server: server, repository: repository, kind: kind, state: state, warm: capabilities.contains(.warmPulls)
+        )
     }
 }
 

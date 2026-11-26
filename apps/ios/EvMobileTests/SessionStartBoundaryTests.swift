@@ -3,6 +3,33 @@ import EvKit
 import Foundation
 import Testing
 
+@MainActor @Test func typedIssueStartsUseTheirOwnCachedCapabilities() async throws {
+    let old = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://legacy.test")), token: ""))
+    let new = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://current.test")), token: ""))
+    let decoder = JSONDecoder()
+    let legacy = try decoder.decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Legacy"}"#.utf8))
+    let current = try decoder.decode(ServerInfo.self, from: Data(
+        #"{"api":9,"name":"Current","capabilities":["github-issue-input-v1"]}"#.utf8
+    ))
+    let model = SessionsModel(clients: [old, new]) { owner, _, _, _ in
+        .init(sessions: [], info: owner.cacheScope == old.cacheScope ? legacy : current)
+    }
+    var older = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: old.endpoint.baseURL)
+    #expect(throws: StartRefusal.self) { try older.pin(to: old, in: model, requiresIssueSupport: true) }
+
+    await model.refresh()
+    do {
+        try older.pin(to: old, in: model, requiresIssueSupport: true)
+        Issue.record("the older pairing admitted a typed issue")
+    } catch let refusal as StartRefusal {
+        #expect(refusal.errorDescription == "Update ev on Legacy to start with GitHub issue inputs.")
+    }
+    try older.pin(to: old, in: model, requiresIssueSupport: false)
+
+    var newer = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: new.endpoint.baseURL)
+    try newer.pin(to: new, in: model, requiresIssueSupport: true)
+}
+
 /// The first create was admitted but its HTTP reply was replaced by a
 /// gateway error. Automatic routing would send the retry elsewhere.
 @MainActor @Test(arguments: ["", "upstream_timeout"])

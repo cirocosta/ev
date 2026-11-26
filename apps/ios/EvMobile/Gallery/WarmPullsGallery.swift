@@ -36,6 +36,7 @@
                         repository: GitHub.Repository(owner: "cirocosta", name: "ev"), kind: .pull,
                         read: { await Self.read($0, part) }
                     )
+                    .environment(\.githubCapabilities, [.warmPulls])
                 }
                 .frame(height: part == .scroll ? 620 : 520)
                 .clipShape(.rect(cornerRadius: Radius.card))

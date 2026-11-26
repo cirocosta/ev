@@ -431,7 +431,7 @@ private extension NewSessionView {
             }
             throw StartRefusal(StartPairing.replaced)
         }
-        try attempt.pin(to: client)
+        try attempt.pin(to: client, in: model, requiresIssueSupport: !issues.isEmpty)
         self.attempt = attempt
         let session: SessionInfo
         do {
