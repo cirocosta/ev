@@ -43,13 +43,17 @@ struct SessionsView: View {
         // search stays while a query is typed, so an update that empties
         // the scope does not take the field and its words away.
         let searchable = model.loaded && (count > 0 || !search.isEmpty)
+        // one projection of scope and search, before rows go by day: the
+        // sections, Select and the empty state all read it (#1544).
+        let (needs, runs, rests) = (filtered(model.attention), filtered(model.running), filtered(model.rest))
+        let hasMatches = !needs.isEmpty || !runs.isEmpty || !rests.isEmpty
         List(selection: Bindable(bulk).picked) {
             if bulk.selecting {
                 Text("Only idle sessions can be archived together. Open one that is working to archive it.")
                     .font(.footnote).foregroundStyle(Theme.inkDim).listRowBackground(Color.clear)
             }
             // above sessions that did load; with none, the page itself
-            // says what is wrong (see `emptyState`).
+            // says what is wrong (see `ScopePlaceholder`).
             if let error = model.error(for: scope), count > 0 {
                 Unanswered(model: model, scope: scope, error: error)
             }
@@ -69,10 +73,10 @@ struct SessionsView: View {
                 .accessibilityHint("Dismisses this message")
             }
             // live sessions get the weight Mail gives unread mail, without a dot.
-            section("Needs you", filtered(model.attention), prominent: true)
-            section("Running", filtered(model.running), prominent: true)
+            section("Needs you", needs, prominent: true)
+            section("Running", runs, prominent: true)
             // by day, as Mail and Messages date what is behind you.
-            let rest = Days().sections(of: filtered(model.rest))
+            let rest = Days().sections(of: rests)
             section("Today", rest.today)
             section("Yesterday", rest.yesterday)
             section("Earlier", rest.earlier)
@@ -100,7 +104,9 @@ struct SessionsView: View {
             model.holdingOrder = false
         }
         .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
-        .overlay { emptyState }
+        .overlay {
+            ScopePlaceholder(model: model, scope: scope, title: title, query: search, hasMatches: hasMatches, new: new)
+        }
         .navigationTitle(title)
         // "all quiet" is a claim about sessions that were read: not made
         // while there are none to speak of.
@@ -141,7 +147,7 @@ struct SessionsView: View {
                 Text(SessionMenu.blockedMessage(blocked.stop.children.count))
             }
         }
-        .modifier(BulkSelect(model: model, shown: filtered(model.attention + model.running + model.rest), bulk: bulk))
+        .modifier(BulkSelect(model: model, shown: needs + runs + rests, bulk: bulk))
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
@@ -226,8 +232,7 @@ struct SessionsView: View {
     }
 
     private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
-        let q = search.trimmingCharacters(in: .whitespaces)
-        return list.filter { $0.within(scope) && (q.isEmpty || $0.matches(q)) }
+        list.shown(in: scope, query: search)
     }
 
     @ViewBuilder
@@ -302,10 +307,6 @@ struct SessionsView: View {
                 Label("Open to Answer", systemImage: "questionmark.bubble")
             }
         }
-    }
-
-    private var emptyState: some View {
-        ScopePlaceholder(model: model, scope: scope, title: title, query: search, new: new)
     }
 }
 
