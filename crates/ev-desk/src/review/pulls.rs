@@ -24,7 +24,8 @@ pub(super) struct Pulls {
     pending_detail: Option<u64>,
     retry_at: Option<ev_host::Time>,
     retries: u32,
-    error: Option<String>,
+    page_error: Option<String>,
+    detail_error: Option<String>,
     loading_page: Option<PageRequest>,
     pub(super) start: Option<(Scope, u64)>,
 }
@@ -45,10 +46,7 @@ impl Pulls {
         {
             *self = Self::default();
         }
-        if self.error.is_some() {
-            return None;
-        }
-        if self.pending_page.is_none() {
+        if self.pending_page.is_none() && self.page_error.is_none() {
             if let Some(at) = self.retry_at.filter(|at| *at > ui.now()) {
                 ui.request_frame_at(at);
             } else {
@@ -72,9 +70,9 @@ impl Pulls {
             }
         }
         let scope = self.scope.as_ref()?;
-        let number = self
-            .selected
-            .filter(|_| self.pending_detail.is_none() && self.detail.is_none())?;
+        let number = self.selected.filter(|_| {
+            self.pending_detail.is_none() && self.detail.is_none() && self.detail_error.is_none()
+        })?;
         self.pending_detail = Some(ticket);
         Some(Request::Conversation(scope.clone(), number))
     }
@@ -85,7 +83,8 @@ impl Pulls {
         ticket: u64,
         answer: Result<Arc<Reply>, RequestError>,
     ) {
-        if self.pending_page == Some(ticket) {
+        let page_lane = self.pending_page == Some(ticket);
+        if page_lane {
             self.pending_page = None;
         } else if self.pending_detail == Some(ticket) {
             self.pending_detail = None;
@@ -109,7 +108,7 @@ impl Pulls {
                 Reply::Page(page) if valid(&page.repository) => {
                     if page.source.as_deref() == Some("loading") {
                         if self.retries == 3 {
-                            self.error = Some("GitHub has not answered yet.".into());
+                            self.page_error = Some("GitHub has not answered yet.".into());
                         } else {
                             self.retry_at = Some(now + Duration::from_millis(250 << self.retries));
                             self.retries += 1;
@@ -130,31 +129,33 @@ impl Pulls {
                     self.detail = Some(answer);
                 }
                 _ => {
-                    self.error = Some(
+                    self.fail(
+                        page_lane,
                         "The GitHub repository or selection changed. Refresh to try again.".into(),
                     );
                 }
             },
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.fail(page_lane, error.to_string()),
+        }
+    }
+
+    fn fail(&mut self, page_lane: bool, message: String) {
+        if page_lane {
+            self.page_error = Some(message);
+        } else {
+            self.detail_error = Some(message);
         }
     }
 
     #[allow(clippy::too_many_lines)] // list and detail share one selection for this frame
     pub(super) fn show(&mut self, ui: &mut Ui, styles: &Styles, width: f32) {
-        if let Some(error) = self.error.clone() {
-            ui.container(Id::new("pull-error"), &column(), |ui| {
-                text(ui, styles, "message", &error, Type::UI, role::DANGER, true);
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("retry"),
-                    Button::new(Kind::Secondary, "Retry"),
-                ) {
-                    *self = Self::default();
-                    ui.request_frame();
-                }
-            });
+        if self.pages.is_empty()
+            && let Some(error) = &self.page_error
+        {
+            if retry(ui, styles, error, "Retry") {
+                *self = Self::default();
+                ui.request_frame();
+            }
             return;
         }
         if self
@@ -234,7 +235,13 @@ impl Pulls {
                                 text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
                             });
                         }
-                        if let Some(next) = more
+                        if let Some(error) = &self.page_error {
+                            if retry(ui, styles, error, "Retry list") {
+                                self.page_error = None;
+                                self.loading_page =
+                                    more.or(Some(PageRequest::First { revalidate: true }));
+                            }
+                        } else if let Some(next) = more
                             && button(
                                 ui,
                                 styles,
@@ -266,6 +273,12 @@ impl Pulls {
                             picked = None;
                         }
                         if picked != self.selected {
+                            return;
+                        }
+                        if let Some(error) = &self.detail_error {
+                            if retry(ui, styles, error, "Retry conversation") {
+                                self.detail_error = None;
+                            }
                             return;
                         }
                         match self.detail.as_deref() {
@@ -304,9 +317,25 @@ impl Pulls {
             self.selected = picked;
             self.detail = None;
             self.pending_detail = None;
+            self.detail_error = None;
             ui.request_frame();
         }
     }
+}
+
+fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {
+    let mut clicked = false;
+    ui.container(Id::new("pull-error"), &column(), |ui| {
+        text(ui, styles, "message", message, Type::UI, role::DANGER, true);
+        clicked = button(
+            ui,
+            styles,
+            None,
+            Id::new("retry"),
+            Button::new(Kind::Secondary, label),
+        );
+    });
+    clicked
 }
 
 fn discussion(ui: &mut Ui, styles: &Styles, detail: &PullConversation, scope: Option<&Scope>) {
