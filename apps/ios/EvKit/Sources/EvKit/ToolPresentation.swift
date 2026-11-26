@@ -134,7 +134,7 @@ public struct ToolPresentation: Sendable, Equatable {
                 (subject, symbol) = (arg("url"), "globe")
             case "skill":
                 words = Words("load skill", "Loading skill", "Loaded skill")
-                (subject, symbol) = (arg("name"), "book")
+                (subject, symbol) = (arg("location").isEmpty ? arg("name") : arg("location"), "book")
             case let name where name.hasPrefix("session_"):
                 words = Words("use sessions", "Using sessions", "Used sessions")
                 symbol = "rectangle.stack"
