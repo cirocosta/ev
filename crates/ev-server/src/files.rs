@@ -66,7 +66,12 @@ fn target_git_head(target: &Path) -> Option<String> {
 
 fn git_head(root: &str, path: &str) -> Option<String> {
     const MAX_TEXT: usize = 1 << 20;
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    #[cfg(not(test))]
+    const BUDGET: Duration = Duration::from_secs(2);
+    // parallel tests share the host; keep their content assertions independent of load.
+    #[cfg(test)]
+    const BUDGET: Duration = Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + BUDGET;
     let run = |args: &[&str]| {
         git_with_timeout(
             root,
@@ -589,6 +594,30 @@ pub(crate) fn git_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_read_that_cannot_finish_times_out() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&input)
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Git waits for a writer on this pipe, so even an idle host times out.
+        let error = git_with_timeout(
+            dir.path().to_str().unwrap(),
+            &["hash-object", "--", "input"],
+            Duration::from_millis(20),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::GATEWAY_TIMEOUT);
+    }
+
     #[test]
     fn file_load_uses_head_not_index_or_worktree_and_handles_nested_magic_paths() {
         let runtime = runtime();
