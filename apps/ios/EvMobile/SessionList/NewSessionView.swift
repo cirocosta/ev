@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The app's home: say what to do, and a session starts. Where it runs,
 /// on what model, and with what permissions are quiet menus with good
-/// defaults; nothing is created until Start.
+/// defaults; Start sends the first message in a new session.
 struct NewSessionView: View {
     /// Set by a link that asked to dictate or for live voice: the page
     /// listens at once, or starts a session to talk to.
@@ -26,8 +26,7 @@ struct NewSessionView: View {
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
-    /// A project by name: ids belong to a server, resolved at Start.
-    @State private var project: String?
+    @State private var project = StartProject()
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
     @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
@@ -160,7 +159,7 @@ struct NewSessionView: View {
         .onAppear {
             switch scope {
             case let .machine(url): machine = machine ?? url
-            case let .project(name): project = project ?? name
+            case let .project(name): project.name = project.name ?? name
             case .all: break
             }
             if let preset, chosen.isEmpty {
@@ -204,14 +203,7 @@ struct NewSessionView: View {
             } label: {
                 Chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
             }
-            Menu {
-                Picker("Project", selection: $project) {
-                    Text("No project").tag(String?.none)
-                    ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
-                }
-            } label: {
-                Chip(project ?? "No project", symbol: Library.projectSymbol)
-            }
+            StartProjectPicker(model: model, target: target?.id, project: $project, machine: $machine)
             // a folder on the machine and a repository are two ways to
             // say where: a pill each. a repository gives the session a
             // checkout of its own, so with one chosen there is no folder
@@ -254,7 +246,8 @@ struct NewSessionView: View {
     /// A kept text attempt the page still asks for: Start resumes it, with
     /// its own words.
     private var resumes: Bool {
-        attempt?.prompt != nil && attempt?.matches(place: place, project: project, live: false, chosen: machine) == true
+        attempt?.prompt != nil && attempt?
+            .matches(place: place, project: project.name, live: false, chosen: machine) == true
     }
 
     // MARK: choices
@@ -265,7 +258,7 @@ struct NewSessionView: View {
         if let machine, let chosen = model.machines.first(where: { $0.id == machine }) {
             return chosen
         }
-        return model.machines.filter { $0.error == nil }.min { a, b in
+        return project.candidates(in: model).min { a, b in
             let (x, y) = (a.running + a.waiting, b.running + b.waiting)
             return x != y ? x < y : (a.info?.host?.cpuPressure ?? 1) < (b.info?.host?.cpuPressure ?? 1)
         }
@@ -409,12 +402,15 @@ private extension NewSessionView {
     func create(on target: Machine, live: Bool, draft: Draft?) async throws -> (SessionInfo, Attempt) {
         let now = StartSettings(selection, usual: usualName)
         var attempt = Attempt.next(
-            after: attempt, place: place, project: project, live: live, chosen: machine, target: target.id
+            after: attempt, place: place, project: project.name, live: live, chosen: machine, target: target.id
         )
+        let projectID: String?
         if attempt.settings == nil {
             _ = try checked(on: target)
-        } // a new request: checked where it goes.
-        let projectID = project.flatMap { name in model.projects(on: attempt.machine).first { $0.name == name }?.id }
+            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
+        } else {
+            projectID = attempt.projectID
+        }
         guard attempt.confirms(now, projectID: projectID, permissions: permissions, prompt: draft) else {
             self.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(

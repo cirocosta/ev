@@ -10,6 +10,7 @@ struct Library: View {
     var showSessions: () -> Void = {}
     var open: (SessionRef) -> Void = { _ in }
     @State private var adding = false
+    @State private var addingProject = false
     @State private var removeError: ErrorText?
     /// The machine whose removal waits for a confirmation.
     @State private var removing: URL?
@@ -46,16 +47,16 @@ struct Library: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
-            if !model.projectNamesAcross.isEmpty {
-                Section("Projects") {
-                    ForEach(model.projectNamesAcross, id: \.self) { name in
-                        NavigationLink(value: Route.sessions(.project(name))) {
-                            // a project the catalog knows and no session has: none.
-                            ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
-                        }
-                        .listRowBackground(Theme.raised)
+            Section("Projects") {
+                ForEach(model.projectNamesAcross, id: \.self) { name in
+                    NavigationLink(value: Route.sessions(.project(name))) {
+                        // a project the catalog knows and no session has: none.
+                        ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
                     }
+                    .listRowBackground(Theme.raised)
                 }
+                Button("New Project", systemImage: "plus") { addingProject = true }
+                    .listRowBackground(Theme.raised)
             }
             GitHubSection(model: model, catalog: github)
             jira
@@ -86,6 +87,9 @@ struct Library: View {
         .task(id: model.machines.map(\.id)) { await github.load(model.machines) }
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
+        }
+        .sheet(isPresented: $addingProject) {
+            ProjectSheet(model: model)
         }
         .confirmationDialog(
             "Remove this machine?",

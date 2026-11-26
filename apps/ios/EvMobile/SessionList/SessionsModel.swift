@@ -298,15 +298,14 @@ final class SessionsModel {
         Set(projectNames.values.flatMap(\.values)).sorted()
     }
 
-    /// Recently used checkouts, for a new session. A general chat's
-    /// directory belongs to that chat, so it is left out.
-    var recentDirectories: [Directory] {
-        var seen = Set<String>()
-        return sessions
-            .filter {
-                !$0.general && !$0.cwd.isEmpty && seen.insert("\($0.server?.absoluteString ?? "") \($0.cwd)").inserted
-            }
-            .prefix(24).map { Directory(path: $0.cwd, name: $0.place, server: $0.server) }
+    func createProject(id: String, name: String, on server: URL) async throws -> Project {
+        guard let client = client(for: server) else { throw URLError(.cannotFindHost) }
+        let project = try await client.createProject(id: id, name: name)
+        guard self.client(for: server) === client else { throw URLError(.cannotFindHost) }
+        // a catalog read already in flight may predate the write.
+        accepted[server] = started[server, default: 0]
+        projectNames[server, default: [:]][project.id] = project.name
+        return project
     }
 
     /// Decides the approval the row shows; the server refuses a stale one.
