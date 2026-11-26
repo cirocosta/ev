@@ -59,7 +59,7 @@ use crate::highlight::{
     Highlighter, Language, MARGIN_LINES, MAX_PARSE_BYTES, Role as SyntaxRole, SpanStore,
 };
 use crate::palette::{role_paint, slot as pslot};
-use crate::session::{Control, Dialog, FileState, Operation, Outcome, SaveRequest};
+use crate::session::{Control, Dialog, FileState, Operation, Outcome, Recovery, SaveRequest};
 use crate::view::{Metrics, View};
 use crate::vim::VimScroll;
 
@@ -1581,20 +1581,33 @@ impl Editor {
             ..Style::row().width(Sizing::GROW)
         };
         let busy = self.files.operation != Operation::Idle;
+        let notice = if self.files.operation == Operation::Save
+            && self.files.recovery == Recovery::CopyWhileSaving
+        {
+            "The save outcome is unknown. Reopening did not move the save from its original session."
+        } else {
+            &self.files.notice
+        };
         let mut pressed = None;
         ui.container(NOTICE, &style, |ui| {
             // the words take the room the buttons leave and wrap in it: a
             // long notice (a conflict's advice) must not push them away
             let words = Style::row().width(Sizing::grow_between(0.0, f32::INFINITY));
             ui.container(Id::new("words"), &words, |ui| {
-                ui.label(Id::new("text"), &self.files.notice, &caption, true);
+                ui.label(Id::new("text"), notice, &caption, true);
             });
-            if !busy {
-                for (i, (label, control)) in buttons.iter().enumerate() {
-                    let id = Id::new("b").with(i as u64);
-                    if notice_button(ui, id, label, false) {
-                        pressed = Some((*control, ui.last_click_order(ui.scoped(id))));
-                    }
+            for (i, (label, control)) in buttons.iter().enumerate() {
+                if busy && *control != Control::CopyDraft {
+                    continue;
+                }
+                // keep the copy hit target distinct if a save reply changes the buttons.
+                let id = if *control == Control::CopyDraft {
+                    Id::new("copy-draft")
+                } else {
+                    Id::new("b").with(i as u64)
+                };
+                if notice_button(ui, id, label, false) {
+                    pressed = Some((*control, ui.last_click_order(ui.scoped(id))));
                 }
             }
         });

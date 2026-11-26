@@ -286,6 +286,10 @@ impl Desk {
                 } else {
                     Some(session.clone())
                 };
+                tab.host
+                    .editor_mut()
+                    .files
+                    .save_route_blocked(tab.pending_route.is_some());
                 self.admit_file_route(serial);
                 serial
             }

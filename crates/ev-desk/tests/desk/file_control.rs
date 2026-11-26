@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 use ev_live::{Command, SaveError, SessionKey};
 
 fn node_from(rig: &Rig, label: &str) -> Option<Rect> {
@@ -184,6 +184,26 @@ fn equal_relative_paths_in_different_workspaces_stay_separate() {
     assert_eq!(bus.files.lock().unwrap()[1].session, b);
 }
 
+// Reserve a newer clipboard action in the same frame without writing anything.
+struct SupersedeCopy;
+
+impl ev_desk::meter::Script for SupersedeCopy {
+    fn frame(
+        &mut self,
+        _: &mut ev_desk::app::Desk,
+        ui: &mut ev_ui::Ui,
+        _: Option<&ev_desk::meter::FrameSample>,
+    ) {
+        let order = ui.events().find_map(|event| match &event.event {
+            Event::Key(key) if key.key == Key::Escape => Some(event.order),
+            _ => None,
+        });
+        if let Some(order) = order {
+            assert!(ui.clipboard_request_at(order).is_some());
+        }
+    }
+}
+
 #[test]
 fn reopening_does_not_resend_an_outstanding_save() {
     let (mut rig, bus) = edited_file();
@@ -191,19 +211,78 @@ fn reopening_does_not_resend_an_outstanding_save() {
     let b = SessionKey::new(&a.machine, "second");
     command(&mut rig, "w");
     rig.settle("A's save is outstanding", |_| bus.file_calls().len() == 2);
+    *bus.retired_file_session.lock().unwrap() = Some(a.clone());
     reopen(&mut rig, &b, "/w");
+    press(&mut rig, 'i');
+    rig.type_text("Y");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     command(&mut rig, "w");
+    let ticket = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .newest_ticket();
+    let at = node_from(&rig, "Copy draft").expect("a Copy draft button");
+    let point = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    let pointer = |kind| {
+        Event::Pointer(Pointer {
+            button: Some(Button::Left),
+            clicks: 1,
+            ..Pointer::new(kind, point)
+        })
+    };
+    rig.desk().set_script(Box::new(SupersedeCopy));
+    rig.send(pointer(PointerKind::Down));
+    rig.pump();
+    rig.send(pointer(PointerKind::Up));
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard_writes(), 0);
+    assert!(dirty(&mut rig));
+    click(&mut rig, "Copy draft");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("YXabc\n"));
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .newest_ticket(),
+        ticket
+    );
+    assert!(says(&rig, "outcome is unknown"));
+    assert!(node_from(&rig, "Reload from disk").is_none());
+    assert!(!bus.sent().contains(&Command::Claim));
     assert_eq!(bus.file_calls().len(), 2);
     assert_eq!(bus.files.lock().unwrap()[1].session, a);
+    assert_eq!(bus.file_calls()[1].1, Some(("Xabc\n".into(), "v1".into())));
     consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
-    assert!(!dirty(&mut rig));
+    assert!(dirty(&mut rig));
+    assert!(node_from(&rig, "Copy draft").is_none());
     assert_eq!(bus.file_calls().len(), 2);
+    let editor = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .node();
+    let at = rig
+        .script
+        .handler()
+        .geometry()
+        .rect(editor)
+        .expect("editor");
+    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
     command(&mut rig, "w");
     rig.settle("the new explicit save reaches B", |_| {
         bus.file_calls().len() == 3
     });
     assert_eq!(bus.files.lock().unwrap()[2].session, b);
-    assert_eq!(bus.file_calls()[2].1, Some(("Xabc\n".into(), "v2".into())));
+    assert_eq!(bus.file_calls()[2].1, Some(("YXabc\n".into(), "v2".into())));
 }
 
 #[test]
