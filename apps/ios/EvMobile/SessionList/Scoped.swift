@@ -41,6 +41,20 @@ extension SessionsModel {
         }
     }
 
+    /// The list's subtitle: how its sessions stand, from rows that were
+    /// read. A machine that stopped answering shows its last rows, and
+    /// says that rather than "All quiet" (#1544).
+    func subtitle(for scope: Scope) -> String {
+        guard count(in: scope) > 0 else { return "" }
+        if case let .machine(url) = scope, let machine = machines.first(where: { $0.id == url }),
+           machine.error != nil
+        {
+            guard let seen = machine.lastSeen else { return "Not answering" }
+            return "Not answering since \(seen.formatted(date: .omitted, time: .shortened))"
+        }
+        return summary(for: scope)
+    }
+
     /// Why what `scope` shows may be missing sessions: its machine's error
     /// for a machine's list, every failing machine's otherwise.
     func error(for scope: Scope) -> String? {
@@ -85,6 +99,15 @@ struct ScopePlaceholder: View {
     let new: () -> Void
 
     var body: some View {
+        // as it is while it fits; at the largest sizes it scrolls, rather
+        // than push its symbol and title under the bar.
+        ViewThatFits(in: .vertical) {
+            state
+            ScrollView { state }
+        }
+    }
+
+    @ViewBuilder private var state: some View {
         switch model.placeholder(for: scope, query: query) {
         case .loading?:
             ProgressView()

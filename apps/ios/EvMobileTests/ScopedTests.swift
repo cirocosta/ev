@@ -106,6 +106,8 @@ func anUnreachableMachineIsSaidOnItsOwnList() async throws {
     await fleet.refresh { $0 == a ? [one] : nil }
     #expect(model.placeholder(for: .machine(b), query: "") == nil, "its last rows still show")
     #expect(model.error(for: .machine(b)) != nil, "and say they are the last ones")
+    #expect(model.subtitle(for: .machine(b)).hasPrefix("Not answering"), "not \"All quiet\"")
+    #expect(model.subtitle(for: .machine(a)) == "All quiet", "a answered")
 }
 
 /// With no machine answering, the fleet's list says so rather than that
