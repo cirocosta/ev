@@ -135,8 +135,8 @@ impl Client {
         self.get_json_with_timeout(&file_path(session, path, false), crate::HEAD_TIMEOUT)
     }
 
-    /// Read working text and its save version without Git on servers that
-    /// advertise `file-head-defer-v1`.
+    /// Ask for working text and its save version without Git. Older servers
+    /// ignore the query flag and include the baseline in the same response.
     pub fn file_working(&self, session: &str, path: &str) -> Result<WorkingFile, Error> {
         self.get_json_with_timeout(&file_path(session, path, true), crate::HEAD_TIMEOUT)
     }
@@ -148,8 +148,11 @@ impl Client {
     /// Keep the working draft on follow-up failure and apply a baseline only
     /// to the load that requested it.
     pub fn file_head(&self, session: &str, working: &WorkingFile) -> Result<Option<String>, Error> {
-        let reply: FileHead =
-            self.get_json_with_timeout(&file_head_path(session, working), crate::HEAD_TIMEOUT)?;
+        let Some(version) = &working.head_version else {
+            return Ok(working.file.git_head.clone());
+        };
+        let route = file_head_path(session, &working.file.path, version);
+        let reply: FileHead = self.get_json_with_timeout(&route, crate::HEAD_TIMEOUT)?;
         Ok(reply.git_head)
     }
 
@@ -205,12 +208,12 @@ pub(crate) fn file_path(session: &str, path: &str, defer_head: bool) -> String {
     )
 }
 
-pub(crate) fn file_head_path(session: &str, working: &WorkingFile) -> String {
+pub(crate) fn file_head_path(session: &str, path: &str, version: &str) -> String {
     format!(
         "/v1/sessions/{}/file/head?path={}&version={}",
         escape(session),
-        escape(&working.file.path),
-        escape(&working.head_version)
+        escape(path),
+        escape(version)
     )
 }
 
@@ -219,7 +222,8 @@ pub(crate) fn file_head_path(session: &str, working: &WorkingFile) -> String {
 pub struct WorkingFile {
     #[serde(flatten)]
     pub file: FileContent,
-    head_version: String,
+    /// Opaque token for the HEAD lookup, absent on older servers.
+    pub head_version: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

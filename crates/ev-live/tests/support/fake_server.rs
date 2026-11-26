@@ -151,6 +151,7 @@ struct State {
     image_gates: HashMap<(String, String), ResponseGate>,
     blob_gates: HashMap<(String, String), ResponseGate>,
     dir_gates: HashMap<(String, String), ResponseGate>,
+    route_gates: HashMap<String, ResponseGate>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
     kill: u64,
@@ -240,6 +241,7 @@ impl FakeServer {
                 image_gates: HashMap::new(),
                 blob_gates: HashMap::new(),
                 dir_gates: HashMap::new(),
+                route_gates: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
@@ -457,6 +459,24 @@ impl FakeServer {
             s.routes
                 .insert((method.into(), path.into()), (status, body));
         });
+    }
+
+    /// Holds the next scripted response on `path` (no query).
+    pub fn hold_next_route(&self, path: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().route_gates.insert(
+            path.into(),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none());
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// Queues what the next connection to `path` (no query) gets as its
@@ -922,6 +942,9 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
         return;
     }
     if let Some((status, body)) = scripted {
+        if !release_scripted_response(&shared, &request.path).await {
+            return;
+        }
         if status == 0 {
             // the answer is lost: the request was read, nothing comes back
             return;
@@ -940,6 +963,17 @@ async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool)
         return;
     }
     let _ = route(&shared, &mut stream, &request).await;
+}
+
+async fn release_scripted_response(shared: &Shared, target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or_default();
+    let gate = shared.state.lock().route_gates.remove(path);
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        gate.release.await.is_ok()
+    } else {
+        true
+    }
 }
 
 #[allow(

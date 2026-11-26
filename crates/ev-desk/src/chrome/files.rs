@@ -539,6 +539,19 @@ impl Tree {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn listing_ticket(&self, path: &str) -> Option<u64> {
+        self.listed_from.get(path).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn badge_status(&self, path: &str, name: &str) -> Option<&str> {
+        match self.dirs.get(path)? {
+            Dir::Loaded { status, .. } => status.get(name).map(String::as_str),
+            _ => None,
+        }
+    }
+
     /// The git status that followed the listing `ticket` of `path`: it is
     /// kept only while that listing is the one shown, since a newer
     /// listing asks for its own status.

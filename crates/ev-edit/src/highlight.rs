@@ -1007,10 +1007,22 @@ struct Shared {
     stop: AtomicBool,
     passes: AtomicU64,
     waker: Mutex<Option<Waker>>,
+    #[cfg(test)]
+    before_wait: Mutex<Option<Gate>>,
     /// A test holds the worker after it took a request and before it
     /// parses: it waits at the first barrier, then at the second.
     #[cfg(test)]
     gate: Mutex<Option<Arc<(std::sync::Barrier, std::sync::Barrier)>>>,
+}
+
+impl Shared {
+    fn stop(&self) {
+        // synchronize with the stop check before waiting, or a notify can be lost.
+        let mut slot = self.request.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop.store(true, Ordering::Relaxed);
+        *slot = None;
+        self.wake.notify_one();
+    }
 }
 
 /// The highlighter of one open file: a worker thread plus the handles the
@@ -1023,10 +1035,20 @@ pub struct Highlighter {
     told: Option<u64>,
 }
 
+#[cfg(test)]
+type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+#[cfg(test)]
+std::thread_local! {
+    static INIT_GATE: std::cell::RefCell<Option<Gate>> = const { std::cell::RefCell::new(None) };
+    static WAIT_GATE: std::cell::RefCell<Option<Gate>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Highlighter {
     /// A worker for `language`. `waker` is called after each publish.
     pub fn new(language: Language, waker: Option<Waker>) -> Option<Self> {
-        let mut engine = Engine::new(language)?;
+        #[cfg(test)]
+        let gate = INIT_GATE.with(std::cell::RefCell::take);
         let shared = Arc::new(Shared {
             request: Mutex::new(None),
             wake: Condvar::new(),
@@ -1037,11 +1059,25 @@ impl Highlighter {
             waker: Mutex::new(waker),
             #[cfg(test)]
             gate: Mutex::new(None),
+            #[cfg(test)]
+            before_wait: Mutex::new(WAIT_GATE.with(std::cell::RefCell::take)),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("ev-edit-highlight".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some((entered, release)) = gate {
+                    entered.send(()).unwrap();
+                    release.recv().unwrap();
+                }
+                if worker.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some(mut engine) = Engine::new(language) else {
+                    worker.stop();
+                    return;
+                };
                 loop {
                     let request = {
                         let mut slot = worker
@@ -1054,6 +1090,13 @@ impl Highlighter {
                             }
                             if let Some(r) = slot.take() {
                                 break r;
+                            }
+                            #[cfg(test)]
+                            if let Some((entered, release)) =
+                                worker.before_wait.lock().unwrap().take()
+                            {
+                                entered.send(()).unwrap();
+                                release.recv().unwrap();
                             }
                             slot = worker
                                 .wake
@@ -1107,6 +1150,10 @@ impl Highlighter {
         self.language
     }
 
+    pub(crate) fn stopped(&self) -> bool {
+        self.shared.stop.load(Ordering::Relaxed)
+    }
+
     /// Hands the worker the text and what changed since the last call.
     /// `changes` is the buffer's log since [`Highlighter::told`], or `None`
     /// when it no longer reaches back. Returns at once.
@@ -1122,6 +1169,9 @@ impl Highlighter {
             .request
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.stopped() {
+            return;
+        }
         // a request the worker has not taken yet is merged into this one
         let changes = match (slot.take(), changes) {
             (Some(prev), Some(mut now)) => prev.changes.map(|mut c| {
@@ -1185,8 +1235,7 @@ impl Highlighter {
 
 impl Drop for Highlighter {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
-        self.shared.wake.notify_all();
+        self.shared.stop();
         if let Some(t) = self.thread.take() {
             // the worker may be mid-parse; do not make the UI thread wait
             drop(t);
@@ -1210,6 +1259,140 @@ mod tests {
         spans
             .iter()
             .any(|s| s.role == role && s.range.start <= start && s.range.end >= start + token.len())
+    }
+
+    #[test]
+    fn retirement_cannot_miss_an_idle_worker() {
+        use std::sync::mpsc;
+        let (entered, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        WAIT_GATE.with(|slot| *slot.borrow_mut() = Some((entered, resume)));
+        let mut h = Highlighter::new(Language::Rust, None).unwrap();
+        let shared = Arc::clone(&h.shared);
+        let worker = h.thread.take().unwrap();
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (closed, done) = mpsc::channel();
+        let close = std::thread::spawn(move || {
+            drop(h);
+            closed.send(()).unwrap();
+        });
+        let _ = done.recv_timeout(Duration::from_millis(250));
+        release.send(()).unwrap();
+        close.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !worker.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let retired = worker.is_finished();
+        {
+            let _slot = shared.request.lock().unwrap();
+            shared.wake.notify_all();
+        }
+        worker.join().unwrap();
+        assert!(retired, "retirement notification was lost before wait");
+    }
+
+    #[test]
+    fn closed_cold_worker_cannot_publish() {
+        use std::sync::mpsc;
+        let (entered, initializing) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (closed, handle) = mpsc::channel();
+        let (wake, signaled) = mpsc::channel();
+        let tab = std::thread::spawn(move || {
+            INIT_GATE.with(|slot| *slot.borrow_mut() = Some((entered, resume)));
+            let waker = Waker::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(move || {
+                    wake.send(()).unwrap();
+                }),
+            );
+            let mut h = Highlighter::new(Language::Rust, Some(waker)).unwrap();
+            let buf = Buffer::new("fn retired() {}");
+            h.update(buf.snapshot(), buf.revision(), None, 0..1);
+            let shared = Arc::clone(&h.shared);
+            let thread = h.thread.take().unwrap();
+            drop(h);
+            closed.send((shared, thread)).unwrap();
+        });
+        initializing.recv_timeout(Duration::from_secs(5)).unwrap();
+        let closed = handle.recv_timeout(Duration::from_secs(1));
+        let mut live = Highlighter::new(Language::Markdown, None).unwrap();
+        let mut buf = Buffer::new("example");
+        buf.replace(0..0, "# ");
+        live.update(buf.snapshot(), buf.revision(), None, 0..1);
+        release.send(()).unwrap();
+        tab.join().unwrap();
+        let (shared, thread) = closed.expect("close did not wait for initialization");
+        thread.join().unwrap();
+        assert!(shared.out.lock().unwrap().is_none());
+        assert_eq!(shared.passes.load(Ordering::Relaxed), 0);
+        assert!(signaled.try_recv().is_err());
+        assert_eq!(wait_for(&live, buf.revision()).revision, buf.revision());
+    }
+
+    #[test]
+    #[ignore = "manual headless timing, run one case per process"]
+    fn open_frame_timing() {
+        let path = std::env::var("EV_TEST_EDITOR_PATH").unwrap_or_else(|_| "cold.rs".into());
+        let text = "// marker\n".repeat(1000);
+        if std::env::var_os("EV_TEST_WARM").is_some() {
+            Engine::new(Language::detect(&path, &text).unwrap()).unwrap();
+        }
+        let start = Instant::now();
+        let mut rig = crate::testing::Rig::new(&path, &text, 800., 400.);
+        assert!(rig.editor().stats().chunks_drawn > 0);
+        let editable = start.elapsed().as_secs_f64() * 1e3;
+        rig.press('i');
+        rig.commit("x");
+        assert!(rig.editor().dirty());
+        let syntax = Language::detect(&path, &text).map(|_| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !rig.editor().highlighted() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_micros(200));
+                rig.nudge();
+            }
+            start.elapsed().as_secs_f64() * 1e3
+        });
+        eprintln!("EDITOR_TIMING {editable:.3} {syntax:?}");
+    }
+
+    #[test]
+    fn editor_accepts_input_while_syntax_initializes() {
+        use crate::testing::Rig;
+        use std::sync::mpsc;
+
+        for (path, text) in [("a.rs", "fn example() {}"), ("a.md", "# Heading")] {
+            let (entered, initializing) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (drawn, frame) = mpsc::channel();
+            let ui = std::thread::spawn(move || {
+                INIT_GATE.with(|slot| *slot.borrow_mut() = Some((entered, resume)));
+                let mut rig = Rig::new(path, text, 800., 400.);
+                let plain = rig.editor().visible_lines().contains(&0)
+                    && rig.editor().stats().chunks_drawn > 0
+                    && !rig.editor().highlighted();
+                rig.press('i');
+                rig.commit("x");
+                drawn
+                    .send((plain, rig.editor().text(), rig.editor().dirty()))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !rig.editor().highlighted() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                    rig.nudge();
+                }
+            });
+            initializing.recv_timeout(Duration::from_secs(5)).unwrap();
+            let result = frame.recv_timeout(Duration::from_secs(1));
+            release.send(()).unwrap();
+            ui.join().unwrap();
+            let (plain, draft, dirty) = result.expect("editable frame while init was held");
+            assert!(plain && dirty);
+            assert_eq!(draft, format!("x{text}"));
+        }
     }
 
     #[test]

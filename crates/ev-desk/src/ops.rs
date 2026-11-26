@@ -652,7 +652,7 @@ impl Desk {
         if let Some(persist) = self.persist.take()
             && let Err(error) = persist.flush()
         {
-            eprintln!("ev-view: {error}");
+            self.notify(format!("Could not save workspace state: {error}"));
         }
         // the socket and the lock go with the owner
         self.owner = None;
@@ -779,7 +779,14 @@ impl Desk {
                     }
                 }
                 Mail::Listing(key, path, answer) => {
+                    #[cfg(test)]
+                    let start = crate::palette_ops::refresh_test::start();
                     self.listing(&key, &path, answer);
+                    #[cfg(test)]
+                    crate::palette_ops::refresh_test::record(
+                        start,
+                        crate::palette_ops::refresh_test::Stage::Listing,
+                    );
                     self.files_consumed.0 += 1;
                     sync_picker |=
                         self.palette.as_ref().and_then(|p| p.context.as_ref()) == Some(&key.key);

@@ -96,7 +96,6 @@ pub struct Asked {
 pub type ShellCopy = Result<String, (NoticeHost, String)>;
 
 /// What waits for the UI thread besides slots.
-#[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
     /// Fork outbox progress, independent of which pane is visible.
     Fork(crate::fork_ops::Event),
@@ -323,10 +322,16 @@ mod tests {
             1,
             "the waker coalesces until the UI takes the wake"
         );
-        assert_eq!(inbox.pop(), Some(Mail::Request(Request::Activate)));
+        assert!(matches!(
+            inbox.pop(),
+            Some(Mail::Request(Request::Activate))
+        ));
         assert!(inbox.waiting());
-        assert_eq!(inbox.pop(), Some(Mail::Request(Request::Settings)));
+        assert!(matches!(
+            inbox.pop(),
+            Some(Mail::Request(Request::Settings))
+        ));
         assert!(!inbox.waiting());
-        assert_eq!(inbox.pop(), None);
+        assert!(inbox.pop().is_none());
     }
 }

@@ -288,8 +288,20 @@ impl Ranker {
     /// Asks for items of `paths`.
     pub fn files(&mut self, paths: Vec<String>) {
         let small = paths.len() <= INLINE_MAX;
+        #[cfg(test)]
+        let start = crate::palette_ops::refresh_test::start();
         self.shared.lock().files.ask(paths);
+        #[cfg(test)]
+        crate::palette_ops::refresh_test::record(
+            start,
+            crate::palette_ops::refresh_test::Stage::Slot,
+        );
         self.run(small.then_some(Kind::Files));
+    }
+
+    #[cfg(test)]
+    pub fn file_submissions(&self) -> u64 {
+        self.shared.lock().files.wanted
     }
 
     /// Runs the job of `kind` here when it is small, else wakes the

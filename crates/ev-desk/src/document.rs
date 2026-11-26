@@ -51,6 +51,7 @@ use ev_edit::buffer::SaveToken;
 use ev_edit::editor::{EditEnv, Editor, EditorEvent};
 use ev_edit::session::{Operation, Recovery, SaveRequest};
 use ev_ui::{Id, Ui};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// What a refused save for a stale version tells the reader: the old
 /// viewer's advice alone, since the buttons are its two actions
@@ -123,11 +124,17 @@ impl Default for Actions {
     }
 }
 
+/// A baseline request that starts only if its text is installed.
+pub type HeadLoad = Box<dyn FnOnce(Port, CancellationToken) + Send>;
+
 /// What an adapter answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// A load ended.
     Loaded(Result<Loaded, LoadFailure>),
+    /// Working text with a separate baseline request.
+    Working(Loaded, HeadLoad),
+    /// The optional Git baseline for an installed load.
+    Head(String),
     /// A save ended: the new version or why not.
     Saved(Result<Option<String>, SaveFailure>),
     /// Control was claimed, or why not.
@@ -232,6 +239,11 @@ pub enum Answered {
     Stale,
 }
 
+struct Snapshot {
+    file: Loaded,
+    head: Option<(u64, HeadLoad)>,
+}
+
 /// One document in one editor.
 pub struct Host<A: Adapter> {
     adapter: A,
@@ -259,7 +271,9 @@ pub struct Host<A: Adapter> {
     reload_from: Option<SaveToken>,
     staged_reload: Option<(u64, Loaded)>,
     /// The server's file after a conflict, for "Reload from disk".
-    conflict: Option<Loaded>,
+    conflict: Option<Snapshot>,
+    /// The installed load's pending baseline, independent of save tickets.
+    head: Option<(u64, DropGuard)>,
     line: usize,
 }
 
@@ -282,6 +296,7 @@ impl<A: Adapter> Host<A> {
             reload_from: None,
             staged_reload: None,
             conflict: None,
+            head: None,
             line: 1,
         }
     }
@@ -334,6 +349,7 @@ impl<A: Adapter> Host<A> {
         self.retry = None;
         self.reload_from = None;
         self.conflict = None;
+        self.head = None;
         self.editor.files.route_changed();
         true
     }
@@ -360,7 +376,7 @@ impl<A: Adapter> Host<A> {
     pub(crate) fn stage_load(&mut self, result: Result<Loaded, LoadFailure>) {
         debug_assert_eq!(self.tickets, 0, "staging requires a fresh host");
         self.tickets = 1;
-        self.loaded(result);
+        self.loaded(result, None);
     }
 
     /// Reads the document: the first time, a retry after a failure, or a
@@ -413,12 +429,13 @@ impl<A: Adapter> Host<A> {
             return Answered::Stale;
         }
         match answer {
-            Answer::Loaded(result) => {
-                if ticket != self.load {
+            Answer::Loaded(result) => self.finish_load(ticket, result, None),
+            Answer::Working(file, head) => self.finish_load(ticket, Ok(file), Some(head)),
+            Answer::Head(head) => {
+                if self.head.take_if(|(asked, _)| *asked == ticket).is_none() {
                     return Answered::Stale;
                 }
-                self.load = 0;
-                self.loaded(result);
+                self.editor.set_git_head(Some(&head));
                 Answered::Applied(Step::Stay)
             }
             Answer::Saved(result) => {
@@ -453,7 +470,21 @@ impl<A: Adapter> Host<A> {
         }
     }
 
-    fn loaded(&mut self, result: Result<Loaded, LoadFailure>) {
+    fn finish_load(
+        &mut self,
+        ticket: u64,
+        result: Result<Loaded, LoadFailure>,
+        head: Option<HeadLoad>,
+    ) -> Answered {
+        if ticket != self.load {
+            return Answered::Stale;
+        }
+        self.load = 0;
+        self.loaded(result, head.map(|head| (ticket, head)));
+        Answered::Applied(Step::Stay)
+    }
+
+    fn loaded(&mut self, result: Result<Loaded, LoadFailure>, head: Option<(u64, HeadLoad)>) {
         let result = match result {
             Ok(file) if self.adapter.versioned() && file.version.is_none() => Err(
                 LoadFailure::Failed("no version was given to save against".into()),
@@ -468,14 +499,14 @@ impl<A: Adapter> Host<A> {
             Ok(file) if typed && self.phase == Phase::Ready => {
                 // typed while it was out: the draft stays, the file read
                 // is what "Reload from disk" shows after asking
-                self.conflict = Some(file);
+                self.conflict = Some(Snapshot { file, head });
                 let files = &mut self.editor.files;
                 files.operation = Operation::Idle;
                 files.recovery = Recovery::Available;
                 files.notice = "The file was read again while you were typing. Your draft is kept; Reload from disk replaces it with the file.".into();
             }
             Ok(file) => {
-                self.apply(&file);
+                self.apply(Snapshot { file, head });
                 self.phase = Phase::Ready;
             }
             Err(failure) if self.phase == Phase::Ready => {
@@ -494,7 +525,8 @@ impl<A: Adapter> Host<A> {
         }
     }
 
-    fn apply(&mut self, file: &Loaded) {
+    fn apply(&mut self, Snapshot { file, head }: Snapshot) {
+        self.head = None;
         self.retry = None;
         self.save_unresolved = false;
         // the file is replaced: what was out was for the old one, and its
@@ -509,8 +541,19 @@ impl<A: Adapter> Host<A> {
             self.line
         };
         self.editor
-            .open(self.adapter.name(), &file.text, file.version.clone(), line);
+            .open(self.adapter.name(), &file.text, file.version, line);
         self.editor.set_git_head(file.head.as_deref());
+        if let Some((ticket, start)) = head {
+            let cancel = CancellationToken::new();
+            self.head = Some((ticket, cancel.clone().drop_guard()));
+            start(
+                Port {
+                    ticket,
+                    post: Arc::clone(&self.post),
+                },
+                cancel,
+            );
+        }
         self.line = 1;
     }
 
@@ -538,7 +581,7 @@ impl<A: Adapter> Host<A> {
             Err(failure) => {
                 let (code, message) = match failure {
                     SaveFailure::Conflict { now } => {
-                        self.conflict = now;
+                        self.conflict = now.map(|file| Snapshot { file, head: None });
                         (
                             Some("conflict".to_owned()),
                             "the document changed since it was loaded".to_owned(),
@@ -591,7 +634,7 @@ impl<A: Adapter> Host<A> {
                     // the server's file is already in hand
                     Some(file) => {
                         self.load = 0;
-                        self.apply(&file);
+                        self.apply(file);
                     }
                     None => self.start(),
                 },
@@ -798,6 +841,68 @@ mod tests {
         assert_eq!(text(&host), "hello\n");
         assert!(!host.dirty());
         assert_eq!(host.editor().files.version.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn baseline_follows_the_installed_load_not_the_save_version() {
+        let (mut host, _, _) = host();
+        let install = |host: &mut Host<Test>, text| {
+            let ticket = host.newest_ticket();
+            let (started, request) = std::sync::mpsc::channel();
+            let head = Box::new(move |port, cancel| started.send((port, cancel)).unwrap());
+            assert_eq!(
+                host.answer(ticket, Answer::Working(file(text, "v1"), head)),
+                Answered::Applied(Step::Stay)
+            );
+            (ticket, request.try_recv().unwrap().1)
+        };
+        let (old, retired) = install(&mut host, "same text");
+        host.start();
+        let (new, current) = install(&mut host, "same text");
+        assert!(retired.is_cancelled());
+        type_text(&mut host, "draft ");
+        let cursor = host.editor().document().cursor();
+        // a completed save can advance the version without replacing the load
+        host.editor_mut().files.version = Some("v2".into());
+        assert_eq!(
+            host.answer(new, Answer::Head(String::new())),
+            Answered::Applied(Step::Stay)
+        );
+        assert!(current.is_cancelled());
+        assert_eq!(
+            host.answer(old, Answer::Head("old HEAD".into())),
+            Answered::Stale
+        );
+        assert_eq!(host.editor().files.version.as_deref(), Some("v2"));
+        assert_eq!(host.editor().document().cursor(), cursor);
+        assert_eq!(text(&host), "draft same text");
+        assert!(host.dirty());
+    }
+
+    #[test]
+    fn a_staged_reload_defers_its_baseline_until_adoption() {
+        let (mut host, _, _) = ready("original");
+        host.start();
+        type_text(&mut host, "draft ");
+        let ticket = host.newest_ticket();
+        let (started, request) = std::sync::mpsc::channel();
+        let head = Box::new(move |port: Port, _| started.send(port.ticket).unwrap());
+        assert_eq!(
+            host.answer(ticket, Answer::Working(file("replacement", "v2"), head)),
+            Answered::Applied(Step::Stay)
+        );
+        assert!(request.try_recv().is_err());
+        assert_eq!(text(&host), "draft original");
+        host.editor_mut().apply(Control::ReloadFromDisk);
+        host.editor_mut().apply(Control::Discard);
+        host.pump();
+        assert_eq!(text(&host), "replacement");
+        assert_eq!(request.try_recv().unwrap(), ticket);
+        assert!(host.change_route());
+        assert_eq!(
+            host.answer(ticket, Answer::Head("retired".into())),
+            Answered::Stale
+        );
     }
 
     #[test]

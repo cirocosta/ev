@@ -144,6 +144,7 @@ struct Model {
     /// The workbench file could not be read as ours: move it aside before
     /// the first write.
     set_aside: bool,
+    backup_error: Option<std::io::Error>,
     tabs: Vec<SessionKey>,
     active: Option<usize>,
     files: Vec<OpenFile>,
@@ -306,6 +307,7 @@ impl Persist {
             placement: None,
             claimed: Vec::new(),
             set_aside,
+            backup_error: None,
             tabs: restored.tabs.clone(),
             active: restored.active,
             files: restored.files.clone(),
@@ -545,14 +547,23 @@ impl Persist {
         #[cfg(test)]
         self.shared.gate.placed();
         let result = self.recorder.flush();
-        if lock(&self.shared.model).set_aside {
+        let backup_error = {
+            let mut model = lock(&self.shared.model);
+            model.backup_error.take().or_else(|| {
+                model
+                    .set_aside
+                    .then(|| std::io::Error::other("workbench backup failed; original retained"))
+            })
+        };
+        if let Some(cause) = backup_error {
             let mut error = result.err().unwrap_or(crate::record::FlushError {
                 failures: Vec::new(),
+                omitted_failures: 0,
                 timed_out: false,
             });
-            error.failures.push(crate::record::Failure {
+            error.include_backup(crate::record::Failure {
                 path: self.records.workbench(),
-                error: std::io::Error::other("workbench backup failed; original retained"),
+                error: cause,
             });
             return Err(error);
         }
@@ -654,7 +665,7 @@ fn write_now(
         Ok(bytes) => Some(bytes),
         Err(error) => {
             shared.failed.store(true, Ordering::Relaxed);
-            eprintln!("ev-view: {error}");
+            recorder.preparation_failed(records.workbench(), error);
             None
         }
     };
@@ -667,7 +678,7 @@ fn write_now(
             }
             Err(error) => {
                 shared.failed.store(true, Ordering::Relaxed);
-                eprintln!("ev-view: cannot preserve workbench: {error}");
+                lock(&shared.model).backup_error = Some(error);
                 false
             }
         };

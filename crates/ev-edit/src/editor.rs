@@ -1317,6 +1317,10 @@ impl Editor {
         if self.view.vis.is_empty() && hl.told().is_some() {
             return;
         }
+        if hl.stopped() {
+            self.hl = None;
+            return;
+        }
         let changes = match hl.told() {
             Some(told) => self
                 .doc
