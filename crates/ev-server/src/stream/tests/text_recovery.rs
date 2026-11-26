@@ -6,10 +6,16 @@ use ev_protocol::{
 };
 use ev_provider::{Progress, Provider};
 use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+use tokio::sync::oneshot;
 
 // one provider call stays open until the test closes the progress channel.
 #[derive(Clone)]
-struct Script(Arc<Mutex<mpsc::Receiver<Progress>>>);
+struct Script(Arc<Mutex<mpsc::Receiver<Step>>>);
+
+enum Step {
+    Progress(Progress),
+    Barrier(oneshot::Sender<()>),
+}
 
 impl ev_session::RuntimeFactory for Script {
     fn provider(&self, _: &Settings) -> Result<Box<dyn Provider>, ev_provider::Error> {
@@ -30,6 +36,13 @@ impl Provider for Script {
     ) -> Result<ev_provider::Response, ev_provider::Error> {
         let mut text = String::new();
         while let Ok(step) = self.0.lock().unwrap().recv() {
+            let step = match step {
+                Step::Progress(step) => step,
+                Step::Barrier(ack) => {
+                    let _ = ack.send(());
+                    continue;
+                }
+            };
             match &step {
                 Progress::Text(delta) => text.push_str(delta),
                 Progress::Retry { .. } => text.clear(),
@@ -102,21 +115,34 @@ impl Viewer {
     }
 }
 
-async fn send_text(send: &mpsc::Sender<Progress>, fast: &mut Viewer, count: usize, delta: &str) {
+// seeing a frame on the fast response only proves that fan-out reached one
+// subscriber. the provider can acknowledge this after all offers have run.
+async fn fanout_complete(send: &mpsc::Sender<Step>) {
+    let (ack, done) = oneshot::channel();
+    send.send(Step::Barrier(ack)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), done)
+        .await
+        .expect("provider finished fan-out")
+        .expect("provider acknowledged the barrier");
+}
+
+async fn send_text(send: &mpsc::Sender<Step>, fast: &mut Viewer, count: usize, delta: &str) {
     for start in (0..count).step_by(128) {
         let batch = (count - start).min(128);
         let expected = fast.count(TYPE_TEXT) + batch;
         for _ in 0..batch {
-            send.send(Progress::Text(delta.into())).unwrap();
+            send.send(Step::Progress(Progress::Text(delta.into())))
+                .unwrap();
         }
         fast.until(|view| view.count(TYPE_TEXT) == expected).await;
     }
+    fanout_complete(send).await;
 }
 
 fn scripted_session(
     root: &tempfile::TempDir,
     id: &str,
-    receive: mpsc::Receiver<Progress>,
+    receive: mpsc::Receiver<Step>,
 ) -> (App, Arc<ev_session::Session>) {
     let mut app = test_app(root);
     let mut config = ev_session::Config::new(root.path().join("sessions"));
@@ -165,7 +191,8 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
             },
         )
         .unwrap();
-    send.send(Progress::Text("début ".into())).unwrap();
+    send.send(Step::Progress(Progress::Text("début ".into())))
+        .unwrap();
     fast.until(|view| view.count(TYPE_TEXT) == 1).await;
 
     // hold one passive queue before starting its response. the healthy
@@ -178,8 +205,10 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
     send_text(&send, &mut fast, capacity, "a").await;
     assert_eq!(subscription.receiver.len(), capacity);
     let expected = format!("début {}界", "a".repeat(capacity));
-    send.send(Progress::Text("界".into())).unwrap();
+    send.send(Step::Progress(Progress::Text("界".into())))
+        .unwrap();
     fast.until(|view| view.streamed.text == expected).await;
+    fanout_complete(&send).await;
 
     // the provider now waits in silence. only a replacement snapshot
     // can supply the last delta while the assistant message is withheld.
@@ -221,7 +250,7 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
     app.sessions.shutdown().unwrap();
 }
 
-async fn fill_paused_viewer(fast: &mut Viewer, send: &mpsc::Sender<Progress>, capacity: usize) {
+async fn fill_paused_viewer(fast: &mut Viewer, send: &mpsc::Sender<Step>, capacity: usize) {
     // exceed both the subscriber queue and the HTTP body's eight coalesced writes.
     let wide = "é".repeat(512);
     let current = fast.streamed.text.clone() + &wide.repeat(2 * capacity);
@@ -233,7 +262,7 @@ async fn fill_paused_viewer(fast: &mut Viewer, send: &mpsc::Sender<Progress>, ca
 async fn finish_while_retired(
     fast: &mut Viewer,
     slow: &mut Viewer,
-    send: mpsc::Sender<Progress>,
+    send: mpsc::Sender<Step>,
     fanout: impl Fn() -> Fanout,
     capacity: usize,
 ) {
@@ -247,14 +276,15 @@ async fn finish_while_retired(
 
     // while the old response is blocked, discard the failed attempt,
     // stream a replacement, and finish the turn.
-    send.send(Progress::Retry {
+    send.send(Step::Progress(Progress::Retry {
         attempt: 2,
         delay: Duration::ZERO,
         error: "fixture retry".into(),
-    })
+    }))
     .unwrap();
     let expected = "repris ✓";
-    send.send(Progress::Text(expected.into())).unwrap();
+    send.send(Step::Progress(Progress::Text(expected.into())))
+        .unwrap();
     fast.until(|view| view.streamed.text == expected).await;
     drop(send);
     fast.until(|view| view.count(TYPE_TURN_END) == 1).await;
@@ -291,7 +321,7 @@ async fn finish_while_retired(
 async fn recover_again(
     fast: &mut Viewer,
     slow: &mut Viewer,
-    send: &mpsc::Sender<Progress>,
+    send: &mpsc::Sender<Step>,
     session: &ev_session::Session,
     fanout: impl Fn() -> Fanout,
     capacity: usize,
