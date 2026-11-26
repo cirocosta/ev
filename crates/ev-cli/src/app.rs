@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
 use ev_protocol::{
-    Answer, Change, Decision, Input, TYPE_APPROVAL, TYPE_DISCARD, TYPE_LIVE, TYPE_MESSAGE,
-    TYPE_QUESTION, TYPE_TURN_END,
+    Answer, Change, Decision, Input, TYPE_APPROVAL, TYPE_CODEMODE_CALL, TYPE_DISCARD, TYPE_LIVE,
+    TYPE_MESSAGE, TYPE_QUESTION, TYPE_STATUS, TYPE_TURN_END,
 };
 
 use crate::{
@@ -825,8 +825,18 @@ impl App {
 /// keeps them for the object `ask` prints.
 fn run_ask(app: &App, client: &Client, args: &Args, session: &str, prompt: &str) -> Result<()> {
     let json = args.flag("json");
+    let mut activity = (!json && std::io::stderr().is_terminal()).then(String::new);
     run_turn(app, client, args, session, prompt, |event| {
-        if json {
+        if event.kind == TYPE_STATUS {
+            if let (Some(last), Some(status)) = (&mut activity, &event.status)
+                && *last != status.activity
+            {
+                last.clone_from(&status.activity);
+                if !last.is_empty() {
+                    say!("ev: {}", single_line(last));
+                }
+            }
+        } else if json {
             if let Some(outcome) = owed().as_mut() {
                 outcome.record(event);
             }
@@ -872,8 +882,8 @@ fn report_signal(line: &str) {
     let _ = report(&Err(Error::Turn("signal".into(), message.to_owned())));
 }
 
-/// Runs `prompt` as one input with no person attending, showing
-/// `observe` each message and code-mode call after it, and each turn's end.
+/// Runs `prompt` as one input with no person attending, passing its messages,
+/// live status, code-mode calls, and turn ends to `observe`.
 fn run_turn(
     app: &App,
     client: &Client,
@@ -1342,7 +1352,7 @@ fn follow_turn(
                     say!("{}", crate::terminal::child_activity(activity));
                 }
             }
-            TYPE_MESSAGE | ev_protocol::TYPE_CODEMODE_CALL if owned => observe(&event)?,
+            TYPE_MESSAGE | TYPE_CODEMODE_CALL | TYPE_STATUS if owned => observe(&event)?,
             TYPE_APPROVAL | TYPE_QUESTION if owned => unattended_response(client, session, &event)?,
             TYPE_DISCARD
                 if event
