@@ -7,11 +7,14 @@ import Testing
 @MainActor
 private final class Answers {
     private(set) var sent: [String] = []
+    /// What each answer said, as it went out.
+    private(set) var payloads: [[Reply]] = []
     private var waiting: [CheckedContinuation<Void, Error>] = []
 
     func submit(_ command: Command) async throws {
-        guard case let .answer(question, _, _, _) = command else { return }
+        guard case let .answer(question, replies, _, _) = command else { return }
         sent.append(question)
+        payloads.append(replies)
         try await withCheckedThrowingContinuation { waiting.append($0) }
     }
 
@@ -126,4 +129,102 @@ func anAnswerOnItsWayBelongsToItsQuestion() async throws {
     await idle()
     #expect(draft.taken)
     #expect(!next.taken && !next.sending && next.notes == ["half written"])
+}
+
+/// The journal starts over and its replay asks the same question again:
+/// the draft of the old history is not the new one. Held across the
+/// reset, its send can neither start again nor close the new draft's
+/// sheet, and the new draft sends on its own.
+@MainActor
+@Test
+func aDraftOfAnOldHistoryCannotSendIntoTheNewOne() async throws {
+    let answers = Answers()
+    let model = try waiting(answers)
+    let old = try #require(model.questionDraft)
+    old.chosen[0] = [0]
+    model.answer(old)
+    await idle()
+    #expect(answers.sent == ["q1"])
+
+    model.receive(.reset)
+    #expect(model.questionDraft == nil)
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(asked("q1", seq: 2))
+    model.receive(liveFrame())
+    let current = try #require(model.questionDraft)
+    #expect(current !== old && current.question == "q1")
+
+    // the old send is refused: its edits stay, but cannot go again.
+    answers.refuse()
+    await idle()
+    #expect(!old.sending)
+    model.answer(old)
+    model.decline(old)
+    await idle()
+    #expect(answers.sent == ["q1"])
+    #expect(old.failure == "This question is no longer waiting.")
+    #expect(!current.sending && current.failure == nil)
+
+    // the current draft sends, once.
+    current.chosen[0] = [1]
+    model.answer(current)
+    await idle()
+    #expect(answers.sent == ["q1", "q1"])
+    answers.accept()
+    await idle()
+    #expect(current.taken)
+}
+
+/// An old send that the server accepts after the reset marks only its
+/// own draft: the new draft's sheet stays open with its edits.
+@MainActor
+@Test
+func anOldReceiptDoesNotCloseTheNewSheet() async throws {
+    let answers = Answers()
+    let model = try waiting(answers)
+    let old = try #require(model.questionDraft)
+    old.chosen[0] = [0]
+    model.answer(old)
+    await idle()
+    model.receive(.reset)
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(asked("q1", seq: 2))
+    model.receive(liveFrame())
+    let current = try #require(model.questionDraft)
+    current.notes[0] = "half written"
+    answers.accept()
+    await idle()
+    #expect(old.taken)
+    #expect(!current.taken && !current.sending && current.notes == ["half written"])
+}
+
+/// What Send freezes is what goes out, exactly; while it is out the
+/// draft sends nothing more, and a refusal hands back the same choices
+/// and words to edit and send again.
+@MainActor
+@Test
+func anAnswerOnItsWayIsTheOneSent() async throws {
+    let answers = Answers()
+    let model = try waiting(answers)
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [1]
+    draft.notes[0] = "see /tmp/b2/log"
+    model.answer(draft)
+    await idle()
+    #expect(answers.payloads == [[Reply(options: [1], text: "see /tmp/b2/log")]])
+    #expect(draft.sending)
+    // a reopened sheet binds the same draft, still out: nothing goes.
+    #expect(model.questionDraft === draft)
+    model.answer(draft)
+    model.decline(draft)
+    await idle()
+    #expect(answers.payloads.count == 1)
+
+    answers.refuse()
+    await idle()
+    #expect(!draft.sending)
+    #expect(draft.chosen == [[1]] && draft.notes == ["see /tmp/b2/log"])
+    model.answer(draft)
+    await idle()
+    #expect(answers.payloads.last == [Reply(options: [1], text: "see /tmp/b2/log")])
 }

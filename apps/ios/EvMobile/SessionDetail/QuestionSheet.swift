@@ -26,10 +26,12 @@ struct QuestionSheet: View {
     }
 
     /// Answered or withdrawn by another client, or by the model's turn
-    /// ending, while the sheet was open. Not while this sheet's own send
-    /// is out: its answer closes the sheet, its refusal shows this.
+    /// ending, while the sheet was open; or the session's history started
+    /// over, and this draft is no longer the session's, even for the same
+    /// question asked again. Not while this sheet's own send is out: its
+    /// answer closes the sheet, its refusal shows this.
     private var settled: Bool {
-        waited && model.state.pendingQuestion?.id != question.id && !draft.sending && !draft.taken
+        waited && model.questionDraft !== draft && !draft.sending && !draft.taken
     }
 
     var body: some View {
@@ -109,6 +111,9 @@ struct QuestionSheet: View {
                     }
                 }
                 .listRowBackground(Theme.raised)
+                // what was sent is what the answer says: edits made while
+                // it is out would be lost when it is taken. Close stays.
+                .disabled(draft.sending)
             }
             // declining ends the question, so it sits apart from the
             // close button, which costs nothing.
