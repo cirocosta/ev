@@ -11,6 +11,25 @@ enum StartPairing {
     /// What the page says when that happens.
     static let replaced = "This machine was paired again while the session started. "
         + "Your words are still here: start again to send them."
+
+    /// Keeps the start's first message on disk for the session at `ref`
+    /// (see `FirstInputs`), while `done` still lands on its pairing:
+    /// `current` is the machine's pairing as it is at each call. Nil when
+    /// it does not: nothing is left for a later recovery under the new
+    /// pairing to offer, and the draft stays.
+    @MainActor static func keep(
+        _ message: String, for ref: SessionRef, after done: Attempt, in store: FirstInputs = .shared,
+        current: () -> Endpoint?
+    ) async -> (id: String, kept: Bool)? {
+        guard let pairing = done.pairing, pairing == current() else { return nil }
+        let written = await store.start(message, for: ref)
+        // paired again during the hop to the store: only this input goes.
+        guard pairing == current() else {
+            await store.settle(written.id, at: ref)
+            return nil
+        }
+        return written
+    }
 }
 
 @MainActor
