@@ -17,6 +17,7 @@ struct ItemPage: View {
     @State var shown = GitHub.Retained<GitHub.Detail>()
     @State private var writing: GitHub.DraftTarget?
     @State private var merges = GitHub.MergeEvidence()
+    @Environment(\.githubCapabilities) private var capabilities
 
     private var detail: GitHub.Detail? {
         shown.value
@@ -149,7 +150,7 @@ struct ItemPage: View {
                             start(
                                 server, issue.repository,
                                 "/plan\nPlan how to address \(issue.input.url.absoluteString).",
-                                [issue.input]
+                                capabilities.contains(.issueInputs) ? [issue.input] : []
                             )
                         }
                         .accessibilityIdentifier("plan-issue-fix")

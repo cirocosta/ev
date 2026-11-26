@@ -26,6 +26,7 @@ struct WriteSheet: View {
     @FocusState private var typing: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.githubCapabilities) private var capabilities
 
     private var draft: GitHub.Draft? {
         drafts.all[target]
@@ -181,7 +182,9 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
-            imageFields
+            if capabilities.contains(.imageUploads) {
+                imageFields
+            }
         }
     }
 

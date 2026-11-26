@@ -7,6 +7,8 @@ import XCTest
 ///   scripts/github-fixture.py, started with `--slow 4 --lag 8 --drop`.
 ///   Fixture evidence.
 /// - `EV_GITHUB_COUNTS_GATE`: path passed to the fixture's `--hold-counts`.
+/// - `EV_GITHUB_LEGACY`: `url,token` of a disposable older API 9 server
+///   with its own GitHub fixture and with repository views and uploads absent.
 /// - `EV_GITHUB_LIVE`: `url,token` of a server configured for
 ///   cirocosta/ev. Its tests read, and one comments on the evidence issue
 ///   `EV_GITHUB_ISSUE`; live evidence.
@@ -314,8 +316,13 @@ final class GitHubTests: XCTestCase {
 
     /// From the new session page the app opens on, back to the library and
     /// into a repository's page.
-    private func open(_ app: XCUIApplication, repository: String) {
-        let row = app.buttons["github-repo-\(repository)"].firstMatch
+    private func open(_ app: XCUIApplication, repository: String, machine: String? = nil) {
+        let rows = app.buttons.matching(identifier: "github-repo-\(repository)")
+        let row = if let machine {
+            rows.matching(NSPredicate(format: "label CONTAINS %@", machine)).firstMatch
+        } else {
+            rows.firstMatch
+        }
         for _ in 0 ..< 3 where !row.exists {
             let back = app.navigationBars.buttons.element(boundBy: 0)
             if back.waitForExistence(timeout: 5) {
@@ -334,6 +341,70 @@ final class GitHubTests: XCTestCase {
 }
 
 extension GitHubTests {
+    func testRepositoryCapabilitiesFollowTheirPairedOwner() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let legacy = env["EV_GITHUB_LEGACY"], let current = env["EV_GITHUB_FIXTURE"],
+              let gate = env["EV_GITHUB_COUNTS_GATE"]
+        else {
+            throw XCTSkip("set TEST_RUNNER_EV_GITHUB_LEGACY, TEST_RUNNER_EV_GITHUB_FIXTURE and the counts gate")
+        }
+        let old = legacy.split(separator: ",", maxSplits: 1)
+        let new = current.split(separator: ",", maxSplits: 1)
+        guard old.count == 2, new.count == 2 else {
+            throw XCTSkip("use url,token for each disposable fixture")
+        }
+        let files = FileManager.default
+        let release = URL(fileURLWithPath: gate)
+        XCTAssertFalse(files.fileExists(atPath: gate), "use a fresh counts gate")
+        XCTAssertFalse(files.fileExists(atPath: gate + ".requested"), "use a fresh fixture")
+        defer { try? Data().write(to: release, options: .atomic) }
+
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "EV_URL": "\(old[0])#Legacy,\(new[0])#Current",
+            "EV_TOKEN": "\(old[1]),\(new[1])",
+        ]
+        app.launch()
+        open(app, repository: "app", machine: "Legacy")
+        app.buttons["github-issues"].firstMatch.tap()
+        let issue = app.buttons["item-7"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 10))
+        issue.tap()
+        try postLegacyComment(in: app)
+
+        open(app, repository: "app", machine: "Current")
+        let requested = NSPredicate { _, _ in files.fileExists(atPath: gate + ".requested") }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: requested, evaluatedWith: nil)], timeout: 5), .completed)
+        app.buttons["github-new-pull"].firstMatch.tap()
+        let base = app.textFields["composer-base"]
+        let branchKnown = NSPredicate { _, _ in base.value as? String == "main" }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: branchKnown, evaluatedWith: nil)], timeout: 5), .completed)
+        XCTAssertTrue(app.buttons["github-upload-photo"].firstMatch.exists)
+        keep("current-owner-photo-picker")
+        app.buttons["Close"].firstMatch.tap()
+        try planTwoIssues(in: app)
+        XCTAssertFalse(files.fileExists(atPath: gate + ".expired"), "the fixture is still holding the counts response")
+    }
+
+    private func postLegacyComment(in app: XCUIApplication) throws {
+        let comment = app.buttons["comment-button"].firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 10))
+        comment.tap()
+        let text = app.textViews["composer-text"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["github-upload-photo"].firstMatch.exists)
+        let words = "Legacy owner text comment \(UUID().uuidString)"
+        text.tap()
+        text.typeText(words)
+        app.buttons["composer-send"].firstMatch.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 10))
+        let posted = app.staticTexts[words].firstMatch
+        for _ in 0 ..< 6 where !posted.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(posted.waitForExistence(timeout: 10))
+    }
+
     func testPlanningTwoIssuesWhileOpenCountsWait() throws {
         guard let path = ProcessInfo.processInfo.environment["EV_GITHUB_COUNTS_GATE"] else {
             throw XCTSkip("set TEST_RUNNER_EV_GITHUB_COUNTS_GATE for the held-counts fixture")

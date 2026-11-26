@@ -32,6 +32,17 @@ struct JobRoute: Hashable {
     let run: GitHub.ActionsRun
 }
 
+enum GitHubCapability: String {
+    case repositoryViews = "github-repository-views-v1"
+    case warmPulls = "github-warm-pulls-v1"
+    case imageUploads = "github-image-uploads-v1"
+    case issueInputs = "github-issue-input-v1"
+}
+
+extension EnvironmentValues {
+    @Entry var githubCapabilities: Set<GitHubCapability> = []
+}
+
 /// The pages behind each route.
 struct GitHubDestination: View {
     let route: GitHubRoute
@@ -41,39 +52,34 @@ struct GitHubDestination: View {
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
 
     var body: some View {
+        if let owner = model.machines.first(where: { $0.id == route.server }) {
+            page(on: owner.client)
+                .environment(\.githubCapabilities, Set(
+                    (owner.info?.capabilities ?? []).compactMap(GitHubCapability.init(rawValue:))
+                ))
+        }
+    }
+
+    @ViewBuilder private func page(on client: EvClient) -> some View {
         switch route {
         case let .repository(server, repository):
-            if let client = model.client(for: server) {
-                RepositoryPage(client: client, server: server, repository: repository, open: open)
-            }
+            RepositoryPage(client: client, server: server, repository: repository, open: open)
         case let .list(server, repository, kind, branch):
-            if let client = model.client(for: server) {
-                ItemListPage(
-                    client: client, server: server, repository: repository, kind: kind,
-                    defaultBranch: branch, start: start
-                )
-            }
+            ItemListPage(
+                client: client, server: server, repository: repository, kind: kind,
+                defaultBranch: branch, start: start
+            )
         case let .item(server, repository, kind, number):
-            if let client = model.client(for: server) {
-                ItemPage(
-                    client: client, server: server, repository: repository, kind: kind, number: number,
-                    start: start
-                )
-            }
+            ItemPage(
+                client: client, server: server, repository: repository, kind: kind, number: number,
+                start: start
+            )
         case let .checks(server, repository, pull):
-            if let client = model.client(for: server) {
-                ChecksPage(client: client, server: server, repository: repository, pull: pull)
-            }
-        case let .changes(server, repository, pull):
-            if let client = model.client(for: server) {
-                PullChangesPage(
-                    client: client, repository: repository, number: pull
-                )
-            }
+            ChecksPage(client: client, server: server, repository: repository, pull: pull)
+        case let .changes(_, repository, pull):
+            PullChangesPage(client: client, repository: repository, number: pull)
         case let .job(job):
-            if let client = model.client(for: job.server) {
-                JobPage(client: client, route: job)
-            }
+            JobPage(client: client, route: job)
         }
     }
 }
@@ -180,9 +186,14 @@ struct RepositoryPage: View {
     @State private var created: GitHubRoute?
     @State private var details = GitHub.Retained<GitHub.RepositoryInfo>()
     @State private var metadata = GitHub.Retained<GitHub.RepositoryInfo>()
+    @Environment(\.githubCapabilities) private var capabilities
+
+    private var splitRepositoryRead: Bool {
+        capabilities.contains(.repositoryViews)
+    }
 
     private var defaultBranch: String? {
-        metadata.value?.viewer?.defaultBranch
+        (splitRepositoryRead ? metadata : details).value?.viewer?.defaultBranch
     }
 
     private enum NewItem: String, Identifiable {
@@ -233,8 +244,9 @@ struct RepositoryPage: View {
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await reloadRepository() }
+        .task(id: splitRepositoryRead) { await reloadRepository() }
         .task(id: issues) { await client.prefetchGitHubOpen(issues) }
+        .task(id: pulls) { await client.prefetchGitHubOpen(pulls) }
         .refreshable { await reloadRepository() }
         .sheet(item: $creating, onDismiss: openCreated) { item in
             WriteSheet(
@@ -251,9 +263,7 @@ struct RepositoryPage: View {
                 },
                 done: { _ in
                     Task {
-                        if item == .issue {
-                            await client.forgetGitHubOpen(issues)
-                        }
+                        await client.forgetGitHubOpen(item == .issue ? issues : pulls)
                         await loadCounts()
                     }
                 }
@@ -263,6 +273,12 @@ struct RepositoryPage: View {
 
     private var issues: GitHub.ListQuery {
         GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
+    }
+
+    private var pulls: GitHub.ListQuery {
+        GitHub.ListQuery(
+            server: server, repository: repository, kind: .pull, state: "open", warm: capabilities.contains(.warmPulls)
+        )
     }
 
     private func openCreated() {
@@ -287,12 +303,13 @@ struct RepositoryPage: View {
 
     private func loadCounts() async {
         let generation = details.begin()
-        let result = await read(.counts)
+        let result = await read(splitRepositoryRead ? .counts : nil)
         guard !Task.isCancelled else { return }
         details.apply(generation, result)
     }
 
     private func reloadRepository() async {
+        guard splitRepositoryRead else { return await loadCounts() }
         async let counts: Void = loadCounts()
         let generation = metadata.begin()
         let result = await read(.viewer)
@@ -302,7 +319,7 @@ struct RepositoryPage: View {
         await counts
     }
 
-    private func read(_ view: GitHub.RepositoryView) async -> Result<GitHub.RepositoryInfo, Error> {
+    private func read(_ view: GitHub.RepositoryView?) async -> Result<GitHub.RepositoryInfo, Error> {
         do {
             return try await .success(client.githubRepository(repository, view: view))
         } catch {
