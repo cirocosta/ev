@@ -323,6 +323,20 @@ impl Provisioner {
         }) {
             return Ok(None);
         }
+        let url_args = [
+            context.as_slice(),
+            &["ls-remote", "--get-url", "--", &definition.repository],
+        ]
+        .concat();
+        let effective_url = run_git(&self.root, &url_args, false, cancellation).await;
+        cancellation_check(cancellation)?;
+        // a relative rewrite would be resolved from a different directory by fetch.
+        if !effective_url.is_ok_and(|url| {
+            url.strip_suffix('\n')
+                .is_some_and(|url| Definition::validate_repository(url).is_ok())
+        }) {
+            return Ok(None);
+        }
         let head = format!("refs/heads/{}", definition.base_branch);
         let args = [
             git_dir.as_str(),
