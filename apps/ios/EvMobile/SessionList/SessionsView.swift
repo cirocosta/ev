@@ -108,11 +108,13 @@ struct SessionsView: View {
         .overlay {
             ScopePlaceholder(model: model, scope: scope, title: title, query: search, hasMatches: hasMatches, new: new)
         }
+        .modifier(SearchWhen(searchable, text: $search))
         .navigationTitle(title)
+        // the bottom search field need not share the large title's scroll transition.
+        .navigationBarTitleDisplayMode(.inline)
         // "all quiet" is a claim about sessions that were read: not made
         // while there are none to speak of.
         .navigationSubtitle(model.subtitle(for: scope))
-        .modifier(SearchWhen(searchable, text: $search))
         .refreshable { await model.refresh() }
         .confirmationDialog(
             "Archive this session?", isPresented: Binding { asking != nil } set: {
@@ -542,6 +544,7 @@ private struct SearchWhen: ViewModifier {
             content
                 .searchable(text: $text, prompt: "Search sessions")
                 .searchToolbarBehavior(.minimize)
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
         } else {
             content
         }
