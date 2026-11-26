@@ -51,13 +51,24 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
             "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed|terminal|terminal-top|session light|dark WIDTH".into(),
         );
     };
+    let pulls = matches!(
+        section.as_str(),
+        "changes-pulls" | "changes-pulls-empty" | "changes-pulls-denied"
+    );
+    if pulls && !cfg!(feature = "probe") {
+        return Err("pull request capture requires the probe feature".into());
+    }
     let real_session = section == "session";
     let terminal_busy = section == "terminal-top";
     let terminal = terminal_busy || section == "terminal";
     let section = match section.as_str() {
         "controls" => Some(Section::Buttons),
         "composers" => Some(Section::Composers),
-        "changes" | "changes-history" => Some(Section::Changes),
+        "changes"
+        | "changes-history"
+        | "changes-pulls"
+        | "changes-pulls-empty"
+        | "changes-pulls-denied" => Some(Section::Changes),
         "images" => Some(Section::Images),
         "hit-probe" => Some(Section::HitProbe),
         "feed" | "terminal" | "terminal-top" | "session" => None,
@@ -504,14 +515,16 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let history = section == Some(Section::Changes) && args[1] == "changes-history";
-    if history {
+    let click = |script: &mut Script<Driver<Desk, presenter::Backend>>,
+                 label: &str|
+     -> Result<(), Box<dyn std::error::Error>> {
         use ev_host::{Button, Pointer, PointerKind};
         let rect = script
             .handler()
             .geometry()
             .iter()
-            .find(|node| node.interactive() && node.label() == "History")
-            .ok_or("History target missing from Changes gallery")?
+            .find(|node| node.interactive() && node.label() == label)
+            .ok_or_else(|| format!("{label} missing from Changes gallery"))?
             .rect();
         let point = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
         for kind in [PointerKind::Down, PointerKind::Up] {
@@ -529,6 +542,34 @@ pub fn capture() -> Result<(), Box<dyn std::error::Error>> {
             if !script.frame(window) {
                 break;
             }
+        }
+        Ok(())
+    };
+    if history {
+        click(&mut script, "History")?;
+    }
+    if pulls {
+        match args[1].as_str() {
+            "changes-pulls-empty" => click(&mut script, "Empty")?,
+            "changes-pulls-denied" => click(&mut script, "PR access denied")?,
+            _ => {}
+        }
+        click(&mut script, "Pull Requests")?;
+        let expected = match args[1].as_str() {
+            "changes-pulls-empty" => "No open pull requests.",
+            "changes-pulls-denied" => "Retry",
+            _ => {
+                click(&mut script, "#42 Keep the selected repository on refresh")?;
+                "Start session"
+            }
+        };
+        if !script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label() == expected)
+        {
+            return Err(format!("{expected} missing from Pull Requests capture").into());
         }
     }
     if terminal {

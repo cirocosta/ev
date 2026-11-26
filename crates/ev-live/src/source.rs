@@ -419,6 +419,21 @@ pub trait Source: Send + Sync + 'static {
         })
     }
 
+    /// Starts a volume on a route already resolved by a read.
+    fn create_routed_volume_session(
+        &self,
+        machine: Arc<str>,
+        route: DirectoryRoute,
+        create: ev_client::VolumeSessionCreate,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let _ = (machine, route, create);
+        Box::pin(async {
+            Err(RequestError::new(
+                "This source cannot start a session on a pinned route",
+            ))
+        })
+    }
+
     /// Forks an exact recorded boundary, then sends the frozen first input if present.
     fn fork(
         &self,
@@ -571,6 +586,15 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<ev_protocol::git_review::Answer, RequestError>> {
         let _ = (machine, query);
         Box::pin(async { Err(RequestError::new("this source has no Git review")) })
+    }
+
+    fn github_pulls(
+        &self,
+        machine: Arc<str>,
+        request: crate::github_pulls::Request,
+    ) -> BoxFuture<'static, Result<crate::github_pulls::Reply, RequestError>> {
+        let _ = (machine, request);
+        Box::pin(async { Err(RequestError::new("This source has no GitHub access")) })
     }
 
     /// The route a folder listing of `machine` would start on now, for a

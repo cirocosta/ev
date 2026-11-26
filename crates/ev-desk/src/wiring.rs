@@ -179,6 +179,11 @@ pub enum Mail {
         u64,
         Result<crate::review::Received, ev_live::RequestError>,
     ),
+    Pulls(
+        u64,
+        u64,
+        Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
+    ),
     /// The repositories of a project's sessions, for the project page
     /// that asked with this ticket.
     ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),

@@ -21,6 +21,14 @@ pub struct Reference {
     pub commit: String,
 }
 
+/// The configured GitHub identity of the selected worktree, without credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubRepository {
+    pub web_url: String,
+    pub owner: String,
+    pub name: String,
+}
+
 /// Both object formats supported by Git use a full, lowercase hex ID.
 pub fn valid_commit(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && crate::is_lower_hex(id, id.len())
@@ -38,6 +46,7 @@ pub struct Query {
 pub enum Operation {
     Checkouts,
     Discover,
+    GitHubRepository,
     History { scope: HistoryScope, offset: usize },
     Commit { id: String },
     Files { trees: Trees },
@@ -69,6 +78,7 @@ pub struct Trees {
 pub enum Answer {
     Checkouts(Checkouts),
     Repository(Repository),
+    GitHubRepository(GitHubRepository),
     History(History),
     Commit(Commit),
     Files(Vec<File>),

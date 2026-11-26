@@ -532,6 +532,56 @@ impl Transport {
             .await
     }
 
+    pub async fn github_pull_page(
+        &self,
+        repo: &ev_protocol::git_review::GitHubRepository,
+        page: u32,
+        revalidate: bool,
+        paging: Option<&str>,
+    ) -> Result<ev_protocol::github_pulls::PullPage, Error> {
+        let plain = format!(
+            "/v1/github/repos/{}/{}/pulls?page={page}",
+            crate::escape(&repo.owner),
+            crate::escape(&repo.name)
+        );
+        if page > 1 && paging.is_none() {
+            return self.get_json(&plain).await;
+        }
+        let mut path = format!("{plain}&warm=1");
+        if revalidate {
+            path.push_str("&refresh=1");
+        }
+        if let Some(paging) = paging {
+            path.push_str("&paging=");
+            path.push_str(&crate::escape(paging));
+        }
+        let reply = self
+            .exchange(self.request(reqwest::Method::GET, &path), 16 << 20)
+            .await?;
+        match reply.status {
+            200 => decode_off_worker(&path, reply.body).await,
+            503 if serde_json::from_slice::<serde_json::Value>(&reply.body)
+                .is_ok_and(|error| error["reason"] == "github_warm_pulls_disabled") =>
+            {
+                self.get_json(&plain).await
+            }
+            status => Err(refusal(status, &reply.body)),
+        }
+    }
+
+    pub async fn github_pull_conversation(
+        &self,
+        repo: &ev_protocol::git_review::GitHubRepository,
+        number: u64,
+    ) -> Result<ev_protocol::github_pulls::PullConversation, Error> {
+        self.get_json(&format!(
+            "/v1/github/repos/{}/{}/pulls/{number}",
+            crate::escape(&repo.owner),
+            crate::escape(&repo.name)
+        ))
+        .await
+    }
+
     /// Immediate folders on this host, on a trusted local transport.
     pub async fn host_directories(
         &self,
