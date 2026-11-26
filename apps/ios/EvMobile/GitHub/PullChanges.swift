@@ -10,7 +10,6 @@ struct PullChangesPage: View {
     let client: EvClient
     let repository: GitHub.Repository
     let number: Int
-    let supportsImages: Bool
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
     /// A comment on a line, being written.
@@ -31,13 +30,12 @@ struct PullChangesPage: View {
     }
 
     init(
-        client: EvClient, repository: GitHub.Repository, number: Int, supportsImages: Bool = false,
+        client: EvClient, repository: GitHub.Repository, number: Int,
         model: PullChangesModel? = nil
     ) {
         self.client = client
         self.repository = repository
         self.number = number
-        self.supportsImages = supportsImages
         _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number))
     }
 
@@ -131,7 +129,7 @@ struct PullChangesPage: View {
         .onChange(of: chosen) { copied = false }
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .sheet(item: $writing) { target in
-            WriteSheet(client: client, repository: repository, target: target, supportsImages: supportsImages) { _ in
+            WriteSheet(client: client, repository: repository, target: target) { _ in
                 Task { await model.reloadThreads() }
             }
         }

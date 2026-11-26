@@ -10,7 +10,6 @@ struct ItemPage: View {
     let kind: GitHub.Kind
     let number: Int
     var issueInputsSupported = false
-    var supportsImages = false
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
@@ -120,8 +119,7 @@ struct ItemPage: View {
         .task { await load() }
         .sheet(item: $writing) { target in
             WriteSheet(
-                client: client, repository: repository, target: target, base: base(for: target),
-                supportsImages: supportsImages
+                client: client, repository: repository, target: target, base: base(for: target)
             ) { _ in
                 Task {
                     await client.forgetGitHubOpen(

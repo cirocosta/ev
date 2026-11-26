@@ -46,7 +46,7 @@ struct GitHubDestination: View {
             if let client = model.client(for: server) {
                 RepositoryPage(
                     client: client, server: server, repository: repository, warmPulls: warmPulls(on: server),
-                    supportsImages: supportsImages(on: server), open: open
+                    open: open
                 )
             }
         case let .list(server, repository, kind, branch):
@@ -63,7 +63,6 @@ struct GitHubDestination: View {
                     client: client, server: server, repository: repository, kind: kind, number: number,
                     issueInputsSupported: model.machines.first { $0.id == server }?.info?.capabilities
                         .contains(GitHub.issueInputCapability) == true,
-                    supportsImages: supportsImages(on: server),
                     start: start
                 )
             }
@@ -74,7 +73,7 @@ struct GitHubDestination: View {
         case let .changes(server, repository, pull):
             if let client = model.client(for: server) {
                 PullChangesPage(
-                    client: client, repository: repository, number: pull, supportsImages: supportsImages(on: server)
+                    client: client, repository: repository, number: pull
                 )
             }
         case let .job(job):
@@ -86,10 +85,6 @@ struct GitHubDestination: View {
 
     private func warmPulls(on server: URL) -> Bool {
         model.machines.first { $0.id == server }?.info?.capabilities.contains(GitHub.warmPullsCapability) == true
-    }
-
-    private func supportsImages(on server: URL) -> Bool {
-        model.machines.first { $0.id == server }?.info?.capabilities.contains(GitHub.imageUploadCapability) == true
     }
 }
 
@@ -191,7 +186,6 @@ struct RepositoryPage: View {
     let server: URL
     let repository: GitHub.Repository
     let warmPulls: Bool
-    let supportsImages: Bool
     let open: (GitHubRoute) -> Void
     @State private var creating: NewItem?
     @State private var created: GitHubRoute?
@@ -262,7 +256,6 @@ struct RepositoryPage: View {
                     kind: item == .issue ? nil : .pull
                 ),
                 defaultBranch: defaultBranch,
-                supportsImages: supportsImages,
                 completed: { status in
                     if let number = status.receipt?.number {
                         created = .item(server, repository, item.kind, number)
