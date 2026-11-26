@@ -206,6 +206,8 @@ pub struct TableColumn {
     pub width: u32,
     /// The longest cell in characters.
     pub chars: u32,
+    /// Display width of the widest cell with a break between words.
+    pub prose_width: u32,
 }
 
 /// A body cell a painter measures to size its column: its text and its

@@ -222,6 +222,30 @@ widths and not at all at the wide ones, so the guess has to count bytes and the 
     assert!(bad.is_empty(), "estimates off by more than 2x: {bad:#?}");
 }
 
+#[test]
+fn a_wide_table_estimates_the_wrapped_token_separately_from_prose() {
+    let token = "abcdef".repeat(32);
+    let prose =
+        "Check the service logs and restart only the workers that did not drain. ".repeat(2);
+    let table =
+        format!("| ID | Recommendation | N |\n|---|---|---|\n| `{token}` | {prose} | 1 |\n");
+    let list = markdown(&table, Role::Answer);
+    let row = list.get(1).expect("body row");
+    let bench = Bench::new();
+    let estimate = bench.estimate(&row, 1600.0);
+    let painted = bench.paint(&row, 1600.0, 1.0);
+    assert!(
+        painted.height >= 65.0,
+        "token should wrap: {}",
+        painted.height
+    );
+    assert!(
+        (painted.height - estimate).abs() <= 19.0,
+        "estimated {estimate} pt before painting a {} pt row",
+        painted.height
+    );
+}
+
 fn kind(row: &FeedRow) -> &'static str {
     match row.body() {
         RowBody::Setup(_) => "setup",

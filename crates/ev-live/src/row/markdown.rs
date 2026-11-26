@@ -517,6 +517,7 @@ impl Builder {
                 numeric: false,
                 width: 0,
                 chars: 0,
+                prose_width: 0,
             })
             .collect();
         let mut widest: Vec<(u32, &str)> = vec![(0, ""); columns.len()];
@@ -536,6 +537,7 @@ impl Builder {
                         numeric: false,
                         width: 0,
                         chars: 0,
+                        prose_width: 0,
                     });
                     widest.push((0, ""));
                     pickers.push(Picker::default());
@@ -550,6 +552,9 @@ impl Builder {
                 let width = display_width(text);
                 column.width = column.width.max(width);
                 column.chars = column.chars.max(text.chars().count() as u32);
+                if width > column.prose_width && text.split_whitespace().nth(1).is_some() {
+                    column.prose_width = width;
+                }
                 if *header {
                     heads[at] = candidate(&Offer {
                         text,

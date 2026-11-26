@@ -52,31 +52,32 @@ const HEAD_TEXT: f32 = 12.0;
 /// The height a table row takes before it is painted.
 pub fn estimate(cells: &[Range<u32>], shape: &TableShape, w: f32) -> f32 {
     let w = w.min(MEASURE);
-    let cols = cells.len().max(1) as f32;
     let per = CELL_TEXT * 0.52;
-    let even = w / cols;
-    // approximate the room left for long cells after short columns take their share
-    let (compact, count) = shape
-        .columns
-        .iter()
-        .fold((0.0, 0.0), |(used, count), column| {
-            let width = column.width as f32 * per + GAP;
-            if width < even {
-                (used + width, count + 1.0)
-            } else {
-                (used, count)
-            }
+    let widths = shape.columns.iter().map(|column| {
+        let base = (column.width as f32 * per + GAP).min(MAX_COLUMN);
+        let growth = if column.numeric {
+            0.0
+        } else {
+            (column.prose_width as f32 * per + GAP - base).max(0.0)
+        };
+        (base, growth)
+    });
+    let (used, demand) = widths
+        .clone()
+        .fold((0.0, 0.0), |(used, demand), (base, growth)| {
+            (used + base, demand + growth)
         });
-    let long_column = (w - compact) / (cols - count).max(1.0);
-    let widest = cells
+    let fraction = ((w - used).max(0.0) / demand.max(1.0)).min(1.0);
+    let shrink = (w / used.max(1.0)).min(1.0);
+    let lines = cells
         .iter()
-        .map(|r| (r.end - r.start) as f32)
-        .fold(0.0, f32::max);
-    2.0 * ROW_PAD
-        + (widest * per / (long_column.max(even) - GAP).max(20.0))
-            .ceil()
-            .max(1.0)
-            * (CELL_TEXT * 1.5).round()
+        .zip(widths)
+        .map(|(cell, (base, growth))| {
+            let room = ((base + fraction * growth) * shrink - GAP).max(20.0);
+            ((cell.end - cell.start) as f32 * per / room).ceil()
+        })
+        .fold(1.0, f32::max);
+    2.0 * ROW_PAD + lines * (CELL_TEXT * 1.5).round()
 }
 
 /// What a column needs: its widest text on one line and its longest word,
@@ -315,6 +316,7 @@ mod tests {
                     numeric,
                     width: 0,
                     chars: 0,
+                    prose_width: 0,
                 })
                 .collect(),
             widest: widest.iter().map(|t| Arc::from(*t)).collect(),
