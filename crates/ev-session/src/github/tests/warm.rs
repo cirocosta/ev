@@ -30,6 +30,9 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
             "link-changed" => format!(
                 "Link: <{url}{PULLS}?state=open&per_page=30&page=3&sort=updated&direction=desc>; rel=\"next\"\r\n"
             ),
+            "link-other-collection" => {
+                format!("Link: <{url}/repos/o/other/pulls?page=3>; rel=\"next\"\r\n")
+            }
             "link-removed" => format!("Link: <{url}{PULLS}?page=1>; rel=\"first\"\r\n"),
             "link-last-changed" => format!(
                 "Link: <{url}{PULLS}?page=9>; rel=\"last\"\r\nLink: <{url}{PULLS}?page=02>; rel=\"next\"\r\n"
@@ -261,6 +264,11 @@ fn warm_304_keeps_rows_but_hides_unusable_pagination() {
     ] {
         assert_unusable_link(phase);
     }
+}
+
+#[test]
+fn warm_304_rejects_next_for_another_collection() {
+    assert_unusable_link("link-other-collection");
 }
 
 #[test]

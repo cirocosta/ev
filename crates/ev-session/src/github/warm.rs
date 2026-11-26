@@ -298,7 +298,7 @@ impl Service {
             let update = service
                 .pull_page(&settings, &rate_key, &repo, 1, etag)
                 .await
-                .and_then(|answer| prepare(&repo, &answer, previous.as_ref()));
+                .and_then(|answer| prepare(&settings.api_url, &repo, &answer, previous.as_ref()));
             let current = service.confirm_scope(&repo, &scope).await;
             drop(permit);
             let mut warm = crate::lock(&service.warm);
@@ -607,7 +607,12 @@ enum Checked {
     UnusableLink,
 }
 
-fn prepare(repo: &str, answer: &Answer, previous: Option<&Snapshot>) -> Result<Checked> {
+fn prepare(
+    api_url: &str,
+    repo: &str,
+    answer: &Answer,
+    previous: Option<&Snapshot>,
+) -> Result<Checked> {
     let etag = answer
         .headers
         .get("etag")
@@ -619,7 +624,8 @@ fn prepare(repo: &str, answer: &Answer, previous: Option<&Snapshot>) -> Result<C
         else {
             return Ok(Checked::Update(None, etag));
         };
-        let Ok(next) = conditional_next(&answer.headers) else {
+        let endpoint = format!("{}/repos/{repo}/pulls", api_url.trim_end_matches('/'));
+        let Ok(next) = conditional_next(&answer.headers, &endpoint) else {
             return Ok(Checked::UnusableLink);
         };
         if next.map(u64::from) == previous.page["next"].as_u64() {
@@ -651,9 +657,10 @@ fn prepare(repo: &str, answer: &Answer, previous: Option<&Snapshot>) -> Result<C
     ))
 }
 
-fn conditional_next(headers: &HeaderMap) -> std::result::Result<Option<u32>, ()> {
+fn conditional_next(headers: &HeaderMap, endpoint: &str) -> std::result::Result<Option<u32>, ()> {
     // only accept the documented GitHub pagination form here. unlike a full
     // reply, an ambiguous conditional Link cannot establish a continuation.
+    let endpoint = reqwest::Url::parse(endpoint).map_err(|_| ())?;
     let mut next = None;
     for header in headers.get_all(LINK) {
         for link in header.to_str().map_err(|_| ())?.split(',') {
@@ -672,6 +679,14 @@ fn conditional_next(headers: &HeaderMap) -> std::result::Result<Option<u32>, ()>
                 return Err(());
             }
             let url = reqwest::Url::parse(target).map_err(|_| ())?;
+            // we send numeric tails to this endpoint, never to the Link target.
+            if url.origin() != endpoint.origin()
+                || url.path() != endpoint.path()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(());
+            }
             match relation.trim() {
                 "; rel=\"first\"" | "; rel=\"prev\"" | "; rel=\"last\"" => {}
                 "; rel=\"next\"" => {
