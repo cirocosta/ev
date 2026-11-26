@@ -747,9 +747,9 @@ impl RetainedGl {
         let before_draw = Instant::now();
         let serial = serial.unwrap_or_else(|| self.arena.begin_frame());
         if !frame.image_draws().is_empty()
-            && let Some(pass) = &mut self.images
+            && let (Some(pass), Some(store)) = (&mut self.images, &self.image_store)
         {
-            pass.protect(serial);
+            pass.protect(store, serial);
         }
         let color = rgba(frame.clear());
         let mut calls = 0u32;
@@ -920,6 +920,7 @@ pub(super) fn program(
 mod tests {
     use super::*;
     use crate::geom::{Point, Rect, Scale, Size};
+    use crate::image::{ImageDraw, ImageKey};
 
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
@@ -1035,7 +1036,6 @@ mod tests {
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
     fn first_text_only_frame_releases_previous_oversize_attachment() {
-        use crate::image::{ImageDraw, ImageKey};
         let blocks = Arc::new(RetainedBlocks::default());
         let arena = Arena::new(blocks.clone(), 256);
         let store = ImageStore::new();
@@ -1085,7 +1085,6 @@ mod tests {
     fn image_upload_is_bounded_preserves_layer_order_and_reuses_texture() {
         use crate::atlas::GlyphKey;
         use crate::chunk::ChunkBuilder;
-        use crate::image::{ImageDraw, ImageKey};
         use crate::text::FontId;
 
         let blocks = Arc::new(RetainedBlocks::default());
@@ -1188,6 +1187,166 @@ mod tests {
             assert!(
                 got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
                 "{x},{y}: {got:?} != {want:?}"
+            );
+        }
+    }
+
+    const THUMBNAIL: ImageKey = ImageKey(1);
+    const FULL_IMAGE: ImageKey = ImageKey(65);
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const WHITE: [u8; 4] = [255; 4];
+    const CLEAR: [u8; 4] = [0, 0, 0, 255];
+    const PREVIEW: Rect = Rect::new(8.0, 8.0, 48.0, 32.0);
+    const EXTRA: Rect = Rect::new(1.0, 1.0, 4.0, 4.0);
+
+    fn draw_images(frame: &mut Frame, images: impl IntoIterator<Item = ImageDraw>) {
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        for image in images {
+            frame.image(image, slot);
+        }
+    }
+
+    fn preview_frame() -> Frame {
+        let mut frame = Frame::new();
+        frame.begin(Size::new(64.0, 48.0), Scale(1.0), Rgba::hex(0x0000_00ff));
+        frame
+    }
+
+    fn warm_thumbnail_cache() -> (RetainedGl, ImageStore) {
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), 256);
+        let store = ImageStore::new();
+        let mut renderer = RetainedGl::new(blocks, arena, Atlas::default(), 64, 48)
+            .unwrap()
+            .with_images(store.clone());
+        // Warm the oldest texture first, then fill the 64-entry cache.
+        for key in (1..=64).map(ImageKey) {
+            let color = if key == THUMBNAIL { RED } else { WHITE };
+            store.insert_rgba(key, 1, 1, color.to_vec()).unwrap();
+            let mut frame = preview_frame();
+            draw_images(&mut frame, [ImageDraw::new(PREVIEW, key)]);
+            let (_, t) = renderer.draw(&frame, &Palette::default()).unwrap();
+            assert_eq!(t.image_upload_bytes, 4);
+        }
+        assert_eq!(renderer.allocated_image_bytes(), 64 * 4);
+        store
+            .insert_rgba(FULL_IMAGE, 512, 384, GREEN.repeat(512 * 384))
+            .unwrap();
+        (renderer, store)
+    }
+
+    fn preview_pixel(renderer: &RetainedGl) -> [u8; 4] {
+        let mut pixels = [0; 64 * 48 * 4];
+        renderer.read_rgba(&mut pixels).unwrap();
+        pixels.as_chunks::<4>().0[24 * 64 + 32]
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn sliced_upload_preserves_thumbnail_across_layers() {
+        for earlier_cold_draw in [true, false] {
+            let (mut renderer, store) = warm_thumbnail_cache();
+            let mut frame = preview_frame();
+            if earlier_cold_draw {
+                let key = ImageKey(66);
+                store.insert_rgba(key, 1, 1, RED.to_vec()).unwrap();
+                draw_images(&mut frame, [ImageDraw::new(EXTRA, key)]);
+                frame.layer();
+            }
+            draw_images(
+                &mut frame,
+                [ImageDraw::new(PREVIEW, FULL_IMAGE).fallback(THUMBNAIL)],
+            );
+            let palette = Palette::default();
+            let (_, first) = renderer.draw(&frame, &palette).unwrap();
+            let first_pixel = preview_pixel(&renderer);
+            let (_, next) = renderer.draw(&frame, &palette).unwrap();
+            let next_pixel = preview_pixel(&renderer);
+
+            // The earlier draw uses four bytes, leaving room for one fewer row.
+            let extra_row = usize::from(earlier_cold_draw) * 512 * 4;
+            let extra_bytes = usize::from(earlier_cold_draw) * 4;
+            assert_eq!(
+                first.image_upload_bytes,
+                512 * 1024 - extra_row + extra_bytes
+            );
+            assert_eq!(next.image_upload_bytes, 256 * 1024 + extra_row);
+            assert!(first.image_upload_pending);
+            assert!(!next.image_upload_pending);
+            assert_eq!(
+                [first_pixel, next_pixel],
+                [RED, GREEN],
+                "earlier cold draw: {earlier_cold_draw}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn sliced_upload_waits_for_an_evictable_slot_without_retrying() {
+        let (mut renderer, _) = warm_thumbnail_cache();
+        let frame = |first_visible| {
+            let mut frame = preview_frame();
+            draw_images(
+                &mut frame,
+                (first_visible..=64).map(|n| ImageDraw::new(EXTRA, ImageKey(n))),
+            );
+            draw_images(
+                &mut frame,
+                [ImageDraw::new(PREVIEW, FULL_IMAGE).fallback(THUMBNAIL)],
+            );
+            frame
+        };
+        let palette = Palette::default();
+        let (_, blocked) = renderer.draw(&frame(2), &palette).unwrap();
+        assert_eq!(blocked.image_upload_bytes, 0);
+        assert!(!blocked.image_upload_pending);
+        assert_eq!(preview_pixel(&renderer), RED);
+
+        let frame = frame(3);
+        for (bytes, pending, pixel) in [(512 * 1024, true, RED), (256 * 1024, false, GREEN)] {
+            let (_, t) = renderer.draw(&frame, &palette).unwrap();
+            assert_eq!(t.image_upload_bytes, bytes);
+            assert_eq!(t.image_upload_pending, pending);
+            assert_eq!(preview_pixel(&renderer), pixel);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn only_current_needed_thumbnail_is_protected() {
+        for primary_ready in [false, true] {
+            let (mut renderer, store) = warm_thumbnail_cache();
+            let mut frame = preview_frame();
+            let fillers = (2..=64).map(|n| ImageDraw::new(EXTRA, ImageKey(n)));
+            if primary_ready {
+                draw_images(&mut frame, fillers.skip(1));
+                draw_images(
+                    &mut frame,
+                    [ImageDraw::new(PREVIEW, ImageKey(2)).fallback(THUMBNAIL)],
+                );
+                draw_images(&mut frame, [ImageDraw::new(EXTRA, FULL_IMAGE)]);
+            } else {
+                // the old texture remains resident but no longer resolves under this key
+                store
+                    .insert_rgba(THUMBNAIL, 1, 1, vec![0, 0, 255, 255])
+                    .unwrap();
+                draw_images(&mut frame, fillers);
+                draw_images(
+                    &mut frame,
+                    [ImageDraw::new(PREVIEW, FULL_IMAGE).fallback(THUMBNAIL)],
+                );
+            }
+            let (_, t) = renderer.draw(&frame, &Palette::default()).unwrap();
+            assert_eq!(
+                t.image_upload_bytes,
+                512 * 1024,
+                "the obsolete thumbnail is the only evictable texture"
+            );
+            assert_eq!(
+                preview_pixel(&renderer),
+                if primary_ready { WHITE } else { CLEAR }
             );
         }
     }
