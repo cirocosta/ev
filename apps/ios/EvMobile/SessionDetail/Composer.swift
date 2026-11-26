@@ -13,6 +13,7 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
     /// What the words being written are for, when not a message.
@@ -50,7 +51,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if typeSize.isAccessibilitySize, model.state.isRunning, aim == nil, !compact {
+            if typeSize.isAccessibilitySize, !singleRow, model.state.isRunning, aim == nil, !compact {
                 sendMode.transition(.opacity)
             }
             if !attachments.isEmpty || uploading {
@@ -101,8 +102,14 @@ struct Composer: View {
             }
         } label: {
             HStack(spacing: Space.tight) {
-                Text(title).font(.footnote.weight(.medium)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                if singleRow {
+                    Image(systemName: mode == .steer ? "arrow.turn.down.right" : "clock")
+                        .font(.system(size: 17, weight: .medium))
+                } else {
+                    Text(title).font(.footnote.weight(.medium)).lineLimit(1)
+                }
+                Image(systemName: "chevron.down")
+                    .font(singleRow ? .system(size: 10, weight: .semibold) : .caption2.weight(.semibold))
             }
             .foregroundStyle(Theme.inkDim)
             .padding(.horizontal, Space.tight)
@@ -213,6 +220,10 @@ struct Composer: View {
         !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
     }
 
+    private var singleRow: Bool {
+        focused && heightClass == .compact && typeSize.isAccessibilitySize
+    }
+
     /// A conversation by voice runs. The composer reads only this of the
     /// room: what the room does meanwhile redraws its own controls.
     private var voice: Bool {
@@ -224,7 +235,7 @@ struct Composer: View {
         let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
         return ComposerCard(
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
-            compact: compact, glow: glow
+            compact: compact, singleRow: singleRow, glow: glow
         ) {
             adding
             if let answer {
@@ -250,7 +261,7 @@ struct Composer: View {
                 // at rest there is nothing to send: no button says so.
                 let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
                 // images still uploading would miss this message.
-                if running, aim == nil, !typeSize.isAccessibilitySize {
+                if running, aim == nil, !typeSize.isAccessibilitySize || singleRow {
                     sendMode
                         .transition(.opacity)
                 }

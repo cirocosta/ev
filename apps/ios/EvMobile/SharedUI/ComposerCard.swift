@@ -14,6 +14,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     /// them. It opens into the field over a row of controls when it is
     /// tapped or holds something. False keeps it open always.
     var compact = false
+    var singleRow = false
     var glow: Color?
     @ViewBuilder let leading: Leading
     /// Dictation, which stays beside typed text: a message can be typed,
@@ -29,7 +30,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     }
 
     var body: some View {
-        ComposerLayout(compact: compact) {
+        ComposerLayout(compact: compact, singleRow: singleRow) {
             TextField(placeholder, text: $text, axis: .vertical)
                 .lineLimit(compact ? 1 ... 1 : shownLines)
                 .focused(focused)
@@ -90,6 +91,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
 /// rather than replacing them, and the field keeps its focus.
 struct ComposerLayout: Layout {
     var compact: Bool
+    var singleRow: Bool
     /// The height of a row of controls: what a finger needs.
     static let row: CGFloat = 44
 
@@ -99,6 +101,14 @@ struct ComposerLayout: Layout {
         if compact {
             return CGSize(width: width, height: Self.row + Space.item * 2)
         }
+        if singleRow {
+            let leading = subviews[1].sizeThatFits(.unspecified)
+            let trailing = subviews[2].sizeThatFits(.unspecified)
+            let available = width - Space.item * 2 - Space.tight * 2 - leading.width - trailing.width
+            let field = subviews[0].sizeThatFits(ProposedViewSize(width: max(0, available), height: nil))
+            let height = max(Self.row, field.height, leading.height, trailing.height)
+            return CGSize(width: width, height: height + Space.item * 2)
+        }
         let field = subviews[0].sizeThatFits(ProposedViewSize(width: width - Space.card * 2, height: nil))
         return CGSize(width: width, height: Space.block + field.height + Space.tight + Self.row + Space.item)
     }
@@ -107,14 +117,15 @@ struct ComposerLayout: Layout {
         guard subviews.count == 3 else { return }
         let leading = subviews[1].sizeThatFits(.unspecified)
         let trailing = subviews[2].sizeThatFits(.unspecified)
-        let rowY = compact ? bounds.midY : bounds.maxY - Space.item - Self.row / 2
+        let inline = compact || singleRow
+        let rowY = inline ? bounds.midY : bounds.maxY - Space.item - Self.row / 2
         subviews[1].place(
             at: CGPoint(x: bounds.minX + Space.item, y: rowY), anchor: .leading, proposal: ProposedViewSize(leading)
         )
         subviews[2].place(
             at: CGPoint(x: bounds.maxX - Space.item, y: rowY), anchor: .trailing, proposal: ProposedViewSize(trailing)
         )
-        if compact {
+        if inline {
             let x = bounds.minX + Space.item + leading.width + Space.tight
             let width = max(0, bounds.maxX - Space.item - trailing.width - Space.tight - x)
             subviews[0].place(

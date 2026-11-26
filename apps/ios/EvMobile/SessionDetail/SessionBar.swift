@@ -103,6 +103,7 @@ struct SessionBar: View {
         }
         .padding(.horizontal, Space.card)
         .padding(.bottom, Space.close)
+        .modifier(KeyboardClearance())
         .sensoryFeedback(.success, trigger: approvals)
         .animation(Motion.arrive(reduceMotion), value: model.waitingQuestion?.id)
         .animation(Motion.arrive(reduceMotion), value: model.state.goal == nil)
