@@ -612,8 +612,7 @@ pub struct FileAsk {
     pub path: String,
     /// For a save: the text and the version it named.
     pub save: Option<(String, String)>,
-    read:
-        Option<tokio::sync::oneshot::Sender<Result<ev_live::FileContent, ev_live::FileReadError>>>,
+    read: Option<tokio::sync::oneshot::Sender<ev_live::OpenFile>>,
     saved: Option<tokio::sync::oneshot::Sender<Result<ev_live::FileContent, ev_live::SaveError>>>,
 }
 
@@ -958,6 +957,15 @@ impl ev_live::Source for Fixture {
         session: SessionKey,
         path: String,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::FileReadError>> {
+        let open = self.open_file(session, path);
+        Box::pin(async move { open.await.map(|(file, _)| file) })
+    }
+
+    fn open_file(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, ev_live::OpenFile> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.files.lock().expect("files").push(FileAsk {
             session,
@@ -1103,15 +1111,29 @@ impl Bus {
     /// Answers the `n`th file request, a read, with the text and version
     /// of the file, or why there is none.
     pub fn answer_read(&self, n: usize, answer: Result<(&str, &str), ev_live::FileReadError>) {
+        self.answer_open(n, answer, None);
+    }
+
+    pub fn answer_open(
+        &self,
+        n: usize,
+        answer: Result<(&str, &str), ev_live::FileReadError>,
+        head: Option<ev_live::DeferredHead>,
+    ) {
         let mut files = self.files.lock().expect("files");
         let ask = &mut files[n];
         let tx = ask.read.take().expect("a read, answered once");
         let path = ask.path.clone();
-        let _ = tx.send(answer.map(|(text, version)| ev_live::FileContent {
-            path,
-            content: text.to_owned(),
-            version: version.to_owned(),
-            git_head: None,
+        let _ = tx.send(answer.map(|(text, version)| {
+            (
+                ev_live::FileContent {
+                    path,
+                    content: text.to_owned(),
+                    version: version.to_owned(),
+                    git_head: None,
+                },
+                head,
+            )
         }));
     }
 

@@ -269,7 +269,7 @@ pub struct Host<A: Adapter> {
     /// stays editable while it is out: an answer that finds the buffer
     /// changed is offered, never applied over what was typed.
     reload_from: Option<SaveToken>,
-    staged_reload: Option<(u64, Loaded)>,
+    staged_reload: Option<(u64, Answer)>,
     /// The server's file after a conflict, for "Reload from disk".
     conflict: Option<Snapshot>,
     /// The installed load's pending baseline, independent of save tickets.
@@ -402,10 +402,8 @@ impl<A: Adapter> Host<A> {
         ticket: u64,
         answer: Answer,
     ) -> Result<(), Answer> {
-        let Answer::Loaded(Ok(file)) = answer else {
-            return Err(answer);
-        };
-        if self.reload_from.is_none()
+        if !matches!(&answer, Answer::Loaded(Ok(_)) | Answer::Working(..))
+            || self.reload_from.is_none()
             || ticket <= self.route_generation
             || ticket != self.load
             || !ui.events().any(|event| {
@@ -417,9 +415,9 @@ impl<A: Adapter> Host<A> {
                     )
             })
         {
-            return Err(Answer::Loaded(Ok(file)));
+            return Err(answer);
         }
-        self.staged_reload = Some((ticket, file));
+        self.staged_reload = Some((ticket, answer));
         Ok(())
     }
 
@@ -688,9 +686,9 @@ impl<A: Adapter> Host<A> {
 
     /// Declares the editor in the frame and carries out what it asks.
     pub fn show(&mut self, ui: &mut Ui) -> Step {
-        if let Some((ticket, file)) = self.staged_reload.take() {
+        if let Some((ticket, answer)) = self.staged_reload.take() {
             let input = self.editor.begin_reload_frame(ui);
-            self.answer(ticket, Answer::Loaded(Ok(file)));
+            self.answer(ticket, answer);
             self.editor.finish_frame(ui, input);
         } else {
             self.editor.show(ui);
@@ -700,11 +698,11 @@ impl<A: Adapter> Host<A> {
 
     /// A pane can hide in the reply frame without declaring its editor.
     pub(crate) fn settle_hidden_reload(&mut self, ui: &mut Ui) -> Step {
-        let Some((ticket, file)) = self.staged_reload.take() else {
+        let Some((ticket, answer)) = self.staged_reload.take() else {
             return Step::Stay;
         };
         let input = self.editor.begin_reload_frame(ui);
-        self.answer(ticket, Answer::Loaded(Ok(file)));
+        self.answer(ticket, answer);
         self.editor.finish_hidden_frame(input);
         self.pump()
     }

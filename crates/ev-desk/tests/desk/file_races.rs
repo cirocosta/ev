@@ -73,8 +73,12 @@ fn reload(rig: &mut Rig, bus: &Bus) {
 }
 
 fn reply(rig: &mut Rig, bus: &Bus) {
+    reply_with_head(rig, bus, None);
+}
+
+fn reply_with_head(rig: &mut Rig, bus: &Bus, head: Option<ev_live::DeferredHead>) {
     let before = rig.desk().documents_consumed();
-    bus.answer_read(1, Ok(("NEW\n", "v2")));
+    bus.answer_open(1, Ok(("NEW\n", "v2")), head);
     until_mail(rig);
     assert_eq!(rig.desk().documents_consumed(), before);
 }
@@ -147,6 +151,46 @@ fn queued_insert_and_ime_replacement_stay_on_the_original_file() {
                 "the reply was staged for recovery"
             );
         }
+    }
+}
+
+#[test]
+fn working_reload_keeps_queued_text_and_defers_head_until_adopted() {
+    for reply_first in [false, true] {
+        let (mut rig, bus) = opened("abc\n");
+        press(&mut rig, 'i');
+        reload(&mut rig, &bus);
+        let (loaded_head, head_started) = std::sync::mpsc::channel();
+        let head: ev_live::DeferredHead = Box::pin(async move {
+            loaded_head.send(()).unwrap();
+            Some("base\n".into())
+        });
+        let mut head = Some(head);
+        if reply_first {
+            reply_with_head(&mut rig, &bus, head.take());
+        }
+        rig.send(Event::Text(
+            ev_host::TextEvent::Commit("X".into()),
+            ev_host::Time::default(),
+        ));
+        if !reply_first {
+            reply_with_head(&mut rig, &bus, head);
+        }
+        frame(&mut rig);
+        let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+        assert_eq!(editor.text(), "Xabc\n", "reply_first={reply_first}");
+        assert_eq!(editor.files.version.as_deref(), Some("v1"));
+        assert!(editor.files.notice.contains("Your draft is kept"));
+        click_label(&mut rig, "Reload from disk");
+        assert_eq!(
+            head_started.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        click_label(&mut rig, "Discard draft");
+        assert_eq!(text(&mut rig).as_deref(), Some("NEW\n"));
+        head_started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
     }
 }
 
