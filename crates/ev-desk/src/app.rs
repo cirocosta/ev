@@ -418,12 +418,10 @@ pub struct Desk {
     pub(crate) svg_detail_admission: std::sync::Weak<()>,
     /// The command palette, while it is open.
     pub(crate) palette: Option<crate::palette::Palette>,
-    /// The folders the palette asked the data plane to list for its
-    /// Files scope since it opened.
     /// The directory slot's generation the open palette last followed
     /// between frames.
     palette_dir: u64,
-    pub(crate) palette_folders: usize,
+    pub(crate) picker_crawl: crate::palette_ops::Crawl,
     /// The sessions shown, the last one most recently.
     pub(crate) used: Vec<SessionKey>,
     /// Where the keyboard could be, as the last frame declared it.
@@ -837,7 +835,7 @@ impl Desk {
             svg_detail_admission: std::sync::Weak::new(),
             palette: None,
             palette_dir: 0,
-            palette_folders: 0,
+            picker_crawl: crate::palette_ops::Crawl::default(),
             used: Vec::new(),
             focused: crate::palette_ops::Focused::default(),
         };

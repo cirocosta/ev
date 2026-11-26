@@ -345,6 +345,205 @@ fn cmd_p_lists_the_workspace_files_asked_for_folder_by_folder_and_opens_one() {
 }
 
 #[test]
+fn cmd_p_bounds_held_requests_and_finds_all_300_folders() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    let dirs: Vec<_> = (0..300).map(|i| format!("dir-{i:03}/")).collect();
+    let names: Vec<_> = dirs.iter().map(String::as_str).collect();
+    bus.answer_dir(0, Ok(&names));
+    rig.settle("first child admitted", |_| {
+        bus.dir_polled.lock().unwrap().len() >= 2
+    });
+    assert!(
+        bus.dir_calls().len() <= 5,
+        "the rest must stay out of the Hub"
+    );
+    for i in 1..=dirs.len() {
+        rig.settle("next child admitted", |_| {
+            bus.dir_polled.lock().unwrap().len() > i
+        });
+        let path = &bus.dir_calls()[i];
+        bus.answer_dir(i, Ok(&[&format!("{path}.rs")]));
+    }
+    rig.settle("all 300 names searchable", |desk| {
+        desk.palette_mut().is_some_and(|p| {
+            p.settle();
+            p.len() == 300
+        })
+    });
+}
+
+#[test]
+fn cmd_p_marks_a_capped_crawl_partial_and_can_continue_on_reopen() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    let dirs: Vec<_> = (0..401).map(|i| format!("dir-{i:03}/")).collect();
+    bus.answer_dir(0, Ok(&dirs.iter().map(String::as_str).collect::<Vec<_>>()));
+    for i in 1..400 {
+        rig.settle("next directory requested", |_| bus.dir_calls().len() > i);
+        bus.answer_dir(i, Ok(&[]));
+    }
+    rig.settle("last budgeted listing consumed", |desk| {
+        desk.listings_consumed() == 400
+    });
+    assert_eq!(bus.dir_calls().len(), 400);
+    assert!(palette(&mut rig).note().to_lowercase().contains("partial"));
+    press(&mut rig, Key::Escape);
+    rig.cmd('p', code::P);
+    rig.settle("remaining directories requested on reopen", |_| {
+        bus.dir_calls().len() == 402
+    });
+    assert_eq!(&bus.dir_calls()[400..], ["dir-399", "dir-400"]);
+}
+
+#[test]
+fn cmd_p_recovers_from_a_full_background_queue() {
+    use ev_live::hub::{FILE_REQUESTS, FILE_WAITING};
+
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().open_files_view();
+    rig.settle("root held", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["src/", "README"]));
+    rig.settle("root cached", |desk| desk.listings_consumed() == 1);
+    let key = rig.desk().active_key().unwrap().clone();
+    for i in 0..FILE_REQUESTS + FILE_WAITING {
+        rig.desk()
+            .hub()
+            .list_dir(&key, &format!("held-{i}"), |_| {});
+    }
+    rig.cmd('p', code::P);
+    rig.settle("child refused by the Hub", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert!(
+        bus.dir_polled
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, p)| p != "src")
+    );
+    // A file open can still use the interactive reserve.
+    let (opened, reply) = std::sync::mpsc::channel();
+    rig.desk().hub().read_file(&key, "README", move |result| {
+        opened.send(result).unwrap();
+    });
+    rig.settle("foreground open reached the source", |_| {
+        bus.file_calls().len() == 1
+    });
+    bus.answer_read(0, Ok(("read me", "v1")));
+    assert!(
+        reply
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .is_ok()
+    );
+
+    // Free one background credit; no Desk listing reply will signal the retry.
+    let polled = bus.dir_polled.lock().unwrap()[1].1.clone();
+    let held = bus.dir_calls().iter().position(|p| p == &polled).unwrap();
+    bus.answer_dir(held, Ok(&[]));
+    rig.settle("a queued background read takes the freed slot", |_| {
+        bus.dir_polled.lock().unwrap().len() >= FILE_REQUESTS
+    });
+    rig.script.advance(std::time::Duration::from_secs(1));
+    rig.settle("the refused directory was reissued", |_| {
+        bus.dir_calls()
+            .iter()
+            .filter(|p| p.as_str() == "src")
+            .count()
+            == 2
+    });
+    // Complete held reads until that retry gets its turn.
+    let retry = bus.dir_calls().len() - 1;
+    for i in 1..retry {
+        if i != held && bus.dir_calls()[i] != "src" {
+            bus.answer_dir(i, Ok(&[]));
+        }
+    }
+    rig.settle("retry actually admitted", |_| {
+        bus.dir_polled
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, p)| p == "src")
+    });
+    bus.answer_dir(retry, Ok(&["main.rs"]));
+    rig.settle("retried name is searchable", |desk| {
+        desk.palette_mut().is_some_and(|p| {
+            p.settle();
+            (0..p.len()).any(|i| p.row(i).is_some_and(|item| item.label == "main.rs"))
+        })
+    });
+}
+
+#[test]
+fn cmd_p_recovers_from_a_files_owned_queue_refusal() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.desk().open_files_view();
+    rig.settle("Files root held", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Err("too many file requests"));
+    rig.settle("Files root refused", |desk| desk.listings_consumed() == 1);
+    rig.cmd('p', code::P);
+    rig.settle("picker re-asks the refused root", |_| {
+        bus.dir_calls() == ["", ""]
+    });
+    bus.answer_dir(1, Ok(&["main.rs"]));
+    rig.settle("retried root accepted", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert_eq!(labels(&mut rig), ["main.rs"]);
+}
+
+#[test]
+fn cmd_p_stops_issuing_requests_after_close() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["src/"]));
+    rig.settle("src held", |_| bus.dir_calls() == ["", "src"]);
+    bus.answer_dir(1, Ok(&["deeper/"]));
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Escape,
+    )));
+    // Unlike settle(), let the runtime publish the reply without drawing.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    rig.settle("held reply consumed", |desk| desk.listings_consumed() == 2);
+    assert_eq!(bus.dir_calls(), ["", "src"]);
+    rig.cmd('p', code::P);
+    rig.settle("new palette continues from cache", |_| {
+        bus.dir_calls() == ["", "src", "src/deeper"]
+    });
+}
+
+#[test]
+fn cmd_p_defers_badges_until_files_exposes_the_cached_listing() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    rig.settle("root requested", |_| bus.dir_calls() == [""]);
+    bus.answer_listing(0, Ok(&["README"]), false, true);
+    rig.settle("name indexed", |desk| desk.listings_consumed() == 1);
+    assert!(bus.status_paths.lock().unwrap().is_empty());
+    press(&mut rig, Key::Escape);
+    rig.desk().open_files_view();
+    rig.settle("Files receives badges for the cached listing", |desk| {
+        desk.statuses_consumed() == 1
+    });
+    assert_eq!(bus.dir_calls(), [""]);
+    refresh_files_root(&mut rig);
+    rig.settle("explicit refresh requested", |_| {
+        bus.dir_calls() == ["", ""]
+    });
+    bus.answer_listing(1, Ok(&["README"]), false, true);
+    rig.settle("refresh asks for fresh badges", |desk| {
+        desk.statuses_consumed() == 2
+    });
+    assert_eq!(*bus.status_paths.lock().unwrap(), ["", ""]);
+}
+
+#[test]
 fn cmd_p_replaces_a_file_renamed_during_refresh() {
     let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
     rig.desk().show_files(&[]);

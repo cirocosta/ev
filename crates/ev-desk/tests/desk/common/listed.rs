@@ -60,6 +60,7 @@ impl Listed {
             facts: Arc::clone(&f.facts),
             dirs: Arc::clone(&f.dirs),
             dir_polled: Arc::clone(&f.dir_polled),
+            status_paths: Arc::clone(&f.status_paths),
             files: Arc::clone(&f.files),
             retired_file_session: Arc::clone(&f.retired_file_session),
             git: Arc::clone(&f.git),

@@ -1,7 +1,6 @@
 //! What the Files tab asks of the data plane and how the answers reach
-//! its tree: folders are listed when they are opened, a listing that has
-//! no git status is followed by a status request, and a click on a file
-//! says what cannot open yet.
+//! its tree: folders are listed on demand, and Files asks for Git status
+//! when it exposes a listing whose badges were deferred.
 
 use std::sync::Arc;
 
@@ -46,6 +45,19 @@ impl Desk {
         for path in paths {
             self.ask_folder(key, &path, refresh);
         }
+        for (path, ticket, route) in out.status.drain(..) {
+            let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+            let reply = Asked {
+                key: key.clone(),
+                ticket,
+            };
+            let at = path.clone();
+            self.wiring
+                .hub()
+                .file_status_for_listing(key, &path, route, move |answer| {
+                    inbox.push(Mail::Status(reply, at, answer), &waker);
+                });
+        }
         if let Some(path) = out.file.take() {
             self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
         }
@@ -61,14 +73,26 @@ impl Desk {
     }
 
     fn ask_folder(&mut self, key: &SessionKey, path: &str, refresh: bool) {
-        let Some((ticket, generation)) = self
-            .files
-            .entry(key.clone())
-            .or_default()
-            .ask(path, refresh)
-        else {
-            return;
-        };
+        self.request_folder(key, path, refresh, false);
+    }
+
+    pub(crate) fn list_picker_folder(&mut self, key: &SessionKey, path: &str) -> Option<u64> {
+        self.request_folder(key, path, false, true)
+    }
+
+    fn request_folder(
+        &mut self,
+        key: &SessionKey,
+        path: &str,
+        refresh: bool,
+        picker: bool,
+    ) -> Option<u64> {
+        let tree = self.files.entry(key.clone()).or_default();
+        let (ticket, generation) = if picker {
+            tree.ask_picker(path)
+        } else {
+            tree.ask(path, refresh)
+        }?;
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let (reply, at) = (
             Asked {
@@ -82,21 +106,40 @@ impl Desk {
             .list_dir_routed(key, path, generation, move |answer| {
                 inbox.push(Mail::Listing(reply, at, answer), &waker);
             });
+        Some(ticket)
     }
 
     /// A folder's listing came back.
-    pub(crate) fn listing(&mut self, asked: &Asked, path: &str, answer: FolderRead) {
+    pub(crate) fn listing(
+        &mut self,
+        asked: &Asked,
+        path: &str,
+        answer: FolderRead,
+        now: ev_host::Time,
+    ) -> bool {
         let key = &asked.key;
-        let Some(tree) = self.files.get_mut(key) else {
-            return;
-        };
         let dispatched_refresh = answer.dispatched_refresh();
         let route = answer.route();
-        let Some(answer) = answer.take_current() else {
+        let answer = answer.take_current();
+        let refused = matches!(&answer, Some(Err(ev_live::RequestError::Failed(why))) if &**why == "too many file requests");
+        let retry = (answer.is_none() || refused)
+            && self
+                .files
+                .get_mut(key)
+                .is_some_and(|tree| tree.forget_picker(path, asked.ticket));
+        let refill = self.picker_crawl.finish(asked.ticket, retry, now);
+        if retry {
+            self.again = true;
+            return refill;
+        }
+        let Some(tree) = self.files.get_mut(key) else {
+            return refill;
+        };
+        let Some(answer) = answer else {
             if tree.discard_request(path, asked.ticket) {
                 self.list_folder(key, path);
             }
-            return;
+            return refill;
         };
         match tree.listed(
             path,
@@ -104,20 +147,19 @@ impl Desk {
             dispatched_refresh,
             answer.map_err(|error| error.to_string()),
         ) {
-            Listed::Stale => return,
-            Listed::Refresh => return self.list_folder(key, path),
-            Listed::Applied => {}
+            Listed::Stale => {}
+            Listed::Refresh => self.list_folder(key, path),
+            Listed::Applied => {
+                if refused {
+                    tree.forget_refused(path);
+                } else {
+                    tree.defer_status(path, route);
+                }
+                self.again = true;
+                return refill || refused;
+            }
         }
-        if tree.wants_status(path) {
-            let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-            let (reply, at) = (asked.clone(), path.to_owned());
-            self.wiring
-                .hub()
-                .file_status_for_listing(key, path, route, move |answer| {
-                    inbox.push(Mail::Status(reply, at, answer), &waker);
-                });
-        }
-        self.again = true;
+        refill
     }
 
     /// The git status of a folder's names came back: a failure leaves

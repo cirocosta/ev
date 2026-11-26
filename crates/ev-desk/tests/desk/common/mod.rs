@@ -588,6 +588,7 @@ pub struct Fixture {
     /// The folder listings asked for, each waiting for `Bus::answer_dir`.
     pub dirs: Dirs,
     pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
+    pub status_paths: Arc<std::sync::Mutex<Vec<String>>>,
     /// The file reads and saves asked for, each waiting for
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
@@ -660,6 +661,7 @@ impl Fixture {
             host: Arc::default(),
             dirs: Arc::default(),
             dir_polled: Arc::default(),
+            status_paths: Arc::default(),
             files: Arc::default(),
             retired_file_session: Arc::default(),
             git: Arc::default(),
@@ -933,6 +935,23 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    fn file_status(
+        &self,
+        _session: SessionKey,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::DirectoryStatus, ev_live::RequestError>> {
+        self.status_paths
+            .lock()
+            .expect("status paths")
+            .push(path.clone());
+        Box::pin(async move {
+            Ok(ev_live::DirectoryStatus {
+                path,
+                entries: [("README".into(), "M".into())].into(),
+            })
+        })
+    }
+
     /// A listing waits until the test answers it.
     fn list_dir(
         &self,
@@ -1078,6 +1097,7 @@ pub struct Bus {
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
     pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
+    pub status_paths: Arc<std::sync::Mutex<Vec<String>>>,
     pub files: Files,
     pub retired_file_session: Arc<std::sync::Mutex<Option<SessionKey>>>,
     pub git: GitAsks,
@@ -1185,6 +1205,16 @@ impl Bus {
     }
 
     pub fn answer_dir_cut(&self, n: usize, answer: Result<&[&str], &str>, truncated: bool) {
+        self.answer_listing(n, answer, truncated, false);
+    }
+
+    pub fn answer_listing(
+        &self,
+        n: usize,
+        answer: Result<&[&str], &str>,
+        truncated: bool,
+        git_deferred: bool,
+    ) {
         let mut dirs = self.dirs.lock().expect("dirs");
         let (path, tx) = &mut dirs[n];
         let tx = tx.take().expect("answered once");
@@ -1200,7 +1230,7 @@ impl Bus {
                     })
                     .collect(),
                 truncated,
-                git_deferred: false,
+                git_deferred,
             })
             .map_err(ev_live::RequestError::new);
         let _ = tx.send(answer);
@@ -1468,6 +1498,7 @@ impl Rig {
             host: Arc::clone(&fixture.host),
             dirs: Arc::clone(&fixture.dirs),
             dir_polled: Arc::clone(&fixture.dir_polled),
+            status_paths: Arc::clone(&fixture.status_paths),
             files: Arc::clone(&fixture.files),
             retired_file_session: Arc::clone(&fixture.retired_file_session),
             git: Arc::clone(&fixture.git),
