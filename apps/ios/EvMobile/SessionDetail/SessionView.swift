@@ -174,10 +174,8 @@ struct SessionView: View {
                     room: model.client, session: model.id, hold: { model.hold($0) },
                     report: { model.error = ErrorText(summary: $0) }
                 )
-            } else if info.capabilities.contains(LiveRoom.capability) {
-                model.error = "Live Voice needs a newer ev on this machine."
             } else {
-                startLocalVoice()
+                startLocalVoice(needsNativeUpdate: info.capabilities.contains(LiveRoom.capability))
             }
         }
     }
@@ -194,7 +192,7 @@ struct SessionView: View {
 
     /// The conversation an older server gets: recognized and spoken on
     /// the phone, turn by turn.
-    private func startLocalVoice() {
+    private func startLocalVoice(needsNativeUpdate: Bool) {
         live.start(with: VoiceSession(
             // while a turn runs, what is said steers it.
             send: { model.send($0, mode: .init(.steer, runningTurn: model.state.runningTurn)) },
@@ -203,7 +201,7 @@ struct SessionView: View {
             // after what is typed, never in its place.
             keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
             report: { model.error = ErrorText(summary: $0) }
-        ))
+        ), needsNativeUpdate: needsNativeUpdate)
     }
 
     /// How the feed moves when something arrives at its end.

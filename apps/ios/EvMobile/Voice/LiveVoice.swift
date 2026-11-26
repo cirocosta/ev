@@ -74,6 +74,8 @@ final class LiveVoice {
     private(set) var said = Turn()
     /// The room is held with codex on the session's server, not on the phone.
     private(set) var isRoom = false
+    /// This conversation uses the phone while its server needs an update for native voice.
+    private(set) var needsNativeUpdate = false
 
     struct Line: Identifiable, Equatable {
         let id: Int
@@ -135,9 +137,10 @@ final class LiveVoice {
         phase != .off
     }
 
-    func start(with session: VoiceSession) {
+    func start(with session: VoiceSession, needsNativeUpdate: Bool = false) {
         guard phase == .off else { return }
         self.session = session
+        self.needsNativeUpdate = needsNativeUpdate
         exchange = []
         muted = false
         startedAt = .now
@@ -283,6 +286,7 @@ final class LiveVoice {
         }
         epoch += 1
         phase = .off
+        needsNativeUpdate = false
         sent = nil
         heard = ""
         listener.cancel(owner: owner)
