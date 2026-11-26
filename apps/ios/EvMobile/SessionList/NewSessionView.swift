@@ -196,7 +196,7 @@ struct NewSessionView: View {
                     }
                 }
             } label: {
-                chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
+                chip(machine == nil ? "Least busy" : name(of: machine), symbol: "desktopcomputer")
             }
             Menu {
                 Picker("Project", selection: $project) {
