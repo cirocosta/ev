@@ -673,6 +673,37 @@ fn a_column_stops_at_240_and_a_table_at_860_points() {
 }
 
 #[test]
+fn prompt_bubble_joins_land_on_device_pixels_at_fractional_scale() {
+    let bench = Bench::new();
+    let list = markdown("first\n\nsecond paragraph\n\nthird", Role::User);
+    for scale in [1.0, 1.5, 2.0] {
+        let mut next_top: Option<f32> = None;
+        let mut row_top = 0.0;
+        for index in 0..list.len() {
+            let row = list.get(index).expect("prompt row");
+            let painted = bench.paint(&row, 780.0, scale);
+            let rect = painted
+                .back
+                .iter()
+                .find(|quad| quad.rect().w > 600.0)
+                .expect("prompt background")
+                .rect();
+            let top = row_top + rect.y * scale;
+            if let Some(expected) = next_top {
+                assert!((top - expected).abs() < 0.01, "gap at row {index}");
+            }
+            let bottom = top + rect.h * scale;
+            assert!(
+                (bottom - bottom.round()).abs() < 0.01,
+                "scale {scale}: {bottom}"
+            );
+            next_top = Some(bottom);
+            row_top += painted.height * scale;
+        }
+    }
+}
+
+#[test]
 fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     let bench = Bench::new();
     let list = markdown(

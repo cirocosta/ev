@@ -156,35 +156,37 @@ fn translucent_quads_can_round_just_one_end_without_a_dark_band() {
     let Some(mut env) = env(1 << 12, 256) else {
         return;
     };
-    for scale in [1.0_f32, 2.0] {
-        let s = scale as usize;
+    // desk gives each row a local origin and the frame snaps its slot.
+    for (scale, origin) in [(1.0_f32, 0.0), (1.0, 0.5), (1.5, 0.5), (2.0, 0.5)] {
+        let px = |x: f32| (x * scale).round() as usize;
+        let py = |y: f32| (y * scale + origin).round() as usize;
         env.begin(32.0, 32.0, scale, WHITE);
-        let slot = env.slot(0.0, 0.0);
         for (y, top, bottom) in [
             (4.0, true, false),
             (12.0, false, false),
             (20.0, false, true),
         ] {
-            let rect = Rect::new(4.0, y, 24.0, 8.0);
+            let slot = env.slot(0.0, y + origin / scale);
+            let rect = Rect::new(4.0, 0.0, 24.0, 8.0);
             env.frame.mid(
                 Instance::quad(rect, Rgba::hex(0x00000080).into()).round_ends(4.0, top, bottom),
                 slot,
             );
         }
         let (pixels, _) = env.render(&Palette::default());
-        let gray = pixels.at(16 * s, 16 * s);
+        let gray = pixels.at(px(16.0), py(16.0));
         assert_eq!(gray.r, 127, "the fill blends exactly once");
-        for y in 4 * s..28 * s {
-            assert_eq!(pixels.at(16 * s, y), gray, "the fill is even at y={y}");
+        for y in py(4.0)..py(28.0) {
+            assert_eq!(pixels.at(px(16.0), y), gray, "the fill is even at y={y}");
         }
-        for x in [4 * s, 28 * s - 1] {
-            assert_eq!(pixels.at(x, 4 * s), WHITE, "outer top corners round");
+        for x in [px(4.0), px(28.0) - 1] {
+            assert_eq!(pixels.at(x, py(4.0)), WHITE, "outer top corners round");
             assert_eq!(
-                pixels.at(x, 28 * s - 1),
+                pixels.at(x, py(28.0) - 1),
                 WHITE,
                 "outer bottom corners round"
             );
-            for y in [12 * s - 1, 12 * s, 20 * s - 1, 20 * s] {
+            for y in [py(12.0) - 1, py(12.0), py(20.0) - 1, py(20.0)] {
                 assert_eq!(pixels.at(x, y), gray, "inner corners are square");
             }
         }
