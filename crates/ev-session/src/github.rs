@@ -128,17 +128,12 @@ fn next_page(headers: &HeaderMap) -> Option<u32> {
             return None;
         }
         let target = target.trim().trim_start_matches('<').trim_end_matches('>');
-        link_pages(target).flatten().next()
+        let query = target.split_once('?')?.1;
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("page=")
+                .and_then(|page| page.parse::<u32>().ok())
+        })
     })
-}
-
-fn link_pages(target: &str) -> impl Iterator<Item = Option<u32>> {
-    target
-        .split_once('?')
-        .into_iter()
-        .flat_map(|(_, query)| query.split('&'))
-        .filter_map(|pair| pair.strip_prefix("page="))
-        .map(|page| page.parse().ok())
 }
 
 /// Why a request to GitHub has no answer.
