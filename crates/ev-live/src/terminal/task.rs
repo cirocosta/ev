@@ -138,41 +138,44 @@ struct Task {
 
 /// Runs the terminal until it ends.
 pub(crate) async fn run(p: Params) {
-    let machine = p.session.machine.clone();
-    let mut task = Task {
-        source: p.source,
-        session: p.session,
-        id: p.id,
-        create: p.create,
-        dark: p.dark,
-        slot: p.slot,
-        commands: p.commands,
-        sizes: p.sizes,
-        cancel: p.cancel,
-        interval: p.interval,
-        pace: Pace::new(),
-        dirty: false,
-        replica: Replica::new(p.size, p.scrollback),
-        status: Status::Connecting,
-        known: false,
-        cwd: None,
-        program_title: "".into(),
-        title: "terminal".into(),
-        detail: detail(&machine, None).into(),
-        input_error: None,
-        internal_error: None,
-        wanted: p.size,
-        told: None,
-        input: None,
-        close: None,
-        quiet: false,
-        close_acks: 0,
-        since_yield: 0,
-    };
-    task.main().await;
+    Task::new(p).main().await;
 }
 
 impl Task {
+    fn new(p: Params) -> Self {
+        let detail = detail(&p.session.machine, None).into();
+        Self {
+            source: p.source,
+            session: p.session,
+            id: p.id,
+            create: p.create,
+            dark: p.dark,
+            slot: p.slot,
+            commands: p.commands,
+            sizes: p.sizes,
+            cancel: p.cancel,
+            interval: p.interval,
+            pace: Pace::new(),
+            dirty: false,
+            replica: Replica::new(p.size, p.scrollback),
+            status: Status::Connecting,
+            known: false,
+            cwd: None,
+            program_title: "".into(),
+            title: "terminal".into(),
+            detail,
+            input_error: None,
+            internal_error: None,
+            wanted: p.size,
+            told: None,
+            input: None,
+            close: None,
+            quiet: false,
+            close_acks: 0,
+            since_yield: 0,
+        }
+    }
+
     async fn main(&mut self) {
         loop {
             let flow = self.connect().await;
@@ -506,14 +509,19 @@ impl Task {
         self.input = Some(input);
         // a close started while attaching keeps its status; the screen
         // still follows so a restored tab shows it
+        let mut resized = false;
         loop {
+            // let other ready work go first after each resize, without
+            // waiting for it if the size is the only thing changing
+            let give_turn = std::mem::take(&mut resized);
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Flow::End,
-                changed = self.sizes.changed() => {
+                changed = self.sizes.changed(), if !give_turn => {
                     if changed.is_err() { return Flow::End; }
                     self.wanted = self.sizes.borrow_and_update().clamped();
                     self.sync_size();
+                    resized = true;
                 }
                 command = self.commands.recv() => match command {
                     None => return Flow::End,
@@ -549,6 +557,7 @@ impl Task {
                     }
                 },
                 () = self.pace.fired() => { if self.dirty { self.flush(); } }
+                () = std::future::ready(()), if give_turn => {}
             }
         }
     }
@@ -644,5 +653,127 @@ pub(crate) fn appearance(dark: bool) -> wire::Appearance {
         wire::Appearance::Dark
     } else {
         wire::Appearance::Light
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::slot::Wakes;
+
+    const FINAL_COLS: u16 = 108;
+
+    struct ResizeStorm {
+        sizes: watch::Sender<Size>,
+        slot: Slot<TerminalSnap>,
+        cancel: CancellationToken,
+        key_sent: AtomicBool,
+    }
+
+    impl InputSink for ResizeStorm {
+        fn send(&self, input: WireInput) -> Result<(), String> {
+            match input {
+                WireInput::Key(_) => self.key_sent.store(true, Ordering::Relaxed),
+                WireInput::Resize(size) if size.cols == FINAL_COLS => {
+                    assert_eq!(
+                        (
+                            self.key_sent.load(Ordering::Relaxed),
+                            &*self.slot.load().title
+                        ),
+                        (true, "shell output"),
+                        "the key and output must progress before the resize storm ends"
+                    );
+                    self.cancel.cancel();
+                }
+                WireInput::Resize(size) => {
+                    self.sizes.send(Size::new(size.cols + 1, 1)).unwrap();
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resize_storm_does_not_starve_keyboard_or_shell_output() {
+        let size = Size::new(80, 1);
+        let slot = Slot::new(
+            Arc::new(TerminalSnap::connecting(
+                "id".into(),
+                "".into(),
+                "terminal".into(),
+                size,
+            )),
+            &Wakes::new(|| {}),
+        );
+        let cancel = CancellationToken::new();
+        let (commands, receiver) = mpsc::channel(1);
+        let (sizes, latest_size) = watch::channel(size);
+        let mut task = Task::new(Params {
+            source: None,
+            session: SessionKey::new("host", "session"),
+            id: "id".into(),
+            create: false,
+            size,
+            dark: false,
+            scrollback: 1,
+            slot: slot.clone(),
+            commands: receiver,
+            sizes: latest_size,
+            cancel: cancel.clone(),
+            interval: Duration::ZERO,
+        });
+        task.status = Status::Live;
+        let (output, frames) = async_channel::bounded(1);
+        output
+            .try_send(Ok(Frame::State(wire::State {
+                attachment: 1,
+                epoch: 1,
+                revision: 1,
+                base: 0,
+                size: size.wire(),
+                history_drop: 0,
+                history_add: vec![],
+                live: vec![1],
+                rows: vec![wire::Row {
+                    id: 1,
+                    width: size.cols,
+                    ..wire::Row::default()
+                }],
+                cursor: wire::Cursor {
+                    row: 0,
+                    col: 0,
+                    shape: 0,
+                },
+                title: "shell output".into(),
+                reverse: false,
+                colors: vec![0; 259],
+            })))
+            .unwrap();
+        commands
+            .try_send(Command::Key {
+                name: "x".into(),
+                text: "x".into(),
+                modifiers: 0,
+            })
+            .ok()
+            .unwrap();
+        sizes.send(Size::new(100, 1)).unwrap();
+        let attachment = Attachment {
+            input: Arc::new(ResizeStorm {
+                sizes,
+                slot,
+                cancel: cancel.clone(),
+                key_sent: AtomicBool::new(false),
+            }),
+            frames,
+            guard: Box::new(()),
+        };
+        tokio::time::timeout(Duration::from_secs(2), task.live(attachment))
+            .await
+            .unwrap();
+        assert!(cancel.is_cancelled(), "the final size reached the sink");
     }
 }
