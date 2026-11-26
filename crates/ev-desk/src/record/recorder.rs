@@ -41,24 +41,27 @@ pub const FLUSH_WAIT: Duration = Duration::from_secs(10);
 
 /// What a pending file will become.
 enum Op {
-    Write(Vec<u8>, Option<Receipt>),
+    Write(Vec<u8>),
+    Transaction(Box<dyn FnOnce() -> io::Result<()> + Send>, Receipt),
     Remove,
 }
 
 /// The outcome of one exact write, independent of the drained diagnostics.
 #[derive(Clone, Default)]
-pub(crate) struct Receipt(Arc<Mutex<Option<Result<(), String>>>>);
+pub(crate) struct Receipt(Arc<Mutex<Option<WriteResult>>>);
+
+type WriteResult = Result<(), Arc<io::Error>>;
 
 impl Receipt {
-    pub(crate) fn result(&self) -> Option<Result<(), String>> {
+    pub(crate) fn result(&self) -> Option<Result<(), Arc<io::Error>>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn finish(&self, result: Result<(), String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+    fn finish(&self, result: io::Result<()>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.map_err(Arc::new));
     }
 }
 
@@ -210,24 +213,18 @@ impl Recorder {
 
     /// Records `bytes` as the next content of `path`.
     pub fn put(&self, path: &Path, bytes: Vec<u8>) -> Result<(), Busy> {
-        self.set(path, Op::Write(bytes, None))
+        self.set(path, Op::Write(bytes))
     }
 
-    pub(crate) fn put_tracked(&self, path: &Path, bytes: Vec<u8>) -> Result<Receipt, Busy> {
+    /// Coalesces a workbench transaction under its manifest path.
+    pub(crate) fn transact(
+        &self,
+        path: &Path,
+        save: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> Result<Receipt, Busy> {
         let receipt = Receipt::default();
-        self.set(path, Op::Write(bytes, Some(receipt.clone())))?;
+        self.set(path, Op::Transaction(Box::new(save), receipt.clone()))?;
         Ok(receipt)
-    }
-
-    /// Supersedes a queued write, but does not interrupt one already dequeued.
-    pub(crate) fn cancel_pending(&self, path: &Path) {
-        if let Some(Pending {
-            op: Op::Write(_, Some(receipt)),
-            ..
-        }) = lock(&self.shared).pending.remove(path)
-        {
-            receipt.finish(Err("write superseded".into()));
-        }
     }
 
     /// Records `value` as JSON; a value that does not serialize is dropped
@@ -257,8 +254,8 @@ impl Recorder {
             // the deadline stays: an endless stream of changes cannot
             // starve the write.
             Some(pending) => {
-                if let Op::Write(_, Some(receipt)) = &pending.op {
-                    receipt.finish(Err("write superseded".into()));
+                if let Op::Transaction(_, receipt) = &pending.op {
+                    receipt.finish(Err(io::Error::other("write superseded")));
                 }
                 pending.op = op;
             }
@@ -363,7 +360,7 @@ fn run(shared: &Shared) {
         drop(state);
         let failures: Vec<Failure> = batch
             .into_iter()
-            .filter_map(|(path, op)| apply(path, &op))
+            .filter_map(|(path, op)| apply(path, op))
             .collect();
         state = lock(shared);
         for failure in failures {
@@ -374,15 +371,12 @@ fn run(shared: &Shared) {
     }
 }
 
-fn apply(path: PathBuf, op: &Op) -> Option<Failure> {
+fn apply(path: PathBuf, op: Op) -> Option<Failure> {
     let result = match op {
-        Op::Write(bytes, receipt) => {
-            let result = atomic::write(&path, bytes);
-            if let Some(receipt) = receipt {
-                receipt.finish(result.map_err(|error| error.to_string()));
-                return None;
-            }
-            result
+        Op::Write(bytes) => atomic::write(&path, &bytes),
+        Op::Transaction(save, receipt) => {
+            receipt.finish(save());
+            return None;
         }
         Op::Remove => match std::fs::remove_file(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

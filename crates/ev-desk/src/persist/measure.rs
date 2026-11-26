@@ -14,7 +14,6 @@ pub(crate) struct WritePass {
     pub locked: Time,
     pub before_unlock: Time,
     pub enqueued: Time,
-    pub bytes: usize,
 }
 
 pub(crate) struct Trace {

@@ -264,7 +264,8 @@ session.
 | --- | --- |
 | `view-layout.json` | Sidebar and inspector widths, whether each shows, and whether Compact is on; see [Feed](feed.md#activity-groups). A record from before Compact loads with it off. |
 | `view-workbench/workbench.json` | Columns, their widths and tabs, the focused tab, and for each open session its scroll position, folds, pending attachments, and unsent draft. Group folds saved under the other Compact setting are dropped on restore, so those groups follow Compact. |
-| `view-workbench/recovery/` | Drafts that could not be stored inline. |
+| `view-workbench/draft-payloads/` | New composer drafts, stored separately as private UTF-8 files. |
+| `view-workbench/recovery/` | Legacy draft records; still read on restore. |
 | `view-seen.json` | What you last saw of each session, for unread marks. |
 | `view-placement.json` | The machine you last chose for each project. |
 | `view-shortcuts.json` | Changed key bindings; see [Commands](commands.md). |
@@ -277,11 +278,15 @@ restore their selected checkout. Individual commit tabs restore their
 repository and commit ID. File tabs restore and read their content when
 first shown.
 
-A draft larger than 64 KiB is stored as a recovery file instead of inline.
-After a restart the viewer reports `Oversized draft needs recovery`; open
-**File > Recovery Drafts** (Cmd-Alt-Shift-R) to get it back. The same
-panel holds a saved draft that conflicts with text you already typed.
+Each new composer draft can hold up to 1 MiB of UTF-8 text. The workbench
+references a draft only after the draft file is durable, and the workbench
+metadata still has a 4 MiB encoded limit. If a draft write fails, its last
+saved version remains available and other drafts can still save. Quit and
+non-resident Close wait for the save result; on failure they keep the window
+open so you can copy or edit the text and retry. The normal Quit callback
+waits synchronously even though the file work runs off the UI thread.
 
-If the workbench record cannot be read, the viewer reports `Workbench
-restoration unavailable` and stops saving the workbench, so the existing
-record stays as it is. Recover your drafts before you remove it.
+Desk can still read inline and legacy recovery drafts. Viewers without
+support for draft payload references cannot read new workbench files.
+Desk retains older payloads; it does not automatically delete them. An
+unreadable workbench is moved aside before the next successful replacement.

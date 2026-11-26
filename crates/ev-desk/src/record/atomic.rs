@@ -35,6 +35,18 @@ pub fn private_directory(directory: &Path) -> io::Result<()> {
 
 /// Writes `bytes` to `path` atomically; see the module docs.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = replace(path, bytes)?;
+    let _ = File::open(directory).and_then(|dir| dir.sync_all());
+    Ok(())
+}
+
+/// Writes a record and checks directory sync before acknowledging it.
+pub(crate) fn write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    sync_directory(replace(path, bytes)?)
+}
+
+/// Replaces the record but leaves its directory sync to the caller.
+pub(crate) fn replace<'a>(path: &'a Path, bytes: &[u8]) -> io::Result<&'a Path> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("record path has no directory"))?;
@@ -58,10 +70,16 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
-        return result;
     }
-    if let Ok(directory) = File::open(directory) {
-        let _ = directory.sync_all();
+    result?;
+    Ok(directory)
+}
+
+pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()?;
+    // A newly created record directory must itself survive the rename.
+    if let Some(parent) = directory.parent() {
+        File::open(parent)?.sync_all()?;
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ use crate::app::{Desk, Setup};
 use crate::persist::measure::Trace;
 use crate::persist::{Persist, record_key};
 use crate::record::workbench::{Draft, Loaded};
-use crate::record::{Records, WorkbenchFile, atomic};
+use crate::record::{Records, WorkbenchFile, atomic, draft_payload};
 
 use super::fail;
 
@@ -112,10 +112,7 @@ impl Trial {
             .filter(|p| p.requested >= down && p.enqueued <= up)
             .collect();
         if active.iter().any(|p| {
-            p.requested > p.locked
-                || p.locked > p.before_unlock
-                || p.before_unlock > p.enqueued
-                || p.bytes < SEED_BYTES
+            p.requested > p.locked || p.locked > p.before_unlock || p.before_unlock > p.enqueued
         }) {
             fail("invalid or undersized workbench pass");
         }
@@ -127,8 +124,10 @@ impl Trial {
         let Loaded::Ready(file) = WorkbenchFile::load(&self.records.workbench()) else {
             fail("fixture workbench was unreadable before flush");
         };
-        if !matches!(file.content.drafts.get(&record_key(&self.key).name()), Some(Draft::Inline(value)) if value == wanted)
-        {
+        let name = record_key(&self.key).name();
+        if !file.content.drafts.get(&name).is_some_and(|draft| {
+            draft_payload::load(&self.records, &name, draft).is_ok_and(|text| text == wanted)
+        }) {
             fail("expected workbench draft was not on disk at report time before flush");
         }
         if !self.write {
@@ -153,14 +152,13 @@ impl Trial {
                 fail("workbench pulse preceded the drag");
             }
             println!(
-                "workbench pulse={} from_down_ns={} setter_wall_ns={} model_acquire_wall_ns={} model_held_ns={} enqueued_from_down_ns={} bytes={}",
+                "workbench pulse={} from_down_ns={} setter_wall_ns={} model_acquire_wall_ns={} model_held_ns={} enqueued_from_down_ns={}",
                 index + 1,
                 (begin - down).as_nanos(),
                 (end - begin).as_nanos(),
                 (pass.locked - pass.requested).as_nanos(),
                 (pass.before_unlock - pass.locked).as_nanos(),
                 (pass.enqueued - down).as_nanos(),
-                pass.bytes
             );
         }
         println!(
