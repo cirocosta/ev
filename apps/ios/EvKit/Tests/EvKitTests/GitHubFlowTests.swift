@@ -23,6 +23,106 @@ struct ListModelTests {
     let issues = GitHub.ListQuery(server: server, repository: repo, kind: .issue, state: "open")
     let pulls = GitHub.ListQuery(server: server, repository: repo, kind: .pull, state: "open")
 
+    @Test func aSavedPrefixCannotPageUntilTheFirstPageIsChecked() {
+        var model = GitHub.ListModel()
+        let ticket = model.open(issues)
+        model.seed(page([1, 2, 3], next: 2), for: ticket)
+        #expect(model.rows.map(\.id) == [1, 2, 3])
+        #expect(model.next == nil)
+        #expect(model.reachedEnd() == nil)
+        var fresh = page([4, 2, 3], next: 5)
+        fresh.items[1].title = "changed"
+        model.apply(ticket, .success(fresh), visible: [2, 3])
+        #expect(model.rows.map(\.id) == [4, 2, 3])
+        #expect(model.rows[1].title == "changed")
+        #expect(model.anchor?.id == 2)
+        #expect(model.wantsMore)
+        #expect(model.more()?.cursor == 5)
+    }
+
+    @Test func aFailedFirstCheckRetainsRowsUntilAccessIsDenied() throws {
+        var model = GitHub.ListModel()
+        let ticket = model.open(issues)
+        model.seed(page([1], next: 3), for: ticket)
+        model.apply(ticket, .failure(URLError(.timedOut)))
+        #expect(model.rows.map(\.id) == [1])
+        #expect(model.next == nil)
+        let next = model.more()
+        let retry = try #require(next)
+        #expect(retry.cursor == 1)
+        model.apply(retry, .failure(EvError(status: 404, code: "not_found", message: "gone")))
+        #expect(model.rows.isEmpty)
+    }
+
+    @Test func aManualRefreshRechecksTheTailEvenWhenTheFirstPageIsUnchanged() throws {
+        var model = GitHub.ListModel()
+        let first = page([1], next: 2)
+        model.apply(model.open(issues), .success(first))
+        let more = model.more()
+        try model.apply(#require(more), .success(page([2])))
+        let automatic = model.refresh(keepingTail: true)
+        try model.apply(#require(automatic), .success(first))
+        #expect(model.rows.map(\.id) == [1, 2])
+        let manual = model.refresh()
+        try model.apply(#require(manual), .success(first))
+        #expect(model.rows.map(\.id) == [1])
+        #expect(model.next == 2)
+    }
+
+    @Test func openingJoinsPrefetchAndRefreshDenialClearsThePairingsCache() async throws {
+        let body = #"{"repository":"o/r","kind":"issue","state":"open","page":1,"next":null,"items":[]}"#
+        let client = ServerStub.client { count, _ in
+            if count == 0 {
+                return ServerStub.Answer(body: Data(body.utf8))
+            }
+            return ServerStub.Answer(status: 401, body: Data())
+        }
+        var model = GitHub.ListModel()
+        let ticket = model.open(issues)
+        async let prefetched: Void = client.prefetchGitHubOpen(issues)
+        let response = await client.githubList(for: ticket)
+        await prefetched
+        try model.apply(ticket, #require(response))
+        #expect(ServerStub.requests(of: client).count == 1)
+        #expect(await client.savedGitHubOpen(issues) != nil)
+        let next = model.refresh()
+        let refresh = try #require(next)
+        _ = await client.githubList(for: refresh)
+        #expect(ServerStub.requests(of: client).count == 2)
+        #expect(await client.savedGitHubOpen(issues) == nil)
+    }
+
+    @Test func repositoryDecodesKnownZeroAndLegacyMissingCounts() async throws {
+        let bodies = [
+            """
+            {"viewer":{"login":"fixture","permission":"read","default_branch":"main"},"open_issues":0,"open_pulls":17}
+            """,
+            #"{"viewer":{"login":"fixture","permission":"read"}}"#,
+        ]
+        let client = ServerStub.client { index, _ in ServerStub.Answer(body: Data(bodies[index].utf8)) }
+        let current = try await client.githubRepository(repo)
+        #expect(current.viewer?.defaultBranch == "main")
+        #expect(current.openIssues == 0)
+        #expect(current.openPulls == 17)
+        let old = try await client.githubRepository(repo)
+        #expect(old.openIssues == nil)
+        #expect(old.openPulls == nil)
+    }
+
+    @Test func aGitHubIssueKeepsItsTypedSourceBesideTheCheckout() throws {
+        let issue = try #require(EvClient.GitHubIssueInput(
+            number: 7, address: "https://github.com/o/r/issues/7", repository: repo
+        ))
+        let checkout = EvClient.Repository(url: "https://github.com/o/issue-7", branch: "main")
+        #expect(EvClient.sessionInputs([checkout], issues: [issue]) == [
+            ["name": "issue-7", "repository": checkout.url, "branch": "main"],
+            ["name": "issue-7-2", "github_issue": issue.url.absoluteString],
+        ])
+        #expect(EvClient.GitHubIssueInput(
+            number: 7, address: "https://github.com/o/r/issues/7?query=x", repository: repo
+        ) == nil)
+    }
+
     @Test func aLatePageOfAnEarlierListIsDropped() {
         var model = GitHub.ListModel()
         let first = model.open(issues)

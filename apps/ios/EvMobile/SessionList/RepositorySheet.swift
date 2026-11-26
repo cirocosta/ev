@@ -1,8 +1,27 @@
 import EvKit
 import SwiftUI
 
+/// The remembered checkouts, most recently used first.
+struct RecentRepositories {
+    let entries: [EvClient.Repository]
+
+    init(_ stored: String) {
+        entries = stored.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "#", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? EvClient.Repository(url: parts[0], branch: parts[1]) : nil
+        }
+    }
+
+    func recording(_ repository: EvClient.Repository) -> String {
+        // A pull request belongs to one task, so remember reusable checkouts.
+        let ordered = repository.pullRequest == nil ? [repository] + entries.filter { $0 != repository } : entries
+        return ordered.prefix(8).map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
+    }
+}
+
 /// Names a repository to start sessions from.
 struct RepositorySheet: View {
+    var recent: [EvClient.Repository] = []
     let add: (EvClient.Repository) -> Void
     @State private var url = ""
     @State private var branch = "main"
@@ -32,6 +51,19 @@ struct RepositorySheet: View {
                     Text(EvClient.Repository.pull(url) == nil ? Self.branchNote : Self.pullNote)
                 }
                 .listRowBackground(Theme.raised)
+                if url.isEmpty, !recent.isEmpty {
+                    Section("Recent Repositories") {
+                        ForEach(recent.prefix(4), id: \.self) { repository in
+                            Button {
+                                add(repository)
+                                dismiss()
+                            } label: {
+                                Label(repository.label, systemImage: "clock")
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.raised)
+                }
             }
             // the keyboard follows a drag down and goes, as in Messages.
             .scrollDismissesKeyboard(.interactively)

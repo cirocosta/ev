@@ -104,12 +104,67 @@ final class GitHubTests: XCTestCase {
         let draft = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["app · main"].firstMatch.exists)
-        XCTAssertEqual(draft.value as? String, "/plan\nPlan how to address https://github.com/fixture/app/issues/7.")
+        XCTAssertEqual(draft.value as? String, "Plan how to address https://github.com/fixture/app/issues/7.")
+        XCTAssertTrue(app.staticTexts["What are we planning for?"].exists)
         XCTAssertTrue(app.buttons["Start"].firstMatch.isEnabled)
         draft.tap()
         draft.typeText(" Include a test.")
         XCTAssertTrue((draft.value as? String)?.contains("Include a test.") == true)
         keep("fixture-issue-plan-draft", of: app)
+    }
+
+    func testRepositoryCountsAndPlanningTwoIssues() throws {
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        open(app, repository: "app")
+        let issues = app.buttons["github-issues"].firstMatch
+        let pulls = app.buttons["github-pulls"].firstMatch
+        let number = NSPredicate { _, _ in
+            issues.label.contains("1 open") && pulls.label.contains("2 open")
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: number, evaluatedWith: nil)], timeout: 10), .completed)
+        keep("repository-open-counts", of: app)
+        issues.tap()
+        XCTAssertTrue(app.buttons["item-7"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["state-filter"].firstMatch.tap()
+        app.buttons["All"].firstMatch.tap()
+        let select = app.buttons["select-github-issues"].firstMatch
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        select.tap()
+        app.buttons["item-7"].firstMatch.tap()
+        app.buttons["item-5"].firstMatch.tap()
+        keep("selected-issues", of: app)
+        app.buttons["plan-selected-issues"].firstMatch.tap()
+        let draft = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["app · main"].firstMatch.exists)
+        let text = try XCTUnwrap(draft.value as? String)
+        XCTAssertTrue(text.hasPrefix("Plan how to address the selected issues:"))
+        XCTAssertTrue(app.staticTexts["What are we planning for?"].exists)
+        XCTAssertTrue(text.contains("https://github.com/fixture/app/issues/5"))
+        XCTAssertTrue(text.contains("https://github.com/fixture/app/issues/7"))
+        XCTAssertTrue(app.descendants(matching: .any)["issue-inputs"].firstMatch.exists)
+        keep("plan-two-issues", of: app)
+    }
+
+    func testSlashCommandsKeepTheKeyboardAndComposerInPlace() throws {
+        let app = try launch("EV_GITHUB_FIXTURE", name: "fixture")
+        let field = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let composerFrame = field.frame
+        let keyboardFrame = keyboard.frame
+        for (command, heading) in [("/plan", "What are we planning for?"), ("/goal", "What are we achieving?")] {
+            field.typeText(command)
+            XCTAssertTrue(app.staticTexts[heading].waitForExistence(timeout: 5))
+            XCTAssertFalse((field.value as? String ?? "").contains(command))
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertEqual(field.frame.minY, composerFrame.minY, accuracy: 1)
+            XCTAssertEqual(field.frame.height, composerFrame.height, accuracy: 1)
+            XCTAssertEqual(keyboard.frame.minY, keyboardFrame.minY, accuracy: 1)
+            keep("composer-\(command.dropFirst())")
+        }
     }
 
     /// Reads the real repository: issues, the evidence issue, pull requests

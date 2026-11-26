@@ -15,7 +15,7 @@ enum Route: Hashable {
     /// The new session page, its defaults from where it was opened.
     case new(Scope)
     /// The new session page with an input and an optional starting draft.
-    case prepared(URL, EvClient.Repository, draft: String?)
+    case prepared(URL, EvClient.Repository, draft: String?, issues: [EvClient.GitHubIssueInput] = [])
 
     /// The route is a new session page, which a widget launch leaves as
     /// it is, with its draft.
@@ -45,6 +45,8 @@ struct Started: Hashable {
     let message: String
     /// The id its message is kept under until the server has it.
     var input = ""
+    /// The starting server has already enabled Plan mode.
+    var planning = false
     /// Started to talk to, with no message: its room starts as it opens.
     var live = false
     /// The pairing it was sent on (#1691): see `opening(on:)` and
@@ -100,8 +102,8 @@ struct Board: View {
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
                     on(route.server) { _ in
-                        GitHubDestination(route: route, model: model) { server, input, draft in
-                            let page = Route.prepared(server, input, draft: draft)
+                        GitHubDestination(route: route, model: model) { server, input, draft, issues in
+                            let page = Route.prepared(server, input, draft: draft, issues: issues)
                             opening = page.opening(pending: opening)
                             path.append(page)
                         }
@@ -112,7 +114,7 @@ struct Board: View {
                         let once = started.opening(on: client.endpoint)
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
-                            first: once.message, firstID: once.input, live: once.live
+                            first: once.message, firstID: once.input, planning: once.planning, live: once.live
                         )
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
@@ -255,13 +257,13 @@ struct Board: View {
                 open: { path.append($0) },
                 showSessions: { path.removeLast() }
             )
-        case let .prepared(server, input, draft):
+        case let .prepared(server, input, draft, issues):
             NewSessionView(
                 opening: $opening,
                 model: model, scope: .machine(server),
                 open: { path.append($0) },
                 showSessions: { path.removeLast() },
-                preset: input, prefill: draft
+                preset: input, prefill: draft, issues: issues
             )
         }
     }

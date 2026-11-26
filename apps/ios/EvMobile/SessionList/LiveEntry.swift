@@ -9,6 +9,7 @@ struct LiveEntry: ViewModifier {
     let request: LiveRoom.Request?
     /// The machine the session would run on, by name; nil with none.
     let machine: String?
+    var pendingSession = false
     @Binding var opening: Launch.Opening
     @Binding var error: String?
     let start: () async -> Void
@@ -31,6 +32,10 @@ struct LiveEntry: ViewModifier {
             return
         case .starts:
             opening = .typing
+            guard !pendingSession else {
+                error = "Open the session that already started before starting Live Voice."
+                return
+            }
             // a task of its own: this one ends with the request, and
             // would take the start with it.
             Task { await start() }

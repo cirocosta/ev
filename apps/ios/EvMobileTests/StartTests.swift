@@ -5,12 +5,40 @@ import Testing
 
 @Test func planningDraftSeparatesTheDirectiveFromTheFirstMessage() {
     let draft = Draft(text: "/plan\n  Plan a fix for #7.  ", revision: 1)
-    #expect(draft.plans)
+    #expect(draft.mode == .plan)
     #expect(draft.message == "Plan a fix for #7.")
     #expect(Draft(text: "/plan\n  ", revision: 1).message.isEmpty)
+    #expect(Draft(text: "/plan choose a fix", revision: 1).message == "choose a fix")
     let literal = Draft(text: "/plan/notes", revision: 1)
-    #expect(!literal.plans)
+    #expect(literal.mode == nil)
     #expect(literal.message == "/plan/notes")
+    let goal = Draft(text: "/goal\nVerify the tests.", revision: 2)
+    #expect(goal.mode == .goal)
+    #expect(goal.message == "Verify the tests.")
+    #expect(Draft(text: "/goal", revision: 1).message.isEmpty)
+    #expect(Draft(text: "/goals", revision: 1).mode == nil)
+}
+
+@Test func aTypedCommandBecomesModeWithoutBecomingDraftText() {
+    var field = DraftField()
+    field.edit("/planner")
+    #expect(field.mode == nil)
+    field.edit("/plan")
+    #expect(field.mode == .plan)
+    #expect(field.text.isEmpty)
+    field.edit(" ")
+    #expect(field.text.isEmpty)
+    field.edit("Address the issue.")
+    #expect(field.draft.message == "Address the issue.")
+    let sent = field.draft
+    field.select(.goal)
+    let consumed = field.consume(sent)
+    #expect(!consumed)
+    #expect(field.mode == .goal)
+    #expect(field.text == "Address the issue.")
+    let prefilling = DraftField(text: "/goal\nVerify the result.")
+    #expect(prefilling.mode == .goal)
+    #expect(prefilling.text == "Verify the result.")
 }
 
 private let ev = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
@@ -70,6 +98,30 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     let resumed = attempt.confirms(router, projectID: nil, permissions: nil, prompt: edit)
     #expect(sent && warned && resumed)
     #expect(attempt.prompt == plan)
+}
+
+@Test(arguments: [true, false]) func aRetryWarnsWhenTheGoalModeChanges(sentGoal: Bool) {
+    var attempt = next(after: nil, [ev], target: a)
+    let goal = Draft(text: "/goal Verify the entire workflow.", revision: 0)
+    let ordinary = Draft(text: "Check the first step.", revision: 1)
+    let sent = sentGoal ? goal : ordinary
+    let edited = sentGoal ? ordinary : goal
+    let first = attempt.confirms(router, projectID: nil, permissions: nil, prompt: sent)
+    let warned = !attempt.confirms(router, projectID: nil, permissions: nil, prompt: edited)
+    let resumed = attempt.confirms(router, projectID: nil, permissions: nil, prompt: edited)
+    #expect(first && warned && resumed)
+    #expect(attempt.sentAs.contains("Goal mode") == sentGoal)
+    #expect(attempt.prompt == sent)
+}
+
+@Test func recentCheckoutsKeepBranchChoicesAndSkipPullRequests() {
+    let main = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
+    let next = EvClient.Repository(url: main.url, branch: "next")
+    let original = RecentRepositories("https://github.com/o/r#next\nhttps://github.com/o/r#main")
+    let recent = RecentRepositories(original.recording(main))
+    #expect(recent.entries == [main, next])
+    let pull = EvClient.Repository(pullRequest: "https://github.com/o/r/pull/7")
+    #expect(RecentRepositories(recent.recording(pull)).entries == [main, next])
 }
 
 /// What goes on the wire names the provider, except the server's usual.

@@ -42,16 +42,37 @@ struct StartSettings: Equatable {
 /// The words a text start sends, and which revision of the draft they
 /// were: equal text typed again is another revision (#1499).
 struct Draft: Equatable {
+    enum Mode: String, CaseIterable {
+        case plan = "/plan"
+        case goal = "/goal"
+
+        static func parse(_ text: String) -> (mode: Self, text: String)? {
+            for mode in allCases where text.hasPrefix(mode.rawValue) {
+                let rest = text.dropFirst(mode.rawValue.count)
+                guard rest.first?.isWhitespace ?? true else { return nil }
+                return (mode, String(rest.drop(while: \.isWhitespace)))
+            }
+            return nil
+        }
+    }
+
     var text: String
     var revision: Int
+    var mode: Mode?
 
-    var plans: Bool {
-        text == "/plan" || text.hasPrefix("/plan\n")
+    init(text: String, revision: Int, mode: Mode?) {
+        self.text = text
+        self.revision = revision
+        self.mode = mode
+    }
+
+    init(text: String, revision: Int) {
+        let parsed = Mode.parse(text)
+        self.init(text: parsed?.text ?? text, revision: revision, mode: parsed?.mode)
     }
 
     var message: String {
-        let body = plans ? text.dropFirst("/plan".count) : text[...]
-        return body.trimmingCharacters(in: .whitespacesAndNewlines)
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -84,7 +105,7 @@ struct Attempt: Equatable {
     struct Shown: Equatable {
         var settings: StartSettings
         var permissions: String?
-        var plans: Bool
+        var mode: Draft.Mode?
     }
 
     /// A try's outcome was not known: the server may hold the session.
@@ -133,14 +154,14 @@ struct Attempt: Equatable {
         }
         // other permissions are a change like another model: a retry never
         // runs with other access than the page now asks without saying so.
-        let plans = prompt?.plans == true
-        if settings == now, self.permissions == permissions, (self.prompt?.plans == true) == plans {
+        let mode = prompt?.mode
+        if settings == now, self.permissions == permissions, self.prompt?.mode == mode {
             warnedAt = nil
             return true
         }
         // a warning answers for what it was shown over, once: a change
         // since, or another try after this one, is warned of again.
-        let shown = Shown(settings: now, permissions: permissions, plans: plans)
+        let shown = Shown(settings: now, permissions: permissions, mode: mode)
         if warnedAt == shown {
             warnedAt = nil
             return true
@@ -156,7 +177,12 @@ struct Attempt: Equatable {
     /// The first request as the person can check it, for the warning that
     /// a resume goes as it was sent.
     var sentAs: String {
-        let model = (settings?.model ?? "its model") + (prompt?.plans == true ? " in Plan mode" : "")
+        let style = switch prompt?.mode {
+        case .plan: " in Plan mode"
+        case .goal: " in Goal mode"
+        case nil: ""
+        }
+        let model = (settings?.model ?? "its model") + style
         return permissions.map { "\(model), with \($0) permissions" } ?? model
     }
 
@@ -164,11 +190,13 @@ struct Attempt: Equatable {
     /// Repository preparation can fail after the server recorded the session.
     /// Check that ID on its machine before starting over.
     @MainActor mutating func settle(
-        after error: any Error,
+        after error: any Error, usesIssueInputs: Bool = false,
         lookup: @MainActor (String) async throws -> Void
     ) async -> Bool {
         if !uncertain, let refusal = error as? EvError, refusal.isCreateRefusal {
-            guard case .repositories = place else { return true }
+            if case .ownFolder = place, !usesIssueInputs {
+                return true
+            }
             do {
                 try await lookup(id)
             } catch let missing as EvError where missing.status == 404 && missing.code == "not_found" {
@@ -220,18 +248,42 @@ enum Workplace: Hashable {
 struct DraftField: Equatable {
     private(set) var text: String
     private(set) var revision = 0
+    private(set) var mode: Draft.Mode?
+    private var commandJustTyped = false
 
     init(text: String = "") {
-        self.text = text
+        let initial = Draft(text: text, revision: 0)
+        self.text = initial.text
+        mode = initial.mode
     }
 
     var draft: Draft {
-        Draft(text: text, revision: revision)
+        Draft(text: text, revision: revision, mode: mode)
     }
 
     mutating func edit(_ new: String) {
-        guard new != text else { return }
-        text = new
+        if let parsed = Draft.Mode.parse(new) {
+            commandJustTyped = new == parsed.mode.rawValue
+            update(text: parsed.text, mode: parsed.mode)
+            return
+        }
+        guard commandJustTyped else {
+            update(text: new, mode: mode)
+            return
+        }
+        commandJustTyped = false
+        update(text: String(new.drop(while: \.isWhitespace)), mode: mode)
+    }
+
+    mutating func select(_ new: Draft.Mode?) {
+        commandJustTyped = false
+        update(text: text, mode: new)
+    }
+
+    private mutating func update(text: String, mode: Draft.Mode?) {
+        guard text != self.text || mode != self.mode else { return }
+        self.text = text
+        self.mode = mode
         revision += 1
     }
 
@@ -240,7 +292,84 @@ struct DraftField: Equatable {
     @discardableResult
     mutating func consume(_ sent: Draft?) -> Bool {
         guard let sent, sent.revision == revision else { return false }
-        edit("")
+        commandJustTyped = false
+        update(text: "", mode: nil)
         return true
+    }
+}
+
+extension Attempt {
+    var openingCommand: Command? {
+        guard let prompt else { return nil }
+        switch prompt.mode {
+        case .plan: return .setPlanning(true)
+        case .goal: return .setGoal(id: id, objective: prompt.message)
+        case nil: return nil
+        }
+    }
+
+    func validateOpeningCommand() throws {
+        if let prompt, prompt.mode == .goal, prompt.message.utf8.count > 16384 {
+            throw StartRefusal("Shorten the goal to 16,384 UTF-8 bytes or fewer.")
+        }
+    }
+
+    func refusedGoal(_ error: EvError) -> Bool {
+        guard prompt?.mode == .goal else { return false }
+        return (error.status == 400 && error.code == "invalid")
+            || (error.status == 409 && error.code == "conflict")
+    }
+
+    @MainActor
+    func beginMode(on client: EvClient, in model: SessionsModel, session: String) async throws {
+        guard let openingCommand else { return }
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+        // the next attempt uses this session and the same goal id.
+        try await client.command(session, openingCommand)
+    }
+
+    @MainActor
+    mutating func pin(
+        to client: EvClient, in model: SessionsModel, requiresIssueSupport: Bool, machineName: String
+    ) async throws {
+        pairing = client.endpoint
+        try validateOpeningCommand()
+        // Keep the same credential across the capability read and start.
+        guard requiresIssueSupport else { return }
+        let capabilities: [String] = if let info = model.machines.first(where: { $0.id == machine })?.info {
+            info.capabilities
+        } else {
+            try await client.info().capabilities
+        }
+        guard capabilities.contains(GitHub.issueInputCapability) else {
+            throw StartRefusal("Update ev on \(machineName) to start with GitHub issue inputs.")
+        }
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+    }
+
+    /// One try of the start's request; from repositories, step by step.
+    @MainActor
+    func send(
+        on client: EvClient, issues: [EvClient.GitHubIssueInput], progress: (String) -> Void
+    ) async throws -> SessionInfo {
+        guard let settings else { throw URLError(.badServerResponse) }
+        if case .ownFolder = place, issues.isEmpty {
+            return try await client.createSession(
+                id: id, place: .ownFolder, project: projectID, permissions: permissions,
+                provider: settings.provider, model: settings.model, effort: settings.effort
+            )
+        }
+        let steps = client.createSession(
+            id: id, from: place.chosen, issues: issues, project: projectID, permissions: permissions,
+            provider: settings.provider, model: settings.model, effort: settings.effort
+        )
+        for try await step in steps {
+            switch step {
+            case let .progress(message): progress(message)
+            case let .created(session): return session
+            }
+        }
+        // the stream throws when it ends without a session.
+        throw URLError(.badServerResponse)
     }
 }
