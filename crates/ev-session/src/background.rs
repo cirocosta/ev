@@ -3,6 +3,10 @@ use crate::error::store_unavailable;
 use crate::journal::AppendClass;
 mod audits;
 mod consolidate;
+// Keep the prototype testable until an attributed delivery boundary exists.
+#[cfg(test)]
+#[allow(dead_code)]
+mod goal_supervisor;
 mod memory_sync;
 use crate::{
     Arc, AtomicBool, AuthoritativeState, Condvar, Duration, HashMap, Inner, Journal, Manager,
@@ -82,6 +86,9 @@ pub struct Background {
     /// Deleted sessions whose companions the next pass removes.
     removals: Mutex<Vec<String>>,
     slot: Mutex<()>,
+    #[cfg(test)]
+    #[allow(dead_code)]
+    goal_scheduler: Mutex<goal_supervisor::Scheduler>,
     stopped: AtomicBool,
     wake_version: AtomicU64,
     wake_lock: Mutex<()>,
@@ -114,6 +121,8 @@ impl Background {
             companions: Mutex::default(),
             removals: Mutex::default(),
             slot: Mutex::new(()),
+            #[cfg(test)]
+            goal_scheduler: Mutex::default(),
             stopped: AtomicBool::new(false),
             wake_version: AtomicU64::new(0),
             wake_lock: Mutex::new(()),
