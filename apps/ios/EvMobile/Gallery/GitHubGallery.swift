@@ -13,6 +13,7 @@
             case staleChecks = "github-stale-checks", staleItem = "github-stale-item"
             case gone = "github-gone", unsaved = "github-draft-unsaved", cleanup = "github-draft-cleanup"
             case saving = "github-draft-saving", typing = "github-draft-typing"
+            case photos = "github-draft-photos"
             case issueSelection = "github-issue-selection"
         }
 
@@ -20,6 +21,7 @@
         @State private var releaseSecondPage = false
         @State private var refreshRequest = 0
         @State private var started: [Int] = []
+        @State private var picturedDraft: Drafts?
         static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
         static let repository = GitHub.Repository(owner: "acme", name: "checkout")
@@ -82,6 +84,20 @@
                 }
             case .typing:
                 TypingFixture()
+            case .photos:
+                frame("A reopened draft with two photos") {
+                    if let picturedDraft {
+                        WriteSheet(
+                            client: Self.client, repository: Self.repository, target: Self.target,
+                            done: { _ in }, drafts: picturedDraft
+                        )
+                    }
+                }
+                .task {
+                    if picturedDraft == nil {
+                        picturedDraft = Self.photoDrafts()
+                    }
+                }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
                     VStack {
@@ -191,6 +207,16 @@
         static let target = GitHub.DraftTarget(
             server: server, repository: repository, purpose: "comment", kind: .pull, number: 42
         )
+
+        private static func photoDrafts() -> Drafts {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-photo-drafts.json")
+            let shelf = GitHub.DraftShelf(url: url)
+            var draft = GitHub.Draft(target: target, body: "The updated layout is ready for review.")
+            draft.attachPhoto(URL(string: "https://github.com/user-attachments/assets/first")!)
+            draft.attachPhoto(URL(string: "https://github.com/user-attachments/assets/second")!)
+            try? shelf.save([draft])
+            return Drafts(shelf: shelf)
+        }
 
         /// Drafts typed into with a rest that never ends: the draft stays
         /// in memory, saving, for as long as the section shows.

@@ -14,13 +14,7 @@ struct WriteSheet: View {
     var supportsImages = false
     var completed: ((GitHub.OperationStatus) -> Void)?
     let done: (GitHub.OperationStatus) -> Void
-    /// Every sheet shares the app's drafts; a fixture brings its own.
     var drafts = Drafts.shared
-    @MainActor private static let photoPreviews: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
-        cache.totalCostLimit = 4 << 20
-        return cache
-    }()
 
     @State private var busy = false
     @State private var confirmingResend = false
@@ -165,6 +159,10 @@ struct WriteSheet: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.inkDim)
                         .accessibilityHidden(true)
+                    let photos = draft.photoContent.photos
+                    if !photos.isEmpty {
+                        photoStrip(photos)
+                    }
                     TextEditor(text: binding(\.body))
                         .frame(minHeight: 160)
                         .accessibilityLabel(takesTitle ? "Description" : "Comment")
@@ -174,10 +172,7 @@ struct WriteSheet: View {
             } footer: {
                 VStack(alignment: .leading, spacing: Space.tight) {
                     Text("Sent with the server's GitHub account.")
-                    // its place is kept while hidden, so nothing moves when
-                    // it shows; it stays while typing keeps the draft in
-                    // memory, and goes once the writer has it on disk. Not
-                    // announced: it would speak on every pause.
+                    // hold the footer's height while saving, without an announcement on every pause.
                     let saving = drafts.saving.contains(target) && !drafts.unsaved.contains(target)
                     Text("Saving draft…")
                         .foregroundStyle(Theme.inkDim)
@@ -187,9 +182,8 @@ struct WriteSheet: View {
                 }
             }
             .listRowBackground(Theme.raised)
-            let photos = draft.photoContent.photos
-            if supportsImages || !photos.isEmpty {
-                imageFields(photos)
+            if supportsImages {
+                imageFields
             }
         }
     }
@@ -419,28 +413,27 @@ private extension WriteSheet {
         }
     }
 
-    func imageFields(_ photos: [GitHub.DraftPhoto]) -> some View {
-        Section {
-            if !photos.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.item) {
-                        ForEach(photos) { photo in
-                            Thumbnail(image: Self.photoPreviews.object(forKey: photo.url as NSURL)) {
-                                change { $0.removePhoto(id: photo.id) }
-                            }
-                            .accessibilityIdentifier("github-draft-photo")
-                        }
+    func photoStrip(_ photos: [GitHub.DraftPhoto]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.item) {
+                ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
+                    DraftPhotoTile(photo: photo, number: index + 1) {
+                        change { $0.removePhoto(id: photo.id) }
                     }
-                    .padding(.top, Space.item)
+                    .buttonStyle(.plain)
                 }
             }
-            if supportsImages {
-                PhotosPicker(selection: $image, matching: .images) {
-                    Label("Upload Photo", systemImage: "photo")
-                }
-                .disabled(uploadingImage || busy)
-                .accessibilityIdentifier("github-upload-photo")
+            .padding(.top, Space.item)
+        }
+    }
+
+    var imageFields: some View {
+        Section {
+            PhotosPicker(selection: $image, matching: .images) {
+                Label("Upload Photo", systemImage: "photo")
             }
+            .disabled(uploadingImage || busy)
+            .accessibilityIdentifier("github-upload-photo")
             if uploadingImage {
                 ProgressView("Uploading Photo")
             }
@@ -474,14 +467,12 @@ private extension WriteSheet {
             try Task.checkCancellation()
             let sent = try await client.githubUploadImage(repository, bytes: photo.bytes)
             try Task.checkCancellation()
-            if let preview = photo.preview, let pixels = preview.cgImage {
-                Self.photoPreviews.setObject(
-                    preview,
-                    forKey: sent.url as NSURL,
-                    cost: pixels.bytesPerRow * pixels.height
-                )
+            let attachment = GitHub.DraftPhoto(url: sent.url)
+            if let preview = photo.preview {
+                await DraftPhotoPreviewStore.shared.save(preview, for: attachment.id)
             }
-            change { $0.attachPhoto(sent.url) }
+            try Task.checkCancellation()
+            change { $0.attachPhoto(attachment) }
             image = nil
         } catch {
             if !Task.isCancelled {

@@ -83,6 +83,11 @@ public extension GitHub {
         public let id: String
         public let url: URL
 
+        public init(url: URL) {
+            id = EvID.make()
+            self.url = url
+        }
+
         fileprivate var markdown: String {
             "![Photo](<\(url.absoluteString)>)"
         }
@@ -144,8 +149,12 @@ public extension GitHub {
         }
 
         public mutating func attachPhoto(_ url: URL) {
+            attachPhoto(DraftPhoto(url: url))
+        }
+
+        public mutating func attachPhoto(_ photo: DraftPhoto) {
             let (text, photos) = photoContent
-            replacePhotoContent(text, photos + [DraftPhoto(id: EvID.make(), url: url)])
+            replacePhotoContent(text, photos + [photo])
         }
 
         public mutating func removePhoto(id: String) {
