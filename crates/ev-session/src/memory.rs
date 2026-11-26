@@ -262,14 +262,16 @@ impl Session {
             return Ok(());
         };
         // decode after the lock: a copied line record shares its bytes.
-        let (records, session_facts, project, turn, budget) = {
+        let (checkpoint, records, session_facts, project, turn, budget) = {
             let owner = lock(&self.inner);
             let start = owner.state.conversation_start(provider, model);
             let records: Vec<_> = owner.state.memory_records(start).cloned().collect();
-            if selection.is_none() && records.is_empty() {
+            let checkpoint = owner.state.checkpoint_memory(start);
+            if selection.is_none() && records.is_empty() && checkpoint.is_none() {
                 return Ok(());
             }
             (
+                checkpoint,
                 records,
                 owner.state.session_facts(),
                 recall_project(&owner.state.session).to_owned(),
@@ -281,8 +283,6 @@ impl Session {
                 },
             )
         };
-        let mut seen = BTreeMap::new();
-        fold_seen(&mut seen, &records);
         let mut pool = Pool {
             facts: session_facts
                 .into_iter()
@@ -303,8 +303,26 @@ impl Session {
                 .facts("machine", "", false)
                 .map_err(dirty_as_invalid)?,
         );
+        // the checkpoint is evidence for corrections, not a guarantee that
+        // unchanged facts survived. Leave their ordinary recall policy alone.
+        let mut stale: BTreeMap<_, _> = checkpoint
+            .iter()
+            .flat_map(|facts| facts.iter())
+            .filter(|(_, fact)| pool.needs_correction(fact))
+            .map(|(id, fact)| (id.clone(), fact.clone()))
+            .collect();
+        let mut seen = BTreeMap::new();
+        for record in &records {
+            record.observe_memory(&mut seen, |id| {
+                stale.remove(id);
+            });
+        }
+        let first_recall = seen.is_empty();
+        seen.append(&mut stale);
         let recall = match selection {
-            Some((query, fresh)) => memory::recall(&pool, &seen, query, budget, fresh),
+            Some((query, fresh)) => {
+                memory::recall(&pool, &seen, query, budget, fresh || first_recall)
+            }
             None => corrections(&pool, &seen),
         };
         if recall.facts.is_empty() && recall.forgotten.is_empty() {
@@ -331,7 +349,7 @@ impl Session {
         end: usize,
     ) -> Option<String> {
         let store = self.config.memory.as_ref()?;
-        let (prefix, suffix, project) = {
+        let (checkpoint, prefix, suffix, project) = {
             let owner = lock(&self.inner);
             let collect = |range| {
                 owner
@@ -345,12 +363,13 @@ impl Session {
                 return None;
             }
             (
+                owner.state.checkpoint_memory(start),
                 collect(start..split),
                 suffix,
                 recall_project(&owner.state.session).to_owned(),
             )
         };
-        let mut seen = BTreeMap::new();
+        let mut seen = checkpoint.as_deref().cloned().unwrap_or_default();
         fold_seen(&mut seen, &prefix);
         if seen.is_empty() {
             return None;
@@ -640,26 +659,7 @@ fn corrections(pool: &Pool, seen: &BTreeMap<String, Fact>) -> memory::Recall {
 
 fn fold_seen(seen: &mut BTreeMap<String, Fact>, records: &[MessageRecord]) {
     for record in records {
-        let message = record.value();
-        if let Some(facts) = message["memory"]["facts"]
-            .as_array()
-            .or_else(|| message["facts"]["memory"]["facts"].as_array())
-        {
-            for value in facts {
-                if let Ok(fact) = Fact::deserialize(value) {
-                    if fact.forgotten {
-                        seen.remove(&fact.id);
-                    } else {
-                        seen.insert(fact.id.clone(), fact);
-                    }
-                }
-            }
-        }
-        if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
-            for id in forgotten.iter().filter_map(Value::as_str) {
-                seen.remove(id);
-            }
-        }
+        record.observe_memory(seen, |_| {});
     }
 }
 

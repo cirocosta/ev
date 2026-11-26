@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Event, Input, State, Time, is_lower_hex as hex, model, peer};
+use crate::{Event, Fact, Input, State, Time, is_lower_hex as hex, model, peer};
 use message::MessageFields;
 pub use shape::Any;
 use shape::MessageShape;
@@ -87,6 +87,7 @@ pub struct AuthoritativeState {
     last_planning: Option<usize>,
     last_skills: BTreeMap<String, usize>,
     memory_records: Vec<usize>,
+    checkpoint_memory: Option<Arc<BTreeMap<String, Fact>>>,
     /// Open nested calls in durable admission order.
     nested: Vec<crate::CodeModeCall>,
     /// Recipe identities stay used after their results close.
@@ -119,6 +120,37 @@ pub struct AuthoritativeState {
 /// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
 pub struct MessageRecord(Retained, Option<model::ReasoningEffort>);
+impl MessageRecord {
+    /// Fold facts shown to the model and explicit forget notices in journal order.
+    pub fn observe_memory(
+        &self,
+        seen: &mut BTreeMap<String, Fact>,
+        mut supersede: impl FnMut(&str),
+    ) {
+        let message = self.value();
+        if let Some(facts) = message["memory"]["facts"]
+            .as_array()
+            .or_else(|| message["facts"]["memory"]["facts"].as_array())
+        {
+            for value in facts {
+                if let Ok(fact) = Fact::deserialize(value) {
+                    supersede(&fact.id);
+                    if fact.forgotten {
+                        seen.remove(&fact.id);
+                    } else {
+                        seen.insert(fact.id.clone(), fact);
+                    }
+                }
+            }
+        }
+        if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
+            for id in forgotten.iter().filter_map(Value::as_str) {
+                supersede(id);
+                seen.remove(id);
+            }
+        }
+    }
+}
 #[derive(Debug, Clone)]
 enum Retained {
     /// A synthetic or changed record, shared so a copy knows it by address.
@@ -601,6 +633,41 @@ impl AuthoritativeState {
     /// boundary, or 0 when its checkpoint belongs to another model.
     pub fn conversation_start(&self, provider: &str, model: &str) -> usize {
         self.compaction(provider, model).0
+    }
+
+    /// Fact versions represented by the selected native checkpoint's prefix,
+    /// not a claim about what the provider retained. A full raw replay starts
+    /// at zero and needs no seed.
+    pub fn checkpoint_memory(&self, start: usize) -> Option<Arc<BTreeMap<String, Fact>>> {
+        if start == 0 || self.compact["start"].as_u64() != Some(start as u64) {
+            return None;
+        }
+        self.checkpoint_memory.clone()
+    }
+
+    fn retain_checkpoint_memory(&mut self, compact: &Value) {
+        let previous = self.checkpoint_memory.take();
+        let replay = &compact["replay"];
+        if !replay.is_object() {
+            return;
+        }
+        let end = usize::try_from(number(compact, "start")).expect("validated compaction boundary");
+        let (mut start, replayed) =
+            self.compaction(text(replay, "provider"), text(replay, "model"));
+        let mut seen = if start <= end && replayed.is_some() {
+            previous
+        } else {
+            if start > end {
+                start = 0;
+            }
+            None
+        };
+        // the journal keeps the original messages. Derive once at the cut,
+        // never by scanning compacted history on a request.
+        for record in self.memory_records_in(start..end) {
+            record.observe_memory(Arc::make_mut(seen.get_or_insert_with(Arc::default)), |_| {});
+        }
+        self.checkpoint_memory = seen.filter(|seen| !seen.is_empty());
     }
 
     /// Whether the request must replay records hidden by a native checkpoint.
@@ -1300,6 +1367,7 @@ impl AuthoritativeState {
                 reasoning_effort(raw).expect("validated reasoning effort"),
             )),
             "compact" => {
+                self.retain_checkpoint_memory(&raw["compact"]);
                 self.compact = raw["compact"].clone();
                 self.compacted_reasoning_updates = self.reasoning_updates.len();
             }
