@@ -678,6 +678,7 @@ impl Desk {
                 if let Some((order, text)) = tab.data.copy_code_controls(ui, &mut self.float_marks) {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
+                tab.data.diagram_header_controls(ui, self.md_retirement.tiles(self.wiring.hub()));
                 tab.data.pan_controls(ui, &mut self.float_marks, self.md_retirement.tiles(self.wiring.hub()));
                 recall = tab.data.recall_controls(ui, &self.styles);
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
@@ -894,7 +895,7 @@ impl Desk {
                                     draft.paint(cx);
                                 }
                                 if let Some(rect) = tab.data.view().rect(cx)
-                                    && tab.data.after_paint(rect)
+                                    && tab.data.after_paint(rect, cx.scale())
                                 {
                                     cx.request_frame();
                                 }

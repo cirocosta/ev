@@ -99,6 +99,7 @@ pub(crate) struct Interaction {
     /// A focus request for a node that may be declared later, with the
     /// frames it may still wait for.
     pub pending_focus: Option<(Id, u8)>,
+    pub painted_return: Option<(Id, Id)>,
     /// The modal float that Escape asked to close, until the frame's end.
     pub dismissed: Option<Id>,
     secondary: Option<Id>,
@@ -145,6 +146,7 @@ impl Interaction {
             focus: None,
             focus_visible: false,
             pending_focus: None,
+            painted_return: None,
             dismissed: None,
             secondary: None,
             middle: None,
@@ -435,7 +437,8 @@ impl Interaction {
             Key::Enter | Key::Space
                 if plain
                     && focused.is_some_and(|i| {
-                        table.has(i, flag::HIT)
+                        (table.has(i, flag::HIT)
+                            || table.has(i, flag::PAINTED_BUTTON) && table.has(i, flag::FOCUS))
                             && !matches!(
                                 table.decl[i].role,
                                 Role::TextField | Role::SecureTextField
@@ -549,6 +552,13 @@ impl Interaction {
     /// is already right for the frame being painted.
     pub fn refresh(&mut self, table: &Table, input: &Input) -> bool {
         let before = self.snapshot();
+        if let Some((node, fallback)) = self.painted_return.take()
+            && self.pending_focus.is_none()
+        {
+            self.focus = [node, fallback]
+                .into_iter()
+                .find(|&id| table.find(id).is_some_and(|at| table.has(at, flag::FOCUS)));
+        }
         if let Some((id, frames)) = self.pending_focus {
             if table.find(id).is_some() {
                 self.focus = Some(id);
@@ -564,7 +574,11 @@ impl Interaction {
             self.pressed = None;
             self.drag = None;
         }
-        if self.focus.is_some_and(|id| table.find(id).is_none()) {
+        if self.focus.is_some_and(|id| {
+            table
+                .find(id)
+                .is_none_or(|at| table.has(at, flag::PAINTED_BUTTON) && !table.has(at, flag::FOCUS))
+        }) {
             self.focus = None;
         }
         self.settle_modals(table);
