@@ -172,11 +172,12 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = Vec::with_capacity(14);
-    if providers.goals {
-        capabilities.extend(["goals", "goals-v2", "goal-milestones-v1"]);
-    }
-    capabilities.extend([
+    let goals: &[&str] = if providers.goals {
+        &["goals", "goals-v2", "goal-milestones-v1"]
+    } else {
+        &[]
+    };
+    let common = [
         ev_protocol::voice_room::CAPABILITY,
         ev_protocol::voice_room::JOURNAL_IDENTITY,
         "voice-room-release-by-attempt-v1",
@@ -189,10 +190,13 @@ pub(crate) fn info(call: &Call) -> Reply {
         "journal-lineage-v1",
         ev_protocol::DECISION_TAKE_CONTROL,
         ev_session::github::WARM_PULLS_CAPABILITY,
-    ]);
-    if app.sessions.jira().configured() {
-        capabilities.push(ev_session::jira::CAPABILITY);
-    }
+    ];
+    let jira = app
+        .sessions
+        .jira()
+        .configured()
+        .then_some(ev_session::jira::CAPABILITY);
+    let capabilities = [goals, &common, jira.as_slice()].concat();
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,
