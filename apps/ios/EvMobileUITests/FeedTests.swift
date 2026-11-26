@@ -19,12 +19,12 @@ final class FeedTests: XCTestCase {
         app.launch()
         let feed = app.scrollViews.firstMatch
         XCTAssertTrue(feed.waitForExistence(timeout: 60), "the session did not open")
-        // the control stays in the hierarchy and fades, so the question is
-        // whether it can be hit, not whether it exists.
+        // the control stays mounted as it fades, but accessibility can
+        // remove it from the query before XCTest reads its hit target.
         let toEnd = app.buttons["Scroll to the end"]
         let hittable = NSPredicate(format: "isHittable == true")
-        let unhittable = NSPredicate(format: "isHittable == false")
-        XCTAssertFalse(toEnd.isHittable, "the control shows at the end of the feed")
+        let unhittable = NSPredicate { _, _ in !toEnd.exists || !toEnd.isHittable }
+        XCTAssertFalse(toEnd.exists && toEnd.isHittable, "the control shows at the end of the feed")
 
         // a person's swipe, not a programmatic scroll.
         feed.swipeDown()
