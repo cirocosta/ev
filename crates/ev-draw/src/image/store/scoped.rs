@@ -21,8 +21,23 @@ pub struct ImageRegistration {
 
 /// Resident data detached from a cancelled registration for deferred destruction.
 pub struct RetiredImage {
-    _image: Option<Image>,
-    _decoded: Option<Arc<Pixels>>,
+    image: Option<Image>,
+    decoded: Option<Arc<Pixels>>,
+}
+
+impl RetiredImage {
+    fn from_entry(entry: Entry) -> Option<Self> {
+        (entry.image.is_some() || entry.decoded.is_some()).then_some(Self {
+            image: entry.image,
+            decoded: entry.decoded,
+        })
+    }
+
+    /// Conservative resident charge; the two handles may share CPU pixels.
+    pub fn bytes(&self) -> usize {
+        self.image.as_ref().map_or(0, Image::bytes)
+            + self.decoded.as_ref().map_or(0, |pixels| pixels.bytes())
+    }
 }
 
 impl ImageRegistration {
@@ -97,15 +112,16 @@ impl ImageRegistration {
         if !kept {
             self.handle = Weak::new();
         }
-        if let Some(entry) = removed
-            && (entry.image.is_some() || entry.decoded.is_some())
-        {
-            retired.push(RetiredImage {
-                _image: entry.image,
-                _decoded: entry.decoded,
-            });
-        }
+        retired.extend(removed.and_then(RetiredImage::from_entry));
         kept
+    }
+
+    /// Releases this owner now but hands any last-owner resident data back
+    /// for deferred destruction. Reload ownership is not part of the payload.
+    pub fn detach(mut self) -> Option<RetiredImage> {
+        let (_, removed) = self.release(false);
+        self.handle = Weak::new();
+        removed.and_then(RetiredImage::from_entry)
     }
 
     // Return the intact entry so resident data is never dropped under this lock.

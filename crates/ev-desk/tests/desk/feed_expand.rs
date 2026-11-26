@@ -59,7 +59,7 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
 }
 
 #[test]
-fn explicit_feed_expand_action_opens_modal_without_changing_canvas_or_anchor() {
+fn busy_layout_cache_feed_expand_opens_without_changing_canvas_or_anchor() {
     let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
     rig.resize(420.0, 700.0);
     rig.settle("ready feed canvas", ready);
@@ -83,10 +83,21 @@ fn explicit_feed_expand_action_opens_modal_without_changing_canvas_or_anchor() {
             ))
         })
         .unwrap();
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.pump();
-    assert!(rig.rect_of("Expanded diagram").is_some());
+    let hold = rig.desk().hold_diagram_layout_cache();
+    hold(&mut || {
+        pointer(&mut rig, PointerKind::Down, Button::Left, point);
+        pointer(&mut rig, PointerKind::Up, Button::Left, point);
+        rig.pump();
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump(); // no second click or forced frame
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "one valid Expand click must open under cache contention"
+    );
+    assert!(!modal_images(&rig).is_empty(), "the original diagram draws");
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_none());
@@ -441,6 +452,33 @@ fn retained_row_survives_new_output_but_replaced_payload_closes_without_release_
     rig.pump();
     rig.desk().run(Action::ToggleSidebar);
     assert_ne!(rig.desk().sidebar_open(), sidebar);
+}
+
+#[test]
+fn busy_layout_cache_feed_replacement_does_not_revive_expansion() {
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));
+    rig.wait("ready inline canvas", ready);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let point = body(&mut rig).unwrap();
+    let seen = rig.desk().feed().unwrap().seen();
+    let hold = rig.desk().hold_diagram_layout_cache();
+    hold(&mut || {
+        pointer(&mut rig, PointerKind::Down, Button::Left, point);
+        pointer(&mut rig, PointerKind::Up, Button::Left, point);
+        rig.pump();
+        rig.reset(&journal(&[(
+            "draw it",
+            "Before.\n\nReplacement.\n\nAfter.",
+        )]));
+        rig.wait("row replaced while cache held", |desk| {
+            desk.feed().unwrap().seen() != seen
+        });
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_rests(&mut rig, "replaced feed diagram");
 }
 
 #[test]

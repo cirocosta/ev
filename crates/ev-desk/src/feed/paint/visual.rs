@@ -246,7 +246,7 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             );
             tiles(
                 c,
-                (layout_key, &diagram),
+                (layout_key, diagram),
                 (Rect::new(x + PAD, top + header, inner, dh * fit), fit, pan),
                 row,
             );
@@ -314,7 +314,7 @@ fn arrows(c: &mut Canvas, panel: Rect, (left, right): (bool, bool)) {
 /// visible part of the panel.
 fn tiles(
     c: &mut Canvas,
-    (layout_key, diagram): (ImageKey, &std::sync::Arc<ev_raster::diagram::Diagram>),
+    (layout_key, diagram): (ImageKey, std::sync::Arc<ev_raster::diagram::Diagram>),
     (area, fit, pan): (Rect, f32, f32),
     row: u64,
 ) {
@@ -322,18 +322,17 @@ fn tiles(
     let factor = c.cx.scale.0;
     let per_unit = fit * factor;
     let grid = diagram.grid(per_unit);
-    if !c.document {
-        let first = c.cx.builder.image_count();
-        let (w, h) = diagram.size();
-        c.cx.builder
-            .set_image_content(ev_draw::chunk::ImageContent {
-                key: layout_key,
-                size: ev_draw::geom::Size::new(w * fit, h * fit),
-                raster: [grid.width, grid.height, grid.cols, grid.rows],
-                factor,
-                first,
-            });
-    }
+    let first = c.cx.builder.image_count();
+    let (w, h) = diagram.size();
+    c.cx.builder
+        .set_image_content(ev_draw::chunk::ImageContent {
+            key: layout_key,
+            size: ev_draw::geom::Size::new(w * fit, h * fit),
+            raster: [grid.width, grid.height, grid.cols, grid.rows],
+            factor,
+            first,
+            layout: diagram,
+        });
     for tile_row in 0..grid.rows {
         for col in 0..grid.cols {
             let Some((px, py, pw, ph)) = grid.tile(col, tile_row) else {

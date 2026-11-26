@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use ev_draw::geom::Point;
+use ev_draw::{chunk::Chunk, geom::Point};
 use ev_host::{Button, Event, Key, KeyState, PointerKind};
+use ev_raster::diagram::Diagram;
 use ev_ui::{EventCx, Id, PaintCx, Ui};
 
 use crate::app::Desk;
@@ -352,7 +353,27 @@ impl Desk {
         let Some(key) = preview.expansion_key(row) else {
             return false;
         };
-        let Some(diagram) = self.pictures.ready_layout(key) else {
+        let surface = preview.view.surface();
+        let Some(shown) = surface.shown_rows().find(|shown| shown.id == row) else {
+            return false;
+        };
+        if !surface.hit_is_current(&ev_ui::surface::SurfaceHit {
+            index: shown.index,
+            id: row,
+            present: true,
+            hit: None,
+            local: Point::default(),
+        }) {
+            return false;
+        }
+        let Some(chunk) = shown.chunk else {
+            return false;
+        };
+        let Some(diagram) = chunk
+            .image_content()
+            .filter(|content| content.key == key)
+            .and_then(ev_draw::chunk::ImageContent::layout::<Diagram>)
+        else {
             return false;
         };
         let (width, height) = diagram.size();
@@ -360,16 +381,10 @@ impl Desk {
             return false;
         }
         let inline = inline_images(
-            preview
-                .view
-                .surface()
-                .shown_rows()
-                .find(|shown| shown.id == row),
-            preview
-                .view
-                .surface()
+            chunk,
+            surface
                 .row_index(row)
-                .and_then(|index| preview.view.surface().row_at(index))
+                .and_then(|index| surface.row_at(index))
                 .map_or(0.0, |row| match row {
                     crate::md_preview::PreviewRow::Feed(row, _) => row.pan(),
                     _ => 0.0,
@@ -417,28 +432,36 @@ impl Desk {
         let Some(source) = self.feed_expansion_source(serial, row) else {
             return false;
         };
-        let key = crate::pictures::Pictures::layout_key(&source);
-        let Some(diagram) = self.pictures.ready_layout(key) else {
+        let Some(tab) = self
+            .tabs
+            .find_serial(serial)
+            .and_then(|i| self.tabs.get_mut(i))
+        else {
             return false;
         };
+        let Some(chunk) = tab
+            .data
+            .view()
+            .surface()
+            .shown_rows()
+            .find(|shown| shown.id == row)
+            .and_then(|shown| shown.chunk)
+        else {
+            return false;
+        };
+        let Some(content) = chunk.image_content() else {
+            return false;
+        };
+        let Some(diagram) = content.layout::<Diagram>() else {
+            return false;
+        };
+        let key = content.key;
         let (w, h) = diagram.size();
         if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
             return false;
         }
-        let inline = self
-            .tabs
-            .find_serial(serial)
-            .and_then(|index| self.tabs.get_mut(index))
-            .map(|tab| {
-                let surface = tab.data.view().surface();
-                inline_images(
-                    surface.shown_rows().find(|shown| shown.id == row),
-                    0.0, // feed tiles retain their full, unpanned geometry
-                    (w, h),
-                    &self.pictures,
-                )
-            })
-            .unwrap_or_default();
+        // feed tiles retain their full, unpanned geometry.
+        let inline = inline_images(chunk, 0.0, (w, h), &self.pictures);
         let mut view = Box::new(Expanded::new(
             &self.cx,
             &self.styles,
@@ -626,8 +649,9 @@ impl Desk {
     }
 
     pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {
+        let retirement = self.md_retirement.tiles(self.wiring.hub());
         if let Some(feed) = &mut self.expansion.feed {
-            feed.view.paint(cx, float);
+            feed.view.paint(cx, float, retirement);
             return;
         }
         let Some(Resource::View(serial)) = self.expansion.owner else {
@@ -643,7 +667,7 @@ impl Desk {
         if !preview
             .expanded
             .as_mut()
-            .is_some_and(|view| view.paint(cx, float))
+            .is_some_and(|view| view.paint(cx, float, retirement))
         {
             return;
         }
@@ -677,14 +701,11 @@ impl Desk {
 
 // preserve clipped source fractions, but put inline destinations in diagram units.
 fn inline_images(
-    shown: Option<ev_ui::surface::ShownRow<'_>>,
+    chunk: &Chunk,
     pan: f32,
     (width, height): (f32, f32),
     pictures: &crate::pictures::Pictures,
 ) -> Vec<ev_draw::image::ImageDraw> {
-    let Some(chunk) = shown.and_then(|row| row.chunk) else {
-        return Vec::new();
-    };
     let Some(area) = chunk.hit_rect(crate::feed::hit::EXPAND) else {
         return Vec::new();
     };

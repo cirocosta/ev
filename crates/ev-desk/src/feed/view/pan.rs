@@ -1,6 +1,7 @@
 //! Feed-only image presentation: immutable tiles, mutable bounded viewport.
 
 use super::FeedTab;
+use crate::md_preview::TileRetirement;
 use crate::md_preview::expanded::{
     refine::{Demand, Refinement},
     viewport::Viewport,
@@ -40,9 +41,9 @@ impl Pose {
         }
     }
 
-    fn fit(&mut self) {
+    fn fit(&mut self, retirement: TileRetirement<'_>) {
         self.viewport.fit();
-        self.refinement.clear();
+        self.refinement.clear(retirement);
     }
 }
 
@@ -100,7 +101,7 @@ impl FeedTab {
         }
         let revision = current.rev();
         // The presented chunk owns the fitted content geometry even before
-        // the reader creates a pose. Only detail refinement needs the cache.
+        // the reader creates a pose.
         let content = chunk.image_content()?;
         let tiles = chunk.images().get(content.first)?.key;
         let layout = content.key;
@@ -143,12 +144,13 @@ impl FeedTab {
         (scene.width * zoom > scene.area.w + 0.5).then_some(scene)
     }
 
-    fn pose(&mut self, scene: Scene) -> &mut Pose {
+    fn pose(&mut self, scene: Scene, retirement: TileRetirement<'_>) -> &mut Pose {
         let pose = self
             .pans
             .entry(scene.row)
             .or_insert_with(|| Pose::new(scene));
         if pose.scene != scene {
+            pose.refinement.clear(retirement);
             *pose = Pose::new(scene);
         }
         pose
@@ -207,6 +209,7 @@ impl FeedTab {
         &mut self,
         ui: &mut ev_ui::Ui,
         marks: &mut crate::icons::FloatMarks,
+        retirement: TileRetirement<'_>,
     ) {
         use crate::chrome::controls::{IconButton, icon_button};
         use crate::icons::Icon;
@@ -274,22 +277,33 @@ impl FeedTab {
             });
             marks.seal(full);
             if let Some(by) = by {
-                self.pan_scene_by(scene, by);
+                self.pan_scene_by(scene, by, retirement);
             }
         }
     }
 
-    pub(crate) fn pan_scene_by(&mut self, scene: Scene, by: f32) -> bool {
+    pub(crate) fn pan_scene_by(
+        &mut self,
+        scene: Scene,
+        by: f32,
+        retirement: TileRetirement<'_>,
+    ) -> bool {
         if !by.is_finite() || self.pan_scene(scene.row) != Some(scene) {
             return false;
         }
-        let pose = self.pose(scene);
+        let pose = self.pose(scene, retirement);
         let before = pose.viewport;
         pose.viewport.scroll((-by, 0.0));
         before != pose.viewport
     }
 
-    pub(crate) fn magnify_scene(&mut self, scene: Scene, amount: f32, point: Point) -> bool {
+    pub(crate) fn magnify_scene(
+        &mut self,
+        scene: Scene,
+        amount: f32,
+        point: Point,
+        retirement: TileRetirement<'_>,
+    ) -> bool {
         if self.pan_scene(scene.row) != Some(scene) {
             return false;
         }
@@ -305,26 +319,26 @@ impl FeedTab {
             point.x - shown.rect.x - scene.area.x,
             point.y - shown.rect.y - scene.area.y,
         );
-        let pose = self.pose(scene);
+        let pose = self.pose(scene, retirement);
         let before = pose.viewport;
         pose.viewport.magnify(amount, local);
         before != pose.viewport
     }
 
-    pub(crate) fn fit_diagram(&mut self, index: usize) {
+    pub(crate) fn fit_diagram(&mut self, index: usize, retirement: TileRetirement<'_>) {
         let Some(row) = self.list.rows().get(index) else {
             return;
         };
         if let Some(scene) = self.pan_scene(row.id.0) {
-            self.pose(scene).fit();
+            self.pose(scene, retirement).fit(retirement);
         }
     }
 
-    pub(crate) fn retire_refinement(&mut self) {
+    pub(crate) fn retire_refinement(&mut self, retirement: TileRetirement<'_>) {
         self.presented_tiles.clear();
         for id in self.active_pans.drain(..) {
             if let Some(pose) = self.pans.get_mut(&id) {
-                pose.refinement = Refinement::default();
+                pose.refinement.deactivate(retirement);
             }
         }
     }
@@ -346,14 +360,13 @@ impl FeedTab {
         changed
     }
 
-    fn update_active_pans(&mut self) {
+    fn update_active_pans(&mut self, retirement: TileRetirement<'_>) {
         // retire only previously active work; historical poses are not frame work.
         for id in self.active_pans.drain(..) {
             if !self.view.surface().shown_rows().any(|shown| shown.id == id)
                 && let Some(pose) = self.pans.get_mut(&id)
             {
-                // Keep the viewport; only active rows reuse tile buffers.
-                pose.refinement = Refinement::default();
+                pose.refinement.deactivate(retirement);
             }
         }
         for shown in self.view.surface().shown_rows() {
@@ -364,7 +377,9 @@ impl FeedTab {
         for at in (0..self.active_pans.len()).rev() {
             let id = self.active_pans[at];
             if self.pan_scene(id) != self.pans.get(&id).map(|pose| pose.scene) {
-                self.pans.remove(&id);
+                if let Some(mut pose) = self.pans.remove(&id) {
+                    pose.refinement.clear(retirement);
+                }
                 self.active_pans.swap_remove(at);
             } else if let Some(pose) = self.pans.get_mut(&id)
                 && let Some(rect) = self.view.surface().presented_rect(id)
@@ -375,7 +390,7 @@ impl FeedTab {
                     .intersect(self.view.presented_clip())
                     .is_empty()
             {
-                pose.refinement = Refinement::default();
+                pose.refinement.deactivate(retirement);
                 self.active_pans.swap_remove(at);
             }
         }
@@ -383,7 +398,7 @@ impl FeedTab {
 
     // preserve layer order within one visible row traversal
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn paint_panned(&mut self, cx: &mut PaintCx) {
+    pub(crate) fn paint_panned(&mut self, cx: &mut PaintCx, retirement: TileRetirement<'_>) {
         let start = cx.frame().image_draws().len();
         let factor = cx.scale().0;
         let pictures = &self.prepare.pictures;
@@ -451,7 +466,7 @@ impl FeedTab {
                     if let Some(pose) = pose {
                         let scene = pose.scene;
                         let paint = |draw| frame.image(draw, slot);
-                        if let Some(diagram) = pictures.ready_layout(scene.layout) {
+                        if let Some(diagram) = content.layout::<ev_raster::diagram::Diagram>() {
                             pose.refinement.paint(
                                 pictures,
                                 &diagram,
@@ -464,16 +479,14 @@ impl FeedTab {
                                 },
                                 &pose.viewport,
                                 waker,
+                                retirement,
                                 paint,
                             );
-                        } else {
-                            pose.refinement
-                                .draw_ready(pictures, &pose.viewport, local, paint);
                         }
                     }
                 }
             });
-        self.update_active_pans();
+        self.update_active_pans(retirement);
         let pictures = &self.prepare.pictures;
         // sample appended keys before the renderer can demand them.
         self.presented_tiles.clear();

@@ -91,13 +91,18 @@ impl FeedTab {
     }
 
     /// Moves the ready feed diagram's retained presentation, clamped to its body.
-    pub fn pan(&mut self, index: usize, by: f32) {
+    pub(crate) fn pan(
+        &mut self,
+        index: usize,
+        by: f32,
+        retirement: crate::md_preview::TileRetirement<'_>,
+    ) {
         let Some(row) = self.list.rows().get(index) else {
             return;
         };
         let id = row.id.0;
         if let Some(scene) = self.pan_scene(id) {
-            self.pan_scene_by(scene, by);
+            self.pan_scene_by(scene, by, retirement);
         }
     }
 

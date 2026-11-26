@@ -130,6 +130,7 @@ mod md_preview_inbox_drop;
 mod md_preview_install_work;
 mod md_preview_limits;
 mod md_preview_links;
+mod md_preview_modal_tiles;
 mod md_preview_presented_input;
 mod md_preview_retirement;
 mod md_preview_search_edits;

@@ -14,7 +14,7 @@ use ev_raster::diagram::Diagram;
 use ev_ui::surface::{Change, Surface};
 use ev_ui::{Align, Anchor, Context, Edges, Id, PaintCx, Role, Sizing, Style, SurfaceView, Ui};
 
-use super::Retirement;
+use super::{Retirement, TileRetirement};
 use crate::pictures::Pictures;
 use crate::theme::Styles;
 
@@ -264,7 +264,7 @@ impl Expanded {
         let geometry = (size.w.to_bits(), size.h.to_bits(), scale.to_bits(), theme);
         if self.geometry != Some(geometry) {
             self.geometry = Some(geometry);
-            self.refinement.clear();
+            self.refinement.clear(retirement.tiles(hub));
             self.row.epoch = self.row.epoch.wrapping_add(1);
             if let Some(keys) = self.observer.advance(self.row.epoch) {
                 retirement.keys(hub, keys);
@@ -333,7 +333,12 @@ impl Expanded {
 
     // keep overview, refinement and overlays in paint order
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn paint(&mut self, cx: &mut PaintCx, float: Id) -> bool {
+    pub(crate) fn paint(
+        &mut self,
+        cx: &mut PaintCx,
+        float: Id,
+        retirement: TileRetirement<'_>,
+    ) -> bool {
         if self.declared != Some(float) {
             return false;
         }
@@ -369,6 +374,7 @@ impl Expanded {
         cx.frame().layer();
         self.fit_rect = self.fit_button.and_then(|id| cx.rect(id));
         let Some(rect) = self.canvas.and_then(|id| cx.rect(id)) else {
+            self.refinement.clear(retirement);
             return true;
         };
         self.clip = rect
@@ -379,6 +385,7 @@ impl Expanded {
                 .into_iter()
                 .all(f32::is_finite)
         {
+            self.refinement.clear(retirement);
             self.layout = None;
             return true;
         }
@@ -466,6 +473,7 @@ impl Expanded {
             },
             &self.viewport,
             &self.waker,
+            retirement,
             |draw| cx.frame().image(draw, slot),
         );
         self.layout = Some(layout);

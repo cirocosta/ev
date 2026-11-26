@@ -27,6 +27,55 @@ fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
     assert_rests(&mut rig, "dismissed diagram");
 }
 
+#[test]
+fn busy_layout_cache_markdown_expand_opens_on_one_click() {
+    let mut rig = fixture();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let point = body(&mut rig);
+    let hold = rig.desk().hold_diagram_layout_cache();
+    hold(&mut || {
+        pointer(&mut rig, PointerKind::Down, Button::Left, point);
+        pointer(&mut rig, PointerKind::Up, Button::Left, point);
+        rig.pump();
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump(); // no second click or forced frame
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "one valid Expand click must open under cache contention"
+    );
+    assert!(!modal_images(&rig).is_empty(), "the original diagram draws");
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_rests(&mut rig, "dismissed diagram");
+}
+
+#[test]
+fn busy_layout_cache_markdown_replacement_does_not_revive_expansion() {
+    let mut rig = fixture();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let point = body(&mut rig);
+    let shown = rig.desk().shown_preview().unwrap().shown();
+    let hold = rig.desk().hold_diagram_layout_cache();
+    hold(&mut || {
+        pointer(&mut rig, PointerKind::Down, Button::Left, point);
+        pointer(&mut rig, PointerKind::Up, Button::Left, point);
+        rig.pump();
+        replace(&mut rig, "# Replacement\n");
+        rig.nudge(); // publish the editor change, not another Expand activation
+        rig.wait("document replaced while cache held", |desk| {
+            desk.shown_preview().unwrap().shown() != shown
+        });
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_rests(&mut rig, "replaced Markdown diagram");
+}
+
 #[allow(clippy::float_cmp)] // the modal clip starts at exactly 48 logical pixels
 fn modal_images(
     rig: &crate::common::Rig,

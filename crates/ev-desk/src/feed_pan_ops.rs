@@ -134,7 +134,11 @@ impl Desk {
                     } else {
                         1.0
                     };
-                    changed = tab.data.pan_scene_by(scene, -scroll.delta.0 * unit);
+                    changed = tab.data.pan_scene_by(
+                        scene,
+                        -scroll.delta.0 * unit,
+                        self.md_retirement.tiles(self.wiring.hub()),
+                    );
                 }
             } else {
                 self.feed_pan.owner = Some((serial, None));
@@ -190,7 +194,12 @@ impl Desk {
             && tab.data.pan_scene(scene.row) == Some(scene)
         {
             if magnify.phase != Phase::Cancelled {
-                changed = tab.data.magnify_scene(scene, magnify.amount, point);
+                changed = tab.data.magnify_scene(
+                    scene,
+                    magnify.amount,
+                    point,
+                    self.md_retirement.tiles(self.wiring.hub()),
+                );
             }
         } else {
             self.feed_pan.pinch = Some((serial, None));
