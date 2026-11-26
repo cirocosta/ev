@@ -200,10 +200,12 @@ public struct ToolDigest: Sendable, Equatable {
     /// of five commands is noise to a small model, and its first is
     /// nearly always what it was run for.
     static func command(_ line: String) -> String {
-        var first = line
-        for mark in [";", "&&", "||", "|"] {
-            first = first.components(separatedBy: mark).first ?? first
+        var first = line[...]
+        for mark in [";", "&&", "|"] {
+            if let range = first.range(of: mark, options: .literal) {
+                first = first[..<range.lowerBound]
+            }
         }
-        return first.split(separator: " ").prefix(6).joined(separator: " ")
+        return first.split(separator: " ", maxSplits: 6).prefix(6).joined(separator: " ")
     }
 }
