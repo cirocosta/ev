@@ -1,6 +1,15 @@
 import EvKit
 import Foundation
 
+extension SessionModel.Outgoing {
+    var command: Command {
+        if let planRevision {
+            return .revisePlan(id: id, revision: planRevision, text: text)
+        }
+        return .submit(id: id, text: text, mode: mode, attachments: attachments, turn: turn)
+    }
+}
+
 /// What is asked of the session beyond a message.
 extension SessionModel {
     func decide(_ approval: Approval, approved: Bool) async {

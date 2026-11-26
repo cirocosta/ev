@@ -38,8 +38,8 @@ struct MarkdownText: View {
     /// out whole in the frame it scrolls into view, which a frame has no
     /// room for; block by block, the work per frame stays small however
     /// long the answer.
-    static func row(_ block: MarkdownBlock) -> some View {
-        MarkdownText(source: "").view(block, settled: true)
+    static func row(_ block: MarkdownBlock, comment: ((String) -> Void)? = nil) -> some View {
+        MarkdownText(source: "", comment: comment).view(block, settled: true)
     }
 
     @ViewBuilder
@@ -92,6 +92,9 @@ struct MarkdownText: View {
             RevealText(text: Text(Inline.styled(text, cache: settled)), key: text)
         } else if let comment {
             PlanSelectableText(text: text, style: style, comment: comment)
+                .accessibilityAction(named: Text("Comment on Passage")) {
+                    comment(String(Self.styled(text).characters))
+                }
         } else {
             Text(Inline.styled(text, cache: true))
         }

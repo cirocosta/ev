@@ -36,6 +36,10 @@ struct PlanSelectableText: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         return view
     }
 
@@ -44,8 +48,9 @@ struct PlanSelectableText: UIViewRepresentable {
         coordinator.comment = comment
         let size = context.environment.dynamicTypeSize
         let scheme = context.environment.colorScheme
-        guard coordinator.text != text || coordinator.size != size || coordinator.scheme != scheme else { return }
-        (coordinator.text, coordinator.size, coordinator.scheme) = (text, size, scheme)
+        guard coordinator.text != text || coordinator.size != size ||
+            coordinator.scheme != scheme || coordinator.style != style else { return }
+        (coordinator.text, coordinator.size, coordinator.scheme, coordinator.style) = (text, size, scheme, style)
         view.attributedText = attributed(compatibleWith: view.traitCollection)
     }
 
@@ -87,11 +92,39 @@ struct PlanSelectableText: UIViewRepresentable {
         return result
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var text: String?
         var size: DynamicTypeSize?
         var scheme: ColorScheme?
+        var style: Style?
         var comment: ((String) -> Void)?
+
+        func gestureRecognizer(
+            _: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer
+        ) -> Bool {
+            (other as? UITapGestureRecognizer)?.numberOfTapsRequired ?? 1 > 1
+        }
+
+        func gestureRecognizer(
+            _: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            other is UITapGestureRecognizer
+        }
+
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? UITextView, view.selectedRange.length == 0,
+                  let text = view.text, !text.isEmpty else { return }
+            // UIKit still gets to follow links and select exact text.
+            if let point = view.closestPosition(to: gesture.location(in: view)) {
+                let offset = view.offset(from: view.beginningOfDocument, to: point)
+                if offset < view.attributedText.length,
+                   view.attributedText.attribute(.link, at: offset, effectiveRange: nil) != nil
+                {
+                    return
+                }
+            }
+            comment?(text)
+        }
 
         func textView(
             _ textView: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]
