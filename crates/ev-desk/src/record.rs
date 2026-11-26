@@ -38,7 +38,7 @@ pub mod atomic;
 #[cfg(test)]
 mod compat;
 pub mod layout;
-mod recorder;
+pub(crate) mod recorder;
 mod seen;
 mod small;
 pub mod workbench;

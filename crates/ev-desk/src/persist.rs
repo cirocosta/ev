@@ -16,7 +16,6 @@
 //! register. Legacy flat setters remain available for older callers.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -27,6 +26,7 @@ use rustc_hash::FxHashMap;
 use crate::feed::{Folds, Restore};
 use crate::record::Seen;
 use crate::record::layout::Compact;
+use crate::record::recorder::Receipt;
 use crate::record::workbench::{
     self, Anchor, Column, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab,
     WorkbenchFile,
@@ -144,7 +144,6 @@ struct Model {
     /// The workbench file could not be read as ours: move it aside before
     /// the first write.
     set_aside: bool,
-    backup_error: Option<std::io::Error>,
     tabs: Vec<SessionKey>,
     active: Option<usize>,
     files: Vec<OpenFile>,
@@ -164,7 +163,7 @@ struct Shared {
     /// takes it: only the writers wait on each other.
     turn: Mutex<()>,
     wake: Condvar,
-    failed: AtomicBool,
+    workbench_write: Mutex<Result<Option<Receipt>, std::io::Error>>,
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
@@ -264,6 +263,7 @@ impl Persist {
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
         Self::open_inner(
             records,
+            Recorder::new()?,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
         )
@@ -274,11 +274,12 @@ impl Persist {
         records: Records,
         trace: Arc<measure::Trace>,
     ) -> std::io::Result<(Self, Restored)> {
-        Self::open_inner(records, Some(trace))
+        Self::open_inner(records, Recorder::new()?, Some(trace))
     }
 
     fn open_inner(
         records: Records,
+        recorder: Recorder,
         #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<
             Arc<measure::Trace>,
         >,
@@ -307,7 +308,6 @@ impl Persist {
             placement: None,
             claimed: Vec::new(),
             set_aside,
-            backup_error: None,
             tabs: restored.tabs.clone(),
             active: restored.active,
             files: restored.files.clone(),
@@ -338,13 +338,13 @@ impl Persist {
             model: Mutex::new(model),
             turn: Mutex::new(()),
             wake: Condvar::new(),
-            failed: AtomicBool::new(false),
+            workbench_write: Mutex::new(Ok(None)),
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             trace,
             #[cfg(test)]
             gate: Gate::default(),
         });
-        let recorder = Arc::new(Recorder::new()?);
+        let recorder = Arc::new(recorder);
         let thread = std::thread::Builder::new().name("persist".into()).spawn({
             let (shared, recorder, records) =
                 (Arc::clone(&shared), Arc::clone(&recorder), records.clone());
@@ -537,9 +537,15 @@ impl Persist {
     /// An in-flight writer pass gets its turn through enqueue before
     /// flush takes a newer snapshot.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
+        #[cfg(test)]
+        if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
+            self.shared.gate.placed();
+        }
+        let _turn = lock(&self.shared.turn);
         write_now(
             &self.shared,
             &self.recorder,
+            self.failed(),
             &self.records,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
@@ -547,21 +553,13 @@ impl Persist {
         #[cfg(test)]
         self.shared.gate.placed();
         let result = self.recorder.flush();
-        let backup_error = {
-            let mut model = lock(&self.shared.model);
-            model.backup_error.take().or_else(|| {
-                model
-                    .set_aside
-                    .then(|| std::io::Error::other("workbench backup failed; original retained"))
-            })
-        };
-        if let Some(cause) = backup_error {
+        if let Some(cause) = workbench_failure(&self.shared) {
             let mut error = result.err().unwrap_or(crate::record::FlushError {
                 failures: Vec::new(),
                 omitted_failures: 0,
                 timed_out: false,
             });
-            error.include_backup(crate::record::Failure {
+            error.include_workbench(crate::record::Failure {
                 path: self.records.workbench(),
                 error: cause,
             });
@@ -570,9 +568,28 @@ impl Persist {
         result
     }
 
-    /// Whether a write ever failed to encode (too large).
+    pub(crate) fn blocks_exit(&self, error: &crate::record::FlushError) -> bool {
+        let path = self.records.workbench();
+        error.timed_out || error.failures.iter().any(|failure| failure.path == path)
+    }
+
+    /// Whether the latest attempt to save the workbench has failed.
     pub fn failed(&self) -> bool {
-        self.shared.failed.load(Ordering::Relaxed)
+        workbench_failure(&self.shared).is_some()
+    }
+}
+
+fn workbench_failure(shared: &Shared) -> Option<std::io::Error> {
+    match &*lock(&shared.workbench_write) {
+        Err(error) => Some(error.raw_os_error().map_or_else(
+            || std::io::Error::new(error.kind(), error.to_string()),
+            std::io::Error::from_raw_os_error,
+        )),
+        Ok(Some(receipt)) => receipt
+            .result()
+            .and_then(Result::err)
+            .map(std::io::Error::other),
+        Ok(None) => None,
     }
 }
 
@@ -608,9 +625,11 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
             }
         }
         std::thread::sleep(COALESCE);
+        let _turn = lock(&shared.turn);
         write_now(
             shared,
             recorder,
+            false,
             records,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             shared.trace.as_deref(),
@@ -624,14 +643,10 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
 fn write_now(
     shared: &Shared,
     recorder: &Recorder,
+    retry: bool,
     records: &Records,
     #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<&measure::Trace>,
 ) {
-    #[cfg(test)]
-    if let Err(TryLockError::WouldBlock) = shared.turn.try_lock() {
-        shared.gate.placed();
-    }
-    let turn = lock(&shared.turn);
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     let mut timing = trace.map(|_| measure::WritePass {
         requested: measurement_now(),
@@ -643,7 +658,7 @@ fn write_now(
         if let Some(timing) = &mut timing {
             timing.locked = measurement_now();
         }
-        if !model.dirty {
+        if !model.dirty && !retry {
             return;
         }
         model.dirty = false;
@@ -661,47 +676,39 @@ fn write_now(
     };
     #[cfg(test)]
     shared.gate.pass();
-    let workbench = match file.encode() {
-        Ok(bytes) => Some(bytes),
-        Err(error) => {
-            shared.failed.store(true, Ordering::Relaxed);
-            recorder.preparation_failed(records.workbench(), error);
-            None
+    let path = records.workbench();
+    let outcome = (|| {
+        let bytes = file.encode()?;
+        if set_aside {
+            if let Err(error) = workbench::set_aside(&path)
+                && !matches!(path.symlink_metadata(), Err(missing) if missing.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(error);
+            }
+            lock(&shared.model).set_aside = false;
         }
-    };
-    drop(file);
-    let replace = !set_aside
-        || match workbench::set_aside(&records.workbench()) {
-            Ok(()) => {
-                lock(&shared.model).set_aside = false;
-                true
-            }
-            Err(error) => {
-                shared.failed.store(true, Ordering::Relaxed);
-                lock(&shared.model).backup_error = Some(error);
-                false
-            }
-        };
-    if let Some(bytes) = layout {
-        let _ = recorder.put(&records.layout(), bytes);
-    }
-    if replace && let Some(bytes) = workbench {
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         let size = bytes.len();
-        let result = recorder.put(&records.workbench(), bytes);
+        let receipt = recorder
+            .put_tracked(&path, bytes)
+            .map_err(std::io::Error::other)?;
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
-        if result.is_ok()
-            && let Some(timing) = &mut timing
-        {
+        if let Some(timing) = &mut timing {
             timing.enqueued = measurement_now();
             timing.bytes = size;
         }
-        let _ = result;
+        Ok(Some(receipt))
+    })();
+    if outcome.is_err() {
+        recorder.cancel_pending(&path);
+    }
+    *lock(&shared.workbench_write) = outcome;
+    if let Some(bytes) = layout {
+        let _ = recorder.put(&records.layout(), bytes);
     }
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
-    drop(turn);
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     if let (Some(trace), Some(timing)) = (trace, timing)
         && timing.bytes != 0
@@ -1407,6 +1414,68 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_draft_budget_counts_encoded_bytes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open_inner(
+            records.clone(),
+            Recorder::with_delay(Duration::from_secs(60)).expect("recorder"),
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            None,
+        )
+        .expect("open");
+        let plain = "abc".repeat(250_000);
+        let escaped = "\"\\\n".repeat(250_000);
+        assert_eq!(plain.len(), escaped.len());
+        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        for n in 1..=3 {
+            persist.draft(&key(n), &plain);
+        }
+        persist.draft(&key(4), "old small draft");
+        persist.flush().expect("plain control fits");
+        let previous = std::fs::read(records.workbench()).expect("plain workbench");
+        {
+            let _turn = lock(&persist.shared.turn);
+            persist.draft(&key(4), "intermediate small draft");
+            write_now(
+                &persist.shared,
+                &persist.recorder,
+                false,
+                &records,
+                #[cfg(all(target_os = "macos", feature = "native-measure"))]
+                None,
+            );
+        }
+
+        for n in 1..=3 {
+            persist.draft(&key(n), &escaped);
+        }
+        persist.draft(&key(4), "new small draft");
+        persist.layout(333.0, true);
+        for _ in 0..2 {
+            let error = persist
+                .flush()
+                .expect_err("encoded aggregate exceeds the cap");
+            assert!(error.to_string().contains("4 MiB"), "{error}");
+            assert!(persist.failed());
+            assert!(
+                std::fs::read(records.workbench()).unwrap() == previous,
+                "failed snapshot changed the prior file"
+            );
+        }
+        let (_, restored) = Persist::open(records.clone()).expect("reopen after failure");
+        assert_eq!(restored.sidebar_width, 333.0);
+        assert_eq!(restored.session(&key(4)).draft, "old small draft");
+
+        persist.draft(&key(1), &plain);
+        persist.flush().expect("replacement fits");
+        assert!(!persist.failed());
+        let (_, restored) = Persist::open(records).expect("reopen after repair");
+        assert_eq!(restored.session(&key(4)).draft, "new small draft");
+        assert_eq!(restored.session(&key(2)).draft, escaped);
+    }
+
+    #[test]
     fn a_change_reaches_the_disk_after_the_products_750_ms_and_not_before() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1475,6 +1544,28 @@ mod tests {
         assert!(back.contains("\"future\":7"), "{back}");
         assert!(back.contains("\"t1\""), "the terminal tab stays: {back}");
         assert!(back.contains("s2"));
+    }
+
+    #[test]
+    fn an_unusable_workbench_moved_by_the_user_does_not_block_retry() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        std::fs::create_dir_all(records.workbench_directory()).expect("dir");
+        std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.draft(&key(1), "recover me");
+        persist.tabs([key(1)].iter(), Some(0));
+        std::fs::create_dir(
+            records
+                .workbench_directory()
+                .join("workbench.json.unusable"),
+        )
+        .expect("block backup");
+        assert!(persist.flush().is_err());
+        std::fs::rename(records.workbench(), dir.path().join("saved.json")).expect("move original");
+        persist.flush().expect("retry after moving the original");
+        let (_, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&key(1)).draft, "recover me");
     }
 
     #[test]
