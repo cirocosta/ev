@@ -139,27 +139,22 @@ public enum LiveRoom {
 
         public init?(_ data: Data) {
             guard data.count == LiveRoom.packetBytes else { return nil }
-            let bytes = [UInt8](data)
-            sequence = Self.number(bytes[0 ..< 8])
-            epoch = Self.number(bytes[8 ..< 16])
-            audio = Data(bytes[LiveRoom.header...])
+            self = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                let sequence = UInt64(littleEndian: bytes.loadUnaligned(as: UInt64.self))
+                let epoch = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+                let pcm = UnsafeRawBufferPointer(rebasing: bytes[LiveRoom.header...])
+                return Self(sequence: sequence, epoch: epoch, audio: Data(pcm))
+            }
         }
 
         /// Nil when the audio is not exactly one packet's worth.
         public var data: Data? {
             guard audio.count == LiveRoom.samples * 2 else { return nil }
             var out = Data(capacity: LiveRoom.packetBytes)
-            for value in [sequence, epoch] {
-                for shift in 0 ..< 8 {
-                    out.append(UInt8(truncatingIfNeeded: value >> UInt64(shift * 8)))
-                }
-            }
+            withUnsafeBytes(of: sequence.littleEndian) { out.append(contentsOf: $0) }
+            withUnsafeBytes(of: epoch.littleEndian) { out.append(contentsOf: $0) }
             out.append(audio)
             return out
-        }
-
-        private static func number(_ bytes: ArraySlice<UInt8>) -> UInt64 {
-            bytes.reversed().reduce(0) { $0 << 8 | UInt64($1) }
         }
     }
 
