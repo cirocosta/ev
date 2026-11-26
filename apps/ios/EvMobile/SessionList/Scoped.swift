@@ -1,0 +1,188 @@
+import EvKit
+import SwiftUI
+
+extension SessionInfo {
+    /// Whether the list of `scope` shows this session.
+    func within(_ scope: Scope) -> Bool {
+        switch scope {
+        case .all: true
+        case let .project(name): projectName == name
+        case let .machine(url): server == url
+        }
+    }
+
+    /// Whether a search for `query`, trimmed and not empty, finds it.
+    func matches(_ query: String) -> Bool {
+        displayTitle.localizedCaseInsensitiveContains(query) || cwd.localizedCaseInsensitiveContains(query)
+    }
+}
+
+/// What a list shows in place of rows, from the scope it shows (#1544):
+/// an empty project or machine is not an empty fleet, and a search that
+/// finds nothing is not a scope without sessions.
+enum Placeholder: Equatable {
+    case loading
+    /// No machine answered; or, for a machine's own list, that machine
+    /// did not, and it has nothing kept to show.
+    case unreachable(machine: URL?, why: String)
+    /// The scope has no session; `aside` names machines that did not answer.
+    case empty(aside: String?)
+    case noMatches
+}
+
+extension SessionsModel {
+    /// How many sessions the list of `scope` shows, from the counts kept
+    /// as the sessions change: no scan of the fleet.
+    func count(in scope: Scope) -> Int {
+        switch scope {
+        case .all: sessions.count
+        case let .project(name): projectCounts[name] ?? 0
+        case let .machine(url): machineCounts[url] ?? 0
+        }
+    }
+
+    /// Why what `scope` shows may be missing sessions: its machine's error
+    /// for a machine's list, every failing machine's otherwise.
+    func error(for scope: Scope) -> String? {
+        guard case let .machine(url) = scope else { return error }
+        return machines.first { $0.id == url }?.error
+    }
+
+    /// The list of `scope` in place of rows, searched for `query`; nil
+    /// when it has rows to show.
+    func placeholder(for scope: Scope, query: String) -> Placeholder? {
+        guard loaded else { return .loading }
+        let count = count(in: scope)
+        if count > 0 {
+            let q = query.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty, !sessions.contains(where: { $0.within(scope) && $0.matches(q) }) else { return nil }
+            return .noMatches
+        }
+        if case let .machine(url) = scope {
+            // one machine's list speaks of that machine only, and does not
+            // fall back to another's.
+            if let why = machines.first(where: { $0.id == url })?.error {
+                return .unreachable(machine: url, why: why)
+            }
+            return snapshots[url] != nil ? .empty(aside: nil) : .loading
+        }
+        switch reach {
+        case .waiting: return .loading
+        case .none: return .unreachable(machine: nil, why: error ?? "")
+        case .some: return .empty(aside: error)
+        }
+    }
+}
+
+/// What a list of sessions shows in place of rows (see `Placeholder`).
+struct ScopePlaceholder: View {
+    let model: SessionsModel
+    let scope: Scope
+    /// The scope's name, as the list's title gives it.
+    let title: String
+    let query: String
+    /// Starts a session in this scope: its project, or its machine.
+    let new: () -> Void
+
+    var body: some View {
+        switch model.placeholder(for: scope, query: query) {
+        case .loading?:
+            ProgressView()
+        case let .unreachable(machine, why)?:
+            // no session because the machine did not answer: that, and not
+            // "no sessions", which would be a guess. a machine's own list
+            // offers no other machine in its place.
+            ContentUnavailableView {
+                Label(
+                    machine == nil ? "Can’t reach your machines" : "Can’t reach this machine",
+                    systemImage: "wifi.exclamationmark"
+                )
+            } description: {
+                Text(why)
+            } actions: {
+                // plain: filled is for what creates something.
+                Button("Try Again") { Task { await model.refresh(only: machine) } }
+            }
+        case let .empty(aside)?:
+            ContentUnavailableView {
+                Label("No sessions here", systemImage: "bubble.left.and.text.bubble.right")
+            } description: {
+                Text(emptyDescription)
+                // a machine that did not answer does not close the ones
+                // that did: it is named, and a session can start elsewhere.
+                if let aside {
+                    // an aside to the page, not its message.
+                    Text(aside).font(.footnote).foregroundStyle(Theme.failed)
+                }
+            } actions: {
+                Button("New Session", action: new)
+                    .buttonStyle(.glassProminent)
+            }
+        case .noMatches?:
+            // a search that finds nothing says so: the scope has sessions.
+            ContentUnavailableView {
+                Label("No matching sessions", systemImage: "magnifyingglass")
+            } description: {
+                Text(noMatchDescription)
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private var emptyDescription: String {
+        switch scope {
+        case .all: "Start one here or from the ev CLI."
+        case .project: "\(title) has no sessions. Start one here or from the ev CLI."
+        case .machine: "\(title) has no sessions. Start one on it here or from the ev CLI."
+        }
+    }
+
+    private var noMatchDescription: String {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if case .all = scope {
+            return "No session matches “\(q)”."
+        }
+        return "No session in \(title) matches “\(q)”."
+    }
+}
+
+/// Above rows that may be old, why: on a machine's own list, that these
+/// are its last, and a way to ask again; elsewhere, which machines did
+/// not answer.
+struct Unanswered: View {
+    let model: SessionsModel
+    let scope: Scope
+    let error: String
+
+    var body: some View {
+        if case let .machine(url) = scope {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Label("Can’t reach this machine", systemImage: "wifi.exclamationmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.failed)
+                Text(lastSeen(url))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.inkDim)
+                Button("Try Again") { Task { await model.refresh(only: url) } }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+            }
+            .listRowBackground(Color.clear)
+        } else {
+            Label(error, systemImage: "wifi.exclamationmark")
+                .font(.footnote)
+                // an error is not a session that needs you.
+                .foregroundStyle(Theme.failed)
+                .listRowBackground(Color.clear)
+        }
+    }
+
+    private func lastSeen(_ url: URL) -> String {
+        guard let seen = model.machines.first(where: { $0.id == url })?.lastSeen else {
+            return "These are its sessions from before it stopped answering."
+        }
+        return "These are its sessions as of \(seen.formatted(date: .omitted, time: .shortened))."
+    }
+}

@@ -54,6 +54,8 @@ final class SessionsModel {
     /// by each row of the library each time it is drawn, and published
     /// only when a count differs: a new order or title redraws no row.
     private(set) var projectCounts: [String: Int] = [:]
+    /// How many of `sessions` each machine has, counted with the projects.
+    private(set) var machineCounts: [URL: Int] = [:]
     private(set) var loaded = false
     /// Which of the machines have answered, once the first has.
     private(set) var reach = Reach.waiting
@@ -78,8 +80,9 @@ final class SessionsModel {
     private var projectNames: [URL: [String: String]] = [:]
     private var polls = 0
     /// Each machine's last accepted sessions: a server that does not
-    /// answer keeps its own, whatever the others say.
-    private var snapshots: [URL: [SessionInfo]] = [:]
+    /// answer keeps its own, whatever the others say. A machine has one
+    /// once it answered.
+    private(set) var snapshots: [URL: [SessionInfo]] = [:]
     /// Per machine, the generation of the newest request started and of
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
@@ -243,16 +246,7 @@ final class SessionsModel {
 
     /// "1 needs you · 4 running", or "All quiet", over one machine or all.
     func summary(for scope: Scope = .all) -> String {
-        let mine = { (list: [SessionInfo]) in
-            list.filter { s in
-                switch scope {
-                case .all: true
-                case let .project(name): s.projectName == name
-                case let .machine(url): s.server == url
-                }
-            }
-        }
-        let (needs, runs) = (mine(attention).count, mine(running).count)
+        let (needs, runs) = (attention.count(where: { $0.within(scope) }), running.count(where: { $0.within(scope) }))
         switch (needs, runs) {
         case (0, 0): return "All quiet"
         case (0, _): return "\(runs) running"
@@ -501,6 +495,10 @@ extension SessionsModel {
         let counts = sessions.countsByProject()
         if counts != projectCounts {
             projectCounts = counts
+        }
+        let byMachine = Dictionary(sessions.compactMap { $0.server.map { ($0, 1) } }, uniquingKeysWith: +)
+        if byMachine != machineCounts {
+            machineCounts = byMachine
         }
     }
 

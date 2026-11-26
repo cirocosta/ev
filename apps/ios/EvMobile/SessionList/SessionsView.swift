@@ -37,6 +37,12 @@ struct SessionsView: View {
     }
 
     var body: some View {
+        // from the scope shown, not the fleet: one machine's or project's
+        // list can be empty while others are full (#1544).
+        let count = model.count(in: scope)
+        // search stays while a query is typed, so an update that empties
+        // the scope does not take the field and its words away.
+        let searchable = model.loaded && (count > 0 || !search.isEmpty)
         List(selection: Bindable(bulk).picked) {
             if bulk.selecting {
                 Text("Only idle sessions can be archived together. Open one that is working to archive it.")
@@ -44,12 +50,8 @@ struct SessionsView: View {
             }
             // above sessions that did load; with none, the page itself
             // says what is wrong (see `emptyState`).
-            if let error = model.error, !model.sessions.isEmpty {
-                Label(error, systemImage: "wifi.exclamationmark")
-                    .font(.footnote)
-                    // an error is not a session that needs you.
-                    .foregroundStyle(Theme.failed)
-                    .listRowBackground(Color.clear)
+            if let error = model.error(for: scope), count > 0 {
+                Unanswered(model: model, scope: scope, error: error)
             }
             if let failure = model.failure {
                 // what a person did and did not go through: said as that,
@@ -102,8 +104,8 @@ struct SessionsView: View {
         .navigationTitle(title)
         // "all quiet" is a claim about sessions that were read: not made
         // while there are none to speak of.
-        .navigationSubtitle(model.loaded && !model.sessions.isEmpty ? model.summary(for: scope) : "")
-        .modifier(SearchWhen(model.loaded && !model.sessions.isEmpty, text: $search))
+        .navigationSubtitle(count > 0 ? model.summary(for: scope) : "")
+        .modifier(SearchWhen(searchable, text: $search))
         .refreshable { await model.refresh() }
         .confirmationDialog(
             "Archive this session?", isPresented: Binding { asking != nil } set: {
@@ -149,7 +151,7 @@ struct SessionsView: View {
             // in Mail; the top bar is left to back and the title. with no
             // session there is nothing to search, and the page's own
             // button starts one.
-            if model.loaded, !model.sessions.isEmpty, !bulk.selecting {
+            if searchable, !bulk.selecting {
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
                 ToolbarSpacer(.flexible, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {
@@ -180,7 +182,8 @@ struct SessionsView: View {
             await model.refresh()
             // asked again only about the same life of the session.
             if let now = model.sessions.first(where: { $0.ref == s.ref }), now.incarnation == s.incarnation,
-               now.hasActiveTurn {
+               now.hasActiveTurn
+            {
                 asking = Asking(session: now, turn: now.turn, movedOn: true)
             } else {
                 model.failure = "Not archived: the session changed. Try again."
@@ -222,22 +225,9 @@ struct SessionsView: View {
         }
     }
 
-    /// Whether a session belongs to this list.
-    private func inScope(_ s: SessionInfo) -> Bool {
-        switch scope {
-        case .all: true
-        case let .project(name): s.projectName == name
-        case let .machine(url): s.server == url
-        }
-    }
-
     private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
-        let mine = list.filter(inScope)
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return mine }
-        return mine
-            .filter { $0.displayTitle.localizedCaseInsensitiveContains(q) || $0.cwd.localizedCaseInsensitiveContains(q)
-            }
+        return list.filter { $0.within(scope) && (q.isEmpty || $0.matches(q)) }
     }
 
     @ViewBuilder
@@ -314,42 +304,8 @@ struct SessionsView: View {
         }
     }
 
-    @ViewBuilder
     private var emptyState: some View {
-        if !model.loaded || (model.sessions.isEmpty && model.reach == .waiting) {
-            ProgressView()
-        } else if model.sessions.isEmpty, model.reach == .none, let error = model.error {
-            // no session because no machine answered: that, and not "no
-            // sessions", which would be a guess.
-            ContentUnavailableView {
-                Label("Can't Reach Your Machines", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(error)
-            } actions: {
-                // plain: filled is for what creates something.
-                Button("Try Again") { Task { await model.refresh() } }
-            }
-        } else if model.sessions.isEmpty {
-            ContentUnavailableView {
-                Label("No sessions", systemImage: "bubble.left.and.text.bubble.right")
-            } description: {
-                Text("Start one here or from the ev CLI.")
-                // a machine that did not answer does not close the ones
-                // that did: it is named, and a session can start elsewhere.
-                if let error = model.error {
-                    // an aside to the page, not its message.
-                    Text(error).font(.footnote).foregroundStyle(Theme.failed)
-                }
-            } actions: {
-                Button("New Session", action: new)
-                    .buttonStyle(.glassProminent)
-            }
-        } else if !search.trimmingCharacters(in: .whitespaces).isEmpty,
-                  filtered(model.sessions).isEmpty
-        {
-            // a search that finds nothing says so, instead of a bare page.
-            ContentUnavailableView.search(text: search)
-        }
+        ScopePlaceholder(model: model, scope: scope, title: title, query: search, new: new)
     }
 }
 
