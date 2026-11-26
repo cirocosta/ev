@@ -47,9 +47,17 @@ Use the configured origin, without credentials, a query, or a fragment. The
 server makes one issue request (15-second timeout, 2 MiB response limit).
 `ticket/issue.json` contains the ticket's browse URL, key, summary, description
 (rendered as Markdown or `null`), sorted labels, status name, and issue type
-name. It does not include comments, parent or epic fields, subtasks, related
-tickets, or attachments. Select another ticket as a separate input to capture
-its fields. Jira inputs can be combined with other [session inputs](sessions.md#inputs).
+name. It also includes three reference arrays from the same issue response:
+
+- `linked_issues`: issue keys and directional relationship labels, such as
+  `blocks` or `is blocked by`.
+- `attachments`: attachment IDs, filenames, sizes in bytes, and MIME types.
+- `subtasks`: issue keys.
+
+The server does not follow these references or download attachments. It does
+not request or capture comments, including restricted comments, or parent or
+epic fields. Select another ticket as a separate input to capture its fields.
+Jira inputs can be combined with other [session inputs](sessions.md#inputs).
 
 The server records the capture's SHA-256 handle as its revision. An unchanged
 retry of a recorded session reads that capture, not Jira. The capture and the

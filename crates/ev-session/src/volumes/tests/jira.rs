@@ -9,7 +9,7 @@ fn route(world: &mut World, request: &HttpRequest, _: &str) -> Reply {
         || request.path != "/rest/api/3/issue/PAY-123"
         || request.authorization.as_deref() != Some(AUTH)
         || request.query.get("fields").map(String::as_str)
-            != Some("summary,description,labels,status,issuetype")
+            != Some("summary,description,labels,status,issuetype,issuelinks,attachment,subtasks")
         || request.query.get("updateHistory").map(String::as_str) != Some("false")
     {
         return Reply::Text(400, TOKEN.into());
@@ -19,18 +19,13 @@ fn route(world: &mut World, request: &HttpRequest, _: &str) -> Reply {
         Some("unusable") => return Reply::Text(200, TOKEN.into()),
         _ => {}
     }
-    Reply::Json(
-        200,
-        json!({"key":"PAY-123","fields":{
-            "summary": world.extra.get("summary").and_then(Value::as_str).unwrap_or("Fixture ticket"),
-            "description": {"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Own description"}]}]},
-            "labels": world.extra.get("labels").cloned().unwrap_or_else(|| json!(["zeta","alpha"])),
-            "status":{"name":"To Do"}, "issuetype":{"name":"Story"},
-            "parent":{"key":"PAY-1"}, "subtasks":[{"key":"PAY-124"}],
-            "issuelinks":[{"key":"PAY-2"}], "comment":{"body":"forbidden comment"},
-            "attachment":[{"filename":"secret.txt"}], "unrequested":TOKEN
-        }}),
-    )
+    let mut issue: Value = serde_json::from_str(include_str!("fixtures/jira-issue.json")).unwrap();
+    for field in ["summary", "labels", "attachment", "issuelinks", "subtasks"] {
+        if let Some(value) = world.extra.get(field) {
+            issue["fields"][field] = value.clone();
+        }
+    }
+    Reply::Json(200, issue)
 }
 
 fn configure(fixture: &Fixture, http: &Http) -> PathBuf {
@@ -100,7 +95,7 @@ fn transient_jira_responses_are_retryable_before_admission() {
 }
 
 #[test]
-fn captures_only_owned_fields_and_hashes_content_not_label_order() {
+fn captures_projected_references_and_hashes_content_not_label_order() {
     let fixture = Fixture::new();
     let http = Http::start(route);
     configure(&fixture, &http);
@@ -115,7 +110,11 @@ fn captures_only_owned_fields_and_hashes_content_not_label_order() {
         serde_json::from_slice::<Value>(&bytes).unwrap(),
         json!({
             "url":first_capture.jira,"key":"PAY-123","summary":"Fixture ticket",
-            "description":"Own description","labels":["alpha","zeta"],"status":"To Do","type":"Story"
+            "description":"Own description","labels":["alpha","zeta"],"status":"To Do","type":"Story",
+            "linked_issues":[{"key":"PAY-2","relationship":"blocks"},
+                             {"key":"OPS-7","relationship":"is blocked by"}],
+            "attachments":[{"id":"10100","filename":"sample.txt","size":12,"mime_type":"text/plain"}],
+            "subtasks":["PAY-124"]
         })
     );
     assert!(
@@ -126,7 +125,7 @@ fn captures_only_owned_fields_and_hashes_content_not_label_order() {
     http.world.lock().unwrap().extra = json!({"labels":["alpha","zeta"]});
     let same = fixture.create(&new_id(), &inputs).unwrap();
     assert_eq!(header(&same).inputs[0].volume, first_capture.volume);
-    http.world.lock().unwrap().extra["summary"] = json!("Changed content");
+    http.world.lock().unwrap().extra["subtasks"] = json!([{"key":"PAY-125"}]);
     let changed = fixture.create(&new_id(), &inputs).unwrap();
     assert_ne!(header(&changed).inputs[0].volume, first_capture.volume);
     assert_eq!(
@@ -143,6 +142,25 @@ fn captures_only_owned_fields_and_hashes_content_not_label_order() {
     assert_eq!(header(&retry).inputs[0].volume, first_capture.volume);
     assert_eq!(http.count("GET", "/rest/api/3/issue/PAY-123"), 3);
     assert_eq!(http.world.lock().unwrap().seen.len(), 3);
+}
+
+#[test]
+fn rejects_unusable_references_before_publishing() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    for fields in [
+        json!({"subtasks":[{"key":"not an issue key"}]}),
+        json!({"attachment":[{"id":"10100","filename":TOKEN,"size":12,"mimeType":"text/plain"}]}),
+    ] {
+        http.world.lock().unwrap().extra = fields;
+        let id = new_id();
+        let error = fixture.create(&id, &inputs(&http)).err().unwrap();
+        assert_eq!(error.code.as_str(), "source_unavailable");
+        assert!(!error.message.contains(TOKEN));
+        assert!(!fixture.manager.path(&id).exists());
+        assert_eq!(fixture.manager.list_volumes().unwrap().as_slice(), &[]);
+    }
 }
 
 #[test]
