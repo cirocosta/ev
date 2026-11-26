@@ -396,6 +396,40 @@ fn recalled_memories_show_the_facts_the_model_was_shown() {
 }
 
 #[test]
+fn recall_disclosure_follows_the_last_visible_fact() {
+    use ev_desk::staged_feed::{FeedWorld, journal};
+
+    let journal = journal(FeedWorld::Recalls).text();
+    let short = journal
+        .lines()
+        .map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if let Some(facts) = event
+                .pointer_mut("/message/memory/facts")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                facts.truncate(4);
+            }
+            event.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut rig = Rig::with_journal(&short);
+    let control = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
+    let facts = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
+    screen::reveal(&mut rig, control.1);
+    let third = screen::row(&mut rig, facts[2].1).unwrap().rect;
+    let more = rig.rect_of("View more (1)").unwrap();
+    assert!(more.1 >= third.y + third.h);
+    rig.click(more.0 + more.2 / 2.0, more.1 + more.3 / 2.0);
+    let fourth = screen::row(&mut rig, facts[3].1).unwrap();
+    let text = fourth.text("Recorded test note 4.").unwrap();
+    let bottom_line = text.y + text.rows.last().unwrap().0;
+    let less = rig.rect_of("View less").unwrap();
+    assert!(less.1 > bottom_line, "{less:?} precedes {text:?}");
+}
+
+#[test]
 fn recall_disclosures_are_independent_and_preserve_historical_text() {
     use ev_desk::staged_feed::{FeedWorld, journal};
     use ev_host::{Key, Modifiers};
@@ -475,27 +509,24 @@ fn recall_disclosures_are_independent_and_preserve_historical_text() {
         Some(false)
     );
 
-    screen::reveal(&mut rig, controls[0].1);
+    screen::reveal(&mut rig, last_first.1);
     let button = rig.rect_of("View less").expect("expanded disclosure");
-    // A click focuses the same stable button that gets the keyboard.
     rig.click(button.0 + button.2 / 2.0, button.1 + button.3 / 2.0);
+    rig.rect_of("View more (253)")
+        .expect("collapse keeps the preview button visible");
+    // Keyboard activation works without tabbing back to the preview control.
     rig.key(Key::Enter, Modifiers::NONE, 0);
     assert_eq!(
         rig.desk().feed().unwrap().fold_open(controls[0].0),
         Some(true)
     );
 
-    screen::reveal(&mut rig, controls[0].1);
+    screen::reveal(&mut rig, last_first.1);
     let before = rig.rect_of("View less").expect("expanded disclosure");
     rig.click(before.0 + before.2 / 2.0, before.1 + before.3 / 2.0);
     assert!(screen::row(&mut rig, first_hidden.1).is_none());
-    let after = rig
-        .rect_of("View more (253)")
+    rig.rect_of("View more (253)")
         .expect("collapse keeps the button visible");
-    assert!(
-        (before.1 - after.1).abs() < 1.0,
-        "disclosure remains anchored"
-    );
 }
 
 #[test]

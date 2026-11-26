@@ -141,12 +141,12 @@ pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
 }
 
 /// Reserve the geometry for the feed's real keyboard-focusable control.
-pub fn memory_control(c: &mut Canvas) -> f32 {
+pub fn memory_control(c: &mut Canvas, top: f32) -> f32 {
     c.cx.builder.hit(
-        Rect::new(c.left, 0.0, c.w, height::CONTROL),
+        Rect::new(c.left, top, c.w, height::CONTROL),
         crate::feed::recall::CONTROL_BOUNDS,
     );
-    height::CONTROL
+    top + height::CONTROL
 }
 
 /// The workspace line before the first turn.

@@ -4,7 +4,8 @@
 //! The old viewer fits a table to its content, and so does this: a
 //! column is as wide as its widest cell or its header, whichever is
 //! wider, times 1.02 plus 2, plus the half gap (8) it holds on each side
-//! that has a neighbor, and at most 240; no column is narrower than its
+//! that has a neighbor, initially capped at 240. Spare body width can go
+//! to prose columns that still wrap. No column is narrower than its
 //! longest word. The widest body cells and the header come from the
 //! table's shared shape (`TableShape::candidates`, `heads`), so every
 //! row of the table agrees on the edges; they are measured here, shaped
@@ -34,7 +35,7 @@ use ev_ui::slot;
 use super::text::{inline, runs};
 use super::{Canvas, tint};
 
-/// The widest a column grows, about 32 characters.
+/// The initial column cap, about 32 characters.
 const MAX_COLUMN: f32 = 240.0;
 /// The narrowest a wide column shrinks to so that others fit.
 const MIN_COLUMN: f32 = 160.0;
@@ -49,17 +50,33 @@ const CELL_TEXT: f32 = 12.5;
 const HEAD_TEXT: f32 = 12.0;
 
 /// The height a table row takes before it is painted.
-pub fn estimate(cells: &[Range<u32>], w: f32, per: f32, line: f32) -> f32 {
+pub fn estimate(cells: &[Range<u32>], shape: &TableShape, w: f32) -> f32 {
+    let w = w.min(MEASURE);
     let cols = cells.len().max(1) as f32;
+    let per = CELL_TEXT * 0.52;
+    let even = w / cols;
+    // approximate the room left for long cells after short columns take their share
+    let (compact, count) = shape
+        .columns
+        .iter()
+        .fold((0.0, 0.0), |(used, count), column| {
+            let width = column.width as f32 * per + GAP;
+            if width < even {
+                (used + width, count + 1.0)
+            } else {
+                (used, count)
+            }
+        });
+    let long_column = (w - compact) / (cols - count).max(1.0);
     let widest = cells
         .iter()
         .map(|r| (r.end - r.start) as f32)
         .fold(0.0, f32::max);
     2.0 * ROW_PAD
-        + ((widest * per) / (w / cols - 16.0).max(20.0))
+        + (widest * per / (long_column.max(even) - GAP).max(20.0))
             .ceil()
             .max(1.0)
-            * line
+            * (CELL_TEXT * 1.5).round()
 }
 
 /// What a column needs: its widest text on one line and its longest word,
@@ -68,6 +85,8 @@ pub fn estimate(cells: &[Range<u32>], w: f32, per: f32, line: f32) -> f32 {
 pub struct Natural {
     pub line: f32,
     pub word: f32,
+    // widest breakable cell, independent of any long token in another cell
+    growth: f32,
 }
 
 impl Natural {
@@ -75,7 +94,15 @@ impl Natural {
         Natural {
             line: self.line.max(other.line),
             word: self.word.max(other.word),
+            growth: self.growth.max(other.growth),
         }
+    }
+
+    fn breakable(mut self) -> Self {
+        if self.line > self.word && self.word < MAX_COLUMN {
+            self.growth = self.line;
+        }
+        self
     }
 }
 
@@ -96,23 +123,27 @@ pub fn natural(
             let body = match shape.candidates.get(n).filter(|c| !c.is_empty()) {
                 Some(cells) => cells
                     .iter()
-                    .map(|cell| measure(&cell.text, &cell.spans, false))
+                    .map(|cell| measure(&cell.text, &cell.spans, false).breakable())
                     .fold(Natural::default(), Natural::max),
                 None => shape
                     .widest
                     .get(n)
-                    .map_or_else(Natural::default, |t| measure(t, &[], false)),
+                    .map_or_else(Natural::default, |t| measure(t, &[], false).breakable()),
             };
-            let head = shape
-                .heads
-                .get(n)
-                .map_or_else(Natural::default, |h| measure(&h.text, &h.spans, true));
+            let head = shape.heads.get(n).map_or_else(Natural::default, |h| {
+                measure(&h.text, &h.spans, true).breakable()
+            });
             let widest = body.max(head);
             let neighbors = f32::from(u8::from(n > 0)) + f32::from(u8::from(n + 1 < count));
             let slack = |w: f32| (w * 1.02 + 2.0).ceil() + neighbors * GAP / 2.0;
             Natural {
                 line: slack(widest.line),
                 word: slack(widest.word),
+                growth: if shape.columns[n].numeric {
+                    0.0
+                } else {
+                    slack(widest.growth)
+                },
             }
         })
         .collect()
@@ -124,12 +155,28 @@ pub fn natural(
 /// No column is narrower than its longest word (up to the cap). What still does not fit
 /// shares the room (the old table scrolls sideways; this one has no
 /// scroller).
-pub fn fit(natural: &[Natural], room: f32) -> Vec<f32> {
+fn fit(natural: &[Natural], room: f32, growth_room: f32) -> Vec<f32> {
     // the old table keeps an unbreakable word whole and scrolls; this
     // one breaks it at the cap, so the longest word counts up to there
     let word = |s: &Natural| s.word.min(MAX_COLUMN);
     let mut widths: Vec<f32> = natural.iter().map(|s| s.line.min(MAX_COLUMN)).collect();
-    if widths.iter().sum::<f32>() <= room {
+    let total = widths.iter().sum::<f32>();
+    if total <= room {
+        let spare = growth_room.min(room) - total;
+        if spare > 0.0 {
+            let demand = |size: &Natural, width: f32| (size.growth - width).max(0.0);
+            let needed = natural
+                .iter()
+                .zip(&widths)
+                .map(|(s, &w)| demand(s, w))
+                .sum::<f32>();
+            if needed > 0.0 {
+                let fraction = (spare / needed).min(1.0);
+                for (size, width) in natural.iter().zip(&mut widths) {
+                    *width += (demand(size, *width) * fraction).floor();
+                }
+            }
+        }
         return widths;
     }
     let mut order: Vec<usize> = (0..widths.len()).collect();
@@ -166,7 +213,7 @@ pub fn row(
     b: &TextBlock,
     base: TextStyle,
     (header, cells, aligns, shape): (bool, &[Range<u32>], &[Align], &TableShape),
-    (left, _width, top_of_row): (f32, f32, f32),
+    (left, width, top_of_row): (f32, f32, f32),
 ) -> f32 {
     let st = c.st;
     let cell = TextStyle {
@@ -210,9 +257,10 @@ pub fn row(
                     width(start..start + w.len())
                 })
                 .fold(0.0, f32::max),
+            growth: 0.0,
         }
     });
-    let widths = fit(&sizes, room);
+    let widths = fit(&sizes, room, width);
     let count = widths.len();
     let mut at = left;
     let mut tallest = style.line_height;
@@ -292,6 +340,7 @@ mod tests {
                 .split_whitespace()
                 .map(|w| w.chars().count() as f32 * per)
                 .fold(0.0, f32::max),
+            growth: 0.0,
         }
     }
 
@@ -306,17 +355,44 @@ mod tests {
         assert_eq!(sizes[0].line, 59.0);
         // the last column: 14 and 8 points, the larger is the cell's
         assert_eq!(sizes[1].line, (14.0f32 * 1.02 + 2.0).ceil() + 8.0);
-        let widths = fit(&sizes, 860.0);
+        let widths = fit(&sizes, 860.0, 640.0);
         assert!(widths[0] >= 59.0, "{widths:?}");
         assert_eq!(widths, [59.0, 25.0]);
     }
 
     #[test]
-    fn a_cell_wider_than_its_header_sets_the_column_up_to_240() {
-        let long = "x ".repeat(30);
-        let s = shape(&["a"], &[&long], &[false]);
-        let widths = fit(&natural(&s, |t, _, h| measure(t, h)), 860.0);
-        assert_eq!(widths, [240.0]);
+    fn spare_room_goes_to_prose_not_the_short_column() {
+        let prose = "Review the changed paths before landing. ".repeat(4);
+        let s = shape(&["PR", "Next step"], &["1", &prose], &[true, false]);
+        let sizes = natural(&s, |t, _, h| measure(t, h));
+        let wide = fit(&sizes, 860.0, 640.0);
+        let narrow = fit(&sizes, 220.0, 220.0);
+        assert_eq!(wide[0], sizes[0].line);
+        assert_eq!(narrow[0], wide[0]);
+        assert!(narrow.iter().sum::<f32>() <= 220.0);
+        assert_eq!(wide.iter().sum::<f32>(), 640.0, "{wide:?}");
+    }
+
+    #[test]
+    fn a_long_token_neither_vetoes_nor_drives_prose_growth() {
+        let token = "x".repeat(120);
+        let prose = "Check the logs and rerun the slow test before merging.";
+        let table = format!("| Review | Next step |\n|---|---|\n| 1 | `{token}` |\n");
+        let widths = |text: &str| {
+            fit(
+                &natural(&parsed(text), |t, _, h| measure(t, h)),
+                860.0,
+                640.0,
+            )
+        };
+        let token_only = widths(&table);
+        let prose_only = widths(&format!(
+            "| Review | Next step |\n|---|---|\n| 1 | {prose} |\n"
+        ));
+        let mixed = widths(&format!("{table}| 1 | {prose} |\n"));
+        assert_eq!(token_only[1], MAX_COLUMN);
+        assert!(prose_only[1] > MAX_COLUMN);
+        assert_eq!(mixed, prose_only);
     }
 
     #[test]
@@ -324,26 +400,29 @@ mod tests {
         let long = Natural {
             line: 400.0,
             word: 210.0,
+            growth: 0.0,
         };
         let other = Natural {
             line: 400.0,
             word: 20.0,
+            growth: 0.0,
         };
         // 190 would be the even share; the word keeps its 210
-        assert_eq!(fit(&[long, other], 400.0), [210.0, 190.0]);
+        assert_eq!(fit(&[long, other], 400.0, 400.0), [210.0, 190.0]);
         // a word past the cap is broken at the cap
         let huge = Natural {
             line: 900.0,
             word: 900.0,
+            growth: 0.0,
         };
-        assert_eq!(fit(&[huge], 860.0), [240.0]);
+        assert_eq!(fit(&[huge], 860.0, 640.0), [240.0]);
     }
 
     #[test]
     fn wide_columns_share_the_room_down_to_the_floor() {
         let long = "x ".repeat(60);
         let s = shape(&["a", "b", "c"], &[&long, &long, "z"], &[false; 3]);
-        let widths = fit(&natural(&s, |t, _, h| measure(t, h)), 500.0);
+        let widths = fit(&natural(&s, |t, _, h| measure(t, h)), 500.0, 500.0);
         assert!(widths.iter().sum::<f32>() <= 500.0, "{widths:?}");
         assert!(
             widths[0] >= MIN_COLUMN && widths[1] >= MIN_COLUMN,
@@ -413,7 +492,11 @@ mod tests {
             .sum();
         let line = text.chars().count() as f32 * 3.0 + marked as f32 * 3.0;
         let _ = head;
-        Natural { line, word: line }
+        Natural {
+            line,
+            word: line,
+            growth: 0.0,
+        }
     }
 
     #[test]
@@ -422,7 +505,7 @@ mod tests {
         let sizes = natural(&s, styled);
         // twelve characters of code: 72 points, not the 36 of plain text
         assert_eq!(sizes[0].line, (72.0f32 * 1.02 + 2.0).ceil());
-        assert!(fit(&sizes, 860.0)[0] < MAX_COLUMN);
+        assert!(fit(&sizes, 860.0, 640.0)[0] < MAX_COLUMN);
     }
 
     #[test]

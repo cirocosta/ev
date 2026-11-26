@@ -113,7 +113,7 @@ pub struct SidebarPrepare {
 struct Columns {
     /// The widest age (`now`, `59m`, `12w`).
     age: f32,
-    /// The fold control: the chevron, its gap and a two-digit count.
+    /// Minimum fold lane: the chevron, its gap and a two-digit count.
     fold: f32,
     /// The caption's top below the title's.
     caption_top: f32,
@@ -190,7 +190,11 @@ impl SidebarPrepare {
         let mut room = age_left - GAP - x;
         let mut cue_on_detail = false;
         if row.fold != Fold::None {
-            let left = age_left - GAP - columns.fold;
+            let count = row.descendants.to_string();
+            let fold = columns
+                .fold
+                .max(CHEVRON + FOLD_GAP + self.width_of(cx, &count, meta).ceil());
+            let left = age_left - GAP - fold;
             room = (left - GAP - x).max(0.0);
             if let Some(cue) = row.failure_cue() {
                 let cue_style = dimmed(
@@ -211,10 +215,8 @@ impl SidebarPrepare {
             }
             // the control's hit area covers the row's height and a bleed
             // beside it
-            cx.builder.hit(
-                Rect::new(left - INSET, 0.0, columns.fold + 2.0 * INSET, ROW),
-                FOLD,
-            );
+            cx.builder
+                .hit(Rect::new(left - INSET, 0.0, fold + 2.0 * INSET, ROW), FOLD);
             let chevron = if row.fold == Fold::Folded {
                 Icon::ChevronRight
             } else {
@@ -227,7 +229,6 @@ impl SidebarPrepare {
                 CHEVRON,
                 role::TEXT_3,
             );
-            let count = row.descendants.to_string();
             self.text(
                 cx,
                 &count,
@@ -298,16 +299,25 @@ impl SidebarPrepare {
             // Use the detail line before sacrificing the owning title.
             // Keep the full wording unless it would collide with the states.
             let available = edge - side::TEXT;
-            let compact;
-            let cue: &str = if self.width_of(cx, &cue, style) <= available {
-                &cue
-            } else {
-                compact = format!("{} failed", row.hidden.failed);
-                &compact
-            };
-            let left = edge - self.width_of(cx, cue, style);
-            self.text(cx, cue, style, Point::new(left, y));
-            edge = left - GAP;
+            let mut cue = cue;
+            let mut width = self.width_of(cx, &cue, style);
+            if width > available {
+                cue = format!("{} failed", row.hidden.failed).into();
+                width = self.width_of(cx, &cue, style);
+            }
+            if width > available && row.hidden.failed >= 1000 {
+                cue = format!("{}k failed", row.hidden.failed / 1000).into();
+                width = self.width_of(cx, &cue, style);
+            }
+            if width > available {
+                cue = "… failed".into();
+                width = self.width_of(cx, &cue, style);
+            }
+            if width <= available {
+                let left = edge - width;
+                self.text(cx, &cue, style, Point::new(left, y));
+                edge = left - GAP;
+            }
         }
         let project = match (&row.project_name, row.project_assigned) {
             (Some(name), _) => name.as_ref(),

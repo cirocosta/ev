@@ -703,7 +703,7 @@ impl FeedTab {
     }
 
     /// Declares the recall disclosures in view and returns the activated row.
-    pub(crate) fn recall_controls(&self, ui: &mut Ui, styles: &Styles) -> Option<usize> {
+    pub(crate) fn recall_controls(&mut self, ui: &mut Ui, styles: &Styles) -> Option<usize> {
         self.recall_controls
             .declare(ui, styles, self.view.surface(), &self.list)
     }
@@ -975,6 +975,15 @@ impl FeedTab {
             }],
         );
         surface.toggle_folded(fold.id, !open);
+        if !open
+            && self
+                .list
+                .rows()
+                .get(index)
+                .is_some_and(|row| matches!(&*row.body, RowBody::MemoryMore(_)))
+        {
+            surface.reveal(fold.id);
+        }
         Some((fold.key, open))
     }
 

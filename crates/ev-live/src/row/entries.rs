@@ -75,9 +75,11 @@ pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
         }),
     });
     let mut key = 2;
+    let mut disclosure = None;
     for (index, fact) in recall.facts.iter().enumerate() {
         if index == PREVIEW {
             let hidden = recall.facts.len() - PREVIEW;
+            disclosure = Some(out.len());
             out.push(Piece {
                 key: 1,
                 depth: 1,
@@ -98,6 +100,9 @@ pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
                     level: Arc::clone(&level),
                     source: Arc::clone(&source),
                     range: start..end,
+                    disclosure_offset: disclosure
+                        .filter(|_| index + 1 == recall.facts.len() && end == source.len())
+                        .map(|at| out.len() - at),
                 }),
             });
             key += 1;
