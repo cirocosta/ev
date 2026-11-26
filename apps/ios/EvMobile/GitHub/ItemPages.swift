@@ -222,7 +222,7 @@ struct ItemPage: View {
                 ProgressView()
             }
         }
-        .onChange(of: shown.phase) { old, new in GitHub.Freshness.announce(from: old, to: new) }
+        .onChange(of: shown.phase) { old, new in GitHub.ReadFreshness.announce(from: old, to: new) }
         .navigationTitle("#\(String(number))")
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)

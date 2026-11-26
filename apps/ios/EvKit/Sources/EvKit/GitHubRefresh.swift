@@ -1,8 +1,9 @@
 import Foundation
 
 public extension GitHub {
-    /// How current a page's read is.
-    enum Freshness: Equatable, Sendable {
+    /// How current this client's read of a page is: the outcome of its
+    /// last request, not the freshness of a server snapshot.
+    enum ReadFreshness: Equatable, Sendable {
         /// Nothing read yet.
         case loading
         /// Read at that time; the last refresh succeeded.
@@ -22,7 +23,7 @@ public extension GitHub {
     /// read started before a denial cannot bring back what it cleared.
     struct Retained<Value: Sendable>: Sendable {
         public private(set) var value: Value?
-        public private(set) var phase = Freshness.loading
+        public private(set) var phase = ReadFreshness.loading
         public private(set) var generation = 0
 
         public init() {}

@@ -64,7 +64,7 @@ struct GitHubGone: View {
     }
 }
 
-extension GitHub.Freshness {
+extension GitHub.ReadFreshness {
     /// Says a change of state once, as it happens, without moving focus:
     /// a refresh that fails again says nothing new.
     static func announce(from old: Self, to new: Self) {

@@ -90,7 +90,7 @@ struct ChecksPage: View {
                 ProgressView()
             }
         }
-        .onChange(of: read.phase) { old, new in GitHub.Freshness.announce(from: old, to: new) }
+        .onChange(of: read.phase) { old, new in GitHub.ReadFreshness.announce(from: old, to: new) }
         .navigationTitle("Checks")
         .navigationSubtitle("\(repository.fullName)#\(String(pull))")
         .navigationBarTitleDisplayMode(.inline)
