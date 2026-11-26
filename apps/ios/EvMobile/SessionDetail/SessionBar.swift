@@ -17,19 +17,27 @@ struct SessionBar: View {
     @State private var uploads = 0
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
+    /// Whether the composer has the keyboard.
+    @State private var typing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
 
     private var canTakeBack: Bool {
         Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
     }
 
     var body: some View {
+        // with the keyboard up on a phone held sideways, or at the
+        // largest sizes, the words and Send have the little height there
+        // is: what only informs steps aside until the keyboard goes (#1542).
+        let yields = typing && (heightClass == .compact || typeSize >= .accessibility3)
         VStack(spacing: 8) {
             if model.caughtUp, let approval = model.state.pendingApproval {
                 ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
                     .transition(.rise(reduced: reduceMotion))
             }
-            if model.caughtUp, let q = model.state.pendingQuestion {
+            if model.caughtUp, !yields, let q = model.state.pendingQuestion {
                 AttentionBanner(
                     text: q.questions.first?.question ?? "The model has a question",
                     more: q.questions.count - 1
@@ -38,7 +46,7 @@ struct SessionBar: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            if let error = model.error {
+            if !yields, let error = model.error {
                 SessionErrorLine(text: error) { model.error = nil }
                 if error == SessionModel.controlRefusal {
                     Button("Take Control") { Task { await model.takeControl() } }
@@ -65,11 +73,13 @@ struct SessionBar: View {
                 .transition(.rise(reduced: reduceMotion))
             }
             // a plan stands presented, and the session rests: it can be read.
-            if model.caughtUp, model.state.planning, let presented = model.state.proposal, !model.state.isRunning {
+            if model.caughtUp, !yields, model.state.planning, let presented = model.state.proposal,
+               !model.state.isRunning
+            {
                 PlanBar { reviewing = Reviewed(revision: presented) }
                     .transition(.rise(reduced: reduceMotion))
             }
-            if model.caughtUp, let goal = model.state.goal {
+            if model.caughtUp, !yields, let goal = model.state.goal {
                 GoalBar(goal: goal, model: model)
                     .transition(.rise(reduced: reduceMotion))
             }
@@ -83,7 +93,8 @@ struct SessionBar: View {
                 live: live,
                 draft: $draft,
                 attachments: $attachments,
-                pending: $uploads
+                pending: $uploads,
+                typing: $typing
             )
         }
         .padding(.horizontal, Space.block)
@@ -103,28 +114,44 @@ struct AttentionBanner: View {
     var more = 0
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
 
     var body: some View {
+        // at accessibility sizes Answer goes under the question, which then
+        // has the banner's width, rather than a word or two a line. held
+        // sideways there is width and no height: one line, beside Answer.
+        let short = typeSize.isAccessibilitySize && heightClass == .compact
+        let large = typeSize.isAccessibilitySize && !short
+        let line = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.close))
+            : AnyLayout(HStackLayout(spacing: Space.block))
         Button(action: action) {
-            HStack(spacing: Space.block) {
-                Image(systemName: "questionmark.bubble.fill")
-                    .foregroundStyle(Theme.waiting)
-                    // once on arrival; color and place carry it after.
-                    .symbolEffect(.bounce, value: reduceMotion ? "" : text)
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(inlineMarkdown(text))
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                    if more > 0 {
-                        Text("and \(more) more")
-                            .font(.meta)
-                            .foregroundStyle(Theme.inkDim)
+            line {
+                HStack(spacing: Space.block) {
+                    Image(systemName: "questionmark.bubble.fill")
+                        .foregroundStyle(Theme.waiting)
+                        // once on arrival; color and place carry it after.
+                        .symbolEffect(.bounce, value: reduceMotion ? "" : text)
+                    VStack(alignment: .leading, spacing: Space.hair) {
+                        Text(inlineMarkdown(text))
+                            .font(.subheadline.weight(.medium))
+                            // the whole question is a tap away, in its sheet.
+                            .lineLimit(typeSize.isAccessibilitySize ? 1 : 3)
+                            .multilineTextAlignment(.leading)
+                        if more > 0 {
+                            Text("and \(more) more")
+                                .font(.meta)
+                                .foregroundStyle(Theme.inkDim)
+                        }
                     }
                 }
-                Spacer(minLength: Space.close)
+                if !large {
+                    Spacer(minLength: Space.close)
+                }
                 Text("Answer").font(.subheadline.weight(.semibold))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.card)
             .padding(.vertical, Space.block)
             .contentShape(.rect)
@@ -143,28 +170,49 @@ struct Reviewed: Identifiable {
     }
 }
 
-/// What went wrong, above the composer, until it is tapped away.
+/// What went wrong, above the composer, until it is dismissed. A few
+/// lines at most, so it does not take the feed; a tap on them shows the
+/// whole message, and Dismiss is a button of its own, so reading it does
+/// not throw it away (#1542).
 struct SessionErrorLine: View {
     let text: String
     let dismiss: () -> Void
+    @State private var reading = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        // a button, so that it can be reached and dismissed by VoiceOver
-        // and a keyboard too.
-        Button(action: dismiss) {
-            Label(text, systemImage: "exclamationmark.triangle.fill")
-                .font(.meta)
-                .foregroundStyle(Theme.failed)
-                // a few lines at most, and not past the first
-                // accessibility size: at the largest it took half the
-                // screen from the feed it sits under.
-                .lineLimit(3)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.block)
-                .hitTarget()
+        HStack(alignment: .top, spacing: 0) {
+            Button {
+                reading = true
+            } label: {
+                Label(text, systemImage: "exclamationmark.triangle.fill")
+                    .font(.meta)
+                    .foregroundStyle(Theme.failed)
+                    // a few lines at most, and not past the first
+                    // accessibility size: at the largest it took half the
+                    // screen from the feed it sits under. one line at
+                    // accessibility sizes: the whole is a tap away.
+                    .lineLimit(typeSize.isAccessibilitySize ? 1 : 3)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Space.block)
+                    .hitTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the whole message")
+            Button("Dismiss", systemImage: "xmark", action: dismiss)
+                .labelStyle(.iconOnly)
+                .font(.meta.weight(.semibold))
+                .foregroundStyle(Theme.inkDim)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("Dismisses the message")
+        .alert("Something went wrong", isPresented: $reading) {
+            Button("Dismiss", action: dismiss)
+            Button("Keep", role: .cancel) {}
+        } message: {
+            Text(text)
+        }
     }
 }

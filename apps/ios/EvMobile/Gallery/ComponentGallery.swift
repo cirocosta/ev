@@ -29,6 +29,7 @@
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
             case sessionsStale = "sessions-stale"
+            case newSession = "new-session", composer
             var id: String {
                 rawValue
             }
@@ -64,6 +65,8 @@
                 case .sessionsEmpty: "Sessions, Machine Empty"
                 case .sessionsUnreachable: "Sessions, Machine Unreachable"
                 case .sessionsStale: "Sessions, Machine Stopped Answering"
+                case .newSession: "New Session, Start Fails"
+                case .composer: "Composer, During a Turn"
                 }
             }
         }
@@ -71,14 +74,22 @@
         var body: some View {
             let only = ProcessInfo.processInfo.environment["EV_GALLERY"].flatMap(Section.init(rawValue:))
             // a page of its own, as the app shows it: a list in a scroll
-            // view would have no height.
-            if let only, let part = SessionsGallery.Part(rawValue: only.rawValue) {
-                SessionsGallery(part: part)
+            // view would have no height, and a composer is tried with its
+            // keyboard over the page.
+            if let only, let page = page(only) {
+                page
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("gallery-\(only.rawValue)")
             } else {
                 sections(only)
             }
+        }
+
+        private func page(_ section: Section) -> AnyView? {
+            if let part = SessionsGallery.Part(rawValue: section.rawValue) {
+                return AnyView(SessionsGallery(part: part))
+            }
+            return ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
         }
 
         private func sections(_ only: Section?) -> some View {
@@ -111,9 +122,7 @@
             switch section {
             case .tokens: Tokens()
             case .archiveBlocked, .archiveMoved, .archiveLegacy:
-                if let part = ArchiveGallery.Part(rawValue: section.rawValue) {
-                    ArchiveGallery(part: part)
-                }
+                ArchiveGallery.Part(rawValue: section.rawValue).map(ArchiveGallery.init)
             case .tools:
                 state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
                 state("Collapsed, a run that peeks") {
@@ -139,20 +148,16 @@
                 state("Done") { ToolLine(tool: Fixture.plan([.done, .done, .done, .done])) }
             case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
-                if let part = JiraGallery.Part(rawValue: section.rawValue) {
-                    JiraGallery(part: part)
-                }
+                JiraGallery.Part(rawValue: section.rawValue).map(JiraGallery.init)
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
-                if let part = QuestionGallery.Part(rawValue: section.rawValue) {
-                    QuestionGallery(part: part)
-                }
+                QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
             case .recovered:
                 RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}
             case .missedSteer: MissedSteerGallery()
-            case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale:
-                SessionsGallery.Part(rawValue: section.rawValue).map { SessionsGallery(part: $0).frame(height: 420) }
+            case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale, .newSession, .composer:
+                page(section).map { $0.frame(height: 480) }
             case .thinking: thinkingStates
             case .diff: diffStates
             case .voice:
