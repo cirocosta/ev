@@ -27,6 +27,8 @@
             case githubDraftCleanup = "github-draft-cleanup"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
+            case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
+            case sessionsStale = "sessions-stale"
             var id: String {
                 rawValue
             }
@@ -58,12 +60,28 @@
                 case .missedSteer: "Steer, Turn Ended"
                 case .thinking: "Thinking"
                 case .diff: "Diff"
+                case .sessions: "Sessions"
+                case .sessionsEmpty: "Sessions, Machine Empty"
+                case .sessionsUnreachable: "Sessions, Machine Unreachable"
+                case .sessionsStale: "Sessions, Machine Stopped Answering"
                 }
             }
         }
 
         var body: some View {
             let only = ProcessInfo.processInfo.environment["EV_GALLERY"].flatMap(Section.init(rawValue:))
+            // a page of its own, as the app shows it: a list in a scroll
+            // view would have no height.
+            if let only, let part = SessionsGallery.Part(rawValue: only.rawValue) {
+                SessionsGallery(part: part)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("gallery-\(only.rawValue)")
+            } else {
+                sections(only)
+            }
+        }
+
+        private func sections(_ only: Section?) -> some View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.block * 2) {
@@ -133,6 +151,8 @@
             case .recovered:
                 RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}
             case .missedSteer: MissedSteerGallery()
+            case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale:
+                SessionsGallery.Part(rawValue: section.rawValue).map { SessionsGallery(part: $0).frame(height: 420) }
             case .thinking: thinkingStates
             case .diff: diffStates
             case .voice:
