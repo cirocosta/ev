@@ -62,7 +62,9 @@ final class AccessibilityTests: XCTestCase {
         app.buttons["Goal"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Set Goal"].waitForExistence(timeout: 5), "not setting a goal")
         var found = audit(app, page: "goal")
-        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Add"].firstMatch.tap()
+        app.buttons["Goal"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Set Goal"].firstMatch.waitForNonExistence(timeout: 5))
 
         app.buttons["Add"].firstMatch.tap()
         app.buttons["Live Voice"].firstMatch.tap()

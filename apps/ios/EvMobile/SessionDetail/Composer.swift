@@ -155,22 +155,32 @@ struct Composer: View {
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
-            Button("Goal", systemImage: "flag") {
-                aim = .goal
-                focused = true
-            }
+            Toggle("Goal", systemImage: "flag", isOn: Binding(
+                get: { aim == .goal },
+                set: { on in
+                    aim = on ? .goal : nil
+                    if on {
+                        focused = true
+                    }
+                }
+            ))
             .disabled(model.state.goal.map { $0.status != .done } ?? false)
             // the model drafts a plan and changes nothing until asked.
             Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
-                get: { model.state.planning },
-                set: { on in Task { await model.plan(on) } }
+                get: { aim != .goal && model.state.planning },
+                set: { on in
+                    aim = nil
+                    if on != model.state.planning {
+                        Task { await model.plan(on) }
+                    }
+                }
             ))
         } label: {
-            let planning = model.state.planning
-            let symbol = planning ? "list.bullet.clipboard" : workingGoal ? "flag" : "plus"
+            let planning = aim != .goal && model.state.planning
+            let symbol = planning ? "list.bullet.clipboard" : aim == .goal || workingGoal ? "flag" : "plus"
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(planning ? Theme.planMode : workingGoal ? Theme.goalMode : Theme.inkDim)
+                .foregroundStyle(glow ?? Theme.inkDim)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -178,25 +188,12 @@ struct Composer: View {
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
-        .accessibilityValue(model.state.planning ? "Plan mode" : workingGoal ? "Goal in progress" : "")
+        .accessibilityValue(aim == .goal ? "Goal draft" : model.state.planning ? "Plan mode"
+            : workingGoal ? "Goal in progress" : "")
         .photosPicker(
             isPresented: $picking, selection: $photos,
             maxSelectionCount: max(1, room), matching: .images
         )
-    }
-
-    private var cancelGoal: some View {
-        Button {
-            aim = nil
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.inkDim)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Cancel")
     }
 
     private var workingGoal: Bool {
@@ -232,11 +229,7 @@ struct Composer: View {
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
             compact: compact, glow: glow
         ) {
-            if aim == .goal {
-                cancelGoal
-            } else {
-                adding
-            }
+            adding
             if let answer {
                 answerButton(answer)
                     .transition(.opacity)
