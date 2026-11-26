@@ -203,6 +203,61 @@ pub(crate) fn done(session: &Session) {
                 .any(|e| text(e, "type") == "turn.end")
     });
 }
+fn input_turn_end<'a>(events: &'a [Value], input_id: &str) -> Option<&'a Value> {
+    // a prompt opens with a user message; a compaction request is consumed
+    // by a discard instead. Neither is visible while the input is queued.
+    let delivery = events.iter().position(|event| match text(event, "type") {
+        "message" => event["message"]["role"] == "user" && event["message"]["input"] == input_id,
+        "discard" => {
+            event["discard"]["reason"] == ev_protocol::COMPACT_REQUESTED
+                && event["discard"]["input"] == input_id
+        }
+        _ => false,
+    })?;
+    let start = events[..delivery]
+        .iter()
+        .rfind(|event| event["type"] == "turn.start")?;
+    events[delivery + 1..].iter().find(|event| {
+        event["type"] == "turn.end" && event["turn_end"]["id"] == start["turn_start"]["id"]
+    })
+}
+
+fn wait_for_input_turn(session: &Session, input_id: &str) -> Value {
+    let mut end = None;
+    wait(|| {
+        end = input_turn_end(&session.events(), input_id).cloned();
+        end.is_some()
+    });
+    end.unwrap()
+}
+
+#[test]
+fn input_turn_end_ignores_the_previous_workers_end() {
+    let (root, manager, session) = fixture(&Script::default());
+    session.submit("client", input("first")).unwrap();
+    done(&session);
+    wait(|| lock(&session.inner).cancel.is_none());
+
+    // model the previous worker's tail: the end is durable, but its token
+    // still keeps start_turn from opening queued work.
+    lock(&session.inner).cancel = Some(Arc::new(AtomicBool::new(false)));
+    let next = input("next");
+    session.submit("client", next.clone()).unwrap();
+    done(&session);
+    let premature = input_turn_end(&session.events(), &next.id).is_some();
+    lock(&session.inner).cancel = None;
+    session.start_turn();
+    wait(|| kinds(&session.events(), "turn.end") == 2);
+    let events = session.events();
+    assert_eq!(
+        input_turn_end(&events, &next.id),
+        events.iter().rfind(|event| event["type"] == "turn.end")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(!premature, "queued input matched the previous turn's end");
+}
+
 #[test]
 fn artifact_viewer_reads_only_valid_own_session_attachments() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
