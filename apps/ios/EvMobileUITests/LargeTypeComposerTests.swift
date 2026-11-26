@@ -177,4 +177,51 @@ final class LargeTypeComposerTests: XCTestCase {
             XCTAssertTrue(error.waitForNonExistence(timeout: 5), "Dismiss dismisses, \(label)")
         }
     }
+
+    /// A question arrives for this session while its person types: Alerts
+    /// raises no banner for the session on screen, so the bar's own way
+    /// to it must stay with the keyboard up. Held sideways and at the
+    /// largest sizes the banner steps aside and Answer moves into the
+    /// card; elsewhere the banner stays. Either opens the sheet with the
+    /// keyboard still up, and the draft survives closing it.
+    func testAQuestionArrivingWhileTypingCanBeAnswered() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let cases: [(UIDeviceOrientation, String?)] = [
+            (.portrait, nil), (.portrait, "UICTContentSizeCategoryAccessibilityXL"),
+            (.portrait, "UICTContentSizeCategoryAccessibilityXXXL"), (.landscapeLeft, nil),
+            (.landscapeLeft, "UICTContentSizeCategoryAccessibilityXL"),
+        ]
+        for (orientation, size) in cases {
+            XCUIDevice.shared.orientation = orientation
+            let label = "\(name(size))-\(orientation == .portrait ? "portrait" : "landscape")"
+            let app = open("composer-arriving", size: size)
+            let field = composer(app)
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "typing, \(label)")
+            field.typeText(Self.draft)
+            let inCard = app.buttons["composer-answer"]
+            let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Which framework'")).firstMatch
+            let arrived = NSPredicate { _, _ in inCard.exists || banner.exists }
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [expectation(for: arrived, evaluatedWith: nil)], timeout: 5), .completed,
+                "the question has a way in, \(label)"
+            )
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "and the keyboard is still up, \(label)")
+            let answer = inCard.exists ? inCard : banner
+            reach(answer, in: app, "Answer, \(label)")
+            keep("arriving-\(label)-typing")
+            answer.tap()
+            let close = app.buttons["Close"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 5), "the sheet opens, \(label)")
+            keep("arriving-\(label)-sheet")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(
+                (composer(app).value as? String)?.hasPrefix("Read the failing archive test") == true,
+                "the draft survives the sheet, \(label)"
+            )
+            app.terminate()
+        }
+    }
 }

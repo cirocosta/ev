@@ -32,6 +32,9 @@ struct Composer: View {
     @Binding var pending: Int
     /// Whether the field has the keyboard, for the bar to make room.
     @Binding var typing: Bool
+    /// Opens the question waiting, where the bar has no room to show it
+    /// while the keyboard is up; nil when it shows it, or none waits.
+    var answer: (() -> Void)?
     private var uploading: Bool {
         pending > 0
     }
@@ -118,6 +121,27 @@ struct Composer: View {
                 .controlSize(.small)
                 .frame(maxWidth: 280)
         }
+    }
+
+    /// A question waits, and the banner that says so stepped aside for
+    /// the keyboard: the way to it stays in the card, beside the plus.
+    /// The field lets the keyboard go first, so the sheet takes it, and
+    /// the draft stays where it is (#1542).
+    private func answerButton(_ answer: @escaping () -> Void) -> some View {
+        Button {
+            focused = false
+            answer()
+        } label: {
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.waiting)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Answer")
+        .accessibilityHint("Opens the question waiting for you")
+        .accessibilityIdentifier("composer-answer")
     }
 
     /// The plus: what a message or the page can take.
@@ -228,6 +252,10 @@ struct Composer: View {
             compact: compact
         ) {
             adding
+            if let answer {
+                answerButton(answer)
+                    .transition(.opacity)
+            }
         } speaking: {
             // one microphone at a time: while the room holds it, it stands
             // where dictation's was, alive, and nothing else is added.

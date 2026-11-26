@@ -94,7 +94,9 @@ struct SessionBar: View {
                 draft: $draft,
                 attachments: $attachments,
                 pending: $uploads,
-                typing: $typing
+                typing: $typing,
+                // the banner above stepped aside: its way in moves into the card.
+                answer: yields && model.caughtUp ? model.state.pendingQuestion.map { q in { answering = q } } : nil
             )
         }
         .padding(.horizontal, Space.block)

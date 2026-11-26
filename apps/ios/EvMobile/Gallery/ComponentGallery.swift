@@ -29,7 +29,7 @@
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
             case sessionsStale = "sessions-stale"
-            case newSession = "new-session", composer
+            case newSession = "new-session", composer, composerArriving = "composer-arriving"
             var id: String {
                 rawValue
             }
@@ -67,6 +67,7 @@
                 case .sessionsStale: "Sessions, Machine Stopped Answering"
                 case .newSession: "New Session, Start Fails"
                 case .composer: "Composer, During a Turn"
+                case .composerArriving: "Composer, Question Arrives While Typing"
                 }
             }
         }
@@ -156,7 +157,8 @@
             case .recovered:
                 RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}
             case .missedSteer: MissedSteerGallery()
-            case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale, .newSession, .composer:
+            case .sessions, .sessionsEmpty, .sessionsUnreachable, .sessionsStale, .newSession, .composer,
+                 .composerArriving:
                 page(section).map { $0.frame(height: 480) }
             case .thinking: thinkingStates
             case .diff: diffStates
