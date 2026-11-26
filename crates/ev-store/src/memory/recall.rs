@@ -1,7 +1,7 @@
 use super::{Fact, Recall, words};
 use crate::{Result, invalid};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
@@ -16,8 +16,31 @@ pub struct Pool {
 }
 
 impl Pool {
+    pub fn current_facts(&self, lookups: usize) -> CurrentFacts<'_> {
+        // keep the linear scan for small pools and short lookups.
+        let by_id = (self.facts.len() >= 64 && lookups >= 16).then(|| {
+            let mut by_id = HashMap::with_capacity(self.facts.len());
+            for fact in self.facts.iter().filter(|fact| !fact.forgotten) {
+                by_id.entry(fact.id.as_str()).or_insert(fact);
+            }
+            by_id
+        });
+        CurrentFacts { pool: self, by_id }
+    }
+}
+
+pub struct CurrentFacts<'a> {
+    pool: &'a Pool,
+    by_id: Option<HashMap<&'a str, &'a Fact>>,
+}
+
+impl CurrentFacts<'_> {
     fn current(&self, id: &str) -> Option<&Fact> {
-        self.facts
+        if let Some(by_id) = &self.by_id {
+            return by_id.get(id).copied();
+        }
+        self.pool
+            .facts
             .iter()
             .find(|fact| fact.id == id && !fact.forgotten)
     }
@@ -72,52 +95,71 @@ pub fn recall(
     pool: &Pool,
     seen: &BTreeMap<String, Fact>,
     query: &str,
-    mut budget: usize,
+    budget: usize,
     fresh: bool,
 ) -> Recall {
-    let mut output = Recall::default();
-    for (id, old) in seen {
-        match pool.current(id) {
-            None => output.forgotten.push(id.clone()),
-            Some(fact) if changed(old, fact) => output.facts.push(fact.clone()),
-            Some(_) => (),
+    pool.current_facts(seen.len())
+        .recall(seen, query, budget, fresh)
+}
+
+impl CurrentFacts<'_> {
+    pub fn corrections(&self, seen: &BTreeMap<String, Fact>) -> Recall {
+        let mut output = Recall::default();
+        for (id, old) in seen {
+            match self.current(id) {
+                None => output.forgotten.push(id.clone()),
+                Some(fact) if changed(old, fact) => output.facts.push(fact.clone()),
+                Some(_) => (),
+            }
         }
-    }
-    let first = fresh || seen.is_empty();
-    if !first {
-        budget = budget.min(LATER_BUDGET);
-    }
-    let query = words(query).into_iter().take(64).collect::<HashSet<_>>();
-    let mut ranked = pool
-        .facts
-        .iter()
-        .filter(|fact| !fact.forgotten && !seen.contains_key(&fact.id))
-        .map(|fact| (fact, score(fact, &query)))
-        .collect::<Vec<_>>();
-    ranked.sort_by(|(a, a_score), (b, b_score)| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then_with(|| b_score.cmp(a_score))
-            .then_with(|| b.updated.cmp(&a.updated))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let cost = |fact: &Fact| fact.text.len() + fact.id.len() + 12;
-    let mut used = output.facts.iter().map(cost).sum::<usize>();
-    for (fact, score) in ranked {
-        if (!first && score == 0 && !fact.pinned)
-            || used + cost(fact) > budget
-            || output.facts.len() >= 40
-        {
-            output.more += 1;
-        } else {
-            used += cost(fact);
-            output.facts.push(fact.clone());
-        }
-    }
-    if output.facts.is_empty() && output.forgotten.is_empty() {
-        Recall::default()
-    } else {
         output
+    }
+
+    pub fn recall(
+        &self,
+        seen: &BTreeMap<String, Fact>,
+        query: &str,
+        mut budget: usize,
+        fresh: bool,
+    ) -> Recall {
+        let mut output = self.corrections(seen);
+        let first = fresh || seen.is_empty();
+        if !first {
+            budget = budget.min(LATER_BUDGET);
+        }
+        let query = words(query).into_iter().take(64).collect::<HashSet<_>>();
+        let mut ranked = self
+            .pool
+            .facts
+            .iter()
+            .filter(|fact| !fact.forgotten && !seen.contains_key(&fact.id))
+            .map(|fact| (fact, score(fact, &query)))
+            .collect::<Vec<_>>();
+        ranked.sort_by(|(a, a_score), (b, b_score)| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b_score.cmp(a_score))
+                .then_with(|| b.updated.cmp(&a.updated))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let cost = |fact: &Fact| fact.text.len() + fact.id.len() + 12;
+        let mut used = output.facts.iter().map(cost).sum::<usize>();
+        for (fact, score) in ranked {
+            if (!first && score == 0 && !fact.pinned)
+                || used + cost(fact) > budget
+                || output.facts.len() >= 40
+            {
+                output.more += 1;
+            } else {
+                used += cost(fact);
+                output.facts.push(fact.clone());
+            }
+        }
+        if output.facts.is_empty() && output.forgotten.is_empty() {
+            Recall::default()
+        } else {
+            output
+        }
     }
 }
 pub fn recall_text(recall: &Recall, pool: &Pool, seen: &BTreeMap<String, Fact>) -> String {

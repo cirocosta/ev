@@ -305,10 +305,12 @@ impl Session {
         );
         // the checkpoint is evidence for corrections, not a guarantee that
         // unchanged facts survived. Leave their ordinary recall policy alone.
+        let current =
+            pool.current_facts(records.len() + checkpoint.as_ref().map_or(0, |facts| facts.len()));
         let mut stale: BTreeMap<_, _> = checkpoint
             .iter()
             .flat_map(|facts| facts.iter())
-            .filter(|(_, fact)| pool.needs_correction(fact))
+            .filter(|(_, fact)| current.needs_correction(fact))
             .map(|(id, fact)| (id.clone(), fact.clone()))
             .collect();
         let mut seen = BTreeMap::new();
@@ -320,10 +322,8 @@ impl Session {
         let first_recall = seen.is_empty();
         seen.append(&mut stale);
         let recall = match selection {
-            Some((query, fresh)) => {
-                memory::recall(&pool, &seen, query, budget, fresh || first_recall)
-            }
-            None => corrections(&pool, &seen),
+            Some((query, fresh)) => current.recall(&seen, query, budget, fresh || first_recall),
+            None => current.corrections(&seen),
         };
         if recall.facts.is_empty() && recall.forgotten.is_empty() {
             return Ok(());
@@ -381,7 +381,7 @@ impl Session {
             project,
             machine: store.machine().to_owned(),
         };
-        let recall = corrections(&pool, &seen);
+        let recall = pool.current_facts(seen.len()).corrections(&seen);
         (!recall.facts.is_empty() || !recall.forgotten.is_empty())
             .then(|| memory::recall_text(&recall, &pool, &seen))
     }
@@ -648,13 +648,6 @@ fn recall_project(session: &Value) -> &str {
     } else {
         repository
     }
-}
-
-fn corrections(pool: &Pool, seen: &BTreeMap<String, Fact>) -> memory::Recall {
-    // a zero budget still delivers seen changes, but selects no new facts.
-    let mut recall = memory::recall(pool, seen, "", 0, false);
-    recall.more = 0;
-    recall
 }
 
 fn fold_seen(seen: &mut BTreeMap<String, Fact>, records: &[MessageRecord]) {

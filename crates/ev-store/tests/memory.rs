@@ -1,6 +1,6 @@
 use ev_store::{
     Error,
-    memory::{self, Draft, Edit, FactSource, Pool, Store},
+    memory::{self, Draft, Edit, Fact, FactSource, Pool, Store},
 };
 use std::{collections::BTreeMap, fs::OpenOptions, io::Write};
 
@@ -609,6 +609,36 @@ fn recall_includes_changed_and_forgotten_facts_beyond_budget() {
     assert_eq!(recalled.facts.len(), 1);
     assert_eq!(recalled.facts[0].id, a.id);
     assert_eq!(recalled.forgotten, vec![b.id]);
+}
+
+#[test]
+fn indexed_recall_uses_the_first_visible_version_in_id_order() {
+    let fact = |id: String, text: &str| Fact {
+        id,
+        text: text.into(),
+        ..Fact::default()
+    };
+    let seen: BTreeMap<_, _> = (0..64)
+        .map(|i| (format!("m{i:02}"), fact(format!("m{i:02}"), "old")))
+        .collect();
+    let mut pool = Pool::default();
+    for id in seen.keys().rev().filter(|id| id.as_str() != "m01") {
+        pool.facts.extend([
+            Fact {
+                forgotten: true,
+                ..fact(id.clone(), "forgotten")
+            },
+            fact(id.clone(), "first"),
+            fact(id.clone(), "second"),
+        ]);
+    }
+    let scan = pool.current_facts(0).corrections(&seen);
+    let indexed = pool.current_facts(seen.len()).corrections(&seen);
+    assert_eq!(scan, indexed);
+    assert_eq!(indexed.forgotten, ["m01"]);
+    assert_eq!(indexed.facts.len(), 63);
+    assert!(indexed.facts.iter().all(|fact| fact.text == "first"));
+    assert!(indexed.facts.windows(2).all(|pair| pair[0].id < pair[1].id));
 }
 #[test]
 fn a_query_with_no_searchable_word_is_refused_and_an_empty_one_lists() {
