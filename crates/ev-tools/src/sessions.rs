@@ -15,6 +15,9 @@ pub const READ: &str = "session_read";
 pub const SEND: &str = "session_send";
 pub const ATTENTION: &str = "session_attention";
 pub const CONTEXT: &str = "session_context";
+pub const UPDATE: &str = "session_update";
+const MAX_TITLE: usize = 200;
+const MAX_SUMMARY: usize = 16 << 10;
 /// Items of a page when a request omits `limit`.
 pub const DEFAULT_PAGE: usize = 10;
 
@@ -270,7 +273,33 @@ pub fn parse_context(value: &Value) -> Result<ContextRequest> {
     })
 }
 
-/// The six coordination tools offered to native sessions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+}
+
+pub fn parse_update(value: &Value) -> Result<Update> {
+    let update = Update::deserialize(value).map_err(|error| ToolError(error.to_string()))?;
+    if update.title.is_none() && update.summary.is_none() {
+        return Err(ToolError("supply a title or summary".into()));
+    }
+    if update
+        .title
+        .as_ref()
+        .is_some_and(|text| text.trim().is_empty() || text.chars().count() > MAX_TITLE)
+        || update
+            .summary
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty() || text.len() > MAX_SUMMARY)
+    {
+        return Err(ToolError("title or summary is blank or too long".into()));
+    }
+    Ok(update)
+}
+
+/// The session tools offered to native sessions.
 pub fn definitions() -> Vec<ToolSpec> {
     let target = json!({"type":"string","maxLength":MAX_MACHINE,"description":"executing machine route; omit for this machine"});
     let session =
@@ -278,6 +307,12 @@ pub fn definitions() -> Vec<ToolSpec> {
     let after = json!({"type":"integer","minimum":0});
     let limit = json!({"type":"integer","minimum":1,"maximum":MAX_PAGE});
     vec![
+        spec(
+            UPDATE,
+            "Save an explicit title or working summary for this session only. Supply either or both; omitted fields stay unchanged. A request for a chat summary alone is not a request to save it. Only rename when explicitly asked, and only maintain a saved summary when asked. Replacing a human-set title requires controller confirmation. Concurrent edits to supplied fields reject the whole update; do not retry a conflict without checking with the user.",
+            json!({"title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},"summary":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY,"description":"UTF-8 text, at most 16 KiB"}}),
+            &[],
+        ),
         spec(
             SELF,
             "Report your ev harness identity: session ID, machine, parent and task tree root, working directory, the managed workspace or the volume and its copies, permissions, configured provider/model and configured_effort, offered tools, direct active_children, the shared subagent_tree root/limit/active_reservations/availability, and lifecycle rules. configured_effort is the current session setting, not effective current-turn or provider-resolved effort; empty or auto leaves effort to the provider, and null means unavailable.",
@@ -397,7 +432,20 @@ mod tests {
             Section::Tools
         );
         assert!(parse_context(&json!({"section":"replay"})).is_err());
-        assert_eq!(definitions().len(), 6);
-        assert!(definitions().iter().all(|tool| is_session_tool(&tool.name)));
+        assert_eq!(definitions().len(), 7);
+        assert!(
+            definitions()
+                .iter()
+                .all(|tool| tool.name == UPDATE || is_session_tool(&tool.name))
+        );
+    }
+
+    #[test]
+    fn updates_are_bounded_and_cannot_name_a_target() {
+        assert!(parse_update(&json!({"summary":"saved"})).is_ok());
+        assert!(parse_update(&json!({})).is_err());
+        assert!(parse_update(&json!({"summary":"saved","session":"other"})).is_err());
+        assert!(parse_update(&json!({"summary":"é".repeat(8193)})).is_err());
+        assert!(parse_update(&json!({"title":"a".repeat(201)})).is_err());
     }
 }

@@ -153,6 +153,7 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
     "session_send",
     "session_attention",
     "session_context",
+    "session_update",
 ];
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
@@ -619,6 +620,12 @@ pub struct MetaChange {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
+    /// Set by the native tool, never by an HTTP client.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub session_authored: bool,
+    /// Digest of the original native proposal, including any unchanged fields.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proposal: String,
     /// The request that made the change; a repeat answers this record.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request: String,
@@ -636,6 +643,8 @@ pub struct Meta {
     pub title_revision: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub description_revision: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub title_session_authored: bool,
 }
 
 impl Meta {
@@ -645,9 +654,13 @@ impl Meta {
             if let Some(text) = text {
                 *old = edited(text, &change.client, time);
                 *revision = seq;
+                return true;
             }
+            false
         };
-        field(&mut self.title, &mut self.title_revision, &change.title);
+        if field(&mut self.title, &mut self.title_revision, &change.title) {
+            self.title_session_authored = change.session_authored && self.title.is_some();
+        }
         field(
             &mut self.description,
             &mut self.description_revision,

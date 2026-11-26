@@ -32,6 +32,7 @@ mod prompts;
 mod questions;
 mod read_budget;
 mod runtime;
+mod session_update;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
 pub mod timing;

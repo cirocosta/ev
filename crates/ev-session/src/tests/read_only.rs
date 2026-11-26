@@ -550,6 +550,7 @@ fn effects() -> Vec<(&'static str, Option<Value>)> {
         ("session_read", None),
         ("session_attention", None),
         ("session_context", None),
+        ("session_update", Some(json!({"summary":"an edit"}))),
         (
             "session_send",
             Some(json!({"recipients":[{"session":"a".repeat(32)}],"key":"k","text":"t"})),

@@ -525,7 +525,7 @@ impl Session {
         provider: &str,
         model: &str,
     ) -> (Request, usize) {
-        let (request, records) = self.request_snapshot(provider, model, Offer::Nothing, None);
+        let (request, records, _) = self.request_snapshot(provider, model, Offer::Nothing, None);
         (request, records.end)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
@@ -578,8 +578,8 @@ impl Session {
         model: &str,
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
-    ) -> (Request, Range<usize>) {
-        let (session, conversation, records, notice, has_goal, working_goal) = {
+    ) -> (Request, Range<usize>, u64) {
+        let (session, conversation, records, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
@@ -598,6 +598,7 @@ impl Session {
                 owner.state.view.goal.as_ref().is_some_and(|goal| {
                     goal.status == "working" && Some(&goal.id) == owner.turn_goal.as_ref()
                 }),
+                owner.state.last_seq,
             )
         };
         // the records decode outside the session's lock.
@@ -650,6 +651,7 @@ impl Session {
                 reasoning_base: None,
             },
             records,
+            through,
         )
     }
     /// Pin the wire effort for an uninterrupted conversation generation.
@@ -809,7 +811,7 @@ impl Session {
             if let Err(error) = self.recall(&settings.provider, effective_model, &query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let (mut request, mut records) = self.request_snapshot(
+            let (mut request, mut records, mut through) = self.request_snapshot(
                 &settings.provider,
                 effective_model,
                 Offer::Tools(&tools),
@@ -837,7 +839,7 @@ impl Session {
                 if let Err(error) = self.recall(&settings.provider, effective_model, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                (request, records) = self.request_snapshot(
+                (request, records, through) = self.request_snapshot(
                     &settings.provider,
                     effective_model,
                     Offer::Tools(&tools),
@@ -996,7 +998,7 @@ impl Session {
                 let called = self.calls(
                     &tools,
                     &message.tool_calls,
-                    &request.tools,
+                    (&request.tools, through),
                     settings,
                     cancel,
                 );
@@ -1134,7 +1136,7 @@ impl Session {
             return (usage, Some(error.to_string()));
         }
         // re-deliver context for the next turn after compaction.
-        let (mut request, records) =
+        let (mut request, records, _) =
             self.request_snapshot(connection, model, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
@@ -1415,7 +1417,7 @@ impl Session {
         self: &Arc<Self>,
         tools: &Arc<ev_tools::ToolSet>,
         calls: &[ToolCall],
-        offered: &[ev_protocol::model::ToolSpec],
+        (offered, through): (&[ToolSpec], u64),
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -1490,7 +1492,11 @@ impl Session {
                 first += 1;
                 continue;
             }
-            self.serial_call(tools, call, offered, settings, cancel)?;
+            if call.name == ev_tools::sessions::UPDATE {
+                self.session_update(call, through, cancel)?;
+            } else {
+                self.serial_call(tools, call, offered, settings, cancel)?;
+            }
             first += 1;
         }
         Ok(())
