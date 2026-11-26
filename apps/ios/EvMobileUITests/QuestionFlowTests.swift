@@ -199,6 +199,20 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
     }
 
+    /// #1718: the journal starts over and the stream names another life
+    /// while its replay is held. The banner of the old life's question,
+    /// kept through the reset, goes then, not when the replay is in.
+    func testAnotherLifeRetiresTheBanner() {
+        let app = launch("relineage")
+        let banner = app.buttons.containing(.staticText, identifier: "Answer").firstMatch
+        XCTAssertTrue(banner.exists)
+        XCTAssertTrue(app.staticTexts["replays: 0"].waitForExistence(timeout: 10), "the journal did not start over")
+        XCTAssertTrue(banner.exists, "the banner left on the reset")
+        XCTAssertTrue(app.staticTexts["life: another-life"].waitForExistence(timeout: 5), "no other life was named")
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 3), "the old life's banner stayed")
+        keep("1718-another-life", of: app)
+    }
+
     /// An answer on its way is frozen: the options and words cannot change
     /// while it is out, closed and opened again too, and Close still
     /// works; the taken answer then closes the sheet.

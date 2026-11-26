@@ -195,6 +195,9 @@ final class QuestionDraft {
     var notes: [String]
     /// An answer or a decline on its way: one at a time.
     var sending = false
+    /// Tapped, and its send not yet begun: a reset meanwhile clears it,
+    /// and the send stops before it goes (#1718).
+    @ObservationIgnored var queued = false
     /// Why the last one was refused; the edits stay for a retry.
     var failure: String?
     /// The server took an answer or a decline.

@@ -1,6 +1,7 @@
 @testable import ev
 import EvKit
 import Foundation
+import Observation
 import Testing
 
 /// Holds each answer the session sends until the test lets it go.
@@ -349,7 +350,9 @@ func anotherLifeOrQuestionDropsTheDraft() async throws {
 /// A send out when the journal starts over, replayed in the same life,
 /// stays the one send: the draft kept is still sending, so neither a tap
 /// nor a sheet opened again sends it twice, and its receipt closes it.
-/// One tapped just before the reset goes once, after the replay is in.
+/// One tapped just before the reset, whose send had not begun, is not
+/// sent on its own, even when the replay is in before its task runs: the
+/// person sends it again, once.
 @MainActor
 @Test
 func aSendOutAcrossAReplayOfItsLifeGoesOnce() async throws {
@@ -376,6 +379,9 @@ func aSendOutAcrossAReplayOfItsLifeGoesOnce() async throws {
     early.answer(tapped)
     // no suspension yet: the send's task runs after the replay is in.
     try replay(early, named: "L1")
+    await idle()
+    #expect(answers.sent.count == 1)
+    #expect(!tapped.sending && tapped.failure == "Not sent: the session reconnected. Send it again.")
     early.answer(tapped)
     await idle()
     #expect(answers.payloads.suffix(1) == [[Reply(options: [1])]] && answers.sent.count == 2)
@@ -409,4 +415,65 @@ func theBannerWaitsThroughAReplayOfItsQuestion() throws {
     let unnamed = try waiting(Answers())
     unnamed.receive(.reset)
     #expect(unnamed.waitingQuestion == nil)
+}
+
+/// Send is tapped, and the journal starts over before its task runs; the
+/// replay is held while the task gets its turns. Nothing is sent, now or
+/// when the replay is in: the answer stays, says it was not sent, and
+/// goes once when the person sends it again (#1718).
+@MainActor
+@Test
+func aTapInterruptedByAHeldReplayWaitsForTheNextTap() async throws {
+    let answers = Answers()
+    let model = try waiting(answers, named: "L1")
+    let draft = try #require(model.questionDraft)
+    draft.chosen[0] = [1]
+    draft.notes[0] = "kept"
+    model.answer(draft)
+    model.receive(.reset)
+    model.receive(.connected)
+    model.receive(.named("L1"))
+    await idle()
+    #expect(answers.sent.isEmpty)
+    #expect(!draft.sending && draft.failure == "Not sent: the session reconnected. Send it again.")
+    #expect(draft.chosen == [[1]] && draft.notes == ["kept"])
+
+    try model.receive(event(#"{"seq":1,"time":"2026-11-26T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#))
+    try model.receive(asked("q1", seq: 2))
+    model.receive(liveFrame())
+    await idle()
+    #expect(answers.sent.isEmpty, "the interrupted tap went on its own")
+    #expect(model.caughtUp && model.questionDraft === draft && !draft.sending)
+    model.answer(draft)
+    await idle()
+    #expect(answers.payloads == [[Reply(options: [1], text: "kept")]])
+    answers.accept()
+    await idle()
+    #expect(draft.taken && answers.sent.count == 1)
+}
+
+/// A replay that names another life retires the banner of the held draft
+/// at once, with a change a view can see, not only at the replay's end
+/// (#1718).
+@MainActor
+@Test
+func anotherLifeRetiresTheBannerVisibly() throws {
+    let model = try waiting(Answers(), named: "L1")
+    model.receive(.reset)
+    model.receive(.connected)
+    #expect(model.waitingQuestion?.id == "q1")
+    let changed = Changed()
+    withObservationTracking {
+        _ = model.waitingQuestion
+    } onChange: {
+        changed.seen = true
+    }
+    model.receive(.named("L2"))
+    #expect(changed.seen, "no view would see the banner go")
+    #expect(model.waitingQuestion == nil)
+}
+
+/// Set from an observation's change handler, which runs as the change is made.
+private final class Changed: @unchecked Sendable {
+    var seen = false
 }
