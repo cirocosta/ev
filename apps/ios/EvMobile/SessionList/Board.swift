@@ -47,6 +47,18 @@ struct Started: Hashable {
     var input = ""
     /// Started to talk to, with no message: its room starts as it opens.
     var live = false
+    /// The pairing it was started on (#1691): see `opening(on:)`.
+    var pairing: Endpoint?
+
+    /// What a page made with `endpoint`'s client sends and opens by
+    /// itself: the start's message and its room, on the pairing that
+    /// started it. A page made again for another pairing at the same
+    /// address resumes as any session does: nothing is sent again, and
+    /// no microphone opens.
+    func opening(on endpoint: Endpoint) -> Started {
+        guard endpoint != pairing else { return self }
+        return Started(ref: ref, message: "", pairing: pairing)
+    }
 }
 
 /// The app's navigation, as the mac app thinks of it: starting a session
@@ -96,9 +108,10 @@ struct Board: View {
                 }
                 .navigationDestination(for: Started.self) { started in
                     on(started.ref.server) { client in
+                        let once = started.opening(on: client.endpoint)
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
-                            first: started.message, firstID: started.input, live: started.live
+                            first: once.message, firstID: once.input, live: once.live
                         )
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
@@ -200,6 +213,14 @@ struct Board: View {
         }
     }
 
+    /// A start bound to the pairing its machine has now: only a page of
+    /// that pairing sends its message and opens its room (#1691).
+    private func pinned(_ started: Started) -> Started {
+        var started = started
+        started.pairing = model.client(for: started.ref.server)?.endpoint
+        return started
+    }
+
     private func opened(_ ref: SessionRef) {
         model.sessionOpened()
         alerts.appeared(ref)
@@ -238,14 +259,14 @@ struct Board: View {
                 opening: $opening,
                 model: model, scope: scope,
                 // the page stays beneath: back returns to it.
-                open: { path.append($0) },
+                open: { path.append(pinned($0)) },
                 showSessions: { path.removeLast() }
             )
         case let .pull(server, url):
             NewSessionView(
                 opening: $opening,
                 model: model, scope: .machine(server),
-                open: { path.append($0) },
+                open: { path.append(pinned($0)) },
                 showSessions: { path.removeLast() },
                 preset: EvClient.Repository(pullRequest: url)
             )
