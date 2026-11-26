@@ -50,14 +50,9 @@ struct Composer: View {
     @State private var mode: Command.InputMode = .steer
 
     var body: some View {
-        let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
-            // words or images: an image handed back by Edit can wait for
-            // the turn's end as well as words can. a goal is neither: it
-            // is set, not sent into the turn, so the choice is not offered.
-            if running, aim == nil,
-               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-            {
+            // above the card, unless held sideways: then in its row.
+            if offersMode, !sideways {
                 sendMode
                     .transition(.rise(reduced: reduceMotion))
             }
@@ -80,7 +75,9 @@ struct Composer: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            if aim == .goal || model.state.planning {
+            // held sideways with the keyboard up the line steps aside: the
+            // flag of Set Goal, or the placeholder, still says what it is.
+            if aim == .goal || model.state.planning, !sideways {
                 purpose
                     .transition(.rise(reduced: reduceMotion))
             }
@@ -105,45 +102,6 @@ struct Composer: View {
     /// When words sent during a turn arrive. Two small segments, except at
     /// accessibility sizes, where a segment cannot hold its words: a menu
     /// then, which says the choice in full.
-    @ViewBuilder private var sendMode: some View {
-        let picker = Picker("Send", selection: $mode) {
-            Text("Steer Now").tag(Command.InputMode.steer)
-            Text("After This Turn").tag(Command.InputMode.queue)
-        }
-        if typeSize.isAccessibilitySize {
-            picker
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("send-mode")
-                .frame(minHeight: 44)
-        } else {
-            picker
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(maxWidth: 280)
-        }
-    }
-
-    /// A question waits, and the banner that says so stepped aside for
-    /// the keyboard: the way to it stays in the card, beside the plus.
-    /// The field lets the keyboard go first, so the sheet takes it, and
-    /// the draft stays where it is (#1542).
-    private func answerButton(_ answer: @escaping () -> Void) -> some View {
-        Button {
-            focused = false
-            answer()
-        } label: {
-            Image(systemName: "questionmark.bubble.fill")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.waiting)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Answer")
-        .accessibilityHint("Opens the question waiting for you")
-        .accessibilityIdentifier("composer-answer")
-    }
-
     /// The plus: what a message or the page can take.
     private var adding: some View {
         // one way in to everything a message or the page can take:
@@ -249,9 +207,15 @@ struct Composer: View {
         let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
         return ComposerCard(
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
-            compact: compact
+            // held sideways at accessibility sizes even one line over the
+            // controls is more than the keyboard leaves: one row (#1688).
+            compact: compact || sideways && typeSize.isAccessibilitySize
         ) {
             adding
+            if offersMode, sideways {
+                sendModeButton
+                    .transition(.opacity)
+            }
             if let answer {
                 answerButton(answer)
                     .transition(.opacity)
@@ -508,5 +472,82 @@ struct Thumbnail: View {
             .foregroundStyle(.white, .black.opacity(0.6))
             .offset(x: 6, y: -6)
         }
+    }
+}
+
+/// What steps into the card's row when the bar is short of height.
+private extension Composer {
+    /// Whether when the words arrive can be chosen: during a turn, for
+    /// words or images. an image handed back by Edit can wait for the
+    /// turn's end as well as words can. a goal is neither: it is set, not
+    /// sent into the turn.
+    var offersMode: Bool {
+        model.state.isRunning && aim == nil
+            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
+    /// Typing on a phone held sideways: the keyboard leaves the bar a
+    /// strip, so what stands above the card moves into its row (#1688).
+    var sideways: Bool {
+        focused && heightClass == .compact
+    }
+
+    /// When the words arrive, as a button of the card's row: its symbol
+    /// says the choice, its menu changes it.
+    var sendModeButton: some View {
+        Menu {
+            Picker("Send", selection: $mode) {
+                Label("Steer Now", systemImage: "arrow.turn.down.right").tag(Command.InputMode.steer)
+                Label("After This Turn", systemImage: "clock").tag(Command.InputMode.queue)
+            }
+        } label: {
+            Image(systemName: mode == .steer ? "arrow.turn.down.right" : "clock")
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .tint(Theme.inkDim)
+        .accessibilityLabel("Send")
+        .accessibilityValue(mode == .steer ? "Steer Now" : "After This Turn")
+        .accessibilityIdentifier("send-mode")
+    }
+
+    @ViewBuilder var sendMode: some View {
+        let picker = Picker("Send", selection: $mode) {
+            Text("Steer Now").tag(Command.InputMode.steer)
+            Text("After This Turn").tag(Command.InputMode.queue)
+        }
+        if typeSize.isAccessibilitySize {
+            picker
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("send-mode")
+                .frame(minHeight: 44)
+        } else {
+            picker
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(maxWidth: 280)
+        }
+    }
+
+    /// A question waits, and the banner that says so stepped aside for
+    /// the keyboard: the way to it stays in the card, beside the plus.
+    /// The field lets the keyboard go first, so the sheet takes it, and
+    /// the draft stays where it is (#1542).
+    func answerButton(_ answer: @escaping () -> Void) -> some View {
+        Button {
+            focused = false
+            answer()
+        } label: {
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.waiting)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Answer")
+        .accessibilityHint("Opens the question waiting for you")
+        .accessibilityIdentifier("composer-answer")
     }
 }

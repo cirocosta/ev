@@ -31,13 +31,36 @@ final class LargeTypeComposerTests: XCTestCase {
 
     /// `element` can be brought on screen, above the keyboard, by scrolling
     /// at most a few times, and then tapped; and it is a finger's size.
+    /// The top of the keyboard as drawn, suggestions included: the
+    /// gallery's `keyboard-top` reads it from the system, as the keyboard
+    /// element stops under the suggestions (#1688). The window's bottom
+    /// while no keyboard is up.
+    private func keyboardTop(_ app: XCUIApplication) -> CGFloat {
+        let bottom = app.windows.firstMatch.frame.maxY
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return bottom }
+        let drawn = (app.descendants(matching: .any)["keyboard-top"].value as? String).flatMap(Double.init)
+        return min(keyboard.frame.minY, drawn.map { CGFloat($0) } ?? bottom)
+    }
+
+    /// `element` can be brought fully into view, between the bar and the
+    /// keyboard as drawn, by scrolling at most a few times; it can be
+    /// tapped there; and it is a finger's size.
     private func reach(_ element: XCUIElement, in app: XCUIApplication, _ what: String, size: Bool = true) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), "\(what) is missing")
+        let bar = app.navigationBars.firstMatch
         func visible() -> Bool {
-            let keyboard = app.keyboards.firstMatch
-            let top = keyboard.exists ? keyboard.frame.minY : app.windows.firstMatch.frame.maxY
-            return element.isHittable && element.frame.maxY <= top + 1
-                && app.windows.firstMatch.frame.contains(element.frame)
+            let top = bar.exists ? bar.frame.maxY : app.windows.firstMatch.frame.minY
+            let bottom = keyboardTop(app)
+            let frame = element.frame
+            // what is taller than the space left, as a long failure at
+            // the largest size held sideways, fills that space instead,
+            // above the page's bottom margin.
+            let fits = frame.height <= bottom - top
+            let inView = fits
+                ? frame.minY >= top - 1 && frame.maxY <= bottom + 1
+                : frame.minY <= top + 1 && frame.maxY >= bottom - 16
+            return element.isHittable && inView && app.windows.firstMatch.frame.contains(frame)
         }
         // a menu that just closed may still cover it for a moment.
         let settle = Date().addingTimeInterval(2)
@@ -45,31 +68,26 @@ final class LargeTypeComposerTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
         // the new session page scrolls; a session's bar does not. the
-        // drag starts at the page's edge, above the keyboard and beside
-        // the field, which would scroll its own words instead.
+        // drag starts between the bar and the keyboard as drawn, beside
+        // the field, which would scroll its own words.
         let page = app.scrollViews["new-session-page"]
-        for _ in 0 ..< 3 where !visible() && page.exists {
-            let keyboard = app.keyboards.firstMatch
-            let bottom = keyboard.exists ? min(keyboard.frame.minY, page.frame.maxY) : page.frame.maxY
-            let height = bottom - page.frame.minY
+        for _ in 0 ..< 6 where !visible() && page.exists {
+            let top = bar.exists ? bar.frame.maxY : page.frame.minY
+            let height = keyboardTop(app) - top
             let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            let start = window.withOffset(CGVector(dx: page.frame.minX + 12, dy: page.frame.minY + height * 0.8))
+            // on the card's glass, left of its words: the page's margin
+            // held sideways is safe area, which the scroll view leaves.
+            let field = composer(app).frame
+            let x = field.minX.isFinite ? field.minX - 8 : page.frame.midX
+            let start = window.withOffset(CGVector(dx: x, dy: top + height * 0.85))
             start.press(
-                forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -height * 0.6)),
+                forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -height * 0.35)),
                 withVelocity: .slow, thenHoldForDuration: 0.1
             )
         }
-        // held sideways, the software keyboard draws its suggestions
-        // above the frame it reports, and the page's inset ends at that
-        // frame: what sits under them is a known gap, not checked here.
-        let sideways = XCUIDevice.shared.orientation.isLandscape && app.keyboards.firstMatch.exists
-        XCTExpectFailure(
-            "held sideways, the keyboard's suggestions cover the bottom",
-            enabled: sideways,
-            strict: false
-        ) {
-            XCTAssertTrue(visible(), "\(what) cannot be reached: \(element.frame)")
-        }
+        XCTAssertTrue(
+            visible(), "\(what) is not fully in view: \(element.frame), keyboard drawn from \(keyboardTop(app))"
+        )
         if size {
             XCTAssertGreaterThanOrEqual(
                 min(element.frame.width, element.frame.height), 43.5, "\(what) is too small"
@@ -155,6 +173,7 @@ final class LargeTypeComposerTests: XCTestCase {
         reach(steer, in: app, "the choice of when it arrives, \(label)", size: mode.exists)
         keep("composer-\(label)-typed")
 
+        reach(app.buttons["Add"].firstMatch, in: app, "Add, \(label)")
         app.buttons["Add"].firstMatch.tap()
         // the system's menu, at the largest size held sideways, is taller
         // than the screen: it scrolls to bring Goal down.
@@ -165,7 +184,11 @@ final class LargeTypeComposerTests: XCTestCase {
         }
         goal.tap()
         reach(app.buttons["Set Goal"].firstMatch, in: app, "Set Goal, \(label)")
-        reach(app.buttons["Cancel"].firstMatch, in: app, "Cancel the goal, \(label)", size: false)
+        // held sideways the goal's line steps aside while typing; Set
+        // Goal's flag says what it is.
+        if !XCUIDevice.shared.orientation.isLandscape {
+            reach(app.buttons["Cancel"].firstMatch, in: app, "Cancel the goal, \(label)", size: false)
+        }
         keep("composer-\(label)-goal")
         XCTAssertTrue(
             (field.value as? String)?.hasPrefix("Read the failing archive test") == true, "the draft stays, \(label)"
