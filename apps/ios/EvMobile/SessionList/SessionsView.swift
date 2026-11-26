@@ -46,8 +46,8 @@ struct SessionsView: View {
         let searchable = model.loaded && (count > 0 || !search.isEmpty)
         // one projection of scope and search, before rows go by day: the
         // sections, Select and the empty state all read it (#1544).
-        let (needs, runs, rests) = (filtered(model.attention), filtered(model.running), filtered(model.rest))
-        let hasMatches = !needs.isEmpty || !runs.isEmpty || !rests.isEmpty
+        let shown = model.sessions.sections(in: scope, query: search)
+        let hasMatches = !shown.isEmpty
         List(selection: Bindable(bulk).picked) {
             if !bulk.selecting, case let .machine(url) = scope,
                let index = model.machines.firstIndex(where: { $0.id == url })
@@ -81,10 +81,10 @@ struct SessionsView: View {
                 .errorDetail(failure, hint: "Dismisses this message")
             }
             // live sessions get the weight Mail gives unread mail, without a dot.
-            section("Needs you", needs, prominent: true)
-            section("Running", runs, prominent: true)
+            section("Needs you", shown.needs, prominent: true)
+            section("Running", shown.running, prominent: true)
             // by day, as Mail and Messages date what is behind you.
-            let rest = Days().sections(of: rests)
+            let rest = Days().sections(of: shown.rest)
             section("Today", rest.today)
             section("Yesterday", rest.yesterday)
             section("Earlier", rest.earlier)
@@ -112,7 +112,7 @@ struct SessionsView: View {
             settled = true
             model.holdingOrder = false
         }
-        .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
+        .sensoryFeedback(.warning, trigger: model.sessions.count(where: \.needsAttention)) { old, new in new > old }
         .overlay {
             ScopePlaceholder(model: model, scope: scope, title: title, query: search, hasMatches: hasMatches, new: new)
         }
@@ -158,7 +158,7 @@ struct SessionsView: View {
                 Text(SessionMenu.blockedMessage(blocked.stop.children.count))
             }
         }
-        .modifier(BulkSelect(model: model, shown: needs + runs + rests, bulk: bulk))
+        .modifier(BulkSelect(model: model, shown: shown.needs + shown.running + shown.rest, bulk: bulk))
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
@@ -240,10 +240,6 @@ struct SessionsView: View {
         } else {
             false
         }
-    }
-
-    private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
-        list.shown(in: scope, query: search)
     }
 
     @ViewBuilder
