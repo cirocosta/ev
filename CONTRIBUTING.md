@@ -163,12 +163,14 @@ again.
 Run the subscriber drop benchmark separately on a quiet machine with at
 least two available CPUs so the publisher and teardown threads can run
 concurrently. Each `EV_FANOUT_DROP` row reports p95 and p99 teardown
-latency in nanoseconds. The teardown thread starts its timer after
-observing the publisher's start marker. The `during_walk` percentiles
-cover drops timed near the start of the sender walk that pass an overlap
-check while the publisher holds the registry lock. Timing includes the
-check's atomic read. The benchmark counts attempts that miss the walk.
-The idle control has the same watcher count and a queued frame.
+latency in nanoseconds. The teardown thread waits for the publisher's
+start marker before starting its timer. The `walk_observed` row covers
+drops whose phase check still sees an active sender walk. The check's
+atomic read occurs within the timer, before teardown can attempt the
+registry lock. The publisher can finish the walk in that interval.
+The idle row uses controls from the same accepted pairs, with the same
+watcher count and a queued frame. Both rows count all attempted pairs
+after warmup, including misses where the phase check did not see the walk.
 
 ```sh
 cargo test --release -p ev-session --features perf --lib -- \
