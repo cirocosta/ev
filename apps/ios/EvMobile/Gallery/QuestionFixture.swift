@@ -8,7 +8,8 @@
     /// does (#1547, #1569). A message sent meanwhile is recorded queued; an
     /// answer is recorded, then the queued message is delivered and the
     /// turn ends. `EV_QUESTION_FIXTURE=1` opens it in place of the app;
-    /// `refuse` refuses the first answer, and `hold` takes answers, each
+    /// `cancel` cancels the first answer and `refuse` refuses it.
+    /// `hold` takes answers, each
     /// after five seconds, long enough to close the sheet and open it again; `elsewhere` withdraws the
     /// question, as another client would, once a choice is made in the
     /// open sheet; `replay` starts the journal over in the same life once
@@ -60,8 +61,9 @@
             }
             .task {
                 guard model == nil else { return }
-                let held = Self.mode == "refuse" || Self.mode == "hold"
-                let server = Server(refusals: Self.mode == "refuse" ? 1 : 0, answerDelay: .seconds(held ? 5 : 0))
+                let interrupted = Self.mode == "refuse" || Self.mode == "cancel"
+                let held = interrupted || Self.mode == "hold"
+                let server = Server(refusals: interrupted ? 1 : 0, answerDelay: .seconds(held ? 5 : 0))
                 (self.server, model) = (server, server.session())
                 if Self.mode == "relineage" {
                     await server.startOverInAnotherLife()
@@ -204,6 +206,9 @@
                     try await Task.sleep(for: answerDelay)
                     if refusals > 0 {
                         refusals -= 1
+                        if QuestionFixture.mode == "cancel" {
+                            throw URLError(.cancelled)
+                        }
                         throw EvError(status: 503, code: "unavailable", message: "The server is busy.")
                     }
                     let options = answers.first?.options.map(String.init).joined(separator: ",") ?? ""

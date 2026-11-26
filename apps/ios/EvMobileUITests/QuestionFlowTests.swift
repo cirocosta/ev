@@ -243,6 +243,29 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
     }
 
+    func testACancelledAnswerKeepsTheSheetAndCanBeSentAgain() {
+        let app = launch("cancel")
+        app.buttons.containing(.staticText, identifier: "Answer").firstMatch.tap()
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        app.buttons["Blue"].firstMatch.tap()
+        let words = app.textViews["own-words-0"].exists ? app.textViews["own-words-0"] : app.textFields["own-words-0"]
+        words.tap()
+        words.typeText("Keep these words")
+        send.tap()
+        XCTAssertFalse(send.isEnabled, "the answer should be sending")
+        let editable = NSPredicate { _, _ in send.exists && send.isEnabled }
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: editable, evaluatedWith: nil)], timeout: 10), .completed)
+        XCTAssertEqual(send.label, "Send Answer")
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isSelected)
+        XCTAssertEqual(words.value as? String, "Keep these words")
+        keep("cancelled-answer-ready-to-retry", of: app)
+        send.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10), "only the accepted retry closes the sheet")
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
+        keep("cancelled-answer-retry-accepted", of: app)
+    }
+
     /// #1547: a refused answer keeps its edits and says why, closed and
     /// opened again, and is sent again from there.
     func testARefusedAnswerWaitsForARetry() {
