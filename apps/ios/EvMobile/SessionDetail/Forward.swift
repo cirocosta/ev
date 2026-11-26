@@ -178,6 +178,7 @@ struct ForwardSheet: View {
     let forwarded: Forwarded
     @Environment(SessionsModel.self) private var sessions
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var note = ""
     @State private var sent = false
     @State private var query = ""
@@ -213,6 +214,7 @@ struct ForwardSheet: View {
                         ForEach(targets, id: \.ref) { session in
                             Button { send(to: session) } label: {
                                 SessionRow(session: session, showsMachine: sessions.machines.count > 1)
+                                    .padding(.vertical, Space.tight)
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
@@ -263,7 +265,7 @@ struct ForwardSheet: View {
                     Button(role: .close) { dismiss() }
                 }
             }
-            .animation(.smooth, value: attempt?.state)
+            .animation(Motion.arrive(reduceMotion), value: attempt?.state)
             .sensoryFeedback(.success, trigger: sent)
             .onChange(of: outcome) {
                 if outcome == .delivered {

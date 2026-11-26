@@ -233,7 +233,7 @@ private struct Shimmer: ViewModifier {
 
     func body(content: Content) -> some View {
         if reduceMotion {
-            content.opacity(active ? 0.6 : 1)
+            content
         } else {
             TimelineView(.animation(paused: !active)) { context in
                 // a small, wrapping time keeps float precision on the gpu;

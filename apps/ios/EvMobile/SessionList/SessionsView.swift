@@ -6,6 +6,7 @@ struct SessionsView: View {
     let model: SessionsModel
     let scope: Scope
     let new: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     /// Whether the list rests; the order is released a moment after.
     @State private var settled = true
@@ -53,7 +54,7 @@ struct SessionsView: View {
             {
                 MachineCard(machine: model.machines[index], name: model.label(index))
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: Space.card, bottom: 6, trailing: Space.card))
+                    .summaryRowInsets()
             }
             if bulk.selecting {
                 Text("Only idle sessions can be archived together. Open one that is working to archive it.")
@@ -68,7 +69,7 @@ struct SessionsView: View {
                 // what a person did and did not go through: said as that,
                 // and theirs to dismiss.
                 Button {
-                    withAnimation { model.failure = nil }
+                    withAnimation(Motion.arrive(reduceMotion)) { model.failure = nil }
                 } label: {
                     Label(failure.summary, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
@@ -89,10 +90,10 @@ struct SessionsView: View {
             section("Earlier", rest.earlier)
         }
         .listStyle(.plain)
-        .listSectionSpacing(16)
+        .listSectionSpacing(Space.card)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
-        .animation(.snappy, value: model.sessions.map(\.ref))
+        .animation(Motion.toggle(reduceMotion), value: model.sessions.map(\.ref))
         .onScrollPhaseChange { _, phase in
             if phase != .idle {
                 model.holdingOrder = true
@@ -264,7 +265,7 @@ struct SessionsView: View {
                     }
                     .navigationLinkIndicatorVisibility(.hidden)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: Space.card, bottom: 6, trailing: Space.card))
+                    .summaryRowInsets()
                     .listRowSeparator(.hidden, edges: .top)
                     .listRowSeparatorTint(Theme.border, edges: .bottom)
                     .tag(s.pickTag)
@@ -355,8 +356,9 @@ struct SessionRow: View {
             VStack(alignment: .leading, spacing: Space.tight) {
                 line {
                     Text(session.displayTitle)
-                        .font(prominent ? .headline : .body.weight(.medium))
-                        .lineLimit(2)
+                        .font(prominent ? .headline : .summaryTitle)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(stacked ? nil : 2)
                     if !stacked {
                         Spacer(minLength: Space.close)
                     }
@@ -368,14 +370,13 @@ struct SessionRow: View {
                             .monospacedDigit()
                     }
                 }
-                // what a session at work does changes every few seconds:
-                // it has one line and changes in place, so the row keeps
-                // its height and the rows under it their places.
+                // reserve both lines at large sizes so live text does not
+                // move the other session rows.
                 if session.isAtWork {
                     Text(detail ?? "Working")
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkDim)
-                        .lineLimit(1)
+                        .lineLimit(stacked ? 2 : 1, reservesSpace: true)
                         .contentTransition(.opacity)
                 } else if let preview = detail ?? session.said.map({ String(inlineMarkdown($0).characters) }) {
                     // what it needs, why it stopped, or what it did.
@@ -384,24 +385,25 @@ struct SessionRow: View {
                         .foregroundStyle(session.setback == nil ? Theme.inkDim : Theme.failed)
                         .lineLimit(2)
                 }
-                HStack(spacing: Space.tight) {
+                line {
                     // a goal still to be reached: the session is not done
                     // with what it was set to do, whatever its last turn.
                     if let standing = Self.goal(session.goal) {
                         Label(standing, systemImage: "flag")
                             .labelStyle(.titleAndIcon)
                         // a separator is decoration: it may be faint.
-                        Text("·").foregroundStyle(Theme.faint)
+                        if !stacked {
+                            Text("·").foregroundStyle(Theme.faint)
+                        }
                     }
                     Text(place)
-                        .lineLimit(1)
+                        .lineLimit(stacked ? 2 : 1)
                         .truncationMode(.middle)
                 }
                 .font(.footnote)
                 .foregroundStyle(Theme.inkDim)
             }
         }
-        .padding(.vertical, Space.tight)
     }
 
     /// A goal that still stands, in a word; nil for none, and for one that

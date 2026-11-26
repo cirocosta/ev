@@ -7,7 +7,7 @@ struct NewSessionHeading: View {
 
     var body: some View {
         Text(title)
-            .font(.title3.weight(.semibold))
+            .font(.detailTitle)
             .padding(.horizontal, 32)
             .accessibilityAddTraits(.isHeader)
             .contentTransition(.opacity)

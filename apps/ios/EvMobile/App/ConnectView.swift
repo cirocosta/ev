@@ -119,7 +119,7 @@ struct ConnectView: View {
                         if connecting {
                             ProgressView().tint(Theme.onAccent)
                         } else {
-                            Text("Connect").font(.body.weight(.semibold))
+                            Text("Connect").font(.body.weight(.semibold)).foregroundStyle(Theme.onAccent)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -132,7 +132,6 @@ struct ConnectView: View {
                 .background { Theme.background.ignoresSafeArea() }
             }
             .onAppear {
-                focus = .address
                 finder.known = Set(model.clients.map(\.endpoint.baseURL))
                 finder.start()
             }
@@ -146,7 +145,7 @@ struct ConnectView: View {
                 withAnimation(Motion.toggle(reduceMotion)) { looking = false }
             }
             .animation(Motion.arrive(reduceMotion), value: finder.offers)
-            .animation(.snappy, value: more)
+            .animation(Motion.toggle(reduceMotion), value: more)
             // an offer from a link or a scan fills the fields; the person
             // still taps Connect.
             .task(id: model.pairing) {

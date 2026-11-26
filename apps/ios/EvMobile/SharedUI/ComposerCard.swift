@@ -65,7 +65,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         .animation(Motion.toggle(reduceMotion), value: text.isEmpty)
         // one spring for the whole card: the field rises, the controls
         // part, and the corners follow, as one movement.
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: compact)
+        .animation(Motion.toggle(reduceMotion), value: compact)
     }
 
     /// At accessibility sizes two lines, and fewer on a phone held

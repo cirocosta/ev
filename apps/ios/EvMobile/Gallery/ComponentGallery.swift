@@ -17,9 +17,19 @@
             ProcessInfo.processInfo.environment["EV_GALLERY"] != nil
         }
 
+        static var captureScheme: ColorScheme? {
+            switch ProcessInfo.processInfo.environment["EV_GALLERY_APPEARANCE"] {
+            case "light": .light
+            case "dark": .dark
+            default: nil
+            }
+        }
+
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice, thinking, diff, changes
+            case browseRows = "browse-rows"
             case toolDetails = "tool-details"
+            case planReview = "plan-review"
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
@@ -27,6 +37,7 @@
             case githubGone = "github-gone", githubDraftUnsaved = "github-draft-unsaved"
             case githubDraftCleanup = "github-draft-cleanup", githubDraftSaving = "github-draft-saving"
             case githubDraftTyping = "github-draft-typing"
+            case githubIssueSelection = "github-issue-selection"
             case question, questionShort = "question-short"
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
@@ -44,9 +55,11 @@
             var title: String {
                 switch self {
                 case .tokens: "Tokens"
+                case .browseRows: "Browse Rows"
                 case .tools: "Tool Runs"
                 case .toolDetails: "Tool Details"
                 case .plan: "Plans"
+                case .planReview: "Plan Review"
                 case .agents: "Subagents"
                 case .voice: "Voice"
                 case .archiveBlocked: "Archive, Subagents Running"
@@ -65,6 +78,7 @@
                 case .githubDraftCleanup: "GitHub Draft, Posted but Not Cleared"
                 case .githubDraftSaving: "GitHub Draft, Saving"
                 case .githubDraftTyping: "GitHub Draft, Type and Close"
+                case .githubIssueSelection: "GitHub Issue Selection"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
                 case .recovered: "Recovered Message"
@@ -106,8 +120,14 @@
         }
 
         private func page(_ section: Section) -> AnyView? {
+            if section == .browseRows {
+                return AnyView(NavigationStack { BrowseRowsGallery().navigationTitle(section.title) })
+            }
             if let part = SessionsGallery.Part(rawValue: section.rawValue) {
                 return AnyView(SessionsGallery(part: part))
+            }
+            if let part = JiraGallery.Part(rawValue: section.rawValue) {
+                return AnyView(JiraGallery(part: part, framed: false))
             }
             return ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
         }
@@ -129,6 +149,7 @@
                         }
                     }
                     .padding(Space.block + 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background { Theme.background.ignoresSafeArea() }
                 .navigationTitle("Components")
@@ -141,6 +162,7 @@
         @ViewBuilder private func content(_ section: Section) -> some View {
             switch section {
             case .tokens: Tokens()
+            case .browseRows: BrowseRowsGallery().frame(height: 460)
             case .archiveBlocked, .archiveMoved, .archiveLegacy:
                 ArchiveGallery.Part(rawValue: section.rawValue).map(ArchiveGallery.init)
             case .tools:
@@ -163,12 +185,13 @@
                     }
                 }
             case .plan: planStates
+            case .planReview: PlanReviewGallery(client: model.client)
             case .toolDetails: toolDetailStates
             case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
-                JiraGallery.Part(rawValue: section.rawValue).map(JiraGallery.init)
+                JiraGallery.Part(rawValue: section.rawValue).map { JiraGallery(part: $0) }
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
-                 .githubDraftSaving, .githubDraftTyping:
+                 .githubDraftSaving, .githubDraftTyping, .githubIssueSelection:
                 GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
             case .question, .questionShort:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
@@ -285,8 +308,8 @@
         private func state(_ name: String, @ViewBuilder _ row: () -> some View) -> some View {
             VStack(alignment: .leading, spacing: Space.tight) {
                 Text(name.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.faint)
+                    .font(.eyebrow)
+                    .foregroundStyle(Theme.inkDim)
                 row()
             }
         }
@@ -294,15 +317,21 @@
 
     /// The design's tokens: colours, type and spacing.
     private struct Tokens: View {
+        @ScaledMetric(relativeTo: .caption2) private var swatchWidth = 72.0
+
         var body: some View {
             let colors: [(String, Color)] = [
                 ("background", Theme.background), ("raised", Theme.raised), ("ink", Theme.ink),
                 ("inkDim", Theme.inkDim), ("faint", Theme.faint), ("border", Theme.border), ("fill", Theme.fill),
                 ("fillStrong", Theme.fillStrong), ("running", Theme.running), ("waiting", Theme.waiting),
                 ("failed", Theme.failed), ("accent", .accentColor),
+                ("planMode", Theme.planMode), ("goalMode", Theme.goalMode), ("onAccent", Theme.onAccent),
             ]
             VStack(alignment: .leading, spacing: Space.block) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: Space.close)], spacing: Space.close) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: swatchWidth), spacing: Space.close)],
+                    spacing: Space.close
+                ) {
                     ForEach(colors, id: \.0) { name, color in
                         VStack(spacing: Space.tight) {
                             RoundedRectangle(cornerRadius: Radius.card)
@@ -314,10 +343,13 @@
                     }
                 }
                 VStack(alignment: .leading, spacing: Space.tight) {
-                    Text("body: what the agent says").font(.body)
-                    Text("aside: a run of tool calls").font(.aside).foregroundStyle(Theme.inkDim)
-                    Text("footnote: one call").font(.footnote)
-                    Text("meta: times and keys").font(.meta).foregroundStyle(Theme.inkDim)
+                    Text("Document title").font(.detailTitle)
+                    Text("Summary row title").font(.summaryTitle)
+                    Text("Body prose and composer").font(.body)
+                    Text("Preview and activity summary").font(.subheadline).foregroundStyle(Theme.inkDim)
+                    Text("Metadata and timestamps").font(.footnote).foregroundStyle(Theme.inkDim)
+                    Text("src/layout.swift").font(.footnote.monospaced())
+                    Text("Status label").font(.caption.weight(.semibold)).foregroundStyle(Theme.inkDim)
                 }
                 .foregroundStyle(Theme.ink)
                 HStack(alignment: .bottom, spacing: Space.close) {
@@ -396,6 +428,24 @@
         )
         static let toolDetails: [(title: String, tool: ToolItem)] = [
             ("File search · directory missing", missingDirectory),
+            ("Other tool · structured arguments", item(
+                call("fetch_preview", ["file": "reports/summary.txt", "lines": 3]),
+                result: "Three lines available."
+            )),
+            ("Goal · working", item(
+                call("get_goal", [:]),
+                result: #"{"goal":{"status":"working","objective":"Confirm the Plan handoff","used":0,"budget":8}}"#
+            )),
+            ("Session settings", item(
+                call("session_self", [:]),
+                result: #"{"session":{"machine":"Gallery Mac"},"model":"fixture-model","active_children":0}"#
+            )),
+            ("Shell · long command and working directory", item(call("shell", [
+                "command": """
+                if test -e .ev.local/plans/12be754e5b6c0b4d3fd671781a5b08a8.md; then echo EXISTS; else echo MISSING; fi
+                """,
+                "cwd": "/home/developer/.local/state/ev/sessions/general/12be754e5b6c0b4d3fd671781a5b08a8",
+            ]), result: shellResult(output: "MISSING", exit: 0))),
             ("File search · matches", item(call("grep_files", [
                 "query": "startSession", "path": "apps/ios", "include": "*.swift",
             ]), result: "SessionList/NewSessionView.swift:82: startSession()")),
@@ -419,6 +469,13 @@
                 result: shellResult(output: "", exit: 0)
             )),
             ("Shell · long output", longOutput),
+            ("Goal · done", item(
+                call("update_goal", ["status": "complete"]),
+                result: """
+                {"goal":{"status":"complete","objective":"Confirm the Plan handoff",
+                "reason":"The plan matched the draft."}}
+                """
+            )),
             (
                 "Browser",
                 item(call("browser", ["action": "navigate", "url": "https://example.com"]), result: "Page loaded.")
@@ -444,10 +501,6 @@
                     result: "Returned three sessions."
                 )
             ),
-            ("Other tool · structured arguments", item(
-                call("fetch_preview", ["file": "reports/summary.txt", "lines": 3]),
-                result: "Three lines available."
-            )),
         ]
 
         static let missingDirectory: ToolItem = {

@@ -8,7 +8,7 @@ private struct RGB {
 
 /// The palette's colors as the app resolves them, in one appearance.
 @MainActor
-private func rgb(_ name: String, dark: Bool, high: Bool) throws -> RGB {
+private func rgb(_ name: String, dark: Bool, high: Bool, over surface: RGB? = nil) throws -> RGB {
     let traits = UITraitCollection { t in
         t.userInterfaceStyle = dark ? .dark : .light
         t.accessibilityContrast = high ? .high : .normal
@@ -16,7 +16,8 @@ private func rgb(_ name: String, dark: Bool, high: Bool) throws -> RGB {
     let color = try #require(UIColor(named: name, in: .main, compatibleWith: traits))
     var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
     try #require(color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a))
-    return RGB(r: r, g: g, b: b)
+    let resolved = RGB(r: r, g: g, b: b)
+    return surface.map { over(resolved, a, $0) } ?? resolved
 }
 
 /// WCAG relative luminance: each sRGB channel, 0...1, linearized first.
@@ -68,4 +69,38 @@ func metadataInkIsReadableOnItsSurfaces(dark: Bool, high: Bool) throws {
         #expect(readable >= 4.5, "InkDim on \(name), dark \(dark), high \(high): \(readable)")
         #expect(ratio(faint, surface) < 4.5, "Faint on \(name) reads well enough to be text")
     }
+}
+
+@MainActor
+@Test(arguments: [(false, false), (true, false), (false, true), (true, true)])
+func toolAndGitHubLabelsKeepContrastOverTint(dark: Bool, high: Bool) throws {
+    let page = try rgb("Background", dark: dark, high: high)
+    let raised = try rgb("Raised", dark: dark, high: high)
+    let ink = try rgb("Ink", dark: dark, high: high)
+    let dim = try rgb("InkDim", dark: dark, high: high)
+    for backdrop in [page, raised] {
+        for name in ["Running", "Failed", "PlanMode", "InkDim"] {
+            let tint = try rgb(name, dark: dark, high: high)
+            let contrast = ratio(ink, over(tint, 0.14, backdrop))
+            #expect(contrast >= 4.5, "GitHub \(name) chip: \(contrast)")
+        }
+        let fill = try rgb("Fill", dark: dark, high: high, over: backdrop)
+        #expect(ratio(dim, fill) >= 4.5, "tool detail metadata")
+    }
+    let picker = try rgb("FillStrong", dark: dark, high: high, over: page)
+    #expect(ratio(dim, picker) >= 3, "New Session picker chevron")
+}
+
+@MainActor
+@Test(arguments: [(false, false), (true, false), (false, true), (true, true)])
+func modeAndAttentionTextHaveReadablePalettePairs(dark: Bool, high: Bool) throws {
+    let page = try rgb("Background", dark: dark, high: high)
+    let onAccent = try rgb("OnAccent", dark: dark, high: high)
+    for name in ["PlanMode", "GoalMode", "AccentColor", "Failed"] {
+        let tint = try rgb(name, dark: dark, high: high)
+        #expect(ratio(tint, page) >= 4.5, "\(name) label on paper")
+        #expect(ratio(onAccent, tint) >= 4.5, "label on solid \(name)")
+    }
+    let waiting = try rgb("Waiting", dark: dark, high: high)
+    #expect(ratio(waiting, page) >= 4.5, "Waiting text on paper")
 }

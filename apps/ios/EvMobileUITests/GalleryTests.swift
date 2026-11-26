@@ -9,21 +9,26 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     static let all = [
-        "tokens", "tools", "tool-details", "plan", "agents", "voice", "thinking", "diff", "changes", "jira",
+        "tokens", "browse-rows", "tools", "tool-details", "plan", "plan-review", "agents", "voice", "thinking",
+        "diff", "changes",
+        "jira",
         "jira-ticket",
         "jira-retry", "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item",
         "github-gone", "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved",
         "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
-        "github-warm-more",
+        "github-warm-more", "github-issue-selection",
         "errors", "github-draft-saving", "github-draft-typing",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
-    private func open(_ section: String, size: String? = nil) -> XCUIApplication {
+    private func open(_ section: String, size: String? = nil, appearance: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": section]
+        if let appearance {
+            app.launchEnvironment["EV_GALLERY_APPEARANCE"] = appearance
+        }
         if let size {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
         }
@@ -99,6 +104,115 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Raw Arguments"].waitForExistence(timeout: 5))
     }
 
+    func testStructuredToolShowsFieldsAndKeepsRawJSON() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("tool-details")
+        XCTAssertTrue(app.staticTexts["file"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["reports/summary.txt"].exists)
+        XCTAssertTrue(app.staticTexts["lines"].exists)
+        XCTAssertTrue(app.staticTexts["3"].exists)
+        XCTAssertTrue(app.staticTexts["Three lines available."].exists)
+        let json = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "\"file\"")).firstMatch
+        XCTAssertFalse(json.exists)
+        app.buttons.matching(identifier: "Raw Tool Details").element(boundBy: 1).tap()
+        app.buttons["Raw Arguments"].tap()
+        XCTAssertTrue(app.navigationBars["Raw Arguments"].waitForExistence(timeout: 5))
+        XCTAssertTrue(json.waitForExistence(timeout: 5))
+    }
+
+    func testGoalAndSessionResultsHaveNativeLabels() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("tool-details")
+        XCTAssertTrue(app.staticTexts["Working"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Confirm the Plan handoff"].exists)
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["Gallery Mac"].exists)
+        XCTAssertTrue(app.staticTexts["fixture-model"].exists)
+        XCTAssertTrue(app.staticTexts["No active subagents"].exists)
+        let json = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "\"active_children\""))
+        XCTAssertFalse(json.firstMatch.exists)
+    }
+
+    func testLongPlanCanOpenInlineFeedbackAtAccessibilitySize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("plan-review", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.buttons["Review Plan"].tap()
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        let paragraph = app.textViews.matching(NSPredicate(format: "value == %@", "Café")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
+        keep("long-plan-first-viewport")
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        let quote = app.staticTexts["plan-comment-quote"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertEqual(quote.label, "Café")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Plan"].exists)
+        keep("long-plan-comment-keyboard")
+        app.buttons["Cancel Comment"].tap()
+        XCTAssertTrue(quote.waitForNonExistence(timeout: 5))
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).doubleTap()
+        let comment = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Comment")).firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
+        comment.tap()
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertEqual(quote.label, "Café")
+    }
+
+    func testPlanCommentStaysAboveTheKeyboard() {
+        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
+        let app = open("plan-review")
+        app.buttons["Review Plan"].tap()
+        let paragraph = app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "Check case 1.")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        let note = app.descendants(matching: .any)["plan-comment-note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        let keyboard = app.keyboards.firstMatch
+        let keyboardShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            keyboard.exists && keyboard.frame.height > 150 && keyboard.frame.intersects(app.frame)
+        }, object: nil)
+        guard XCTWaiter.wait(for: [keyboardShown], timeout: 5) == .completed else {
+            return XCTFail("The software keyboard did not appear")
+        }
+        note.typeText("Include a rollback step.")
+        let send = app.buttons["Send Feedback"]
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
+        XCTAssertTrue(app.navigationBars["Plan"].exists)
+        keep("plan-comment-standard-keyboard")
+        send.tap()
+        XCTAssertTrue(app.navigationBars["Plan"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Review Plan"].isHittable)
+    }
+
+    func testIssueSelectionSurvivesAPageRebuild() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-selection")
+        let first = app.buttons["item-11"].firstMatch
+        let second = app.buttons["item-22"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        if !second.exists {
+            app.buttons["load-more"].firstMatch.tap()
+        }
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        app.buttons["select-github-issues"].firstMatch.tap()
+        first.tap()
+        second.tap()
+        app.buttons["Refresh Issue List"].tap()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 10), "refresh should remove the loaded page two")
+        let hidden = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "outside loaded pages"))
+            .firstMatch
+        XCTAssertTrue(hidden.waitForExistence(timeout: 10))
+        app.buttons["Release Page Two"].tap()
+        if !second.exists, app.buttons["load-more"].firstMatch.isHittable {
+            app.buttons["load-more"].firstMatch.tap()
+        }
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        app.buttons["plan-selected-issues"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Started issues: 11, 22"].waitForExistence(timeout: 5))
+    }
+
     func testEverySectionInEveryAppearance() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["EV_GALLERY_VISUAL"] == "1" else {
@@ -115,25 +229,38 @@ final class GalleryTests: XCTestCase {
         }
         struct Look {
             var name: String
-            var appearance: XCUIDevice.Appearance
+            var appearance: String
             var size: String?
         }
         let looks = [
-            Look(name: "light", appearance: .light), Look(name: "dark", appearance: .dark),
-            Look(name: "large", appearance: .light, size: "UICTContentSizeCategoryAccessibilityL"),
+            Look(name: "light", appearance: "light"), Look(name: "dark", appearance: "dark"),
+            Look(name: "large", appearance: "light", size: "UICTContentSizeCategoryAccessibilityXXXL"),
         ]
         // the simulator is shared: another run may have left it on its side.
         XCUIDevice.shared.orientation = .portrait
         for look in looks {
-            XCUIDevice.shared.appearance = look.appearance
             for section in sections {
-                let app = open(section, size: look.size)
+                let app = open(section, size: look.size, appearance: look.appearance)
+                showCaptureState(section, in: app)
                 keep("\(section)-\(look.name)")
                 app.swipeUp()
                 keep("\(section)-\(look.name)-more")
                 app.terminate()
             }
         }
-        XCUIDevice.shared.appearance = .light
+    }
+
+    private func showCaptureState(_ section: String, in app: XCUIApplication) {
+        switch section {
+        case "plan-review":
+            app.buttons["Review Plan"].tap()
+            XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Implement"].waitForExistence(timeout: 5))
+        case "github-draft-typing":
+            app.buttons["Write a Comment"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["composer-text"].firstMatch.waitForExistence(timeout: 5))
+        default:
+            break
+        }
     }
 }

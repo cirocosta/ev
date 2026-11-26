@@ -149,8 +149,10 @@ struct ScopePlaceholder: View {
                     Text(aside.summary).font(.footnote).foregroundStyle(Theme.failed).errorDetail(aside)
                 }
             } actions: {
-                Button("New Session", action: new)
-                    .buttonStyle(.glassProminent)
+                Button(action: new) {
+                    Text("New Session").foregroundStyle(Theme.onAccent)
+                }
+                .buttonStyle(.glassProminent)
             }
         case .noMatches?:
             // a search that finds nothing says so: the scope has sessions.

@@ -18,6 +18,7 @@ struct EvMobileApp: App {
                     QuestionFixture()
                 } else if ComponentGallery.isOn {
                     ComponentGallery()
+                        .preferredColorScheme(ComponentGallery.captureScheme)
                 } else {
                     RootView()
                         .environment(model)
@@ -32,6 +33,7 @@ struct EvMobileApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offered = false
 
     var body: some View {
@@ -53,7 +55,7 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.smooth, value: model.clients.isEmpty)
+        .animation(Motion.arrive(reduceMotion), value: model.clients.isEmpty)
         .onChange(of: model.restoring) { _, restoring in
             // a pairing link that came while the saved machines were
             // read: they are here now, so it opens the sheet that adds one.

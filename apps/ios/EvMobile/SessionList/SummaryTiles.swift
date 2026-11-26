@@ -20,11 +20,12 @@ struct SessionsSummary: View {
                     count("Needs You", model.attention.count, symbol: "hand.raised.fill", tint: Theme.waiting)
                 }
                 .foregroundStyle(Theme.ink)
+                .workItemInsets(top: Space.close, bottom: Space.close)
             }
 
             Button(action: showSessions) {
                 HStack(spacing: Space.close) {
-                    count("All Sessions", model.sessions.count, symbol: "tray.full", tint: Color.accentColor)
+                    count("All Sessions", model.sessions.count, symbol: "tray.full", tint: Theme.inkDim)
                     Image(systemName: "chevron.forward")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.faint)
@@ -33,6 +34,7 @@ struct SessionsSummary: View {
                 .contentShape(.rect)
             }
             .foregroundStyle(Theme.ink)
+            .workItemInsets(top: Space.close, bottom: Space.close)
 
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.close))
@@ -53,8 +55,9 @@ struct SessionsSummary: View {
             }
             .font(.footnote)
             .foregroundStyle(Theme.inkDim)
+            .workItemInsets(top: Space.close, bottom: Space.close)
         }
-        .listRowBackground(Theme.raised)
+        .listRowBackground(Color.clear)
     }
 
     private func count(_ title: String, _ number: Int, symbol: String, tint: Color) -> some View {

@@ -114,6 +114,7 @@ struct NewSessionView: View {
                 .background { Color.clear.contentShape(.rect).onTapGesture { focused = false } }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(focused ? .bottom : nil, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("new-session-page")
         }
@@ -183,9 +184,8 @@ struct NewSessionView: View {
 
     /// Session settings above the composer, wrapping to fit the screen.
     private var chips: some View {
-        // each pill's touch region stands 6pt past its capsule: the lines
-        // are drawn 8pt apart, close to what separates two pills in a line.
-        Flow(spacing: 6, lineSpacing: -4) {
+        // per-row gaps between the capsule art come from the 44-point targets.
+        Flow(spacing: Space.item, lineSpacing: 0) {
             StartProjectPicker(model: model, target: target?.id, project: $project, machine: $machine)
             Menu {
                 // several can be chosen: each is a checkout of its own.
