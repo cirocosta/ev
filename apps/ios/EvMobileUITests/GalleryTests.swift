@@ -16,7 +16,7 @@ final class GalleryTests: XCTestCase {
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
         "github-warm-more",
-        "errors",
+        "errors", "github-draft-saving", "github-draft-typing",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.

@@ -12,12 +12,13 @@
         enum Part: String {
             case staleChecks = "github-stale-checks", staleItem = "github-stale-item"
             case gone = "github-gone", unsaved = "github-draft-unsaved", cleanup = "github-draft-cleanup"
+            case saving = "github-draft-saving", typing = "github-draft-typing"
         }
 
         let part: Part
-        private static let server = URL(string: "http://gallery.test:7448")!
+        static let server = URL(string: "http://gallery.test:7448")!
         private static let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
-        private static let repository = GitHub.Repository(owner: "acme", name: "checkout")
+        static let repository = GitHub.Repository(owner: "acme", name: "checkout")
         /// When the last good read was made: fixed, so screenshots agree.
         private static let checked = Date(timeIntervalSince1970: 1_800_000_000)
         private static let busy = EvError(
@@ -68,6 +69,15 @@
                         drafts: Self.jammedDrafts(posted: true)
                     )
                 }
+            case .saving:
+                frame("A draft typed into, its rest held") {
+                    WriteSheet(
+                        client: Self.client, repository: Self.repository, target: Self.target, done: { _ in },
+                        drafts: Self.savingDrafts()
+                    )
+                }
+            case .typing:
+                TypingFixture()
             }
         }
 
@@ -142,6 +152,19 @@
             server: server, repository: repository, purpose: "comment", kind: .pull, number: 42
         )
 
+        /// Drafts typed into with a rest that never ends: the draft stays
+        /// in memory, saving, for as long as the section shows.
+        @MainActor
+        static func savingDrafts() -> Drafts {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-saving-drafts.json")
+            try? FileManager.default.removeItem(at: url)
+            let drafts = Drafts(shelf: GitHub.DraftShelf(url: url), rest: .seconds(3600))
+            var draft = drafts.draft(target, base: nil)
+            draft.edit(body: "Checked on staging: the retry fires once and the order shows it.")
+            drafts.type(draft)
+            return drafts
+        }
+
         /// Drafts whose shelf has a directory where its file goes, so the
         /// newest text, or the removal of a posted draft, cannot be saved.
         @MainActor
@@ -166,6 +189,41 @@
                 drafts.put(draft)
             }
             return drafts
+        }
+    }
+#endif
+
+#if DEBUG
+    import EvKit
+    import SwiftUI
+
+    /// The real sheet over a shelf that outlives the app, for the lifecycle
+    /// UI tests: type, close or leave the app before the rest, relaunch,
+    /// and find the text. The rest is long, so only closing the sheet or
+    /// leaving the screen can write. EV_GALLERY_FRESH=1 starts empty.
+    struct TypingFixture: View {
+        @State private var drafts = Self.make()
+        @State private var writing = false
+
+        var body: some View {
+            Button("Write a Comment") { writing = true }
+                .accessibilityIdentifier("typing-write")
+                .sheet(isPresented: $writing) {
+                    WriteSheet(
+                        client: EvClient(endpoint: Endpoint(baseURL: GitHubGallery.server, token: "")),
+                        repository: GitHubGallery.repository, target: GitHubGallery.target, done: { _ in },
+                        drafts: drafts
+                    )
+                }
+        }
+
+        @MainActor
+        private static func make() -> Drafts {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-typing-drafts.json")
+            if ProcessInfo.processInfo.environment["EV_GALLERY_FRESH"] == "1" {
+                try? FileManager.default.removeItem(at: url)
+            }
+            return Drafts(shelf: GitHub.DraftShelf(url: url), rest: .seconds(3600))
         }
     }
 #endif

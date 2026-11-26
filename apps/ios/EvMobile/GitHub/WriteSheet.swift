@@ -1,179 +1,6 @@
 import EvKit
 import SwiftUI
 
-/// The drafts of GitHub writes, kept on disk with the id of the write in
-/// flight, so a relaunch observes that write instead of sending another.
-/// A save after Send that fails keeps the change in memory and says so;
-/// the next save that succeeds writes it, or a relaunch before that finds
-/// only what was last saved. Typing is written once it rests: a save
-/// writes every draft, too much for each keystroke on the main actor.
-/// Every write happens here, on the main actor, of all that is in memory,
-/// so a later write never loses to an earlier one.
-@MainActor @Observable
-final class Drafts {
-    static let shared = Drafts()
-    private(set) var all: [GitHub.DraftTarget: GitHub.Draft] = [:]
-    @ObservationIgnored private let shelf: GitHub.DraftShelf
-    /// Drafts changed in memory since the last save that succeeded; each
-    /// save writes them all, so one that succeeds clears every one.
-    private(set) var unsaved: Set<GitHub.DraftTarget> = []
-    /// Why the last save failed.
-    private(set) var saveError: ErrorText?
-    /// Drafts removed because GitHub applied their write. Only these can
-    /// show as posted while their removal is not on disk; an untouched
-    /// draft whose removal failed was never sent.
-    private(set) var posted: Set<GitHub.DraftTarget> = []
-
-    /// Drafts typed since the last write, waiting for typing to rest. Not
-    /// saved, and not failed either: `unsaved` changes only on a write.
-    @ObservationIgnored private var typed: Set<GitHub.DraftTarget> = []
-    @ObservationIgnored private let rest: Duration
-    @ObservationIgnored private var resting: Task<Void, Never>?
-
-    init(shelf: GitHub.DraftShelf = .standard, rest: Duration = .milliseconds(400)) {
-        self.shelf = shelf
-        self.rest = rest
-        for draft in shelf.load() {
-            all[draft.target] = draft
-        }
-    }
-
-    func draft(_ target: GitHub.DraftTarget, base: GitHub.Expect?) -> GitHub.Draft {
-        if let kept = all[target] {
-            return kept
-        }
-        return GitHub.Draft(target: target, title: base?.title ?? "", body: base?.body ?? "", base: base)
-    }
-
-    func put(_ draft: GitHub.Draft) {
-        all[draft.target] = draft
-        // a draft again: whatever was posted for it is no longer shown.
-        if posted.contains(draft.target) {
-            posted.remove(draft.target)
-        }
-        keep(draft.target)
-    }
-
-    /// What a person types: in memory at once, on disk once typing rests,
-    /// the sheet closes or the app leaves the screen.
-    func type(_ draft: GitHub.Draft) {
-        all[draft.target] = draft
-        if posted.contains(draft.target) {
-            posted.remove(draft.target)
-        }
-        typed.insert(draft.target)
-        resting?.cancel()
-        resting = Task { [weak self, rest] in
-            guard await (try? Task.sleep(for: rest)) != nil else { return }
-            self?.flush()
-        }
-    }
-
-    /// Whether typing is waiting to be written.
-    var pending: Bool {
-        !typed.isEmpty
-    }
-
-    /// Writes typing now rather than when it rests.
-    func flush() {
-        guard let target = typed.first else { return }
-        keep(target)
-    }
-
-    /// Writes what is in memory again; true when it is now on disk.
-    @discardableResult
-    func saveAgain() -> Bool {
-        guard let target = unsaved.first ?? typed.first else { return true }
-        keep(target)
-        return unsaved.isEmpty
-    }
-
-    private func keep(_ target: GitHub.DraftTarget) {
-        do {
-            try shelf.save(Array(all.values))
-            saved()
-        } catch {
-            unsaved.insert(target)
-            unsaved.formUnion(typed)
-            typed = []
-            resting?.cancel()
-            saveError = ErrorText(error) ?? "The save was cancelled."
-        }
-    }
-
-    private func saved() {
-        // all that was typed is in this write.
-        typed = []
-        resting?.cancel()
-        // assigned only on a change: saves are frequent, and each
-        // assignment would draw every sheet again.
-        if !unsaved.isEmpty {
-            unsaved = []
-        }
-        if saveError != nil {
-            saveError = nil
-        }
-        if !posted.isEmpty {
-            posted = []
-        }
-    }
-
-    /// Sends the draft's write: the one in flight again, under its id, or
-    /// a new one for what is typed now. The write leaves only once its id
-    /// is on disk: a lost reply and a relaunch would otherwise send what
-    /// GitHub may have under a second id. A failed save throws, sends
-    /// nothing, and leaves the draft as it was.
-    func submit(
-        _ target: GitHub.DraftTarget,
-        base: GitHub.Expect?,
-        make: (String) -> GitHub.Operation,
-        deliver: (GitHub.Operation) async -> Void
-    ) async throws {
-        var current = draft(target, base: base)
-        let operation = current.send(make)
-        var next = all
-        next[target] = current
-        try shelf.save(Array(next.values))
-        all = next
-        saved()
-        await deliver(operation)
-    }
-
-    /// A removal that cannot be saved leaves the draft on disk: a write
-    /// it holds is observed again under its id after a relaunch.
-    func remove(_ target: GitHub.DraftTarget) {
-        all[target] = nil
-        keep(target)
-    }
-
-    /// The draft is gone from memory but its removal is not on disk: the
-    /// write was posted, and only the local cleanup is left to do.
-    func cleanupPending(_ target: GitHub.DraftTarget) -> Bool {
-        all[target] == nil && unsaved.contains(target) && posted.contains(target)
-    }
-
-    /// Applies what the server said of a write to the draft as it is now,
-    /// not to a sheet's copy of it: a sheet closed meanwhile cannot put an
-    /// old copy back. True when the draft is done and gone.
-    func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) -> Bool {
-        guard var draft = all[target] else { return false }
-        let done = draft.settle(status)
-        if done {
-            posted.insert(target)
-            remove(target)
-        } else {
-            put(draft)
-        }
-        return done
-    }
-
-    func failed(_ target: GitHub.DraftTarget, operation id: String, _ error: Error) {
-        guard var draft = all[target] else { return }
-        draft.failed(error, operation: id)
-        put(draft)
-    }
-}
-
 /// Writes one thing to GitHub: a comment, a reply, an edit, a state
 /// change or a new issue. The draft and the id of what was sent survive
 /// closing the sheet; closing it does not take a sent write back.
@@ -293,7 +120,8 @@ struct WriteSheet: View {
         .onChange(of: scenePhase) {
             // the app may be ended in the background: typing is written first.
             if scenePhase != .active {
-                drafts.flush()
+                // waited for: the app may not run again to finish it.
+                drafts.flushNow()
             }
         }
     }
@@ -317,7 +145,19 @@ struct WriteSheet: View {
                     .accessibilityIdentifier("composer-text")
                     .focused($typing)
             } footer: {
-                Text("Sent with the server's GitHub account.")
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text("Sent with the server's GitHub account.")
+                    // its place is kept while hidden, so nothing moves when
+                    // it shows; it stays while typing keeps the draft in
+                    // memory, and goes once the writer has it on disk. Not
+                    // announced: it would speak on every pause.
+                    let saving = drafts.saving.contains(target) && !drafts.unsaved.contains(target)
+                    Text("Saving draft…")
+                        .foregroundStyle(Theme.inkDim)
+                        .opacity(saving ? 1 : 0)
+                        .accessibilityHidden(!saving)
+                        .accessibilityIdentifier("draft-saving")
+                }
             }
             .listRowBackground(Theme.raised)
         }

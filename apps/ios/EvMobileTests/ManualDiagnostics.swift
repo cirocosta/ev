@@ -148,3 +148,46 @@ func whatAKeystrokeInALongDraftCosts() {
     say("before (put per keystroke)", measure(put, finish: { _ in }))
     say("after (type, one flush)", measure(type, finish: { drafts in drafts.flush() }))
 }
+
+/// What typing in a large drafts shelf costs the main actor, for #1680's
+/// review: 50 drafts of about 20 KB. Each keystroke (`type`), then each
+/// pause (`flush`, which the rest and a dismissal both run), with time to
+/// finish a write between pauses. Main-actor time only: it does not see a
+/// frame. Run by name; it measures, it asserts nothing.
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["EV_DRAFT_COST"] != nil))
+func whatTypingInALargeShelfCostsTheMainActor() async throws {
+    func target(_ number: Int) -> GitHub.DraftTarget {
+        GitHub.DraftTarget(
+            server: URL(string: "http://127.0.0.1:7448")!, repository: GitHub.Repository(owner: "o", name: "r"),
+            purpose: "comment", kind: .issue, number: number
+        )
+    }
+    let line = "A review comment that goes on about one line of the diff, and then another. "
+    let body = String(repeating: line, count: 260)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("large-\(UUID().uuidString).json")
+    try GitHub.DraftShelf(url: url).save((0 ..< 50).map {
+        GitHub.Draft(target: target($0), title: "", body: body, base: nil)
+    })
+    let drafts = Drafts(shelf: GitHub.DraftShelf(url: url), rest: .seconds(600))
+    var draft = drafts.draft(target(0), base: nil)
+    let clock = ContinuousClock()
+    var keys: [Duration] = []
+    for n in 0 ..< 300 {
+        draft.edit(body: draft.body + String(n % 10))
+        keys.append(clock.measure { drafts.type(draft) })
+    }
+    var pauses: [Duration] = []
+    for _ in 0 ..< 40 {
+        draft.edit(body: draft.body + "x")
+        drafts.type(draft)
+        pauses.append(clock.measure { drafts.flush() })
+        try await Task.sleep(for: .milliseconds(150))
+    }
+    func say(_ name: String, _ took: [Duration]) {
+        let sorted = took.sorted()
+        print("LARGE_SHELF \(name): n \(took.count) median \(sorted[sorted.count / 2]) " +
+            "p95 \(sorted[sorted.count * 95 / 100]) max \(sorted.last ?? .zero)")
+    }
+    say("keystroke", keys)
+    say("pause or dismissal", pauses)
+}
