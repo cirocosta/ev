@@ -29,29 +29,47 @@ final class LargeTypeComposerTests: XCTestCase {
         app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
     }
 
-    /// `element` can be brought on screen, above the keyboard, by scrolling
-    /// at most a few times, and then tapped; and it is a finger's size.
-    /// The top of the keyboard as drawn, suggestions included: the
-    /// gallery's `keyboard-top` reads it from the system, as the keyboard
-    /// element stops under the suggestions (#1688). The window's bottom
-    /// while no keyboard is up.
-    private func keyboardTop(_ app: XCUIApplication) -> CGFloat {
-        let bottom = app.windows.firstMatch.frame.maxY
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return bottom }
-        let drawn = (app.descendants(matching: .any)["keyboard-top"].value as? String).flatMap(Double.init)
-        return min(keyboard.frame.minY, drawn.map { CGFloat($0) } ?? bottom)
+    /// The gallery gets the frame from UIKit, including the suggestions
+    /// above the keyboard element that XCTest exposes (#1688).
+    private func drawnKeyboardTop(_ app: XCUIApplication) -> CGFloat? {
+        let probe = app.descendants(matching: .any)["keyboard-top"]
+        guard probe.exists, let value = probe.value as? String, let top = Double(value) else { return nil }
+        let window = app.windows.firstMatch.frame
+        let y = CGFloat(top)
+        return y > window.minY && y < window.maxY ? y : nil
     }
 
     /// `element` can be brought fully into view, between the bar and the
     /// keyboard as drawn, by scrolling at most a few times; it can be
     /// tapped there; and it is a finger's size.
-    private func reach(_ element: XCUIElement, in app: XCUIApplication, _ what: String, size: Bool = true) {
+    private func reach(
+        _ element: XCUIElement, in app: XCUIApplication, _ what: String, size: Bool = true, typing: Bool = false
+    ) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), "\(what) is missing")
+        let keyboard = app.keyboards.firstMatch
+        let requireDrawn = typing && XCUIDevice.shared.orientation.isLandscape
+        func keyboardTop() -> CGFloat? {
+            if requireDrawn {
+                return keyboard.exists ? drawnKeyboardTop(app) : nil
+            }
+            guard keyboard.exists else { return app.windows.firstMatch.frame.maxY }
+            let reported = keyboard.frame.minY
+            return min(reported, drawnKeyboardTop(app) ?? reported)
+        }
+        if requireDrawn {
+            let deadline = Date().addingTimeInterval(5)
+            while keyboardTop() == nil, Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            guard keyboardTop() != nil else {
+                XCTFail("Missing visible UIKit keyboard frame for \(what)")
+                return
+            }
+        }
         let bar = app.navigationBars.firstMatch
         func visible() -> Bool {
             let top = bar.exists ? bar.frame.maxY : app.windows.firstMatch.frame.minY
-            let bottom = keyboardTop(app)
+            guard let bottom = keyboardTop() else { return false }
             let frame = element.frame
             // what is taller than the space left, as a long failure at
             // the largest size held sideways, fills that space instead,
@@ -73,7 +91,8 @@ final class LargeTypeComposerTests: XCTestCase {
         let page = app.scrollViews["new-session-page"]
         for _ in 0 ..< 6 where !visible() && page.exists {
             let top = bar.exists ? bar.frame.maxY : page.frame.minY
-            let height = keyboardTop(app) - top
+            guard let bottom = keyboardTop() else { break }
+            let height = bottom - top
             let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             // on the card's glass, left of its words: the page's margin
             // held sideways is safe area, which the scroll view leaves.
@@ -85,9 +104,8 @@ final class LargeTypeComposerTests: XCTestCase {
                 withVelocity: .slow, thenHoldForDuration: 0.1
             )
         }
-        XCTAssertTrue(
-            visible(), "\(what) is not fully in view: \(element.frame), keyboard drawn from \(keyboardTop(app))"
-        )
+        let drawn = keyboardTop().map { "\($0)" } ?? "unknown"
+        XCTAssertTrue(visible(), "\(what) is not fully in view: \(element.frame), keyboard drawn from \(drawn)")
         if size {
             XCTAssertGreaterThanOrEqual(
                 min(element.frame.width, element.frame.height), 43.5, "\(what) is too small"
@@ -114,7 +132,7 @@ final class LargeTypeComposerTests: XCTestCase {
                 print("KEYBOARD new-session \(label): \(keyboard.map { "\($0)" } ?? "none")")
                 field.typeText(Self.draft)
                 let start = app.buttons["Start"].firstMatch
-                reach(start, in: app, "Start, \(label)")
+                reach(start, in: app, "Start, \(label)", typing: true)
                 keep("new-session-\(label)-typed")
                 start.tap()
                 let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'server'")).firstMatch
@@ -167,29 +185,37 @@ final class LargeTypeComposerTests: XCTestCase {
         field.typeText(Self.draft)
         let send = app.buttons.matching(NSPredicate(format: "label == 'Send' AND identifier != 'send-mode'"))
             .firstMatch
-        reach(send, in: app, "Send, \(label)")
+        reach(send, in: app, "Send, \(label)", typing: true)
         let mode = app.descendants(matching: .any)["send-mode"].firstMatch
         let steer = mode.exists ? mode : app.buttons["Steer Now"].firstMatch
-        reach(steer, in: app, "the choice of when it arrives, \(label)", size: mode.exists)
+        reach(steer, in: app, "the choice of when it arrives, \(label)", size: mode.exists, typing: true)
         keep("composer-\(label)-typed")
 
-        reach(app.buttons["Add"].firstMatch, in: app, "Add, \(label)")
-        app.buttons["Add"].firstMatch.tap()
+        let add = app.buttons["Add"].firstMatch
+        reach(add, in: app, "Add, \(label)", typing: true)
+        add.tap()
         // the system's menu, at the largest size held sideways, is taller
         // than the screen: it scrolls to bring Goal down.
         let goal = app.buttons["Goal"].firstMatch
         XCTAssertTrue(goal.waitForExistence(timeout: 5))
-        for _ in 0 ..< 3 where goal.frame.minY < app.windows.firstMatch.frame.minY {
-            app.buttons["Photos"].firstMatch.swipeDown(velocity: .slow)
-        }
+        scrollAddMenu(to: goal, in: app)
         goal.tap()
-        reach(app.buttons["Set Goal"].firstMatch, in: app, "Set Goal, \(label)")
-        // held sideways the goal's line steps aside while typing; Set
-        // Goal's flag says what it is.
-        if !XCUIDevice.shared.orientation.isLandscape {
+        let setGoal = app.buttons["Set Goal"].firstMatch
+        reach(setGoal, in: app, "Set Goal, \(label)", typing: true)
+        keep("composer-\(label)-goal")
+        if XCUIDevice.shared.orientation.isLandscape {
+            add.tap()
+            let cancel = app.buttons["Cancel Goal"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            scrollAddMenu(to: cancel, in: app)
+            keep("composer-\(label)-cancel-goal")
+            cancel.tap()
+            XCTAssertTrue(setGoal.waitForNonExistence(timeout: 5))
+            reach(send, in: app, "Send after cancelling the goal, \(label)", typing: true)
+            XCTAssertEqual(field.value as? String, Self.draft, "cancelling keeps the entire draft")
+        } else {
             reach(app.buttons["Cancel"].firstMatch, in: app, "Cancel the goal, \(label)", size: false)
         }
-        keep("composer-\(label)-goal")
         XCTAssertTrue(
             (field.value as? String)?.hasPrefix("Read the failing archive test") == true, "the draft stays, \(label)"
         )
@@ -198,6 +224,12 @@ final class LargeTypeComposerTests: XCTestCase {
         if dismiss.exists {
             dismiss.tap()
             XCTAssertTrue(error.waitForNonExistence(timeout: 5), "Dismiss dismisses, \(label)")
+        }
+    }
+
+    private func scrollAddMenu(to item: XCUIElement, in app: XCUIApplication) {
+        for _ in 0 ..< 3 where item.frame.minY < app.windows.firstMatch.frame.minY {
+            app.buttons["Photos"].firstMatch.swipeDown(velocity: .slow)
         }
     }
 
@@ -232,7 +264,7 @@ final class LargeTypeComposerTests: XCTestCase {
             )
             XCTAssertTrue(app.keyboards.firstMatch.exists, "and the keyboard is still up, \(label)")
             let answer = inCard.exists ? inCard : banner
-            reach(answer, in: app, "Answer, \(label)")
+            reach(answer, in: app, "Answer, \(label)", typing: true)
             keep("arriving-\(label)-typing")
             answer.tap()
             let close = app.buttons["Close"].firstMatch
