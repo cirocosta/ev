@@ -250,7 +250,7 @@ impl ev_voice::media::Port for HeldDevice {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_shutdown_joins_after_dropped_replacement() {
+async fn legacy_service_close_joins_after_dropped_replacement() {
     let (root, app) = crate::api::tests::fixture(false);
     let provider = ev_voice::test_support::Transport::with_final_events(vec![json!({
         "type":"response.output_text.done", "item_id":"late", "text":"final during close"
@@ -343,7 +343,7 @@ async fn legacy_shutdown_joins_after_dropped_replacement() {
     assert!(
         std::iter::from_fn(|| frames.try_recv().ok())
             .any(|frame| frame["text"] == "final during close" && frame["final"] == true),
-        "shutdown did not relay A's close-time final"
+        "service broadcast omitted A's close-time final"
     );
     provider.close().await;
     app.sessions.shutdown().unwrap();
@@ -351,6 +351,15 @@ async fn legacy_shutdown_joins_after_dropped_replacement() {
 
 #[tokio::test(start_paused = true)]
 async fn legacy_replacement_drains_final_frame_before_connecting() {
+    legacy_replacement_during_drain(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_replacement_resumes_drain_after_dropped_start() {
+    legacy_replacement_during_drain(true).await;
+}
+
+async fn legacy_replacement_during_drain(drop_first_start: bool) {
     let (_root, app) = crate::api::tests::fixture(false);
     let service = Service::new(&app);
     service
@@ -384,10 +393,15 @@ async fn legacy_replacement_drains_final_frame_before_connecting() {
     *service.current.lock().await = Some(Running {
         owner,
         relay,
-        seal,
+        seal: seal.clone(),
         closing: false,
     });
     let (_, mut frames) = service.subscribe();
+    if drop_first_start {
+        let mut abandoned = std::pin::pin!(service.control("client", legacy_start("abandoned")));
+        assert!(futures_util::poll!(&mut abandoned).is_pending());
+        assert!(seal.is_cancelled(), "the first start must seal A's relay");
+    }
     let mut replacement = std::pin::pin!(service.control("client", legacy_start("B")));
     assert!(futures_util::poll!(&mut replacement).is_pending());
     resume.send(()).unwrap();
