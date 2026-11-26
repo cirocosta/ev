@@ -1,5 +1,7 @@
 import AVFoundation
 @testable import ev
+import EvKit
+import Foundation
 import Testing
 
 /// The microphone's converted sound goes into one buffer the tap keeps:
@@ -40,4 +42,34 @@ import Testing
     #expect(try #require(scratch.buffer(holding: nominal)) === first)
     let larger = try #require(scratch.buffer(holding: RoomAudio.Scratch.frames(for: 4096, from: mic, to: wire)))
     #expect(larger !== first)
+}
+
+/// Tap callbacks can split packets anywhere. Changing mute epoch drops
+/// any incomplete packet, and emitted packets own their bytes.
+@Test func packetsSpanCallbacksButNeverCaptureEpochs() {
+    let size = LiveRoom.samples
+    let samples = (0 ..< 3 * size + 50).map { Int16(truncatingIfNeeded: $0 * 395) }
+    var packetizer = RoomAudio.Packetizer()
+    var received: [Data] = []
+
+    let counts = [0 ..< 0, 0 ..< 1, 1 ..< size, size ..< samples.count].map { range in
+        samples[range].withUnsafeBufferPointer { input in
+            packetizer.append(input) { received.append($0) }
+        }
+    }
+    #expect(counts == [0, 0, 1, 2])
+    packetizer.reset()
+    let next = [Int16](repeating: -7, count: size)
+    let first = next.prefix(10).withUnsafeBufferPointer { input in
+        packetizer.append(input) { received.append($0) }
+    }
+    let second = next.dropFirst(10).withUnsafeBufferPointer { input in
+        packetizer.append(input) { received.append($0) }
+    }
+    #expect(first == 0 && second == 1)
+
+    let expected = (0 ..< 3).map { packet in
+        samples[(packet * size) ..< ((packet + 1) * size)].withUnsafeBytes { Data($0) }
+    } + [next.withUnsafeBytes { Data($0) }]
+    #expect(received == expected)
 }
