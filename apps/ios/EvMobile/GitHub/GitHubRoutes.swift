@@ -44,16 +44,12 @@ struct GitHubDestination: View {
         switch route {
         case let .repository(server, repository):
             if let client = model.client(for: server) {
-                RepositoryPage(
-                    client: client, server: server, repository: repository, warmPulls: warmPulls(on: server),
-                    open: open
-                )
+                RepositoryPage(client: client, server: server, repository: repository, open: open)
             }
         case let .list(server, repository, kind, branch):
             if let client = model.client(for: server) {
                 ItemListPage(
                     client: client, server: server, repository: repository, kind: kind,
-                    warm: warmPulls(on: server),
                     defaultBranch: branch, start: start
                 )
             }
@@ -81,10 +77,6 @@ struct GitHubDestination: View {
                 JobPage(client: client, route: job)
             }
         }
-    }
-
-    private func warmPulls(on server: URL) -> Bool {
-        model.machines.first { $0.id == server }?.info?.capabilities.contains(GitHub.warmPullsCapability) == true
     }
 }
 
@@ -185,7 +177,6 @@ struct RepositoryPage: View {
     let client: EvClient
     let server: URL
     let repository: GitHub.Repository
-    let warmPulls: Bool
     let open: (GitHubRoute) -> Void
     @State private var creating: NewItem?
     @State private var created: GitHubRoute?
@@ -246,7 +237,6 @@ struct RepositoryPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await reloadRepository() }
         .task(id: issues) { await client.prefetchGitHubOpen(issues) }
-        .task(id: pulls) { await client.prefetchGitHubOpen(pulls) }
         .refreshable { await reloadRepository() }
         .sheet(item: $creating, onDismiss: openCreated) { item in
             WriteSheet(
@@ -263,7 +253,9 @@ struct RepositoryPage: View {
                 },
                 done: { _ in
                     Task {
-                        await client.forgetGitHubOpen(item == .issue ? issues : pulls)
+                        if item == .issue {
+                            await client.forgetGitHubOpen(issues)
+                        }
                         await loadCounts()
                     }
                 }
@@ -273,10 +265,6 @@ struct RepositoryPage: View {
 
     private var issues: GitHub.ListQuery {
         GitHub.ListQuery(server: server, repository: repository, kind: .issue, state: "open")
-    }
-
-    private var pulls: GitHub.ListQuery {
-        GitHub.ListQuery(server: server, repository: repository, kind: .pull, state: "open", warm: warmPulls)
     }
 
     private func openCreated() {

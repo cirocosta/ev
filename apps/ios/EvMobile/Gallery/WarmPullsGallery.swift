@@ -33,7 +33,7 @@
                 NavigationStack {
                     ItemListPage(
                         client: Self.client, server: Self.server,
-                        repository: GitHub.Repository(owner: "cirocosta", name: "ev"), kind: .pull, warm: true,
+                        repository: GitHub.Repository(owner: "cirocosta", name: "ev"), kind: .pull,
                         read: { await Self.read($0, part) }
                     )
                 }
