@@ -783,7 +783,7 @@ impl Desk {
             && review.picker.requested.is_none()
         {
             let ticket = review.ticket + 1;
-            if let Some(request) = review.pulls.request(&review.root, ticket) {
+            if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
                 review.ticket = ticket;
                 let inbox = Arc::clone(&self.inbox);
                 let waker = self.cx.waker.clone();
@@ -823,7 +823,7 @@ impl Desk {
             .find(|view| view.serial == serial)
             && let Body::Review(review) = &mut view.body
         {
-            review.pulls.answer(ticket, answer);
+            review.pulls.answer(ui.now(), ticket, answer);
             ui.request_frame();
         }
     }

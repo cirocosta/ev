@@ -380,10 +380,11 @@ fn answer_pulls(ui: &mut Ui, view: &mut Review, state: usize) {
     let ticket = view.ticket + 1;
     if view.mode == super::Mode::Pulls
         && view.repo.is_some()
-        && let Some(request) = view.pulls.request(&view.root, ticket)
+        && let Some(request) = view.pulls.request(ui, &view.root, ticket)
     {
         view.ticket = ticket;
-        view.pulls.answer(ticket, pull_answer(&request, state));
+        view.pulls
+            .answer(ui.now(), ticket, pull_answer(&request, state));
         ui.request_frame();
     }
 }
