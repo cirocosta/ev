@@ -83,6 +83,22 @@ final class SessionsScopeTests: XCTestCase {
         keep("sessions-unreachable-ax-scrolls", of: app)
     }
 
+    /// At the largest size a session's title wraps whole, not to two
+    /// lines (#1677): three lines of the largest headline are past 150 pt.
+    func testTitlesWrapWholeAtTheLargestSize() {
+        XCUIDevice.shared.orientation = .portrait
+        for look in [XCUIDevice.Appearance.light, .dark] {
+            XCUIDevice.shared.appearance = look
+            let app = open("sessions", size: "UICTContentSizeCategoryAccessibilityXXXL")
+            let title = app.staticTexts["Fix the flaky archive test"]
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            XCTAssertGreaterThan(title.frame.height, 150, "the title is cut short: \(title.frame)")
+            keep("titles-xxxl-\(look == .dark ? "dark" : "light")", of: app)
+            app.terminate()
+        }
+        XCUIDevice.shared.appearance = .light
+    }
+
     /// The states at the largest accessibility size, for their screenshots.
     func testTheStatesAtAccessibilitySizes() {
         for part in ["sessions-empty", "sessions-unreachable", "sessions"] {

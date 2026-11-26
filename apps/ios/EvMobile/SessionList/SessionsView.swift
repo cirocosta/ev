@@ -337,7 +337,9 @@ struct SessionRow: View {
                 line {
                     Text(session.displayTitle)
                         .font(prominent ? .headline : .body.weight(.medium))
-                        .lineLimit(2)
+                        // whole at accessibility sizes, where two lines
+                        // hold a word or two (#1677).
+                        .lineLimit(stacked ? nil : 2)
                     if !stacked {
                         Spacer(minLength: Space.close)
                     }
