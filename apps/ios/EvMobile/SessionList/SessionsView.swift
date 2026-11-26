@@ -48,6 +48,13 @@ struct SessionsView: View {
         let (needs, runs, rests) = (filtered(model.attention), filtered(model.running), filtered(model.rest))
         let hasMatches = !needs.isEmpty || !runs.isEmpty || !rests.isEmpty
         List(selection: Bindable(bulk).picked) {
+            if !bulk.selecting, case let .machine(url) = scope,
+               let index = model.machines.firstIndex(where: { $0.id == url })
+            {
+                MachineCard(machine: model.machines[index], name: model.label(index))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: Space.card, bottom: 6, trailing: Space.card))
+            }
             if bulk.selecting {
                 Text("Only idle sessions can be archived together. Open one that is working to archive it.")
                     .font(.footnote).foregroundStyle(Theme.inkDim).listRowBackground(Color.clear)

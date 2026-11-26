@@ -41,12 +41,7 @@ struct Library: View {
 
     var body: some View {
         List {
-            Section {
-                // as Reminders and Fitness open: on what matters now.
-                SummaryTiles(model: model, showSessions: showSessions, open: open)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            }
+            SessionsSummary(model: model, showSessions: showSessions, open: open)
             Section("Projects") {
                 ForEach(model.projectNamesAcross, id: \.self) { name in
                     NavigationLink(value: Route.sessions(.project(name))) {
@@ -63,7 +58,7 @@ struct Library: View {
             Section("Machines") {
                 ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
                     NavigationLink(value: Route.sessions(.machine(machine.id))) {
-                        MachineCard(machine: machine, name: model.label(i))
+                        MachineCard(machine: machine, name: model.label(i), showsMetrics: false)
                     }
                     .listRowBackground(Theme.raised)
                     // pairing again can need the token, so removal is never one
@@ -83,7 +78,8 @@ struct Library: View {
         }
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
-        .navigationTitle("ev")
+        .navigationTitle("Library")
+        .navigationBarTitleDisplayMode(.large)
         .task(id: model.machines.map(\.id)) { await github.load(model.machines) }
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
@@ -128,6 +124,7 @@ struct Library: View {
 struct MachineCard: View {
     let machine: Machine
     let name: String
+    var showsMetrics = true
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -144,7 +141,7 @@ struct MachineCard: View {
             Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(Theme.inkDim)
-            if let host = machine.info?.host, host.cpus > 0 {
+            if showsMetrics, let host = machine.info?.host, host.cpus > 0 {
                 stats {
                     stat("CPU", host.cpuPressure)
                     stat("Memory", host.memoryUsed)
@@ -166,6 +163,9 @@ struct MachineCard: View {
             Text(machine.lastSeen.map { "Unreachable since \($0.formatted(date: .omitted, time: .shortened))" }
                 ?? "Unreachable")
                 .foregroundStyle(Theme.failed)
+        } else if !showsMetrics, let disk = machine.info?.host?.diskUsed, disk > 0.75 {
+            Text("Disk \(disk, format: .percent.precision(.fractionLength(0)))")
+                .foregroundStyle(disk > 0.9 ? Theme.failed : Theme.waiting)
         }
         // a machine that answers says nothing: only the abnormal is shown.
     }
@@ -177,7 +177,7 @@ struct MachineCard: View {
         case let (w, 0): needsYou(w)
         case let (w, r): "\(needsYou(w)) · \(r) running"
         }
-        guard let host = machine.info?.host, host.cpus > 0 else { return sessions }
+        guard showsMetrics, let host = machine.info?.host, host.cpus > 0 else { return sessions }
         return "\(sessions) · \(host.cpus) cores"
     }
 
