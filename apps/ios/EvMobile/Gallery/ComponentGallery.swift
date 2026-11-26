@@ -19,6 +19,7 @@
 
         enum Section: String, CaseIterable, Identifiable {
             case tokens, tools, plan, agents, voice, thinking, diff, changes
+            case toolDetails = "tool-details"
             case archiveBlocked = "archive-blocked", archiveMoved = "archive-moved", archiveLegacy = "archive-legacy"
             case jira, jiraTicket = "jira-ticket", jiraRetry = "jira-retry"
             case jiraStale = "jira-stale", jiraDenied = "jira-denied", jiraTree = "jira-tree"
@@ -44,6 +45,7 @@
                 switch self {
                 case .tokens: "Tokens"
                 case .tools: "Tool Runs"
+                case .toolDetails: "Tool Details"
                 case .plan: "Plans"
                 case .agents: "Subagents"
                 case .voice: "Voice"
@@ -161,6 +163,7 @@
                     }
                 }
             case .plan: planStates
+            case .toolDetails: toolDetailStates
             case .agents: agentStates
             case .jira, .jiraTicket, .jiraRetry, .jiraStale, .jiraDenied, .jiraTree:
                 JiraGallery.Part(rawValue: section.rawValue).map(JiraGallery.init)
@@ -182,6 +185,12 @@
             case .diff: diffStates
             case .changes: PullChangesGallery()
             case .voice: voiceStates
+            }
+        }
+
+        private var toolDetailStates: some View {
+            ForEach(Fixture.toolDetails, id: \.title) { sample in
+                state(sample.title) { ToolLine(tool: sample.tool, expanded: true) }
             }
         }
 
@@ -385,6 +394,82 @@
             result: shellResult(output: "test failed", exit: 101),
             failed: true
         )
+        static let toolDetails: [(title: String, tool: ToolItem)] = [
+            ("File search · directory missing", missingDirectory),
+            ("File search · matches", item(call("grep_files", [
+                "query": "startSession", "path": "apps/ios", "include": "*.swift",
+            ]), result: "SessionList/NewSessionView.swift:82: startSession()")),
+            ("Read · line range", item(call("read_file", [
+                "path": "apps/ios/EvMobile/SessionList/NewSessionView.swift", "start_line": 77, "line_count": 12,
+            ]), result: #"77  .navigationTitle("New Session")"#)),
+            ("Edit · grouped replacements", item(call("edit_file", [
+                "path": "apps/ios/EvMobile/SessionList/NewSessionView.swift",
+                "edits": [["old_string": "Starting", "new_string": "Preparing"]],
+            ]), result: "Replaced one occurrence.")),
+            ("Write · completed", item(call("write_file", [
+                "path": "notes/review.md", "content": "Reviewed the session start.",
+            ]), result: "Wrote 27 bytes.")),
+            ("Shell · short output", shell(done: true)),
+            ("Shell · nonzero exit", failed),
+            ("Shell · running", shell(done: false)),
+            ("Shell · interrupted", interrupted),
+            ("Shell · waiting for approval", waiting),
+            ("Shell · finished with no output", item(
+                call("shell", ["command": "git diff --quiet"]),
+                result: shellResult(output: "", exit: 0)
+            )),
+            ("Shell · long output", longOutput),
+            (
+                "Browser",
+                item(call("browser", ["action": "navigate", "url": "https://example.com"]), result: "Page loaded.")
+            ),
+            (
+                "Memory",
+                item(
+                    call("memory", ["action": "search", "query": "Session validation"]),
+                    result: "No matching memories."
+                )
+            ),
+            (
+                "Skill",
+                item(
+                    call("skill", ["location": "skill://example/REVIEW", "resource": "checklist.md"]),
+                    result: "Loaded checklist."
+                )
+            ),
+            (
+                "Program",
+                item(
+                    call("codemode", ["source": "return await tools.sessions.list({})"]),
+                    result: "Returned three sessions."
+                )
+            ),
+            ("Other tool · structured arguments", item(
+                call("fetch_preview", ["file": "reports/summary.txt", "lines": 3]),
+                result: "Three lines available."
+            )),
+        ]
+
+        static let missingDirectory: ToolItem = {
+            let path = "/home/developer/.local/state/ev/volumes/live/7c6a2d55261f4d1eb25fb0b275efc92d/data"
+            return item(
+                call("glob_files", ["path": path, "pattern": "**/*.swift"]),
+                result: "error: \(path): No such file or directory (os error 2)", failed: true
+            )
+        }()
+
+        static let longOutput = item(
+            call("shell", ["command": "swift test --filter SessionTests"]),
+            result: shellResult(
+                output: (1 ... 30).map { "Session test \($0) passed" }.joined(separator: "\n"), exit: 0
+            )
+        )
+        static let interrupted: ToolItem = {
+            var tool = shell(done: false)
+            tool.interrupted = true
+            return tool
+        }()
+
         static func shell(done: Bool) -> ToolItem {
             item(
                 call("shell", ["command": "git status -sb"]),

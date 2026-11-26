@@ -141,7 +141,7 @@ struct SubagentLine: View {
                 if target != nil {
                     Button("Open Agent's Session", systemImage: "arrow.up.forward.square", action: open)
                 }
-                Button(details ? "Hide Input and Output" : "Show Input and Output", systemImage: "curlybraces") {
+                Button(details ? "Hide Details" : "Show Details", systemImage: "curlybraces") {
                     withAnimation(Motion.toggle(reduceMotion)) { details.toggle() }
                 }
             }

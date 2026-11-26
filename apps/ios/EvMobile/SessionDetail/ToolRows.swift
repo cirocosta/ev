@@ -210,10 +210,15 @@ extension SessionModel {
 /// One tool call on one line; tap for its arguments and output.
 struct ToolLine: View {
     let tool: ToolItem
-    @State private var expanded = false
+    @State private var expanded: Bool
     /// The symbol's column grows with the text, so large type keeps it apart.
     @ScaledMetric(relativeTo: .footnote) private var glyph: CGFloat = 16
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(tool: ToolItem, expanded: Bool = false) {
+        self.tool = tool
+        _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
         if tool.call.name == "plan", let plan = Checklist(tool.call.arguments) {
@@ -258,7 +263,7 @@ struct ToolLine: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(p.verb) \(p.subject)")
             .accessibilityValue(tool.failed || tool.interrupted ? "Failed" : tool.isRunning ? "Running" : "")
-            .accessibilityHint(expanded ? "Hides the input and output" : "Shows the input and output")
+            .accessibilityHint(expanded ? "Hides the tool details" : "Shows the tool details")
             if expanded {
                 ToolDetails(tool: tool)
                     .transition(.opacity)

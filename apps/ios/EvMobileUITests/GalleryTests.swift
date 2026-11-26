@@ -9,7 +9,8 @@ import XCTest
 @MainActor
 final class GalleryTests: XCTestCase {
     static let all = [
-        "tokens", "tools", "plan", "agents", "voice", "thinking", "diff", "changes", "jira", "jira-ticket",
+        "tokens", "tools", "tool-details", "plan", "agents", "voice", "thinking", "diff", "changes", "jira",
+        "jira-ticket",
         "jira-retry", "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item",
         "github-gone", "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved",
         "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
@@ -81,6 +82,21 @@ final class GalleryTests: XCTestCase {
         // the section's own spacing (4 points) and no more above the words.
         XCTAssertLessThanOrEqual(message.frame.minY - header.frame.maxY, 6)
         app.terminate()
+    }
+
+    func testFileLookupShowsTheGlobAndKeepsTheRawArguments() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("tool-details")
+        XCTAssertTrue(app.staticTexts["**/*.swift"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Input"].exists)
+        XCTAssertFalse(app.staticTexts["Output"].exists)
+        let error = app.staticTexts["No such file or directory (os error 2)"].firstMatch
+        XCTAssertTrue(error.exists)
+        let raw = app.buttons["Raw Tool Details"].firstMatch
+        XCTAssertTrue(raw.exists)
+        raw.tap()
+        app.buttons["Raw Arguments"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Raw Arguments"].waitForExistence(timeout: 5))
     }
 
     func testEverySectionInEveryAppearance() throws {
