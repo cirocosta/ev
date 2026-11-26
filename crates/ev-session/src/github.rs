@@ -700,11 +700,25 @@ impl Service {
     }
 
     async fn issue_detail(&self, access: &Access, number: u64) -> Result<Value> {
+        let ((mut item, comments, complete), viewer) =
+            tokio::try_join!(self.issue_content(access, number), self.viewer(access),)?;
+        item["actions"] = actions(&viewer, &item, false);
+        Ok(json!({
+            "repository": access.repository(),
+            "viewer": viewer,
+            "item": item,
+            "comments": comments,
+            "complete": complete,
+        }))
+    }
+
+    async fn issue_content(
+        &self,
+        access: &Access,
+        number: u64,
+    ) -> Result<(Value, Vec<Value>, bool)> {
         let path = format!("/issues/{number}");
-        let (issue, viewer) = tokio::try_join!(
-            self.get(access, &path, &[], "the issue"),
-            self.viewer(access),
-        )?;
+        let issue = self.get(access, &path, &[], "the issue").await?;
         if issue.body.get("pull_request").is_some() {
             return Err(SessionError::new(
                 ErrorCode::NotFound,
@@ -723,14 +737,8 @@ impl Service {
         let mut item = summary(&issue.body, Kind::Issue);
         item["body"] = json!(strip_marker(text(&issue.body, "body")));
         item["locked"] = json!(issue.body["locked"].as_bool().unwrap_or(false));
-        item["actions"] = actions(&viewer, &item, false);
-        Ok(json!({
-            "repository": access.repository(),
-            "viewer": viewer,
-            "item": item,
-            "comments": comments.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
-            "complete": complete,
-        }))
+        let comments = comments.iter().map(|c| comment(c, &access.login)).collect();
+        Ok((item, comments, complete))
     }
 
     // GitHub serves live data. Do not attach the first pins if either moved

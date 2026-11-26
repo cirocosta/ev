@@ -22,21 +22,20 @@ impl Service {
         }
         let access = self.access_configured(&owner, &name, settings).await?;
         let url = url.to_string();
-        let mut detail = self.issue_detail(&access, number).await?;
-        let mut item = detail["item"]
-            .as_object_mut()
-            .filter(|item| item.get("number").and_then(Value::as_u64) == Some(number))
-            .map(std::mem::take)
-            .ok_or_else(|| SessionError::unavailable("GitHub returned a different issue"))?;
-        item.remove("actions");
-        item.insert("html_url".into(), json!(url));
+        let (mut item, comments, complete) = self.issue_content(&access, number).await?;
+        if item["number"].as_u64() != Some(number) {
+            return Err(SessionError::unavailable(
+                "GitHub returned a different issue",
+            ));
+        }
+        item["html_url"] = json!(url);
         let capture = json!({
             "source": "github_issue",
             "url": url,
             "repository": access.repository(),
             "issue": item,
-            "comments": detail["comments"].take(),
-            "complete": detail["complete"].take(),
+            "comments": comments,
+            "complete": complete,
         });
         // Guard the stored data as well as the input URL. An upstream
         // response may have echoed the credential in arbitrary text.

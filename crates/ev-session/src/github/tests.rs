@@ -722,6 +722,29 @@ fn an_unlisted_repository_is_refused_before_github_is_asked() {
 }
 
 #[test]
+fn browser_issue_detail_keeps_viewer_and_actions() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let detail = run(service.issue(OWNER, REPO, 7)).unwrap();
+    assert_eq!(fixture.count("GET", "/repos/o/r"), 1);
+    assert_eq!(detail.as_object().unwrap().len(), 5);
+    assert_eq!(detail["repository"], "o/r");
+    assert_eq!(
+        detail["viewer"],
+        json!({"login":"owner", "permission":"write", "private":false, "default_branch":"main"})
+    );
+    assert_eq!(detail["item"]["number"], 7);
+    assert_eq!(detail["item"]["body"], "body");
+    assert_eq!(
+        detail["item"]["actions"],
+        json!({"comment":true, "edit":true, "close":true, "reopen":false})
+    );
+    assert_eq!(detail["comments"], json!([]));
+    assert_eq!(detail["complete"], true);
+}
+
+#[test]
 fn an_issue_list_follows_pages_of_pull_requests() {
     let fixture = Fixture::start(github);
     let home = home();
