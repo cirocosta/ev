@@ -29,32 +29,6 @@ struct StartProject {
     }
 }
 
-struct StartProjectPicker: View {
-    let model: SessionsModel
-    let target: URL?
-    @Binding var project: StartProject
-    @Binding var machine: URL?
-    @State private var adding = false
-
-    var body: some View {
-        Menu {
-            Picker("Project", selection: $project.name) {
-                Text("No project").tag(String?.none)
-                ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            Button("New Project…", systemImage: "plus") { adding = true }
-        } label: {
-            Chip(project.name ?? "No project", symbol: Library.projectSymbol)
-        }
-        .sheet(isPresented: $adding) {
-            ProjectSheet(model: model, preferredMachine: target) { created, server in
-                project = StartProject(name: created.name, created: (created, server))
-                machine = server
-            }
-        }
-    }
-}
-
 /// Creates a project on one paired machine.
 struct ProjectSheet: View {
     private struct Creation {
