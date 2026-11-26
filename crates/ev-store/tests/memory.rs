@@ -537,7 +537,14 @@ fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
         .fact;
     let mut watcher = store.watch(0).unwrap();
     assert!(watcher.has_replay());
+    let mut active = store.watch(1).unwrap();
     for index in 0..257 {
+        let seq = index + 2;
+        if index == 128 {
+            drop(active);
+            active = store.watch(seq - 1).unwrap();
+            assert!(!active.has_replay());
+        }
         store
             .change(
                 &fact.id,
@@ -548,14 +555,21 @@ fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
                 FactSource::default(),
             )
             .unwrap();
+        assert_eq!(active.receiver.try_recv().unwrap().seq, seq);
     }
     let page = watcher.next_replay_page().unwrap();
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].seq, 1);
     assert!(!watcher.has_replay());
-    let received = watcher.receiver.iter().collect::<Vec<_>>();
-    assert_eq!(received.len(), 256);
-    assert_eq!(received[0].seq, 2);
+    assert!(!active.receiver.is_disconnected());
+    assert!(watcher.receiver.is_disconnected());
+    assert!(
+        watcher
+            .receiver
+            .iter()
+            .map(|version| version.seq)
+            .eq(2..=257)
+    );
     let page = store.watch(257).unwrap().next_replay_page().unwrap();
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].seq, 258);
