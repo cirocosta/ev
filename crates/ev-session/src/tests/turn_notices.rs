@@ -27,11 +27,14 @@ fn settings_changed_during_a_call_are_announced_only_on_the_next_turn() {
     }]);
     script.release.store(false, Ordering::Release);
     let (root, manager, session) = fixture(&script);
-    session.submit("client", input("first")).unwrap();
+    let first = input("first");
+    let first_id = first.id.clone();
+    session.submit("client", first).unwrap();
     wait(|| script.requests().len() == 1);
     change(&session);
     script.release.store(true, Ordering::Release);
-    done(&session);
+    let first_end = wait_for_input_turn(&session, &first_id);
+    assert_eq!(first_end["turn_end"]["status"], "done");
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| {
@@ -49,10 +52,23 @@ fn settings_changed_during_a_call_are_announced_only_on_the_next_turn() {
         }],
         ..Default::default()
     });
-    session.submit("client", input("next")).unwrap();
-    done(&session);
+    // recreate the idle state while the previous worker still owns its slot.
+    wait(|| lock(&session.inner).cancel.is_none());
+    lock(&session.inner).cancel = Some(Arc::new(AtomicBool::new(false)));
+    let next = input("next");
+    let next_id = next.id.clone();
+    session.submit("client", next).unwrap();
+    let queued_events = session.events();
+    let queued_requests = script.requests();
+    lock(&session.inner).cancel = None;
+    session.start_turn();
+    assert_eq!(queued_requests.len(), 2);
+    assert!(input_turn_end(&queued_events, &next_id).is_none());
+    let next_end = wait_for_input_turn(&session, &next_id);
+    let end = &next_end["turn_end"];
+    assert_eq!(end["status"], "done", "{end}");
     let requests = script.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 4, "final turn: {end}");
     for request in &requests[2..] {
         assert_eq!(
             request
@@ -76,7 +92,7 @@ fn settings_changed_during_a_call_are_announced_only_on_the_next_turn() {
     let events = session.events();
     let opening = events
         .iter()
-        .rfind(|event| event["type"] == "turn.start")
+        .find(|event| event["type"] == "turn.start" && event["turn_start"]["id"] == end["id"])
         .unwrap();
     assert_eq!(opening["turn_start"]["notice"], notices[0].text);
     manager.shutdown().unwrap();
