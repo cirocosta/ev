@@ -30,8 +30,25 @@ pub(crate) fn connection(call: Call) -> Pending {
 pub(crate) fn repository(call: Call) -> Pending {
     Box::pin(async move {
         let github = &call.app.github;
+        let (owner, name) = (call.param(0), call.param(1));
+        let result = match call.query("view") {
+            "" => github.repository(owner, name).await?,
+            "viewer" => github.repository_viewer(owner, name).await?,
+            "counts" => github.repository_counts(owner, name).await?,
+            _ => return Err(ServerError::invalid("view must be viewer or counts")),
+        };
+        Ok(json_response(result))
+    })
+}
+
+pub(crate) fn upload_image(call: Call) -> Pending {
+    Box::pin(async move {
+        let (owner, name) = (call.param(0).to_owned(), call.param(1).to_owned());
         Ok(json_response(
-            github.repository(call.param(0), call.param(1)).await?,
+            call.app
+                .github
+                .upload_image(&owner, &name, call.body)
+                .await?,
         ))
     })
 }

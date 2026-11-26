@@ -13,6 +13,40 @@ fn loading_reports_unknown_continuation() {
 }
 
 #[test]
+fn invalidation_keeps_the_snapshot_but_refreshes_without_its_validator() {
+    let fixture = Fixture::start(|world, request, _| {
+        world.extra = json!(request.etag);
+        let number = world.listed.get_or_insert(0);
+        *number += 1;
+        Reply::Headers(
+            200,
+            "ETag: \"page\"\r\n".into(),
+            json!([{"id": *number, "number": *number}]),
+        )
+    });
+    let home = home();
+    let service = Arc::new(crate::github::tests::service(
+        &fixture,
+        home.path(),
+        "fixture",
+    ));
+    run(async {
+        let before = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(before["items"][0]["number"], 1);
+        service.invalidate_pull_list("O/R");
+        {
+            let warm = crate::lock(&service.warm);
+            let slot = &warm.slots["o/r"];
+            assert!(slot.stale(slot.servable().unwrap()));
+        }
+        let after = service.warm_pulls("o", "r", 1, true, None).await.unwrap();
+        assert_eq!(after["items"][0]["number"], 2);
+        assert_eq!(after["stale"], false);
+        assert_eq!(crate::lock(&fixture.world).extra, Value::Null);
+    });
+}
+
+#[test]
 fn unusable_link_retries_without_a_validator_and_requires_a_full_page() {
     let fixture = Fixture::start(|world, request, url| {
         let replies = world.listed.get_or_insert(0);

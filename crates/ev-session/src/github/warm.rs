@@ -43,6 +43,7 @@ struct Slot {
     snapshot: Option<Snapshot>,
     failed: Option<(Instant, SessionError)>,
     flight: Option<watch::Receiver<()>>,
+    invalidated: bool,
     // a denial on a tail read also fences a page-1 request in flight.
     denial: u64,
 }
@@ -60,7 +61,7 @@ struct Snapshot {
 
 impl Slot {
     fn stale(&self, snapshot: &Snapshot) -> bool {
-        self.failed.is_some() || snapshot.checked_at.elapsed() >= FRESH
+        self.invalidated || self.failed.is_some() || snapshot.checked_at.elapsed() >= FRESH
     }
 
     fn servable(&self) -> Option<&Snapshot> {
@@ -147,6 +148,18 @@ impl Rate {
 }
 
 impl Service {
+    pub(super) fn invalidate_pull_list(&self, repository: &str) {
+        let mut warm = crate::lock(&self.warm);
+        if let Some(slot) = warm.slots.get_mut(&repository.to_ascii_lowercase()) {
+            slot.invalidated = true;
+            // a read that started before the write cannot publish afterwards.
+            slot.flight = None;
+            if let Some(snapshot) = &mut slot.snapshot {
+                snapshot.etag = None;
+            }
+        }
+    }
+
     pub(super) fn note_pull_list_denial(&self, access: &Access, answer: &Answer) {
         if !matches!(answer.status.as_u16(), 401 | 403 | 404 | 410) || rate_limited(answer) {
             return;
@@ -739,6 +752,7 @@ fn publish(slot: &mut Slot, page: &mut Option<Snapshot>, etag: Option<Etag>) {
     snapshot.fetched_at = chrono::Utc::now();
     snapshot.checked_at = Instant::now();
     slot.failed = None;
+    slot.invalidated = false;
 }
 
 #[cfg(test)]
