@@ -223,7 +223,7 @@ impl Service {
         .await
     }
 
-    /// Capture only the selected issue's own fields, without browsing its children.
+    /// Capture the selected issue and its references without following them.
     pub(crate) async fn capture(&self, raw: &str) -> Result<(String, Vec<u8>)> {
         let (url, key) = jira_issue_url(raw).ok_or(Error::InvalidUrl)?;
         let permit = self.admit()?;
@@ -240,7 +240,10 @@ impl Service {
                 &settings,
                 &format!("/rest/api/3/issue/{key}"),
                 &[
-                    ("fields", "summary,description,labels,status,issuetype"),
+                    (
+                        "fields",
+                        "summary,description,labels,status,issuetype,issuelinks,attachment,subtasks",
+                    ),
                     ("updateHistory", "false"),
                 ],
             )
@@ -268,6 +271,17 @@ impl Service {
                 labels: fields.labels,
                 status: fields.status.name,
                 issue_type: fields.issuetype.name,
+                linked_issues: fields
+                    .issuelinks
+                    .into_iter()
+                    .map(IssueLink::reference)
+                    .collect::<Result<_>>()?,
+                attachments: fields.attachment,
+                subtasks: fields
+                    .subtasks
+                    .into_iter()
+                    .map(IssueReference::checked_key)
+                    .collect::<Result<_>>()?,
             };
             reject_secret(
                 &serde_json::to_value(&body).map_err(|_| Error::Upstream)?,
@@ -441,6 +455,9 @@ struct Capture<'a> {
     status: String,
     #[serde(rename = "type")]
     issue_type: String,
+    linked_issues: Vec<LinkedIssue>,
+    attachments: Vec<Attachment>,
+    subtasks: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +467,69 @@ struct CaptureFields {
     labels: Vec<String>,
     status: Name,
     issuetype: Name,
+    #[serde(default)]
+    issuelinks: Vec<IssueLink>,
+    #[serde(default)]
+    attachment: Vec<Attachment>,
+    #[serde(default)]
+    subtasks: Vec<IssueReference>,
+}
+
+#[derive(Deserialize)]
+struct IssueReference {
+    key: String,
+}
+
+impl IssueReference {
+    fn checked_key(self) -> Result<String> {
+        valid_key(&self.key)
+            .then_some(self.key)
+            .ok_or(Error::Upstream)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueLink {
+    #[serde(rename = "type")]
+    kind: LinkType,
+    inward_issue: Option<IssueReference>,
+    outward_issue: Option<IssueReference>,
+}
+
+#[derive(Deserialize)]
+struct LinkType {
+    inward: String,
+    outward: String,
+}
+
+impl IssueLink {
+    fn reference(self) -> Result<LinkedIssue> {
+        let (issue, relationship) = match (self.inward_issue, self.outward_issue) {
+            (Some(issue), None) => (issue, self.kind.inward),
+            (None, Some(issue)) => (issue, self.kind.outward),
+            _ => return Err(Error::Upstream),
+        };
+        Ok(LinkedIssue {
+            key: issue.checked_key()?,
+            relationship,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct LinkedIssue {
+    key: String,
+    relationship: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Attachment {
+    id: String,
+    filename: String,
+    size: u64,
+    #[serde(rename(deserialize = "mimeType"))]
+    mime_type: String,
 }
 
 #[derive(Deserialize)]

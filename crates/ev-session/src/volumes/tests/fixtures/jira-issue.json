@@ -1,0 +1,22 @@
+{
+  "id": "10001",
+  "key": "PAY-123",
+  "fields": {
+    "summary": "Fixture ticket",
+    "description": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Own description"}]}]},
+    "labels": ["zeta", "alpha"],
+    "status": {"name": "To Do"},
+    "issuetype": {"name": "Story"},
+    "parent": {"key": "PAY-1"},
+    "subtasks": [{"id": "10003", "key": "PAY-124", "fields": {"summary": "Not copied"}}],
+    "issuelinks": [
+      {"id": "10200", "type": {"id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
+       "outwardIssue": {"id": "10002", "key": "PAY-2", "fields": {"summary": "Not copied"}}},
+      {"id": "10201", "type": {"id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
+       "inwardIssue": {"id": "10004", "key": "OPS-7", "fields": {"summary": "Not copied"}}}
+    ],
+    "attachment": [{"id": "10100", "filename": "sample.txt", "size": 12, "mimeType": "text/plain", "content": "https://jira.invalid/rest/api/3/attachment/content/10100", "author": {"displayName": "Not copied"}}],
+    "comment": {"comments": [{"visibility": {"type": "role", "value": "Administrators"}, "body": "forbidden comment"}]},
+    "unrequested": "jira-fixture-secret"
+  }
+}
