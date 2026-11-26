@@ -58,6 +58,8 @@ import Testing
     @Test func anUnsentFirstMessageIsOfferedAfterARelaunch() async throws {
         let (id, kept) = await store().start("fix the flaky test", for: ref)
         #expect(kept)
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(files == ["3e2562b540856de83cb1fbb1770ad87c9b9e6607b96adfdbba7d21f68dc5d1ed.json"])
         let receipts = Receipts()
         let opened = model(nil, receipts, store(), recovers: true)
         try replay(opened)

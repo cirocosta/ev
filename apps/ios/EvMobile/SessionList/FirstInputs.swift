@@ -89,6 +89,6 @@ actor FirstInputs {
 
     private func file(for ref: SessionRef) -> URL {
         let digest = SHA256.hash(data: Data("\(ref.server.absoluteString)\n\(ref.id)".utf8))
-        return directory.appending(path: digest.map { String(format: "%02x", $0) }.joined() + ".json")
+        return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + ".json")
     }
 }
