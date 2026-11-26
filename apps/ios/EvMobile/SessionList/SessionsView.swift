@@ -158,7 +158,7 @@ struct SessionsView: View {
                 Text(SessionMenu.blockedMessage(blocked.stop.children.count))
             }
         }
-        .modifier(BulkSelect(model: model, shown: shown.needs + shown.running + shown.rest, bulk: bulk))
+        .modifier(BulkSelect(model: model, sections: shown, bulk: bulk))
         .modifier(MeasuredList {
             let shown = model.attention + model.running + model.rest
             return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
