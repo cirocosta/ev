@@ -32,6 +32,20 @@ pub(crate) struct NativeBrowsers {
 }
 
 impl BrowserTab {
+    pub(super) fn load_settlement(&mut self, event: &BrowserEventKind) -> &'static str {
+        let (load, status) = match event {
+            BrowserEventKind::Ready => (Load::Ready, ""),
+            BrowserEventKind::Failed => (Load::Failed, "Page could not load."),
+            BrowserEventKind::ContentTerminated => (
+                Load::Failed,
+                "Web content stopped. Reload the page to continue.",
+            ),
+            _ => unreachable!("expected a load settlement"),
+        };
+        self.load = load;
+        status
+    }
+
     fn shortcut(&mut self, cx: &mut EventCx, id: BrowserId, key: BrowserShortcut) {
         match key {
             BrowserShortcut::Address => {
@@ -261,10 +275,9 @@ impl Desk {
             return;
         };
         tab.status = match event.kind {
-            BrowserEventKind::Ready => {
-                tab.load = Load::Ready;
-                ""
-            }
+            BrowserEventKind::Ready
+            | BrowserEventKind::Failed
+            | BrowserEventKind::ContentTerminated => tab.load_settlement(&event.kind),
             BrowserEventKind::Notice(notice) => {
                 if show_private_notice(tab, notice) {
                     cx.request_frame();
@@ -303,14 +316,6 @@ impl Desk {
             BrowserEventKind::Shortcut(key) => {
                 tab.shortcut(cx, event.id, key);
                 tab.status
-            }
-            BrowserEventKind::Failed => {
-                tab.load = Load::Failed;
-                "Page could not load."
-            }
-            BrowserEventKind::ContentTerminated => {
-                tab.load = Load::Failed;
-                "Web content stopped. Reload the page to continue."
             }
         };
         cx.request_frame();

@@ -28,6 +28,8 @@ pub struct BrowserTab {
     history: (bool, bool),
     #[cfg(feature = "native-browser")]
     editing_address: bool,
+    #[cfg(feature = "native-browser")]
+    address_hint: &'static str,
     pub(crate) title: String,
     status: &'static str,
     #[cfg(feature = "native-browser")]
@@ -62,6 +64,7 @@ impl BrowserTab {
             }),
             history: (false, false),
             editing_address: false,
+            address_hint: "",
             status: "Opening page…",
             load: Load::Loading,
         }
@@ -126,6 +129,9 @@ impl BrowserTab {
             #[cfg(feature = "native-browser")]
             {
                 self.editing_address = input.focused && (input.changed || self.editing_address);
+                if input.changed || !input.focused {
+                    self.address_hint = "";
+                }
             }
         });
         #[cfg(feature = "native-browser")]
@@ -144,10 +150,11 @@ impl BrowserTab {
         }
         let Some(url) = typed_web_address(input) else {
             self.editing_address = true;
-            self.status = "Enter a web address, such as example.com.";
+            self.address_hint = "Enter a web address, such as example.com.";
             return;
         };
         self.editing_address = false;
+        self.address_hint = "";
         self.command = Some(ev_host::BrowserCommand::Navigate { url });
     }
 }
@@ -222,6 +229,10 @@ impl Desk {
             tab.history_buttons(ui, &mut self.marks);
             tab.address_bar(ui, &self.styles);
         });
+        #[cfg(feature = "native-browser")]
+        if !tab.address_hint.is_empty() {
+            status_line(ui, &self.styles, Id::new("address-hint"), tab.address_hint);
+        }
         status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
@@ -257,7 +268,7 @@ fn status_line(ui: &mut Ui, styles: &Styles, id: Id, text: &str) {
 #[cfg(all(test, feature = "native-browser"))]
 mod tests {
     use super::*;
-    use ev_host::{BROWSER_BLANK_URL, BrowserCommand};
+    use ev_host::{BROWSER_BLANK_URL, BrowserCommand, BrowserEventKind};
 
     fn submit(draft: &str) -> BrowserTab {
         let mut tab = BrowserTab::at(BROWSER_BLANK_URL);
@@ -311,6 +322,35 @@ mod tests {
     }
 
     #[test]
+    fn a_previous_load_settling_does_not_replace_the_address_hint() {
+        for (event, page_status) in [
+            (BrowserEventKind::Ready, ""),
+            (BrowserEventKind::Failed, "Page could not load."),
+        ] {
+            let mut tab = BrowserTab::at(BROWSER_BLANK_URL);
+            tab.command = None;
+            tab.address.set_text("some words");
+            tab.submit_address();
+            let hint = tab.address_hint;
+            assert!(hint.contains("example.com"));
+
+            tab.status = tab.load_settlement(&event);
+            assert_eq!(tab.address_hint, hint);
+            assert_eq!(tab.status, page_status);
+            assert_eq!(tab.address.text(), "some words");
+            assert!(tab.editing_address);
+            assert!(tab.command.is_none());
+
+            tab.address.set_text("example.com");
+            tab.submit_address();
+            assert_eq!(tab.address_hint, "");
+            assert!(
+                matches!(tab.command, Some(BrowserCommand::Navigate { url }) if url == "https://example.com/")
+            );
+        }
+    }
+
+    #[test]
     fn invalid_addresses_leave_the_draft_editable_with_a_hint() {
         for draft in [
             " google ",
@@ -332,7 +372,8 @@ mod tests {
             assert!(tab.command.is_none(), "{draft}");
             assert_eq!(tab.address.text(), draft);
             assert!(tab.editing_address);
-            assert!(tab.status.contains("example.com"));
+            assert!(tab.address_hint.contains("example.com"));
+            assert_eq!(tab.status, "");
         }
     }
 }
