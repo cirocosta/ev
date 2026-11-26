@@ -129,7 +129,7 @@ struct Board: View {
         .background {
             if phase == .active {
                 ForEach(model.machines) { machine in
-                    Color.clear.task(id: machine.client.endpoint) { await alerts.follow([machine.client]) }
+                    Color.clear.task(id: machine.client.endpoint) { await alerts.follow(machine.client) }
                 }
             }
         }
@@ -139,6 +139,9 @@ struct Board: View {
             for server in model.reconcile(app.clients) {
                 Task { await model.refresh(only: server) }
             }
+            // and their notices: a machine removed or paired again leaves
+            // no banner, ask or late frame behind.
+            alerts.retain(model.machines.map(\.client.endpoint))
         }
         // a session reaches the others through it, to hand them an answer.
         .environment(model)

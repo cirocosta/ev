@@ -36,26 +36,79 @@ final class Alerts {
     private(set) var asked: SessionLink?
     /// Each machine's stream, folded.
     @ObservationIgnored private var folds: [URL: NoticeFold] = [:]
+    /// The pairing each address's notices belong to, and the stream
+    /// followed there now. A frame of any other stream at the address,
+    /// such as one queued before its machine was removed or paired again,
+    /// is dropped (#1541).
+    @ObservationIgnored private var pairings: [URL: Endpoint] = [:]
+    @ObservationIgnored private var streams: [URL: Int] = [:]
+    @ObservationIgnored private var begun = 0
     /// The session on screen, if any: nothing is shown for it.
     @ObservationIgnored private(set) var onScreen: SessionRef?
 
-    /// Follows every machine's notifications until canceled. The folds
-    /// outlive it: following again, as the app returns to the front,
-    /// raises only what is new since.
-    func follow(_ clients: [EvClient]) async {
+    /// Follows one machine's notifications until canceled, reading them
+    /// off the main actor. The fold outlives it: following the same
+    /// pairing again, as the app returns to the front, raises only what
+    /// is new since.
+    func follow(_ client: EvClient) async {
+        let server = client.endpoint.baseURL
+        let stream = begin(client.endpoint)
         await withTaskGroup(of: Void.self) { group in
-            for client in clients {
-                let server = client.endpoint.baseURL
-                group.addTask {
-                    for await frame in client.notices() {
-                        await self.apply(frame, from: server)
-                    }
+            group.addTask {
+                for await frame in client.notices() {
+                    await self.apply(frame, from: server, stream: stream)
                 }
             }
         }
     }
 
-    func apply(_ frame: NoticeFrame, from server: URL) {
+    /// Starts a stream of `endpoint`'s and gives the number its frames
+    /// carry. Another pairing at the address is retired first.
+    func begin(_ endpoint: Endpoint) -> Int {
+        adopt(endpoint)
+        begun += 1
+        streams[endpoint.baseURL] = begun
+        return begun
+    }
+
+    /// Keeps the notices of `endpoints`, the machines paired now, and
+    /// retires every other pairing's: a machine removed, or paired again
+    /// under another token.
+    func retain(_ endpoints: [Endpoint]) {
+        let paired = Set(endpoints.map(\.baseURL))
+        for server in pairings.keys where !paired.contains(server) {
+            retire(server)
+            pairings[server] = nil
+        }
+        endpoints.forEach(adopt)
+    }
+
+    private func adopt(_ endpoint: Endpoint) {
+        let server = endpoint.baseURL
+        if let known = pairings[server], known != endpoint {
+            retire(server)
+        }
+        pairings[server] = endpoint
+    }
+
+    /// Forgets what an address's old pairing raised: its fold, its
+    /// stream, its banner and the ask a link left for it. Another
+    /// machine's are left as they are.
+    private func retire(_ server: URL) {
+        folds[server] = nil
+        streams[server] = nil
+        if shown?.server == server {
+            shown = nil
+        }
+        if asked?.server == server {
+            asked = nil
+        }
+    }
+
+    /// Folds a frame of `stream`, unless that stream is no longer the one
+    /// followed at `server`.
+    func apply(_ frame: NoticeFrame, from server: URL, stream: Int) {
+        guard streams[server] == stream else { return }
         // folded in place: a copy taken out and put back would copy every
         // slot, and the growing record of what was raised, on each frame.
         let raised = folds[server, default: NoticeFold()].apply(frame)
