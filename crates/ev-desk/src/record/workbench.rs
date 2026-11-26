@@ -609,6 +609,8 @@ pub enum Draft {
     Inline(String),
     /// A recovery file the old viewer wrote for a large draft.
     Recovery(PathBuf),
+    /// SHA-256 name of an immutable UTF-8 payload in private draft storage.
+    Payload(String),
 }
 
 /// State and drafts.

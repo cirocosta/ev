@@ -15,7 +15,8 @@
 //! survive a rewrite. Native column placement is resolved after resources
 //! register. Legacy flat setters remain available for older callers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -31,7 +32,7 @@ use crate::record::workbench::{
     self, Anchor, Column, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab,
     WorkbenchFile,
 };
-use crate::record::{Layout, Recorder, Records};
+use crate::record::{Layout, Recorder, Records, atomic, draft_payload};
 
 #[cfg(all(target_os = "macos", feature = "native-measure"))]
 pub(crate) mod measure;
@@ -127,7 +128,7 @@ struct PerSession {
     compact: bool,
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
-    draft: Option<String>,
+    draft: Option<Arc<str>>,
     /// The chips were set this run: the record follows them.
     chips: Option<Vec<SavedChip>>,
 }
@@ -141,9 +142,6 @@ struct Model {
     file: WorkbenchFile,
     placement: Option<workbench::Workbench>,
     claimed: Vec<Tab>,
-    /// The workbench file could not be read as ours: move it aside before
-    /// the first write.
-    set_aside: bool,
     tabs: Vec<SessionKey>,
     active: Option<usize>,
     files: Vec<OpenFile>,
@@ -163,7 +161,8 @@ struct Shared {
     /// takes it: only the writers wait on each other.
     turn: Mutex<()>,
     wake: Condvar,
-    workbench_write: Mutex<Result<Option<Receipt>, std::io::Error>>,
+    workbench_write: Mutex<Result<Option<Receipt>, io::Error>>,
+    drafts: Arc<Mutex<DraftState>>,
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
@@ -285,7 +284,7 @@ impl Persist {
         >,
     ) -> std::io::Result<(Self, Restored)> {
         let layout = Layout::load(&records.layout()).clamped();
-        let (file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
+        let (mut file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
             Loaded::Empty => (WorkbenchFile::default(), false),
             Loaded::Ready(file) => (*file, false),
             Loaded::Unusable(why) => {
@@ -298,7 +297,12 @@ impl Persist {
         };
         let mut seen = Seen::load(&records.seen());
         seen.prune(chrono::Utc::now().fixed_offset());
-        let mut restored = restored(&layout, &file);
+        let mut restored = restored(&records, &layout, &file);
+        let drafts = Arc::new(Mutex::new(DraftState {
+            committed: std::mem::take(&mut file.content.drafts),
+            saved: BTreeMap::new(),
+            set_aside,
+        }));
         restored.seen = seen.clone();
         let model = Model {
             layout,
@@ -307,7 +311,6 @@ impl Persist {
             file,
             placement: None,
             claimed: Vec::new(),
-            set_aside,
             tabs: restored.tabs.clone(),
             active: restored.active,
             files: restored.files.clone(),
@@ -339,6 +342,7 @@ impl Persist {
             turn: Mutex::new(()),
             wake: Condvar::new(),
             workbench_write: Mutex::new(Ok(None)),
+            drafts,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             trace,
             #[cfg(test)]
@@ -511,7 +515,7 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         let entry = model.sessions.entry(key.clone()).or_default();
         if entry.draft.as_deref() != Some(text) {
-            entry.draft = Some(text.to_owned());
+            entry.draft = Some(Arc::from(text));
             self.touch(model);
         }
     }
@@ -579,16 +583,20 @@ impl Persist {
     }
 }
 
-fn workbench_failure(shared: &Shared) -> Option<std::io::Error> {
+fn workbench_failure(shared: &Shared) -> Option<io::Error> {
+    fn copy_error(error: &io::Error) -> io::Error {
+        error.raw_os_error().map_or_else(
+            || io::Error::new(error.kind(), error.to_string()),
+            io::Error::from_raw_os_error,
+        )
+    }
     match &*lock(&shared.workbench_write) {
-        Err(error) => Some(error.raw_os_error().map_or_else(
-            || std::io::Error::new(error.kind(), error.to_string()),
-            std::io::Error::from_raw_os_error,
-        )),
+        Err(error) => Some(copy_error(error)),
         Ok(Some(receipt)) => receipt
             .result()
             .and_then(Result::err)
-            .map(std::io::Error::other),
+            .as_deref()
+            .map(copy_error),
         Ok(None) => None,
     }
 }
@@ -652,7 +660,7 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (layout, file, set_aside, seen) = {
+    let (layout, file, updates, seen) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
@@ -664,7 +672,16 @@ fn write_now(
         model.dirty = false;
         let layout = serde_json::to_vec(&model.layout).ok();
         let file = merged(&model);
-        let aside = model.set_aside;
+        let updates = model
+            .sessions
+            .iter()
+            .filter_map(|(key, entry)| {
+                entry
+                    .draft
+                    .as_ref()
+                    .map(|text| (record_key(key).name(), Arc::clone(text)))
+            })
+            .collect();
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
@@ -672,48 +689,99 @@ fn write_now(
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (layout, file, aside, seen)
+        (layout, file, updates, seen)
     };
     #[cfg(test)]
     shared.gate.pass();
     let path = records.workbench();
-    let outcome = (|| {
-        let bytes = file.encode()?;
-        if set_aside {
-            if let Err(error) = workbench::set_aside(&path)
-                && !matches!(path.symlink_metadata(), Err(missing) if missing.kind() == std::io::ErrorKind::NotFound)
-            {
-                return Err(error);
-            }
-            lock(&shared.model).set_aside = false;
-        }
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
-        let size = bytes.len();
-        let receipt = recorder
-            .put_tracked(&path, bytes)
-            .map_err(std::io::Error::other)?;
-        #[cfg(all(target_os = "macos", feature = "native-measure"))]
-        if let Some(timing) = &mut timing {
-            timing.enqueued = measurement_now();
-            timing.bytes = size;
-        }
-        Ok(Some(receipt))
-    })();
-    if outcome.is_err() {
-        recorder.cancel_pending(&path);
+    let destination = records.clone();
+    let drafts = Arc::clone(&shared.drafts);
+    let outcome = recorder.transact(&path, move || {
+        lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
+    });
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    if let (Some(trace), Some(mut timing), true) = (trace, timing, outcome.is_ok()) {
+        timing.enqueued = measurement_now();
+        trace.record(timing);
     }
-    *lock(&shared.workbench_write) = outcome;
+    *lock(&shared.workbench_write) = outcome.map(Some).map_err(io::Error::other);
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
     }
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
-    #[cfg(all(target_os = "macos", feature = "native-measure"))]
-    if let (Some(trace), Some(timing)) = (trace, timing)
-        && timing.bytes != 0
-    {
-        trace.record(timing);
+}
+
+/// Only the recorder updates the committed draft index, in manifest write order.
+struct DraftState {
+    committed: BTreeMap<String, Draft>,
+    saved: BTreeMap<String, (Arc<str>, Draft)>,
+    set_aside: bool,
+}
+
+impl DraftState {
+    fn save(
+        &mut self,
+        records: &Records,
+        mut file: WorkbenchFile,
+        updates: Vec<(String, Arc<str>)>,
+        sync: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        file.content.drafts.clone_from(&self.committed);
+        let mut failure = None;
+        for (key, text) in updates {
+            if text.is_empty() {
+                file.content.drafts.remove(&key);
+                self.saved.remove(&key);
+                continue;
+            }
+            if let Some((saved, reference)) = self.saved.get(&key)
+                && Arc::ptr_eq(saved, &text)
+            {
+                file.content.drafts.insert(key, reference.clone());
+                continue;
+            }
+            match draft_payload::save(records, &text) {
+                Ok(reference) => {
+                    self.saved.insert(key.clone(), (text, reference.clone()));
+                    file.content.drafts.insert(key, reference);
+                }
+                Err(error) => {
+                    failure.get_or_insert_with(|| {
+                        io::Error::other(format!("draft {key} not saved: {error}"))
+                    });
+                }
+            }
+        }
+        if let Err(error) = self.publish(records, file, sync) {
+            // A repair may replace the directory, not just the manifest.
+            self.saved.clear();
+            return Err(error);
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn publish(
+        &mut self,
+        records: &Records,
+        file: WorkbenchFile,
+        sync: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let bytes = file.encode()?;
+        let path = records.workbench();
+        if self.set_aside {
+            if let Err(error) = workbench::set_aside(&path)
+                && !matches!(path.symlink_metadata(), Err(missing) if missing.kind() == io::ErrorKind::NotFound)
+            {
+                return Err(error);
+            }
+            self.set_aside = false;
+        }
+        let directory = atomic::replace(&path, &bytes)?;
+        // Rename made these references visible even if the sync fails.
+        self.committed = file.content.drafts;
+        sync(directory)
     }
 }
 
@@ -775,16 +843,6 @@ fn merged(model: &Model) -> WorkbenchFile {
         state.compact = entry.compact;
         if let Some(chips) = &entry.chips {
             state.attachments.clone_from(chips);
-        }
-        if let Some(text) = &entry.draft {
-            let name = record_key(key).name();
-            if text.is_empty() {
-                file.content.drafts.remove(&name);
-            } else {
-                file.content
-                    .drafts
-                    .insert(name, Draft::Inline(text.clone()));
-            }
         }
     }
     file
@@ -1017,7 +1075,7 @@ fn merge_placement(
 }
 
 /// What the records say, as the window wants it.
-fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
+fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restored {
     let state = &file.content.state;
     let mut tabs: Vec<SessionKey> = Vec::new();
     let mut terminals: Vec<(SessionKey, String)> = Vec::new();
@@ -1074,9 +1132,17 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
                     .unwrap_or_default(),
                 compact: state.is_some_and(|s| s.compact),
                 attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
-                draft: match file.content.drafts.get(&record_key(key).name()) {
-                    Some(Draft::Inline(text)) => text.clone(),
-                    _ => String::new(),
+                draft: {
+                    let name = record_key(key).name();
+                    file.content
+                        .drafts
+                        .get(&name)
+                        .map_or_else(String::new, |draft| {
+                            draft_payload::load(records, &name, draft).unwrap_or_else(|error| {
+                                eprintln!("ev-view: cannot restore draft {name}: {error}");
+                                String::new()
+                            })
+                        })
                 },
             };
             (key.clone(), restore)
@@ -1414,7 +1480,53 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_draft_budget_counts_encoded_bytes() {
+    fn aggregate_drafts_reopen_without_exceeding_the_metadata_cap() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
+        for n in 1..=3 {
+            persist.draft(&key(n), &format!("{n}{}", "\"\\\n".repeat(250_000)));
+        }
+        persist.draft(&key(4), "small independent draft");
+        persist.layout(333.0, true);
+        persist.flush().expect("individually valid drafts fit");
+        assert!(std::fs::metadata(records.workbench()).unwrap().len() < 4096);
+        let (_, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.sidebar_width, 333.0);
+        assert_eq!(restored.session(&key(4)).draft, "small independent draft");
+        for n in 1..=3 {
+            assert!(
+                restored.session(&key(n)).draft == format!("{n}{}", "\"\\\n".repeat(250_000)),
+                "draft {n} changed on reopen"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_draft_keeps_its_previous_text_without_blocking_others() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.tabs([key(1), key(2)].iter(), Some(0));
+        persist.draft(&key(1), "previous");
+        persist.flush().expect("seed");
+        persist.draft(&key(1), &"x".repeat(1024 * 1024 + 1));
+        persist.draft(&key(2), "unrelated");
+        for _ in 0..2 {
+            persist.flush().expect_err("individual draft over limit");
+        }
+        let (_, restored) = Persist::open(records.clone()).expect("reopen");
+        assert_eq!(restored.session(&key(1)).draft, "previous");
+        assert_eq!(restored.session(&key(2)).draft, "unrelated");
+        persist.draft(&key(1), "repaired");
+        persist.flush().expect("retry latest");
+        let (_, restored) = Persist::open(records).expect("reopen after repair");
+        assert_eq!(restored.session(&key(1)).draft, "repaired");
+    }
+
+    #[test]
+    fn workbench_metadata_budget_counts_encoded_bytes() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open_inner(
@@ -1428,9 +1540,11 @@ mod tests {
         let escaped = "\"\\\n".repeat(250_000);
         assert_eq!(plain.len(), escaped.len());
         persist.tabs((1..=4).map(key).collect::<Vec<_>>().iter(), Some(0));
-        for n in 1..=3 {
-            persist.draft(&key(n), &plain);
-        }
+        let metadata = |text: &str| serde_json::json!([text, text, text]);
+        lock(&persist.shared.model)
+            .file
+            .extra
+            .insert("future".into(), metadata(&plain));
         persist.draft(&key(4), "old small draft");
         persist.flush().expect("plain control fits");
         let previous = std::fs::read(records.workbench()).expect("plain workbench");
@@ -1447,9 +1561,10 @@ mod tests {
             );
         }
 
-        for n in 1..=3 {
-            persist.draft(&key(n), &escaped);
-        }
+        lock(&persist.shared.model)
+            .file
+            .extra
+            .insert("future".into(), metadata(&escaped));
         persist.draft(&key(4), "new small draft");
         persist.layout(333.0, true);
         for _ in 0..2 {
@@ -1467,12 +1582,135 @@ mod tests {
         assert_eq!(restored.sidebar_width, 333.0);
         assert_eq!(restored.session(&key(4)).draft, "old small draft");
 
-        persist.draft(&key(1), &plain);
+        lock(&persist.shared.model).file.extra.insert(
+            "future".into(),
+            serde_json::json!([plain, escaped, escaped]),
+        );
+        persist.layout(334.0, true);
         persist.flush().expect("replacement fits");
         assert!(!persist.failed());
         let (_, restored) = Persist::open(records).expect("reopen after repair");
         assert_eq!(restored.session(&key(4)).draft, "new small draft");
-        assert_eq!(restored.session(&key(2)).draft, escaped);
+    }
+
+    #[test]
+    fn a_visible_manifest_is_the_fallback_even_if_its_sync_fails() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let mut state = DraftState {
+            committed: BTreeMap::new(),
+            saved: BTreeMap::new(),
+            set_aside: false,
+        };
+        let name = "alpha/s1";
+        let save =
+            |state: &mut DraftState, text: &str, sync: fn(&std::path::Path) -> io::Result<()>| {
+                state.save(
+                    &records,
+                    WorkbenchFile::default(),
+                    vec![(name.into(), Arc::from(text))],
+                    sync,
+                )
+            };
+        save(&mut state, "old", atomic::sync_directory).expect("seed");
+        save(&mut state, "visible", |_| {
+            Err(io::Error::other("sync failed"))
+        })
+        .expect_err("manifest not acknowledged");
+        save(
+            &mut state,
+            &"x".repeat(1024 * 1024 + 1),
+            atomic::sync_directory,
+        )
+        .expect_err("new draft refused");
+        let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+            panic!("manifest")
+        };
+        assert_eq!(
+            draft_payload::load(&records, name, &file.content.drafts[name]).unwrap(),
+            "visible"
+        );
+    }
+
+    #[test]
+    fn retry_recreates_payloads_lost_when_repairing_the_workbench_directory() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        std::fs::create_dir_all(records.workbench()).expect("block manifest");
+        persist.tabs([key(1)].iter(), Some(0));
+        persist.draft(&key(1), "latest draft");
+        persist.flush().expect_err("blocked manifest");
+        std::fs::rename(records.workbench_directory(), dir.path().join("backup"))
+            .expect("move blocked workbench and staged payloads");
+        persist.flush().expect("retry the same draft");
+        let (_, restored) = Persist::open(records).expect("reopen after repair");
+        assert_eq!(restored.session(&key(1)).draft, "latest draft");
+    }
+
+    #[test]
+    fn a_blocked_payload_can_retry_without_changing_the_draft() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.tabs([key(1), key(2)].iter(), Some(0));
+        persist.draft(&key(1), "previous");
+        persist.flush().expect("seed");
+        let payload = draft_payload::save(&records, "latest").expect("seed unreferenced payload");
+        let Draft::Payload(id) = payload else {
+            panic!("payload reference")
+        };
+        let blocked = records
+            .workbench_directory()
+            .join("draft-payloads")
+            .join(id);
+        std::fs::remove_file(&blocked).expect("remove unreferenced payload");
+        std::fs::create_dir(&blocked).expect("block only this payload");
+        persist.draft(&key(1), "latest");
+        persist.draft(&key(2), "unrelated");
+        persist.flush().expect_err("blocked payload");
+        let (_, restored) = Persist::open(records.clone()).expect("reopen");
+        assert_eq!(restored.session(&key(1)).draft, "previous");
+        assert_eq!(restored.session(&key(2)).draft, "unrelated");
+        std::fs::remove_dir(blocked).expect("repair destination");
+        persist.flush().expect("retry the same draft");
+        let (_, restored) = Persist::open(records).expect("reopen after repair");
+        assert_eq!(restored.session(&key(1)).draft, "latest");
+    }
+
+    #[test]
+    fn a_new_payload_can_be_saved_alongside_inline_and_legacy_drafts() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.tabs([key(1), key(2), key(3)].iter(), Some(0));
+        persist.flush().expect("seed tabs");
+        drop(persist);
+        let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
+            panic!("seed workbench");
+        };
+        let recovery = records.workbench_directory().join("recovery/old.json");
+        atomic::write(
+            &recovery,
+            br#"{"session":"alpha/s2","text":"legacy draft"}"#,
+        )
+        .expect("legacy payload");
+        file.content
+            .drafts
+            .insert("alpha/s1".into(), Draft::Inline("inline draft".into()));
+        file.content
+            .drafts
+            .insert("alpha/s2".into(), Draft::Recovery(recovery));
+        atomic::write(&records.workbench(), &file.encode().expect("encode"))
+            .expect("legacy manifest");
+
+        let (persist, _) = Persist::open(records.clone()).expect("open legacy");
+        persist.draft(&key(3), "new payload");
+        persist.flush().expect("save new draft");
+        let (_, restored) = Persist::open(records).expect("reopen mixed drafts");
+        assert_eq!(restored.session(&key(1)).draft, "inline draft");
+        assert_eq!(restored.session(&key(2)).draft, "legacy draft");
+        assert_eq!(restored.session(&key(3)).draft, "new payload");
     }
 
     #[test]

@@ -164,7 +164,13 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
         ..Config::default()
     };
     let records = Records::new(paths.state.clone());
-    match Persist::open(records.clone()) {
+    let restored = std::thread::scope(|scope| {
+        scope
+            .spawn(|| Persist::open(records.clone()))
+            .join()
+            .expect("persistence restore worker")
+    });
+    match restored {
         Ok((persist, restored)) => {
             setup.persist = Some(persist);
             setup.restored = restored;

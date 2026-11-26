@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 pub mod atomic;
 #[cfg(test)]
 mod compat;
+pub(crate) mod draft_payload;
 pub mod layout;
 pub(crate) mod recorder;
 mod seen;

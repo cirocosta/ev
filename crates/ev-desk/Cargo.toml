@@ -50,8 +50,10 @@ ev-ui.workspace = true
 parking_lot = "0.12"
 png = "0.18"
 rustc-hash = "2.1"
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }
 # the staged worlds of the screenshots implement `ev_live::Source`.
 tokio = { version = "1", features = ["sync", "time"] }
