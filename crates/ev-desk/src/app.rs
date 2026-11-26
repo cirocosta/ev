@@ -891,6 +891,11 @@ impl Desk {
         self.restore_terminals();
         self.restore_views();
         self.restore_arrangement();
+        if open.is_empty()
+            && let Some(persist) = &self.persist
+        {
+            persist.placement_baseline(self.saved_arrangement());
+        }
         self.restoring = false;
         match launch {
             Launch::Activate => {}

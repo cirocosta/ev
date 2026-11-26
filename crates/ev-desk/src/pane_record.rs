@@ -143,12 +143,14 @@ impl Desk {
                 column.tabs.push(terminal);
             }
         }
-        Workbench {
+        let mut bench = Workbench {
             columns,
             focused,
             next_id: self.panes.next_serial(),
             ..Workbench::default()
-        }
+        };
+        bench.stamp_topology(Some(self.panes.tree().clone()));
+        bench
     }
 
     fn resolve_record(&self, record: &Tab) -> Option<Resource> {
@@ -275,11 +277,14 @@ impl Desk {
             .iter()
             .flat_map(|pane| pane.tabs().iter().copied())
             .collect();
-        self.panes.restore(
+        let restored = self.panes.restore(
             columns,
             focused,
             bench.columns.iter().map(|column| column.id).collect(),
         );
+        if let Some(tree) = bench.topology() {
+            self.panes.restore_tree(tree, &restored);
+        }
         let target = self.panes.command();
         for resource in remaining {
             if self.panes.placement(resource).is_some() {

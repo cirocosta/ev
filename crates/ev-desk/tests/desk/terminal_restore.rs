@@ -229,6 +229,51 @@ fn a_terminal_the_server_lost_is_said_in_the_tab_and_never_replaced() {
 }
 
 #[test]
+fn startup_does_not_rewrite_placement_and_a_later_change_preserves_future_topology() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    let (mut rig, _) = window(&records, &source, 1);
+    rig.ready();
+    rig.desk().shutdown();
+    drop(rig);
+
+    let mut file = workbench(&records);
+    let future = json!({"version": 99, "new_shape": ["future"]});
+    for topology in [None, Some(&future)] {
+        let bench = file["content"]["state"]["workbench"]
+            .as_object_mut()
+            .unwrap();
+        // The older writer used a width we clamp in memory. Do not migrate it
+        // just because startup projects a different live arrangement.
+        bench.get_mut("columns").unwrap()[0]["width"] = json!(200.0);
+        if let Some(topology) = topology {
+            bench.insert("pane_topology".into(), topology.clone());
+        }
+        std::fs::write(records.workbench(), file.to_string()).unwrap();
+        let (mut rig, _) = window(&records, &source, 0);
+        rig.ready();
+        rig.desk().shutdown();
+        // Feed state shares this file and can be saved independently.
+        assert_eq!(
+            workbench(&records)["content"]["state"]["workbench"],
+            file["content"]["state"]["workbench"]
+        );
+    }
+
+    let (mut rig, _) = window(&records, &source, 0);
+    let key = common::key_of(&rig, 1);
+    let pane = rig.desk().panes().command();
+    rig.desk().open_session_beside(pane, &key);
+    rig.ready();
+    rig.desk().shutdown();
+    let file = workbench(&records);
+    let bench = &file["content"]["state"]["workbench"];
+    assert_eq!(bench["columns"].as_array().unwrap().len(), 2);
+    assert_eq!(bench["pane_topology"], future);
+}
+
+#[test]
 fn the_workbench_keeps_the_old_shape_and_the_fields_it_does_not_know() {
     let dir = tempfile::tempdir().expect("dir");
     let records = Records::new(dir.path());

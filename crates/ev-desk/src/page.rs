@@ -454,26 +454,18 @@ impl Desk {
             leading: if self.sidebar_open {
                 0.0
             } else {
-                let x = self
-                    .panes
-                    .panes()
-                    .iter()
-                    .position(|pane| pane.id() == id)
-                    .map_or(0.0, |at| {
-                        self.workbench.widths.iter().take(at).sum::<f32>() - self.workbench.offset
-                    });
+                let rect = self.workbench.pane_rect(id).unwrap_or_default();
                 let island = crate::chrome::toolbar::LIGHTS
                     + crate::theme::height::CONTROL
                     + crate::theme::space::S8;
                 if leading && self.covered() {
                     island
+                } else if rect.y < crate::theme::height::STRIP
+                    && rect.y + crate::theme::height::STRIP > 0.0
+                {
+                    (island - rect.x).clamp(0.0, rect.w)
                 } else {
-                    (island - x).clamp(
-                        0.0,
-                        self.panes
-                            .pane(id)
-                            .map_or(island, crate::panes::Pane::width),
-                    )
+                    0.0
                 }
             },
             focused: self.panes.command() == id,
@@ -624,8 +616,11 @@ impl Desk {
                     self.ref_card = None;
                     self.ref_card_owner = None;
                 }
-                if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key) {
-                    tab.data.jump_to_row(id, ui);
+                if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key)
+                    && tab.data.jump_to_row(id, ui)
+                    && let Some(persist) = &self.persist
+                {
+                    persist.folds(&tab.key, &tab.data, self.compact);
                 }
                 if command {
                     self.focused.feed = Some(response.response.id());
