@@ -183,32 +183,39 @@ struct SessionErrorLine: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Button {
-                reading = true
-            } label: {
-                Label(text.summary, systemImage: "exclamationmark.triangle.fill")
-                    .font(.meta)
-                    .foregroundStyle(Theme.failed)
-                    // a few lines at most, and not past the first
-                    // accessibility size: at the largest it took half the
-                    // screen from the feed it sits under. one line at
-                    // accessibility sizes: the whole is a tap away.
-                    .lineLimit(typeSize.isAccessibilitySize ? 1 : 3)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, Space.block)
-                    .hitTarget()
-            }
-            .buttonStyle(.plain)
-            .errorDetail(text, hint: "Shows the whole message")
+        Button {
+            reading = true
+        } label: {
+            Label(text.summary, systemImage: "exclamationmark.triangle.fill")
+                .font(.meta)
+                .foregroundStyle(Theme.failed)
+                // a few lines at most, and not past the first
+                // accessibility size: at the largest it took half the
+                // screen from the feed it sits under. one line at
+                // accessibility sizes: the whole is a tap away.
+                .lineLimit(typeSize.isAccessibilitySize ? 1 : 3)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, Space.block)
+                .hitTarget()
+        }
+        .buttonStyle(.plain)
+        .errorDetail(text, hint: "Shows the whole message")
+        // room for the x, which lies over it rather than beside it: its
+        // 44 point target, centred on the first line, overlaps the space
+        // around the row instead of making the row taller.
+        .padding(.trailing, 44)
+        .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
             Button("Dismiss", systemImage: "xmark", action: dismiss)
                 .labelStyle(.iconOnly)
                 .font(.meta.weight(.semibold))
+                // as large as the words, and no larger.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .foregroundStyle(Theme.inkDim)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("error-dismiss")
         }
         .alert("Something went wrong", isPresented: $reading) {
             Button("Dismiss", action: dismiss)

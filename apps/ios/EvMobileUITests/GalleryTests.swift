@@ -61,6 +61,28 @@ final class GalleryTests: XCTestCase {
         }
     }
 
+    /// The error line's dismiss is a full 44 point target level with the
+    /// message's first line, and that target overlaps the row rather than
+    /// growing it: the message starts right under its section's name.
+    func testTheErrorDismissSitsBesideItsFirstLineWithoutGrowingTheRow() {
+        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
+        let app = open("errors")
+        let header = app.staticTexts["CANNOT CONNECT"]
+        let reach = NSPredicate(format: "label CONTAINS %@", "Can't reach the server")
+        let message = app.buttons.matching(reach).firstMatch
+        let dismiss = app.buttons.matching(identifier: "error-dismiss").firstMatch
+        XCTAssertTrue(header.exists && message.exists && dismiss.exists)
+        XCTAssertGreaterThanOrEqual(dismiss.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(dismiss.frame.height, 44)
+        // two lines: the x's centre is on the first, the upper half.
+        XCTAssertGreaterThanOrEqual(dismiss.frame.midY, message.frame.minY)
+        XCTAssertLessThanOrEqual(dismiss.frame.midY, message.frame.midY)
+        // the section's own spacing (4 points) and no more above the words.
+        XCTAssertLessThanOrEqual(message.frame.minY - header.frame.maxY, 6)
+        app.terminate()
+    }
+
     func testEverySectionInEveryAppearance() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["EV_GALLERY_VISUAL"] == "1" else {
