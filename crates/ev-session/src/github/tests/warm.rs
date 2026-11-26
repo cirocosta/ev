@@ -26,10 +26,23 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
     let tag = format!("\"{tag}\"");
     if request.etag.as_deref() == Some(&tag) {
         world.listed = Some(world.listed.unwrap_or_default() + 1);
-        return Reply::Headers(304, String::new(), Value::Null);
+        let link = match phase {
+            "link-changed" => format!("Link: <{url}{PULLS}?page=3>; rel=\"next\"\r\n"),
+            "link-removed" => format!("Link: <{url}{PULLS}?page=1>; rel=\"first\"\r\n"),
+            "link-last-changed" => format!(
+                "Link: <{url}{PULLS}?page=9>; rel=\"last\"\r\nLink: <{url}{PULLS}?page=02>; rel=\"next\"\r\n"
+            ),
+            "link-malformed" => format!("Link: <{url}{PULLS}?page=2; rel=\"next\"\r\n"),
+            "link-invalid-target" => "Link: <https:///missing-host>; rel=\"last\"\r\n".into(),
+            "link-unsupported" => format!("Link: <{url}{PULLS}?after=cursor>; rel=\"next\"\r\n"),
+            _ => String::new(),
+        };
+        return Reply::Headers(304, link, Value::Null);
     }
     let headers = if page == "1" {
-        format!("ETag: {tag}\r\nLink: <{url}{PULLS}?page=2>; rel=\"next\"\r\n")
+        format!(
+            "ETag: {tag}\r\nLink: <{url}{PULLS}?page=2>; rel=\"next\", <{url}{PULLS}?page=4>; rel=\"last\"\r\n"
+        )
     } else {
         format!("ETag: {tag}\r\n")
     };
@@ -157,6 +170,101 @@ fn warm_pass_and_refresh_share_a_single_request() {
         pass.await.unwrap();
         assert_eq!(fixture.count("GET", PULLS), 1);
     });
+}
+
+#[test]
+fn warm_304_preserves_omitted_and_equivalent_next() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let svc = Arc::new(service(&fixture, home.path(), "token"));
+    run(async {
+        let mut first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+        for phase in ["link-last-changed", "link-omitted"] {
+            crate::lock(&fixture.world).extra = json!(phase);
+            let checked = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            assert_eq!(checked["source"], "live");
+            assert_eq!(checked["next"], 2);
+            assert_eq!(checked["items"], first["items"]);
+            assert_eq!(checked["revision"], first["revision"]);
+            assert_eq!(checked["paging"], first["paging"]);
+            assert_ne!(checked["fetched_at"], first["fetched_at"]);
+            first = checked;
+        }
+        assert_eq!(crate::lock(&fixture.world).listed, Some(2));
+    });
+}
+
+#[test]
+fn warm_304_rejects_held_tail_when_next_changes_or_is_removed() {
+    for (phase, next) in [("link-changed", json!(3)), ("link-removed", Value::Null)] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let svc = Arc::new(service(&fixture, home.path(), "token"));
+        run(async {
+            let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            crate::lock(&fixture.world).extra = json!("hold-tail");
+            let paging = first["paging"].as_str().unwrap().to_owned();
+            let held = tokio::spawn({
+                let svc = Arc::clone(&svc);
+                async move { svc.warm_pulls(OWNER, REPO, 2, false, Some(&paging)).await }
+            });
+            wait_for_reads(&fixture, 2).await;
+            crate::lock(&fixture.world).extra = json!(phase);
+            let checked = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            fixture.open_gate();
+            assert_eq!(crate::lock(&fixture.world).listed, Some(1));
+            assert_eq!(checked["source"], "live");
+            assert_eq!(checked["items"], first["items"]);
+            assert_ne!(checked["revision"], first["revision"]);
+            assert_eq!(checked["next"], next);
+            assert_ne!(checked["paging"], first["paging"]);
+            assert_eq!(held.await.unwrap().unwrap_err().code, ErrorCode::Conflict);
+
+            crate::lock(&fixture.world).extra = Value::Null;
+            let omitted = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            assert_eq!(crate::lock(&fixture.world).listed, Some(2));
+            assert_eq!(omitted["source"], "live");
+            assert_eq!(omitted["next"], next);
+            assert_eq!(omitted["revision"], checked["revision"]);
+            assert_eq!(omitted["paging"], checked["paging"]);
+            if let Some(paging) = checked["paging"].as_str() {
+                let tail = svc
+                    .warm_pulls(OWNER, REPO, 3, false, Some(paging))
+                    .await
+                    .unwrap();
+                assert_eq!(tail["revision"], checked["revision"]);
+                assert_eq!(tail["paging"], checked["paging"]);
+            }
+        });
+    }
+}
+
+#[test]
+fn warm_304_keeps_rows_but_hides_unusable_pagination() {
+    for phase in ["link-malformed", "link-invalid-target", "link-unsupported"] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let svc = Arc::new(service(&fixture, home.path(), "token"));
+        run(async {
+            let first = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            crate::lock(&fixture.world).extra = json!(phase);
+            let checked = svc.warm_pulls(OWNER, REPO, 1, true, None).await.unwrap();
+            assert_eq!(crate::lock(&fixture.world).listed, Some(1));
+            assert_eq!(checked["source"], "warm");
+            assert_eq!(checked["stale"], true);
+            assert_eq!(checked["items"], first["items"]);
+            assert_eq!(checked["revision"], first["revision"]);
+            assert_eq!(checked["fetched_at"], first["fetched_at"]);
+            assert_eq!(checked["next"], Value::Null);
+            assert_eq!(checked["paging"], Value::Null);
+            assert!(
+                svc.warm_pulls(OWNER, REPO, 2, false, first["paging"].as_str())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fixture.count("GET", PULLS), 2);
+        });
+    }
 }
 
 #[test]

@@ -3,6 +3,7 @@ use super::{
     Access, Answer, Kind, Service, Settings, list_query, read_bounded, refusal, summary, text,
 };
 use crate::{ErrorCode, Result, SessionError};
+use reqwest::header::{HeaderMap, LINK};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -286,7 +287,8 @@ impl Service {
             .admit(settings.warm_pull_requests_per_hour)?;
         let slot = warm.slots.get_mut(repo).expect("slot just inserted");
         slot.last_attempt = Some(Instant::now());
-        let etag = slot.snapshot.as_ref().and_then(|s| s.etag.clone());
+        let previous = slot.snapshot.clone();
+        let etag = previous.as_ref().and_then(|s| s.etag.clone());
         let denial = slot.denial;
         let (done, flight) = watch::channel(());
         slot.flight = Some(flight.clone());
@@ -296,7 +298,7 @@ impl Service {
             let update = service
                 .pull_page(&settings, &rate_key, &repo, 1, etag)
                 .await
-                .and_then(|answer| prepare(&repo, &answer));
+                .and_then(|answer| prepare(&repo, &answer, previous.as_ref()));
             let current = service.confirm_scope(&repo, &scope).await;
             drop(permit);
             let mut warm = crate::lock(&service.warm);
@@ -313,7 +315,16 @@ impl Service {
                 } else if slot.denial == denial {
                     let mut update = update;
                     match &mut update {
-                        Ok((page, etag)) => publish(slot, page, etag.take()),
+                        Ok(Checked::Update(page, etag)) => publish(slot, page, etag.take()),
+                        Ok(Checked::UnusableLink) => {
+                            // let the usual retry fetch a full page within budget.
+                            if let Some(snapshot) = &mut slot.snapshot {
+                                snapshot.etag = None;
+                            }
+                            slot.fail(SessionError::unavailable(
+                                "GitHub returned unreadable pull request pagination",
+                            ));
+                        }
                         Err(error) => slot.fail(error.clone()),
                     }
                     drop(warm);
@@ -591,23 +602,42 @@ fn render_first(
 
 type Etag = reqwest::header::HeaderValue;
 
-fn prepare(repo: &str, answer: &Answer) -> Result<(Option<Snapshot>, Option<Etag>)> {
+enum Checked {
+    Update(Option<Snapshot>, Option<Etag>),
+    UnusableLink,
+}
+
+fn prepare(repo: &str, answer: &Answer, previous: Option<&Snapshot>) -> Result<Checked> {
     let etag = answer
         .headers
         .get("etag")
         .filter(|tag| tag.len() <= 1024)
         .cloned();
-    if answer.status == StatusCode::NOT_MODIFIED {
-        return Ok((None, etag));
-    }
-    let page = pull_reply(repo, 1, answer)?;
+    let (page, etag) = if answer.status == StatusCode::NOT_MODIFIED {
+        let Some(previous) =
+            previous.filter(|s| s.etag.is_some() && answer.headers.contains_key(LINK))
+        else {
+            return Ok(Checked::Update(None, etag));
+        };
+        let Ok(next) = conditional_next(&answer.headers) else {
+            return Ok(Checked::UnusableLink);
+        };
+        if next.map(u64::from) == previous.page["next"].as_u64() {
+            return Ok(Checked::Update(None, etag));
+        }
+        let mut page = (*previous.page).clone();
+        page["next"] = json!(next);
+        (page, etag.or_else(|| previous.etag.clone()))
+    } else {
+        (pull_reply(repo, 1, answer)?, etag)
+    };
     let bytes = page.to_string();
     if bytes.len() > 128 << 10 {
         return Err(SessionError::unavailable(
             "GitHub's projected pull request page exceeds its size limit",
         ));
     }
-    Ok((
+    Ok(Checked::Update(
         Some(Snapshot {
             page: Arc::new(page),
             digest: Sha256::digest(bytes.as_bytes()).into(),
@@ -619,6 +649,43 @@ fn prepare(repo: &str, answer: &Answer) -> Result<(Option<Snapshot>, Option<Etag
         }),
         etag,
     ))
+}
+
+fn conditional_next(headers: &HeaderMap) -> std::result::Result<Option<u32>, ()> {
+    // only accept the documented GitHub pagination form here. unlike a full
+    // reply, an ambiguous conditional Link cannot establish a continuation.
+    let mut next = None;
+    for header in headers.get_all(LINK) {
+        for link in header.to_str().map_err(|_| ())?.split(',') {
+            let (target, relation) = link
+                .trim()
+                .strip_prefix('<')
+                .ok_or(())?
+                .split_once('>')
+                .ok_or(())?;
+            let (scheme, after_scheme) = target.split_once("://").ok_or(())?;
+            if !matches!(scheme, "http" | "https")
+                || after_scheme.starts_with(['/', '?', '#'])
+                || target.contains(['<', '"', '\\'])
+                || target.bytes().any(|b| b.is_ascii_whitespace())
+                || reqwest::Url::parse(target).is_err()
+            {
+                return Err(());
+            }
+            match relation.trim() {
+                "; rel=\"first\"" | "; rel=\"prev\"" | "; rel=\"last\"" => {}
+                "; rel=\"next\"" => {
+                    let mut pages = super::link_pages(target);
+                    let page = pages.next().flatten().filter(|page| *page > 1).ok_or(())?;
+                    if pages.next().is_some() || next.replace(page).is_some() {
+                        return Err(());
+                    }
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+    Ok(next)
 }
 
 fn publish(slot: &mut Slot, page: &mut Option<Snapshot>, etag: Option<Etag>) {
