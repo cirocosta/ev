@@ -45,7 +45,12 @@ struct PreambleLineTests {
         func intents(_ text: String) -> Int {
             lines.count {
                 switch $0.content {
-                case let .work(run, _, _): run.tools.first?.intent == text
+                case let .work(run, _, _): run.items.contains {
+                        if case let .assistant(note) = $0.kind {
+                            return note == text
+                        }
+                        return false
+                    }
                 case let .item(item):
                     if case let .tool(t) = item.kind {
                         t.intent == text
@@ -106,9 +111,9 @@ struct PreambleLineTests {
         try log.say("", calls: ["a", "b", "c"])
         try log.say("Build the app.", phase: "commentary", calls: ["d"])
         #expect(log.prose.isEmpty)
-        #expect(log.runs.map { $0.tools.first?.preamble } == ["Run the pairing tests.", "Build the app."])
-        // the next run's preamble is not the account of the run before it.
-        #expect(log.runs.first?.after == "")
+        #expect(log.runs.count == 1)
+        #expect(log.runs.first?.tools.compactMap(\.intent) == ["Run the pairing tests.", "Build the app."])
+        #expect(log.runs.first?.after == nil)
     }
 
     @Test func anUnusedPreambleStaysAMessage() throws {
@@ -238,4 +243,23 @@ private actor Counting: PhraseEngine {
         asked += 1
         return nil
     }
+}
+
+@MainActor
+@Test
+func planFeedbackRetriesTheSameRevisionAndMessage() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let id = try #require(model.send("Clarify the rollout", mode: .queue, planRevision: "version-1"))
+    await receipts.settle(posts: 1)
+    receipts.lose(id)
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    try model.retry(#require(model.outgoing.first))
+    await receipts.settle(posts: 2)
+    #expect(receipts.posted == [id, id])
+    #expect(receipts.planRevisions == ["version-1", "version-1"])
+    #expect(receipts.texts == ["Clarify the rollout", "Clarify the rollout"])
+    receipts.deliver(id)
 }

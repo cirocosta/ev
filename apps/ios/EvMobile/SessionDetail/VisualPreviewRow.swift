@@ -17,6 +17,7 @@ struct VisualPreviewRow: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) private var messageHeight: CGFloat = 110
     @State private var visible = false
     @State private var attempt = 0
     @State private var result: VisualPreviewResult?
@@ -47,11 +48,15 @@ struct VisualPreviewRow: View {
                 } else if let again = current?.again {
                     VStack(spacing: Space.close) {
                         Text(again == .busy ? "Preview is busy" : "Preview could not be loaded")
+                            .font(.aside)
+                            .multilineTextAlignment(.center)
                         Button("Retry Preview") {
                             result = nil
                             attempt += 1
                         }
+                        .frame(minHeight: 44)
                     }
+                    .padding(Space.block)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
                 } else if current != nil {
@@ -63,7 +68,7 @@ struct VisualPreviewRow: View {
                         .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
                 }
             }
-            .frame(height: 180, alignment: .top)
+            .frame(height: max(180, messageHeight), alignment: .top)
             .clipped()
             // small words, a full finger's target: the target reaches past
             // the words' own lines without moving what is around them.

@@ -180,6 +180,40 @@ func keptLinesFollowPreamblesThatBecomeLabels() throws {
             nil
         }
     }
-    #expect(runs.count == 12)
+    #expect(runs.count == 6)
     #expect(runs.allSatisfy { $0.allSatisfy { $0 != nil } })
+}
+
+@Test
+func keptActivitySurvivesCommentaryAndAnApproval() throws {
+    var told = Told()
+    try told.input(1)
+    try told.apply(#""type":"turn.start","turn_start":{"id":"t"}"#)
+    try told.call("first")
+    let group = try #require(told.kept.lines.last?.id)
+    try told.result("first")
+    try told.preamble("Read the next file.")
+    try told.apply(#""type":"reasoning","reasoning":{"turn":"t","duration_ms":5000}"#)
+    try told.call("second")
+    try told.apply(#""type":"approval","approval":{"id":"ap","call_id":"second","tool":"read_file","effect":"Read"}"#)
+    #expect(told.kept.lines.contains { $0.id == group })
+    #expect(told.kept.lines.last?.id == "call-second")
+    try told.apply(#""type":"decision","decision":{"approval":"ap","approved":true}"#)
+    try told.result("second")
+    try told.call("third")
+    try told.result("third")
+    try told.say("Done.")
+
+    let lines = told.kept.lines.filter {
+        if case .work = $0.content {
+            return true
+        }
+        return false
+    }
+    #expect(lines.map(\.id) == [group])
+    guard case let .work(run, _, _)? = lines.first?.content else {
+        Issue.record("expected one work group")
+        return
+    }
+    #expect(run.items.map(\.id) == ["call-first", "msg-5", "reasoning-6", "call-second", "call-third"])
 }

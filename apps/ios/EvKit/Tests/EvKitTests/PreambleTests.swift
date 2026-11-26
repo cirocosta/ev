@@ -106,7 +106,7 @@ struct PreambleTests {
             Issue.record("expected a work group")
             return
         }
-        #expect(run.items.map(\.id) == ["reasoning-3", "call-c1"])
+        #expect(run.items.map(\.id) == ["msg-2", "reasoning-3", "call-c1"])
     }
 
     @Test func aPreambleIsNotCarriedIntoAnotherTurn() throws {
@@ -120,7 +120,7 @@ struct PreambleTests {
         #expect(log.prose == ["Check a second directory."], "an unused preamble stays a message")
     }
 
-    @Test func aPreambleIsNotCarriedIntoAnotherRun() throws {
+    @Test func groupingDoesNotCarryAPreambleIntoAnotherRequest() throws {
         var log = Log()
         try log.turn("t1")
         try log.say("List the files.", phase: "commentary", calls: ["c1"])
@@ -128,15 +128,59 @@ struct PreambleTests {
         // calls of the next message, with no preamble of their own.
         try log.say("", calls: ["c2"])
         try log.result("c2")
-        #expect(log.runs.map { $0.map(\.call.id) } == [["c1"], ["c2"]], "the labelled run ends with its calls")
-        #expect(log.runs.map { $0.map(\.preamble) } == [["List the files."], [nil]])
+        #expect(log.runs.map { $0.map(\.call.id) } == [["c1", "c2"]])
+        #expect(log.runs.map { $0.map(\.preamble) } == [["List the files.", nil]])
 
         // a preamble used by one message is not left for the next.
         try log.say("Read the config.", phase: "commentary")
         try log.say("", calls: ["c3"])
         try log.say("", calls: ["c4"])
-        #expect(log.runs.last.map { $0.map(\.preamble) } == [nil])
-        #expect(log.runs.map { $0.map(\.call.id) } == [["c1"], ["c2"], ["c3"], ["c4"]])
+        #expect(log.runs.last?.last?.preamble == nil)
+        #expect(log.runs.map { $0.map(\.call.id) } == [["c1", "c2", "c3", "c4"]])
+    }
+
+    @Test func goalHandoffKeepsOneDisclosureAcrossToolRequests() throws {
+        var log = Log()
+        try log.turn("t1")
+        try log.say("", calls: ["get-before"], tool: "get_goal")
+        try log.result("get-before")
+        let firstID = log.transcript.blocks.last?.id
+        try log.say("", calls: ["read"], tool: "read_file")
+        try log.result("read")
+        try log.say(
+            "The live draft matches the accepted plan.", phase: "commentary", calls: ["update"], tool: "update_goal"
+        )
+        try log.result("update")
+        try log.say("", calls: ["get-after"], tool: "get_goal")
+        try log.result("get-after")
+        try log.say("The Goal is done.", phase: "final_answer")
+        try log.end("t1")
+
+        let runs = log.transcript.blocks.compactMap { block -> WorkRun? in
+            if case let .work(_, run) = block {
+                return run
+            }
+            return nil
+        }
+        #expect(runs.count == 1)
+        #expect(log.transcript.blocks.first?.id == firstID)
+        let run = try #require(runs.first)
+        #expect(run.items.map(\.id) == ["call-get-before", "call-read", "msg-6", "call-update", "call-get-after"])
+        #expect(ToolSummary.describe(run.tools) == "Checked the goal 2 times, read a file, updated the goal")
+        #expect(ToolDigest.key(of: run.tools, after: "The Goal is done.", scope: "s") == nil)
+        #expect(log.prose == ["The Goal is done."])
+    }
+
+    @Test func queuedInputKeepsTheProgressNoteItSeparates() throws {
+        var log = Log()
+        try log.turn("t1")
+        try log.say("", calls: ["first"])
+        try log.say("Check another file.", phase: "commentary")
+        try log.apply("input", ["id": "next", "text": "Next turn", "mode": "queue"])
+        try log.say("", calls: ["second"])
+        #expect(log.prose == ["Check another file."])
+        #expect(log.runs.map { $0.map(\.call.id) } == [["first"], ["second"]])
+        #expect(log.runs.last?.first?.preamble == "Check another file.")
     }
 
     /// An `ask` is a call too, shown as its question: the preamble that

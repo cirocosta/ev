@@ -135,6 +135,9 @@ public struct ToolPresentation: Sendable, Equatable {
             case "skill":
                 words = Words("load skill", "Loading skill", "Loaded skill")
                 (subject, symbol) = (arg("location").isEmpty ? arg("name") : arg("location"), "book")
+            case "session_self":
+                words = Words("check session settings", "Checking session settings", "Checked session settings")
+                symbol = "desktopcomputer"
             case let name where name.hasPrefix("session_"):
                 words = Words("use sessions", "Using sessions", "Used sessions")
                 symbol = "rectangle.stack"
@@ -270,9 +273,9 @@ public extension Transcript {
     var blocks: [FeedBlock] {
         var out: [FeedBlock] = []
         var run: [FeedItem] = []
-        // carry reasoning to the next run if its calls have a new preamble.
+        // hold attached commentary until we know its first call is visible
+        // in the run. An approval card presents its own commentary.
         var pending: [FeedItem] = []
-        var firstCall: ToolItem?
         func flush() {
             guard let first = run.first else { return }
             let id = if case .tool = first.kind {
@@ -282,34 +285,40 @@ public extension Transcript {
             }
             out.append(.work(id: id, WorkRun(items: run)))
             run = []
-            firstCall = nil
+        }
+        func flushAtBoundary(approvalIntent: String? = nil) {
+            for item in pending {
+                if case let .assistant(text) = item.kind, item.isPreamble {
+                    flush()
+                    var note = item
+                    note.isPreamble = text.trimmingCharacters(in: .whitespacesAndNewlines) == approvalIntent
+                    out.append(.item(note))
+                } else {
+                    run.append(item)
+                }
+            }
+            pending = []
+            flush()
         }
         for item in items {
             switch item.kind {
             case .thinking:
                 pending.append(item)
+            case .assistant where item.isPreamble:
+                pending.append(item)
             case let .tool(tool) where !tool.awaitsDecision:
-                if let firstCall, firstCall.preamble != tool.preamble {
-                    flush()
-                }
-                if firstCall == nil {
-                    firstCall = tool
-                }
                 run.append(contentsOf: pending)
                 pending = []
                 run.append(item)
-            case .assistant where item.isPreamble:
-                flush()
+            case let .tool(tool):
+                flushAtBoundary(approvalIntent: tool.intent)
                 out.append(.item(item))
             default:
-                run.append(contentsOf: pending)
-                pending = []
-                flush()
+                flushAtBoundary()
                 out.append(.item(item))
             }
         }
-        run.append(contentsOf: pending)
-        flush()
+        flushAtBoundary()
         return out
     }
 }
@@ -347,8 +356,10 @@ public enum ToolSummary {
             case "write_file", "edit_file": Tally(one: "edited a file", many: "edited %d files")
             case "grep_files", "glob_files": Tally(one: "searched once", many: "searched %d times")
             case "plan": Tally(one: "updated the plan", many: "updated the plan")
-            case "get_goal", "update_goal": Tally(one: "checked the goal", many: "checked the goal")
+            case "get_goal": Tally(one: "checked the goal", many: "checked the goal %d times")
+            case "update_goal": Tally(one: "updated the goal", many: "updated the goal")
             case "present_plan": Tally(one: "presented the plan", many: "presented the plan")
+            case "session_self": Tally(one: "checked session settings", many: "checked session settings")
             case "subagent": Tally(one: "used an agent", many: "used %d agents")
             default: Tally(one: "used a tool", many: "used %d tools")
             }
