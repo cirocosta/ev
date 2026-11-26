@@ -186,13 +186,12 @@ struct NewSessionView: View {
         .accessibilityValue(effort.isEmpty ? "" : "\(effort.capitalized) effort")
     }
 
-    /// Session settings above the composer, wrapping to fit the screen.
     private var chips: some View {
-        // per-row gaps between the capsule art come from the 44-point targets.
-        Flow(spacing: Space.item, lineSpacing: 0) {
-            StartProjectPicker(model: model, target: target?.id, project: $project, machine: $machine)
+        NewSessionChoices(
+            fleet: model, target: target?.id, project: $project, machine: $machine,
+            repositoryTitle: place.repositoryTitle, computerName: computerName
+        ) {
             Menu {
-                // several can be chosen: each is a checkout of its own.
                 let inputs = repositories + chosen.filter { !repositories.contains($0) }
                 ForEach(inputs + [preset].compactMap(\.self).filter { !inputs.contains($0) }, id: \.self) { r in
                     Toggle(r.label, isOn: picked(r))
@@ -202,12 +201,11 @@ struct NewSessionView: View {
                 Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
             }
             .menuActionDismissBehavior(.disabled)
-            modelPicker
-            computerPicker
-        }
-        .padding(.horizontal, Space.card)
-        // menus take the accent; context stays neutral, the accent is send's.
-        .tint(.primary)
+        } model: { modelPicker } computer: { computerPicker }
+    }
+
+    private var computerName: String {
+        model.machines.count == 1 ? model.label(0) : model.present(machine).map(name(of:)) ?? "Least busy"
     }
 
     @ViewBuilder private var computerPicker: some View {
@@ -226,7 +224,7 @@ struct NewSessionView: View {
                     }
                 }
             } label: {
-                Chip(model.present(machine).map(name(of:)) ?? "Least busy", symbol: "desktopcomputer")
+                Chip(computerName, symbol: "desktopcomputer")
             }
         }
     }

@@ -29,54 +29,6 @@ final class LargeTypeComposerTests: XCTestCase {
         app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
     }
 
-    /// `element` can be brought on screen, above the keyboard, by scrolling
-    /// at most a few times, and then tapped; and it is a finger's size.
-    private func reach(_ element: XCUIElement, in app: XCUIApplication, _ what: String, size: Bool = true) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(what) is missing")
-        func visible() -> Bool {
-            let keyboard = app.keyboards.firstMatch
-            let top = keyboard.exists ? keyboard.frame.minY : app.windows.firstMatch.frame.maxY
-            return element.isHittable && element.frame.maxY <= top + 1
-                && app.windows.firstMatch.frame.contains(element.frame)
-        }
-        // a menu that just closed may still cover it for a moment.
-        let settle = Date().addingTimeInterval(2)
-        while !visible(), Date() < settle {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        // the new session page scrolls; a session's bar does not. the
-        // drag starts at the page's edge, above the keyboard and beside
-        // the field, which would scroll its own words instead.
-        let page = app.scrollViews["new-session-page"]
-        for _ in 0 ..< 3 where !visible() && page.exists {
-            let keyboard = app.keyboards.firstMatch
-            let bottom = keyboard.exists ? min(keyboard.frame.minY, page.frame.maxY) : page.frame.maxY
-            let height = bottom - page.frame.minY
-            let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-            let start = window.withOffset(CGVector(dx: page.frame.minX + 12, dy: page.frame.minY + height * 0.8))
-            start.press(
-                forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -height * 0.6)),
-                withVelocity: .slow, thenHoldForDuration: 0.1
-            )
-        }
-        // held sideways, the software keyboard draws its suggestions
-        // above the frame it reports, and the page's inset ends at that
-        // frame: what sits under them is a known gap, not checked here.
-        let sideways = XCUIDevice.shared.orientation.isLandscape && app.keyboards.firstMatch.exists
-        XCTExpectFailure(
-            "held sideways, the keyboard's suggestions cover the bottom",
-            enabled: sideways,
-            strict: false
-        ) {
-            XCTAssertTrue(visible(), "\(what) cannot be reached: \(element.frame)")
-        }
-        if size {
-            XCTAssertGreaterThanOrEqual(
-                min(element.frame.width, element.frame.height), 43.5, "\(what) is too small"
-            )
-        }
-    }
-
     private func name(_ size: String?) -> String {
         size.map { String($0.dropFirst("UICTContentSizeCategory".count)) } ?? "default"
     }
@@ -122,12 +74,12 @@ final class LargeTypeComposerTests: XCTestCase {
                 print("KEYBOARD new-session \(label): \(keyboard.map { "\($0)" } ?? "none")")
                 field.typeText(Self.draft)
                 let start = app.buttons["Start"].firstMatch
-                reach(start, in: app, "Start, \(label)")
+                reach(start, in: app, "Start, \(label)", typing: true)
                 keep("new-session-\(label)-typed")
                 start.tap()
                 let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'server'")).firstMatch
                 XCTAssertTrue(failed.waitForExistence(timeout: 15), "a failed start says why, \(label)")
-                reach(failed, in: app, "the failure, \(label)", size: false)
+                reach(failed, in: app, "the failure, \(label)", size: false, allowOversized: true)
                 XCTAssertTrue(
                     (composer(app).value as? String)?.hasPrefix("Read the failing archive test") == true,
                     "the draft stays, \(label)"
@@ -244,24 +196,29 @@ final class LargeTypeComposerTests: XCTestCase {
         field.typeText(Self.draft)
         let send = app.buttons.matching(NSPredicate(format: "label == 'Send' AND identifier != 'send-mode'"))
             .firstMatch
-        reach(send, in: app, "Send, \(label)")
+        reach(send, in: app, "Send, \(label)", typing: true)
         let mode = app.descendants(matching: .any)["send-mode"].firstMatch
         let steer = mode.exists ? mode : app.buttons["Steer Now"].firstMatch
-        reach(steer, in: app, "the choice of when it arrives, \(label)", size: mode.exists)
+        reach(steer, in: app, "the choice of when it arrives, \(label)", size: mode.exists, typing: true)
         keep("composer-\(label)-typed")
 
-        app.buttons["Add"].firstMatch.tap()
+        let add = app.buttons["Add"].firstMatch
+        reach(add, in: app, "Add, \(label)", typing: true)
+        add.tap()
         // the system's menu, at the largest size held sideways, is taller
         // than the screen: it scrolls to bring Goal down.
-        let goal = app.buttons["Goal"].firstMatch
-        XCTAssertTrue(goal.waitForExistence(timeout: 5))
-        for _ in 0 ..< 3 where goal.frame.minY < app.windows.firstMatch.frame.minY {
-            app.buttons["Photos"].firstMatch.swipeDown(velocity: .slow)
-        }
-        goal.tap()
-        reach(app.buttons["Set Goal"].firstMatch, in: app, "Set Goal, \(label)")
-        reach(app.buttons["Add"].firstMatch, in: app, "Goal mode menu, \(label)")
+        choose("Goal", in: app)
+        let setGoal = app.buttons["Set Goal"].firstMatch
+        reach(setGoal, in: app, "Set Goal, \(label)", typing: true)
         keep("composer-\(label)-goal")
+        if XCUIDevice.shared.orientation.isLandscape {
+            add.tap()
+            choose("Cancel Goal", in: app, capture: "composer-\(label)-cancel-goal")
+            XCTAssertTrue(setGoal.waitForNonExistence(timeout: 5))
+            reach(send, in: app, "Send after cancelling the goal, \(label)", typing: true)
+            XCTAssertEqual(field.value as? String, Self.draft, "cancelling keeps the entire draft")
+            keep("composer-\(label)-send-after-cancel")
+        }
         XCTAssertTrue(
             (field.value as? String)?.hasPrefix("Read the failing archive test") == true, "the draft stays, \(label)"
         )
@@ -271,6 +228,18 @@ final class LargeTypeComposerTests: XCTestCase {
             dismiss.tap()
             XCTAssertTrue(error.waitForNonExistence(timeout: 5), "Dismiss dismisses, \(label)")
         }
+    }
+
+    private func choose(_ label: String, in app: XCUIApplication, capture: String? = nil) {
+        let item = app.buttons[label].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        for _ in 0 ..< 3 where item.frame.minY < app.windows.firstMatch.frame.minY {
+            app.buttons["Photos"].firstMatch.swipeDown(velocity: .slow)
+        }
+        if let capture {
+            keep(capture)
+        }
+        item.tap()
     }
 
     /// A question arrives for this session while its person types: Alerts
@@ -304,7 +273,7 @@ final class LargeTypeComposerTests: XCTestCase {
             )
             XCTAssertTrue(app.keyboards.firstMatch.exists, "and the keyboard is still up, \(label)")
             let answer = inCard.exists ? inCard : banner
-            reach(answer, in: app, "Answer, \(label)")
+            reach(answer, in: app, "Answer, \(label)", typing: true)
             keep("arriving-\(label)-typing")
             answer.tap()
             let close = app.buttons["Close"].firstMatch
@@ -317,6 +286,122 @@ final class LargeTypeComposerTests: XCTestCase {
                 "the draft survives the sheet, \(label)"
             )
             app.terminate()
+        }
+    }
+
+    /// At accessibility sizes the placement chips fold into one Where
+    /// menu that names the choice (#1678); at the default size they stay.
+    func testThePlaceChipsFoldIntoWhereAtAccessibilitySizes() {
+        XCUIDevice.shared.orientation = .portrait
+        for size in [nil, "UICTContentSizeCategoryAccessibilityXXXL"] {
+            for look in [XCUIDevice.Appearance.light, .dark] where size != nil || look == .light {
+                XCUIDevice.shared.appearance = look
+                let app = open("new-session", size: size)
+                XCTAssertTrue(composer(app).waitForExistence(timeout: 5))
+                let folded = app.buttons["session-where"].firstMatch
+                if size == nil {
+                    XCTAssertTrue(app.buttons["No project"].exists, "the chips stay at the default size")
+                    XCTAssertFalse(folded.exists)
+                } else {
+                    XCTAssertTrue(folded.exists, "one Where menu")
+                    XCTAssertFalse(app.buttons["No project"].exists, "not four chips")
+                    XCTAssertTrue(folded.label.contains("toronto-ev"))
+                    XCTAssertTrue((folded.value as? String)?.contains("toronto-ev") == true)
+                    XCTAssertTrue(app.buttons["model-picker"].exists)
+                    folded.tap()
+                    let project = app.buttons.matching(NSPredicate(format: "label == 'No project'")).firstMatch
+                    XCTAssertTrue(project.waitForExistence(timeout: 5), "its menu holds the project")
+                    keep("where-\(name(size))-\(look == .dark ? "dark" : "light")-open")
+                    project.tap()
+                    let newProject = app.buttons["New Project…"]
+                    XCTAssertTrue(newProject.waitForExistence(timeout: 5), "and project creation")
+                    if look == .light {
+                        newProject.tap()
+                        XCTAssertTrue(app.navigationBars["New Project"].waitForExistence(timeout: 5))
+                    }
+                }
+                keep("where-\(name(size))-\(look == .dark ? "dark" : "light")")
+                app.terminate()
+            }
+        }
+        XCUIDevice.shared.appearance = .light
+    }
+}
+
+private extension LargeTypeComposerTests {
+    /// The gallery gets the frame from UIKit, including the suggestions
+    /// above the keyboard element that XCTest exposes (#1688).
+    func drawnKeyboardTop(_ app: XCUIApplication) -> CGFloat? {
+        let probe = app.descendants(matching: .any)["keyboard-top"]
+        guard probe.exists, let value = probe.value as? String, let top = Double(value) else { return nil }
+        let window = app.windows.firstMatch.frame
+        let y = CGFloat(top)
+        return y > window.minY && y < window.maxY ? y : nil
+    }
+
+    /// `element` can be brought fully into view, between the bar and the
+    /// keyboard as drawn, by scrolling at most a few times; it can be
+    /// tapped there; and it is a finger's size.
+    func reach(
+        _ element: XCUIElement, in app: XCUIApplication, _ what: String,
+        size: Bool = true, typing: Bool = false, allowOversized: Bool = false
+    ) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(what) is missing")
+        let keyboard = app.keyboards.firstMatch
+        let requireDrawn = typing && XCUIDevice.shared.orientation.isLandscape
+        func keyboardTop() -> CGFloat? {
+            if requireDrawn {
+                return keyboard.exists ? drawnKeyboardTop(app) : nil
+            }
+            guard keyboard.exists else { return app.windows.firstMatch.frame.maxY }
+            let reported = keyboard.frame.minY
+            return min(reported, drawnKeyboardTop(app) ?? reported)
+        }
+        let bar = app.navigationBars.firstMatch
+        func visible() -> Bool {
+            let top = bar.exists ? bar.frame.maxY : app.windows.firstMatch.frame.minY
+            guard let bottom = keyboardTop() else { return false }
+            let frame = element.frame
+            // a long error can fill the available strip above the bottom
+            // margin. interactive controls must fit inside it.
+            let inView = allowOversized && frame.height > bottom - top
+                ? frame.minY <= top + 1 && frame.maxY >= bottom - 16
+                : frame.minY >= top - 1 && frame.maxY <= bottom + 1
+            return element.isHittable && inView && app.windows.firstMatch.frame.contains(frame)
+        }
+        // a menu that just closed may still cover it for a moment.
+        let settle = Date().addingTimeInterval(requireDrawn ? 5 : 2)
+        while !visible(), Date() < settle {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        guard keyboardTop() != nil else {
+            return XCTFail("Missing visible UIKit keyboard frame for \(what)")
+        }
+        // the new session page scrolls; a session's bar does not. the
+        // drag starts between the bar and the keyboard as drawn, beside
+        // the field, which would scroll its own words.
+        let page = app.scrollViews["new-session-page"]
+        for _ in 0 ..< 6 where !visible() && page.exists {
+            let top = bar.exists ? bar.frame.maxY : page.frame.minY
+            guard let bottom = keyboardTop() else { break }
+            let height = bottom - top
+            let window = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            // on the card's glass, left of its words: the page's margin
+            // held sideways is safe area, which the scroll view leaves.
+            let field = composer(app).frame
+            let x = field.minX.isFinite ? field.minX - 8 : page.frame.midX
+            let start = window.withOffset(CGVector(dx: x, dy: top + height * 0.85))
+            start.press(
+                forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -height * 0.35)),
+                withVelocity: .slow, thenHoldForDuration: 0.1
+            )
+        }
+        let drawn = keyboardTop().map { "\($0)" } ?? "unknown"
+        XCTAssertTrue(visible(), "\(what) is not fully in view: \(element.frame), keyboard drawn from \(drawn)")
+        if size {
+            XCTAssertGreaterThanOrEqual(
+                min(element.frame.width, element.frame.height), 43.5, "\(what) is too small"
+            )
         }
     }
 }

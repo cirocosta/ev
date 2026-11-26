@@ -159,16 +159,15 @@ struct Composer: View {
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
-            Toggle("Goal", systemImage: "flag", isOn: Binding(
-                get: { aim == .goal },
-                set: { on in
-                    aim = on ? .goal : nil
-                    if on {
-                        focused = true
-                    }
+            if aim == .goal {
+                Button("Cancel Goal", systemImage: "flag.slash") { aim = nil }
+            } else {
+                Button("Goal", systemImage: "flag") {
+                    aim = .goal
+                    focused = true
                 }
-            ))
-            .disabled(model.state.goal.map { $0.status != .done } ?? false)
+                .disabled(model.state.goal.map { $0.status != .done } ?? false)
+            }
             // the model drafts a plan and changes nothing until asked.
             Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
                 get: { aim != .goal && model.state.planning },
