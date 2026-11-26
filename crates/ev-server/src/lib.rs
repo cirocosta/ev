@@ -435,16 +435,7 @@ fn make_app(
     let resolver_targets = targets.clone();
     let list_targets = targets.clone();
     session_config.remote_children = Some(Arc::new(ev_session::RemotePool::new(
-        Arc::new(move |machine| {
-            resolver_targets
-                .client(machine, "ev-subagent")
-                .map_err(|e| ev_session::SessionError::unavailable(e.to_string()))?
-                .ok_or_else(|| {
-                    ev_session::SessionError::invalid(
-                        "remote child target resolves to this machine",
-                    )
-                })
-        }),
+        Arc::new(move |machine| resolver_targets.subagent_client(machine)),
         Arc::new(move |cancel| {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(ev_session::SessionError::new(
