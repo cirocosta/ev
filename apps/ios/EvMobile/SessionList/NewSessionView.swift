@@ -426,16 +426,18 @@ private extension NewSessionView {
         guard let client = attempt.client(in: model) else {
             // paired again since it was sent: its tries were the old pairing's.
             self.attempt = nil
-            if model.client(for: attempt.machine) == nil {
-                throw URLError(.cannotFindHost)
-            }
+            guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
-        try attempt.pin(to: client, in: model, requiresIssueSupport: !issues.isEmpty)
+        let recovered = try await attempt.prepare(on: client, in: model, requiresIssueSupport: !issues.isEmpty)
         self.attempt = attempt
         let session: SessionInfo
         do {
-            session = try await attempt.send(on: client, issues: issues) { progress = $0 }
+            if let recovered {
+                session = recovered
+            } else {
+                session = try await attempt.send(on: client, issues: issues) { progress = $0 }
+            }
         } catch {
             let finished = await attempt.settle(after: error, usesIssueInputs: !issues.isEmpty) {
                 _ = try await client.session($0)
