@@ -10,8 +10,9 @@ import XCTest
 final class GalleryTests: XCTestCase {
     static let all = [
         "tokens", "tools", "plan", "agents", "voice", "thinking", "diff", "jira", "jira-ticket", "jira-retry",
-        "jira-stale", "jira-denied", "jira-tree", "archive-blocked", "archive-moved", "archive-legacy",
-        "question", "question-short", "recovered",
+        "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item", "github-gone",
+        "github-draft-unsaved", "archive-blocked", "archive-moved", "archive-legacy",
+        "question", "question-short", "recovered", "missed-steer",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
