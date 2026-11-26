@@ -183,6 +183,43 @@ final class LargeTypeComposerTests: XCTestCase {
         }
     }
 
+    func testLargestLandscapeSessionCanTapSendWithTheKeyboardUp() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = open("composer", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        field.typeText(Self.draft)
+        let window = app.windows.firstMatch
+        let docked = NSPredicate { _, _ in
+            keyboard.exists && keyboard.frame.maxY <= window.frame.maxY + 1
+        }
+        if !docked.evaluate(with: nil) {
+            field.tap()
+        }
+        let ready = XCTNSPredicateExpectation(predicate: docked, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, Self.draft)
+        keep("largest-landscape-session-before-send")
+        // Screen coordinates keep XCTest from scrolling the accessibility
+        // element into view before it taps the same spot a person would.
+        let middle = send.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: middle.midX - window.frame.minX, dy: middle.midY - window.frame.minY))
+            .tap()
+        let leftDraft = NSPredicate { _, _ in
+            guard field.exists, let value = field.value as? String else { return false }
+            return value.isEmpty || value == "Steer or queue a message"
+        }
+        let submitted = XCTNSPredicateExpectation(predicate: leftDraft, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [submitted], timeout: 5), .completed, "Send takes the draft")
+    }
+
     private func bar(_ app: XCUIApplication, label: String) {
         // the error: a few lines, the whole of it a tap away, and its own Dismiss.
         let error = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Could not send the message'"))

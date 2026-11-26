@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct NewSessionHeading: View {
     let mode: Draft.Mode?
@@ -79,48 +78,6 @@ struct NewSessionViewport<Content: View>: View {
         }
         .background(alignment: .topLeading) {
             KeyboardBoundary(top: $keyboardTop).frame(width: 0, height: 0)
-        }
-    }
-}
-
-private struct KeyboardBoundary: UIViewRepresentable {
-    @Binding var top: CGFloat?
-
-    func makeUIView(context _: Context) -> Probe {
-        let probe = Probe()
-        probe.changed = { top = $0 }
-        return probe
-    }
-
-    func updateUIView(_ probe: Probe, context _: Context) {
-        probe.changed = { top = $0 }
-    }
-
-    final class Probe: UIView {
-        var changed: (CGFloat?) -> Void = { _ in }
-
-        init() {
-            super.init(frame: .zero)
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(update(_:)), name: UIResponder.keyboardWillChangeFrameNotification,
-                object: nil
-            )
-        }
-
-        @available(*, unavailable) required init?(coder _: NSCoder) {
-            fatalError("not from a coder")
-        }
-
-        @objc private func update(_ event: Notification) {
-            guard let window, let screen = event.object as? UIScreen, screen === window.screen,
-                  let frame = event.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            else { return }
-            let overlap = window.bounds.intersection(window.convert(frame, from: screen.coordinateSpace))
-            // A floating keyboard or one on its way off screen does not
-            // reduce the height of the whole scroll view.
-            let docked = !overlap.isEmpty && overlap.width >= window.bounds.width / 2
-                && overlap.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom - 1
-            changed(docked ? overlap.minY : nil)
         }
     }
 }
