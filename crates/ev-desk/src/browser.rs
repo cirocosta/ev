@@ -130,14 +130,71 @@ impl BrowserTab {
         });
         #[cfg(feature = "native-browser")]
         if submitted {
-            self.editing_address = false;
-            self.command = Some(ev_host::BrowserCommand::Navigate {
-                url: self.address.text().trim().to_owned(),
-            });
+            self.submit_address();
         }
         #[cfg(not(feature = "native-browser"))]
         let _ = submitted;
     }
+
+    #[cfg(feature = "native-browser")]
+    fn submit_address(&mut self) {
+        let input = self.address.text().trim();
+        if input.is_empty() {
+            return;
+        }
+        let Some(url) = typed_web_address(input) else {
+            self.editing_address = true;
+            self.status = "Enter a web address, such as example.com.";
+            return;
+        };
+        self.editing_address = false;
+        self.command = Some(ev_host::BrowserCommand::Navigate { url });
+    }
+}
+
+#[cfg(feature = "native-browser")]
+fn typed_web_address(input: &str) -> Option<String> {
+    if input.contains('\\') || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let explicit = input.split_once(':').filter(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    let rest = if let Some((_, rest)) = explicit {
+        rest.strip_prefix("//")?
+    } else {
+        input
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Do not let parser recovery turn an empty authority, empty userinfo,
+    // or a non-HTTP scheme (parsed as a host with an empty port) into a URL.
+    if authority.is_empty() || authority.contains('@') || authority.ends_with(':') {
+        return None;
+    }
+    let local = authority
+        .split(':')
+        .next()?
+        .eq_ignore_ascii_case("localhost");
+    let url = if explicit.is_some() {
+        url::Url::parse(input)
+    } else {
+        let scheme = if local { "http" } else { "https" };
+        url::Url::parse(&format!("{scheme}://{input}"))
+    }
+    .ok()?;
+    if let Some(domain) = url.domain() {
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        if domain.split('.').any(str::is_empty)
+            || (explicit.is_none() && !local && !domain.contains('.'))
+        {
+            return None;
+        }
+    } else if explicit.is_none() && !authority.contains(['.', '[']) {
+        // Do not turn a bare integer (accepted by the parser as IPv4) into a URL.
+        return None;
+    }
+    // Desk still sends the destination through the native navigation gate.
+    (url.as_str().len() <= 4096).then(|| url.into())
 }
 
 impl Desk {
@@ -195,4 +252,87 @@ fn status_line(ui: &mut Ui, styles: &Styles, id: Id, text: &str) {
     ui.container(id, &row, |ui| {
         ui.label(Id::new("text"), text, &styles.label, true);
     });
+}
+
+#[cfg(all(test, feature = "native-browser"))]
+mod tests {
+    use super::*;
+    use ev_host::{BROWSER_BLANK_URL, BrowserCommand};
+
+    fn submit(draft: &str) -> BrowserTab {
+        let mut tab = BrowserTab::at(BROWSER_BLANK_URL);
+        tab.command = None;
+        tab.load = Load::Ready;
+        tab.status = "";
+        tab.editing_address = true;
+        tab.address.set_text(draft);
+        tab.submit_address();
+        tab
+    }
+
+    #[test]
+    fn submits_bare_addresses_using_the_address_bar_default() {
+        for (draft, expected) in [
+            (" google.com ", "https://google.com/"),
+            (
+                "example.test:8443/a?q=2#anchor",
+                "https://example.test:8443/a?q=2#anchor",
+            ),
+            ("localhost:3000", "http://localhost:3000/"),
+            (
+                "example.test/?next=https://other.test",
+                "https://example.test/?next=https://other.test",
+            ),
+        ] {
+            let tab = submit(draft);
+            assert!(
+                matches!(tab.command, Some(BrowserCommand::Navigate { url }) if url == expected),
+                "{draft}"
+            );
+            assert!(!tab.editing_address);
+        }
+    }
+
+    #[test]
+    fn preserves_explicit_http_and_https() {
+        for url in ["http://example.test/a?b#c", "https://example.test/"] {
+            let tab = submit(url);
+            assert!(
+                matches!(tab.command, Some(BrowserCommand::Navigate { url: dest }) if dest == url)
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_empty_submissions() {
+        let tab = submit(" \t ");
+        assert!(tab.command.is_none());
+        assert_eq!(tab.status, "");
+    }
+
+    #[test]
+    fn invalid_addresses_leave_the_draft_editable_with_a_hint() {
+        for draft in [
+            " google ",
+            "some words",
+            "https:///example.test",
+            "example.test:bogus",
+            "example..test",
+            "//example.test",
+            "file:///tmp/example.test",
+            "foo.bar://other.test",
+            "localhost://other.test",
+            "javascript:example.test",
+            "mailto:me@example.test",
+            "user:pass@example.test/a",
+            "https://user@example.test/a",
+            "https://@example.test/a",
+        ] {
+            let tab = submit(draft);
+            assert!(tab.command.is_none(), "{draft}");
+            assert_eq!(tab.address.text(), draft);
+            assert!(tab.editing_address);
+            assert!(tab.status.contains("example.com"));
+        }
+    }
 }
