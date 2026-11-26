@@ -106,7 +106,7 @@ final class JiraMineModel {
         } catch {
             // a refresh may have brought another cursor meanwhile: this
             // failure is the old one's, not the new one's.
-            guard asked == committed, cursor == next else { return }
+            guard asked == committed, cursor == next, ErrorText(error) != nil else { return }
             pageFailed = true
         }
     }

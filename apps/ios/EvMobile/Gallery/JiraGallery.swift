@@ -14,6 +14,7 @@
         }
 
         let part: Part
+        var framed = true
         private static let client = EvClient(endpoint: Endpoint(
             baseURL: URL(string: "http://gallery.test:7448")!,
             token: ""
@@ -42,29 +43,52 @@
                     JiraMine(client: Self.client, model: Self.refreshed(failing: "jira_inaccessible", status: 403))
                 }
             case .tree:
-                // the ticket links lead on: a story, up to its epic, and
-                // down again to a sibling story.
                 frame("A story, its epic, and a sibling") {
                     JiraIssuePage(client: Self.client, key: "CHK-12") { try Self.tree($0) }
-                        .navigationDestination(for: JiraRoute.self) { route in
-                            if case let .issue(_, key) = route {
-                                JiraIssuePage(client: Self.client, key: key) { try Self.tree($0) }
-                            }
-                        }
                 }
             }
         }
 
         private func frame(_ name: String, @ViewBuilder _ page: () -> some View) -> some View {
-            VStack(alignment: .leading, spacing: Space.tight) {
-                Text(name.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.faint)
-                NavigationStack { page() }
-                    .frame(height: 560)
-                    .clipShape(.rect(cornerRadius: Radius.card))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+            let stack = NavigationStack {
+                page().navigationDestination(for: JiraRoute.self) { route in
+                    if case let .issue(_, key) = route {
+                        JiraIssuePage(client: Self.client, key: key) { key in
+                            try part == .tree ? Self.tree(key) : Self.detail(key)
+                        }
+                    }
+                }
             }
+            return Group {
+                if framed {
+                    VStack(alignment: .leading, spacing: Space.tight) {
+                        Text(name).font(.footnote).foregroundStyle(Theme.inkDim)
+                        stack
+                            .frame(height: 560)
+                            .clipShape(.rect(cornerRadius: Radius.card))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+                    }
+                } else {
+                    stack
+                }
+            }
+        }
+
+        private static func detail(_ key: String) throws -> Jira.Issue {
+            let story = Self.story
+            if key == story.item.key {
+                return story
+            }
+            if let item = story.children.first(where: { $0.key == key }) {
+                return try Jira.decoder.decode(Jira.Issue.self, from: JSONEncoder().encode(item))
+            }
+            if let issue = try? tree(key) {
+                return issue
+            }
+            guard let item = inbox.items.first(where: { $0.key == key }) else {
+                throw EvError(status: 404, code: "jira_not_found", message: "no such ticket")
+            }
+            return try Jira.decoder.decode(Jira.Issue.self, from: JSONEncoder().encode(item))
         }
 
         private nonisolated static func item(
@@ -103,6 +127,7 @@
             ]
             let json: [String: Any] = [
                 "key": "CHK-12", "summary": "Retry a payment when the card network times out",
+                "url": "https://jira.example.com/browse/CHK-12",
                 "status": ["name": "In Review", "category": "indeterminate"],
                 "type": ["name": "Story", "subtask": false, "hierarchy_level": 0], "priority": "High",
                 "parent": ["key": "CHK-9", "summary": "Checkout reliability", "type": ["name": "Epic"]],

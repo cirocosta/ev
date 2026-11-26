@@ -394,4 +394,23 @@ struct JiraCancelledLoadTests {
         #expect(model.error == nil)
         #expect(model.loaded && !model.refreshing)
     }
+
+    @Test func aCancelledNextPageCanLoadAgainWithoutRetry() async {
+        let cancelled = OSAllocatedUnfairLock(initialState: true)
+        let model = JiraMineModel { cursor in
+            guard cursor != nil else { return Jira.Page(items: [item("A-1")], cursor: "next") }
+            if cancelled.withLock({ $0 }) {
+                throw URLError(.cancelled)
+            }
+            return Jira.Page(items: [item("A-2")])
+        }
+        await model.load()
+        await model.more()
+        #expect(!model.pageFailed)
+        #expect(model.items.map(\.key) == ["A-1"] && model.cursor == "next")
+
+        cancelled.withLock { $0 = false }
+        await model.more()
+        #expect(model.items.map(\.key) == ["A-1", "A-2"] && model.cursor == nil)
+    }
 }

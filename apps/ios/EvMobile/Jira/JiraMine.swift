@@ -18,29 +18,41 @@ struct JiraMine: View {
                 JiraStaleWarning(error: error) { await model.load() }
             }
             ForEach(Jira.sections(model.items), id: \.category) { section in
+                let title = Jira.Status.title(of: section.category)
                 Section {
                     ForEach(section.items) { item in
                         NavigationLink(value: JiraRoute.issue(client.endpoint.baseURL, item.key)) {
-                            JiraRow(item: item)
+                            JiraRow(
+                                item: item, showsStatus: item.status.name.caseInsensitiveCompare(title) != .orderedSame
+                            )
                         }
-                        .listRowBackground(Theme.raised)
+                        .accessibilityIdentifier("jira-ticket-\(item.key)")
+                        .navigationLinkIndicatorVisibility(.hidden)
+                        .listRowBackground(Color.clear)
+                        .summaryRowInsets()
+                        .listRowSeparator(.hidden, edges: .top)
+                        .listRowSeparatorTint(Theme.border, edges: .bottom)
                     }
                 } header: {
-                    HStack {
-                        Text(Jira.Status.title(of: section.category))
-                        Spacer()
-                        Text("\(section.items.count)").monospacedDigit()
-                    }
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.inkDim)
+                        .textCase(nil)
+                        .workItemInsets(top: Space.block, bottom: Space.tight)
                 }
+                .listSectionSeparator(.hidden)
             }
             if model.cursor != nil {
                 footer.listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay { placeholder }
         .navigationTitle("My Tickets")
+        .navigationSubtitle("Jira")
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load() }
         .task {
             if !model.loaded {
@@ -52,14 +64,7 @@ struct JiraMine: View {
     /// The next page: on its way when the end shows, or why it is not.
     @ViewBuilder private var footer: some View {
         if model.pageFailed {
-            HStack {
-                Text("More tickets could not be loaded.")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkDim)
-                Spacer()
-                Button("Try Again") { Task { await model.retry() } }
-                    .font(.footnote.weight(.semibold))
-            }
+            JiraStaleWarning(title: "Could not load more tickets") { await model.retry() }
         } else {
             // keyed to the generation and cursor: a refresh while the
             // footer is on screen asks for the page again, a new cursor's
@@ -115,7 +120,8 @@ struct JiraMine: View {
 /// A refresh failed but what was read before is still good to show: it
 /// says so above it, and offers to try again.
 struct JiraStaleWarning: View {
-    let error: EvError
+    var title = "Could not refresh"
+    var error: EvError?
     let retry: () async -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -130,21 +136,24 @@ struct JiraStaleWarning: View {
                 Image(systemName: "exclamationmark.triangle")
                     .foregroundStyle(Theme.inkDim)
                 VStack(alignment: .leading, spacing: Space.tight) {
-                    Text("Could not refresh")
+                    Text(title)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.ink)
-                    Text(JiraMine.explanation(error))
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkDim)
+                    if let error {
+                        Text(JiraMine.explanation(error))
+                            .font(.footnote)
+                            .foregroundStyle(Theme.inkDim)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
-            .errorDetail(ErrorText(error))
+            .errorDetail(error.flatMap { ErrorText($0) })
             if !typeSize.isAccessibilitySize {
                 Spacer(minLength: Space.close)
             }
             Button("Try Again") { Task { await retry() } }
                 .font(.footnote.weight(.semibold))
+                .buttonStyle(.borderless)
         }
         .listRowBackground(Color.clear)
         .accessibilityElement(children: .contain)
