@@ -72,8 +72,7 @@ enum Update {
     Print(String),
     SettingsAccepted {
         history: u64,
-        seq: u64,
-        notice: String,
+        notice: SettingsNotice,
     },
     ImplementationAttempt(Box<Input>),
     Closed,
@@ -81,6 +80,29 @@ enum Update {
     WatchVoice(Client),
     VoiceEnded,
 }
+struct SettingsNotice {
+    seq: u64,
+    change: ev_protocol::command::Configure,
+    applies: String,
+}
+
+impl SettingsNotice {
+    fn message(&self, settings: &ev_protocol::Settings) -> &str {
+        let current = [
+            (&self.change.provider, &settings.provider),
+            (&self.change.model, &settings.model),
+            (&self.change.effort, &settings.effort),
+        ]
+        .into_iter()
+        .all(|(requested, actual)| requested.is_empty() || requested == actual);
+        if current {
+            &self.applies
+        } else {
+            "ev: settings change accepted and superseded by newer settings"
+        }
+    }
+}
+
 struct Envelope {
     generation: u64,
     update: Update,
@@ -173,7 +195,7 @@ struct Ui<'a> {
     // a /provider not yet back as an event: the /model after it goes with it.
     sent_provider: Option<String>,
     // command replies can arrive ahead of the records they acknowledge.
-    settings_notices: VecDeque<(u64, String)>,
+    settings_notices: VecDeque<SettingsNotice>,
     settings_history: u64,
     streamed: ev_protocol::Streamed,
     last_message: u64,
@@ -653,17 +675,13 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
-            Update::SettingsAccepted {
-                history,
-                seq,
-                notice,
-            } => {
-                if history != self.settings_history || seq == 0 {
+            Update::SettingsAccepted { history, notice } => {
+                if history != self.settings_history || notice.seq == 0 {
                     self.print(
                         "ev: settings change accepted; check the current settings after replay",
                     )?;
                 } else {
-                    self.settings_notices.push_back((seq, notice));
+                    self.settings_notices.push_back(notice);
                     self.acknowledge_settings()?;
                 }
             }
@@ -742,10 +760,10 @@ impl<'a> Ui<'a> {
         while self
             .settings_notices
             .front()
-            .is_some_and(|(seq, _)| *seq <= self.state.last_seq)
+            .is_some_and(|notice| notice.seq <= self.state.last_seq)
         {
-            let (_, notice) = self.settings_notices.pop_front().expect("front checked");
-            self.print(&notice)?;
+            let notice = self.settings_notices.pop_front().expect("front checked");
+            self.print(notice.message(&self.state.session.settings))?;
         }
         Ok(())
     }
@@ -769,6 +787,7 @@ impl<'a> Ui<'a> {
         self.replay = replay::Replay::default();
         self.grouping.replace(feed::Grouping::default());
         self.state = ev_protocol::State::default();
+        self.sent_provider = None;
         self.approval = None;
         self.question = None;
         self.replies.clear();
@@ -800,7 +819,6 @@ impl<'a> Ui<'a> {
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
         self.session = session;
-        self.sent_provider = None;
         self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
         self.print(&format!(

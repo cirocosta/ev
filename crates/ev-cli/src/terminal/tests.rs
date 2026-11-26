@@ -1789,10 +1789,10 @@ fn settings_acknowledgement_waits_for_the_journal() {
     );
     ui.receive(notice).unwrap();
     assert_eq!(ui.state.session.settings.model, "fixture-model");
-    let (seq, notice) = ui.settings_notices.front().unwrap();
-    assert_eq!(*seq, 2);
-    assert!(notice.contains("model bogus-model applies"));
-    assert!(notice.contains("the catalog lists fixture-model"));
+    let notice = ui.settings_notices.front().unwrap();
+    assert_eq!(notice.seq, 2);
+    assert!(notice.applies.contains("model bogus-model applies"));
+    assert!(notice.applies.contains("the catalog lists fixture-model"));
     let command = worker.join().unwrap();
     assert_eq!(command["type"], "settings.change");
     assert_eq!(command["model"], "bogus-model");
@@ -1806,6 +1806,120 @@ fn settings_acknowledgement_waits_for_the_journal() {
     .unwrap();
     assert_eq!(ui.state.session.settings.model, "bogus-model");
     assert!(ui.settings_notices.is_empty());
+}
+
+#[test]
+fn a_late_settings_receipt_reports_supersession() {
+    const CHILD: &str = "EV_SETTINGS_RECEIPT_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "terminal::tests::a_late_settings_receipt_reports_supersession",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}\n{:?}", output.stderr);
+        assert!(!stdout.contains("model chosen applies"), "{stdout}");
+        assert!(stdout.contains("superseded by newer settings"), "{stdout}");
+        assert!(stdout.contains("ev: model: later"), "{stdout}");
+        assert!(
+            stdout.contains("check the current settings after replay"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("pre-reset receipt applies"), "{stdout}");
+        return;
+    }
+
+    let app = test_app();
+    let (client, worker) = one_command("200 OK", r#"{"seq":2}"#, Some("{}"));
+    let (sender, updates) = mpsc::sync_channel(64);
+    let info = serde_json::from_value(serde_json::json!({
+        "id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"
+    }))
+    .unwrap();
+    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    let session = serde_json::json!({
+        "seq":1,"time":"2026-10-23T00:00:00Z","type":"session",
+        "session":{"id":"abc","cwd":"/tmp","settings":{}}
+    });
+    let chosen = serde_json::json!({
+        "seq":2,"time":"2026-10-23T00:00:00Z","type":"settings","settings":{"model":"chosen"}
+    });
+    let later = serde_json::json!({
+        "seq":3,"time":"2026-10-23T00:00:00Z","type":"settings","settings":{"model":"later"}
+    });
+    ui.event(serde_json::from_value(session.clone()).unwrap())
+        .unwrap();
+    ui.live = true;
+    ui.send_line("/model chosen".into(), "steer").unwrap();
+    let receipt = updates.recv_timeout(Duration::from_secs(5)).unwrap();
+    // keep the receipt off the terminal loop until both journal records land.
+    for event in [chosen.clone(), later] {
+        ui.event(serde_json::from_value(event).unwrap()).unwrap();
+    }
+    ui.receive(receipt).unwrap();
+    assert_eq!(worker.join().unwrap()["model"], "chosen");
+    ui.send_line("/model".into(), "steer").unwrap();
+
+    let old_history = ui.settings_history;
+    ui.update(Update::Follow(Signal::Reset)).unwrap();
+    for event in [session, chosen] {
+        ui.event(serde_json::from_value(event).unwrap()).unwrap();
+    }
+    // the same sequence and value in the replay cannot confirm an old receipt.
+    ui.update(Update::SettingsAccepted {
+        history: old_history,
+        notice: SettingsNotice {
+            seq: 2,
+            change: ev_protocol::command::Configure {
+                model: "chosen".into(),
+                ..Default::default()
+            },
+            applies: "pre-reset receipt applies".into(),
+        },
+    })
+    .unwrap();
+}
+
+#[test]
+fn settings_notices_compare_the_requested_fields() {
+    let settings = ev_protocol::Settings {
+        provider: "current-provider".into(),
+        model: "current-model".into(),
+        effort: "high".into(),
+        ..Default::default()
+    };
+    for (change, applies) in [
+        (serde_json::json!({"provider":"old-provider"}), false),
+        (serde_json::json!({"model":"old-model"}), false),
+        (serde_json::json!({"effort":"low"}), false),
+        (
+            serde_json::json!({"provider":"current-provider","model":"old-model"}),
+            false,
+        ),
+        (serde_json::json!({"provider":"current-provider"}), true),
+        (serde_json::json!({"model":"current-model"}), true),
+        (serde_json::json!({"effort":"high"}), true),
+    ] {
+        let notice = SettingsNotice {
+            seq: 1,
+            change: serde_json::from_value(change.clone()).unwrap(),
+            applies: "applies with catalog warning".into(),
+        };
+        assert_eq!(
+            notice.message(&settings),
+            if applies {
+                "applies with catalog warning"
+            } else {
+                "ev: settings change accepted and superseded by newer settings"
+            },
+            "{change}"
+        );
+    }
 }
 
 #[test]
