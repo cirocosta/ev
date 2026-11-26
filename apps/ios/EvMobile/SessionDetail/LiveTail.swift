@@ -76,7 +76,7 @@ private extension LiveTail {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
                     .monospacedDigit()
-                    .foregroundStyle(Theme.faint)
+                    .foregroundStyle(Theme.inkDim)
             }
         }
     }

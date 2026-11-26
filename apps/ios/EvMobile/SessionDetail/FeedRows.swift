@@ -298,6 +298,7 @@ struct FullText: View {
     @Environment(\.dismiss) private var dismiss
     /// The reading size, kept between sheets; a pinch changes it.
     @AppStorage("output.fontSize") private var size = FullText.standardSize
+    @ScaledMetric(relativeTo: .footnote) private var scaledStandardSize = FullText.standardSize
     /// The pinch in progress, applied on top of `size` until it ends.
     @GestureState private var pinch = 1.0
 
@@ -339,7 +340,7 @@ struct FullText: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks.indices, id: \.self) { i in
                         Text(chunks[i])
-                            .font(.system(size: size, design: .monospaced))
+                            .font(.system(size: scaledStandardSize * (size / Self.standardSize), design: .monospaced))
                             .fixedSize()
                     }
                 }
@@ -389,6 +390,7 @@ struct ApprovalPrompt: View {
     @State private var working = false
     @State private var denied = 0
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.readWhole) private var read
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -396,12 +398,23 @@ struct ApprovalPrompt: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.waiting)
             if !approval.effect.isEmpty {
-                // a sentence, so set as prose; what it quotes in backticks
-                // still reads as code.
-                Text(inlineMarkdown(approval.effect))
-                    .font(.callout)
-                    .lineLimit(5)
-                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    read?(Reading(title: "Approval Details", text: approval.effect))
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+                        Text(inlineMarkdown(approval.effect))
+                            .font(.callout)
+                            .lineLimit(type.isAccessibilitySize ? 2 : 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.inkDim)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the full approval details")
             }
             Group {
                 // side by side the labels truncate at accessibility sizes;

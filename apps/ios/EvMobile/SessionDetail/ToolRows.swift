@@ -24,19 +24,27 @@ struct ToolGroupRow: View {
     @State private var forming = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.readWhole) private var read
 
     var body: some View {
         let running = tools.last { $0.isRunning && !$0.isBackground }
         let failed = tools.count { $0.failed || $0.interrupted }
         let key = ToolDigest.key(of: tools, after: after, record: record, scope: scope)
         let fresh = arrived?.text(of: key)
-        // the line the working model wrote before the run says what it set
-        // out to do, and such a run has no key: nothing is asked of the
-        // device. otherwise the tally, until this very run has a phrase.
-        let phrase = tools.first?.intent ?? fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
+        let intent = tools.first?.intent.flatMap { text in
+            tools.dropFirst().allSatisfy { $0.preamble == text && !$0.leads } ? text : nil
+        }
+        let hasNotes = items?.contains(where: \.isPreamble) ?? false
+        let phrase = (expanded && hasNotes ? nil : intent) ?? fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
             ?? known?.text(of: key)
         let tally = tools.isEmpty ? "Reasoning" : ToolSummary.describe(tools)
-        let hasReasoning = (items?.count ?? tools.count) > tools.count
+        let titleLines = typeSize.isAccessibilitySize ? 3 : (hasNotes && intent == nil ? 2 : 1)
+        let hasReasoning = items?.contains {
+            if case .thinking = $0.kind {
+                return true
+            }
+            return false
+        } ?? false
         VStack(alignment: .leading, spacing: Space.item) {
             Button {
                 withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
@@ -59,7 +67,7 @@ struct ToolGroupRow: View {
                                     RevealText(text: Text(fresh), key: fresh)
                                 }
                             }
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                            .lineLimit(titleLines)
                         if failed > 0 {
                             Text("\(failed) failed").foregroundStyle(Theme.failed)
                         }
@@ -70,7 +78,7 @@ struct ToolGroupRow: View {
                     }
                     .font(.aside)
                     .foregroundStyle(Theme.inkDim)
-                    if !expanded, tools.count >= ToolDigest.least {
+                    if !expanded, !hasNotes, tools.count >= ToolDigest.least {
                         peek
                     }
                 }
@@ -97,6 +105,7 @@ struct ToolGroupRow: View {
                             switch item.kind {
                             case let .tool(tool): ToolLine(tool: tool)
                             case let .thinking(thought): ThinkingRow(item: thought)
+                            case let .assistant(text): commentary(text)
                             default: EmptyView()
                             }
                         }
@@ -113,22 +122,36 @@ struct ToolGroupRow: View {
         }
     }
 
-    /// The run's first calls under its line, the second already fading:
-    /// what the work was made of, at a glance, and that there is more.
+    private func commentary(_ text: String) -> some View {
+        Button {
+            read?(Reading(title: "Progress Note", text: text))
+        } label: {
+            Label {
+                Text(MarkdownText.styled(String(text.prefix(600)))).lineLimit(3)
+            } icon: {
+                Image(systemName: "text.bubble")
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.inkDim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Space.item)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the full progress note")
+    }
+
+    /// The run's first calls under its line show what it did at a glance.
     private var peek: some View {
         VStack(alignment: .leading, spacing: Space.hair) {
-            ForEach(Array(tools.prefix(2).enumerated()), id: \.element.call.id) { i, tool in
-                // the fade is the text's own paint, not a mask over the
-                // row: no offscreen pass in a row that scrolls.
+            ForEach(tools.prefix(2), id: \.call.id) { tool in
                 Text(ToolPresentation.headline(tool))
                     .lineLimit(1)
-                    .foregroundStyle(LinearGradient(
-                        colors: [Theme.inkDim.opacity(i == 0 ? 0.8 : 0.55), Theme.inkDim.opacity(i == 0 ? 0.6 : 0)],
-                        startPoint: .top, endPoint: .bottom
-                    ))
             }
         }
         .font(.meta)
+        .foregroundStyle(Theme.inkDim)
         .padding(.leading, Space.block)
         .transition(.opacity)
     }
@@ -173,7 +196,7 @@ struct ToolGroupRow: View {
         // the tally leaves, then the phrase is written where it was: two
         // texts are never read through each other.
         if !reduceMotion {
-            withAnimation(.easeOut(duration: 0.16)) { leaving = true }
+            withAnimation(Motion.mode(reduceMotion)) { leaving = true }
             try? await Task.sleep(for: .milliseconds(200))
         }
         withAnimation(Motion.toggle(reduceMotion)) {
@@ -236,7 +259,7 @@ struct ToolLine: View {
             Button {
                 withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.close) {
                     Image(systemName: p.symbol)
                         .font(.caption)
                         .frame(width: glyph)
@@ -266,6 +289,7 @@ struct ToolLine: View {
             .accessibilityHint(expanded ? "Hides the tool details" : "Shows the tool details")
             if expanded {
                 ToolDetails(tool: tool)
+                    .padding(.leading, glyph + Space.close)
                     .transition(.opacity)
             }
         }
