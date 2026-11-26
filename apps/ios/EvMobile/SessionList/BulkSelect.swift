@@ -8,27 +8,22 @@ import SwiftUI
 struct BulkSelect: ViewModifier {
     let model: SessionsModel
     /// The rows on screen now, after scope and search.
-    let shown: [SessionInfo]
+    let sections: SessionSections
     let bulk: BulkSelection
     @State private var confirming = false
 
-    private var pickable: Set<Picked> {
-        Set(shown.filter(\.pickable).compactMap(\.picked))
-    }
-
-    private var allPicked: Bool {
-        !pickable.isEmpty && pickable.isSubset(of: bulk.picked)
-    }
-
     func body(content: Content) -> some View {
-        let count = bulk.shown(shown).count
         content
             .environment(\.editMode, .constant(bulk.selecting ? .active : .inactive))
             .toolbar {
                 if bulk.selecting {
+                    let shown = sections.needs + sections.running + sections.rest
+                    let count = bulk.shown(shown).count
+                    let pickable = Set(shown.lazy.filter(\.pickable).compactMap(\.picked))
+                    let allPicked = !pickable.isEmpty && pickable.isSubset(of: bulk.picked)
                     ToolbarItem(placement: .topBarLeading) {
                         Button(allPicked ? "Deselect All" : "Select All") {
-                            bulk.picked = allPicked ? bulk.picked.subtracting(pickable) : bulk.picked.union(pickable)
+                            toggleAll(pickable)
                         }
                         .disabled(pickable.isEmpty || bulk.working)
                     }
@@ -50,7 +45,7 @@ struct BulkSelect: ViewModifier {
                         .disabled(count == 0 || bulk.working)
                         .accessibilityIdentifier("bulk-archive")
                     }
-                } else if !shown.isEmpty {
+                } else if !sections.isEmpty {
                     // only over rows to pick: an empty scope has none (#1544).
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Select") { bulk.begin() }
@@ -69,6 +64,14 @@ struct BulkSelect: ViewModifier {
             } message: {
                 Text(Self.explanation)
             }
+    }
+
+    private func toggleAll(_ pickable: Set<Picked>) {
+        if pickable.isSubset(of: bulk.picked) {
+            bulk.picked.subtract(pickable)
+        } else {
+            bulk.picked.formUnion(pickable)
+        }
     }
 
     /// What archiving does, said before it is done.
