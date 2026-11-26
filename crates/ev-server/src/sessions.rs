@@ -242,12 +242,13 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         return Ok(());
     }
     let catalog = call.app.providers.settings_catalog()?;
+    if !change.provider.is_empty() {
+        // reject catalog errors before the client is prompted to claim control.
+        let mut settings = Settings::default();
+        select_model(&mut settings, &catalog, &change.provider, &change.model)?;
+        change.model = settings.model;
+    }
     session.configure_checked(&call.client, |current| {
-        if !change.provider.is_empty() {
-            let mut settings = Settings::default();
-            select_model(&mut settings, &catalog, &change.provider, &change.model)?;
-            change.model = settings.model;
-        }
         validate_effort(&catalog, current, &change)?;
         Ok(change)
     })?;

@@ -2714,6 +2714,37 @@ async fn create_takes_each_permission_mode_and_a_command_changes_none() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn unknown_provider_from_observer_is_invalid_without_appending() {
+    let (root, app, _) = info_fixture(&[]);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let created = request(app.clone(), "POST", "/v1/sessions", &create).await;
+    assert_eq!(created.status(), StatusCode::OK, "{}", value(created).await);
+    assert_eq!(claim(&app, &id).await.status(), StatusCode::OK);
+
+    let before = journal_events(&app, &id);
+    let refused = crate::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/sessions/{id}/commands"))
+                .header("X-Ev-Client", "observer")
+                .body(Body::from(
+                    r#"{"type":"settings.change","provider":"nope"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = refused.status();
+    let body = value(refused).await;
+    assert_eq!(journal_events(&app, &id), before);
+    assert_eq!(body["code"], "invalid", "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn settings_change_ignores_a_broken_machine_work_default() {
     let (root, mut app, _) = info_fixture(&[]);
     let id = "a".repeat(32);
