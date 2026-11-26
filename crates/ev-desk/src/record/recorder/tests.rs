@@ -153,6 +153,21 @@ fn a_failed_write_is_reported_by_flush_and_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_flush_bounds_the_report_and_counts_omitted_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("not-a-directory");
+    fs::write(&parent, b"file").unwrap();
+    let recorder = Recorder::with_limits(LONG, MAX_FILES + 2).unwrap();
+    for i in 0..MAX_FILES + 2 {
+        recorder.put(&parent.join(i.to_string()), vec![]).unwrap();
+    }
+    let error = recorder.flush().unwrap_err();
+    assert_eq!(error.failures.len(), MAX_FILES);
+    assert!(error.to_string().contains("2 more"));
+    recorder.flush().unwrap();
+}
+
+#[test]
 fn flush_with_nothing_pending_returns_at_once() {
     let recorder = Recorder::with_delay(LONG).unwrap();
     let start = Instant::now();
