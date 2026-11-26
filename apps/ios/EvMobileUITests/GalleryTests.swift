@@ -14,6 +14,7 @@ final class GalleryTests: XCTestCase {
         "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved", "archive-legacy",
         "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer",
+        "composer-arriving",
     ]
 
     /// Opens `section` and fails unless that section, and only it, shows.
