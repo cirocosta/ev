@@ -31,14 +31,14 @@ struct ItemListPage: View {
                     .onAppear {
                         visible.ids.insert(item.id)
                         if item.id == list.rows.last?.id {
-                            load(list.more())
+                            list.more(atEnd: true)
                         }
                     }
                     .onDisappear { visible.ids.remove(item.id) }
                 }
                 if let error = list.pageError {
                     Button {
-                        load(list.more())
+                        list.more()
                     } label: {
                         Label("\(error). Tap to try again.", systemImage: "arrow.clockwise")
                             .font(.footnote)
@@ -66,15 +66,26 @@ struct ItemListPage: View {
                     .accessibilityIdentifier("state-filter")
                 }
             }
-            .refreshable { load(list.refresh()) }
+            .refreshable { list.refresh() }
             .task(id: state) {
-                load(list.open(GitHub.ListQuery(
-                    server: server, repository: repository, kind: kind, state: state, warm: warm
-                )))
+                let query = GitHub.ListQuery(
+                    server: server,
+                    repository: repository,
+                    kind: kind,
+                    state: state,
+                    warm: warm
+                )
+                // back from a pull request, the list on screen stays.
+                if list.query != query {
+                    list.open(query)
+                }
             }
+            // the read in flight lives with the view: leaving the list
+            // or its filter cancels it, a paced retry included.
+            .task(id: list.inFlight) { await load() }
             .onChange(of: list.wantsMore) { _, wants in
                 if wants {
-                    load(list.more())
+                    list.more()
                 }
             }
             .onChange(of: list.anchor) { _, anchor in
@@ -102,28 +113,20 @@ struct ItemListPage: View {
             } description: {
                 Text(message)
             } actions: {
-                Button("Try Again") { load(list.refresh()) }
+                Button("Try Again") { list.refresh() }
             }
         default:
             EmptyView()
         }
     }
 
-    /// Reads a page; its answer is applied only if it is still the one
-    /// the list waits for.
-    private func load(_ ticket: GitHub.ListTicket?) {
-        guard let ticket else { return }
-        Task {
-            let result: Result<GitHub.Page, Error>
-            do {
-                result = try await .success(client.githubList(
-                    ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor,
-                    warm: ticket.query.warm, refresh: ticket.refresh, paging: ticket.paging
-                ))
-            } catch {
-                result = .failure(error)
-            }
-            list.apply(ticket, result, visible: visible.ids)
+    /// Reads the page in flight; its answer is applied only if it is
+    /// still the one the list waits for. A view that comes back reads
+    /// it again.
+    private func load() async {
+        guard let ticket = list.inFlight else { return }
+        if let answer = await client.githubList(for: ticket) {
+            list.apply(ticket, answer, visible: visible.ids)
         }
     }
 }
@@ -164,7 +167,7 @@ struct WarmFreshness: View {
         switch (freshness.checking || checking, ago) {
         case (true, nil): return "Loading from GitHub"
         case let (true, ago?): return "Checking GitHub, last checked \(ago)"
-        case (false, nil): return "Not checked with GitHub yet"
+        case (false, nil): return freshness.stale ? "Could not check GitHub" : "Not checked with GitHub yet"
         case let (false, ago?): return freshness.stale ? "May be out of date, checked \(ago)" : "Checked \(ago)"
         }
     }

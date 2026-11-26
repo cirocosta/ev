@@ -34,6 +34,9 @@ public extension GitHub {
         public var refresh = false
         /// The live run a warm later page continues.
         public var paging: String?
+        /// How long to wait before sending it: a retry of a page 1 the
+        /// server is still loading is paced.
+        public var delay: Duration = .zero
         /// Tells apart two asks for the same page of the same run.
         var serial = 0
     }
@@ -97,15 +100,22 @@ public extension GitHub {
         /// Whether a later page of the live run was shown.
         private var tail = false
         /// `more()` is wanted again: page 1 was loading, stale, or its
-        /// run superseded, or a check made for paging came back live.
+        /// run superseded, or a live page 1 answers a wish to page.
         private var again = false
-        /// Whether the page 1 check in flight was made to page.
-        private var paged = false
+        /// The person reached the last row and no later page answered
+        /// that yet. Kept apart from `again`: an unchanged page 1 keeps
+        /// its rows, so the last row does not appear again to ask.
+        private var demand = false
+        /// Loading answers to page 1 in a row.
+        private var pending = 0
         private var serial = 0
+        /// Page 1 retries while the server is still loading it.
+        static let patience = 3
 
         public init() {}
 
         /// Shows `query` from its first page.
+        @discardableResult
         public mutating func open(_ query: ListQuery) -> ListTicket {
             self.query = query
             return restart(refresh: false)
@@ -113,10 +123,10 @@ public extension GitHub {
 
         /// The first page again: a new generation, or for a warm list
         /// with rows, a check of page 1 that keeps them on screen.
+        @discardableResult
         public mutating func refresh() -> ListTicket? {
             guard let query else { return nil }
             guard query.warm, !rows.isEmpty else { return restart(refresh: query.warm) }
-            paged = false
             return revalidate()
         }
 
@@ -132,36 +142,51 @@ public extension GitHub {
             live = false
             tail = false
             again = false
-            paged = false
+            demand = false
+            pending = 0
             return ticket(1, refresh: refresh)
         }
 
-        private mutating func revalidate() -> ListTicket {
+        private mutating func revalidate(after delay: Duration = .zero) -> ListTicket {
             pageError = nil
             again = false
-            return ticket(1, refresh: true)
+            return ticket(1, refresh: true, delay: delay)
         }
 
-        private mutating func ticket(_ cursor: Int, refresh: Bool = false, paging: String? = nil) -> ListTicket {
+        private mutating func ticket(
+            _ cursor: Int, refresh: Bool = false, paging: String? = nil, delay: Duration = .zero
+        ) -> ListTicket {
             serial += 1
             let ticket = ListTicket(
-                query: query!, generation: generation, cursor: cursor, refresh: refresh, paging: paging, serial: serial
+                query: query!, generation: generation, cursor: cursor, refresh: refresh, paging: paging,
+                delay: delay, serial: serial
             )
             inFlight = ticket
             return ticket
         }
 
         /// The next page, unless one is in flight or there is none. A warm
-        /// list without a live page 1 checks page 1 first.
-        public mutating func more() -> ListTicket? {
-            guard let query, inFlight == nil else { return nil }
+        /// list without a live page 1 checks page 1 first. `atEnd` says
+        /// the person reached the last row: a warm list keeps that wish,
+        /// even with a check in flight, until a later page answers it.
+        @discardableResult
+        public mutating func more(atEnd: Bool = false) -> ListTicket? {
+            guard let query else { return nil }
+            if atEnd, query.warm {
+                demand = true
+            }
+            guard inFlight == nil else { return nil }
             if query.warm, !live {
                 guard !rows.isEmpty || again else { return nil }
-                // reaching the end of the rows is a wish to page.
-                paged = paged || !again
-                return revalidate()
+                // a page 1 still loading is asked for again, each time later.
+                let delay = again && pending > 0 ? Duration.seconds(1 << (pending - 1)) : .zero
+                return revalidate(after: delay)
             }
-            guard let next else { return nil }
+            guard let next else {
+                demand = false
+                return nil
+            }
+            demand = false
             pageError = nil
             return ticket(next, paging: paging)
         }
@@ -224,14 +249,27 @@ public extension GitHub {
         private mutating func applyFirst(_ page: Page, refresh: Bool, visible: Set<Int>) {
             if page.source == "loading" {
                 // the server has no rows yet; ask again, keeping any shown.
-                freshness = Freshness(fetchedAt: nil, stale: false, checking: true)
+                live = false
+                pending += 1
+                guard pending <= Self.patience else {
+                    // a bounded wait: then the person asks again.
+                    pending = 0
+                    freshness = Freshness(fetchedAt: freshness?.fetchedAt, stale: true, checking: false)
+                    if rows.isEmpty {
+                        phase = .failed("GitHub has not answered yet")
+                    } else {
+                        pageError = "GitHub has not answered yet"
+                    }
+                    return
+                }
+                freshness = Freshness(fetchedAt: freshness?.fetchedAt, stale: false, checking: true)
                 if rows.isEmpty {
                     phase = .loading
                 }
-                live = false
                 again = true
                 return
             }
+            pending = 0
             let stale = page.stale ?? false
             let checking = page.checking ?? false
             freshness = Freshness(fetchedAt: page.fetchedAt.flatMap(EvTime.parse), stale: stale, checking: checking)
@@ -253,16 +291,16 @@ public extension GitHub {
             if !tail {
                 next = live ? page.next : nil
             }
-            if refresh, !live {
+            if live, demand {
+                // the person reached the end: go on to the next page once.
+                again = next != nil
+                demand = again
+            } else if refresh, !live {
                 // no usable continuation: offer to check again, never a tail.
                 pageError = "GitHub could not be checked just now"
-            } else if !refresh {
-                again = rows.isEmpty || stale || checking
             } else {
-                // the check came from reaching the end: go on to page 2.
-                again = paged && next != nil
+                again = !refresh && (rows.isEmpty || stale || checking)
             }
-            paged = false
         }
 
         /// The top row shown before that is still listed, unless the list
@@ -286,17 +324,21 @@ public extension GitHub {
                 revision = nil
                 live = false
                 again = false
+                demand = false
                 phase = .failed(message)
             } else if ticket.query.warm, ticket.cursor > 1, status == 409 {
                 // the run was superseded: page 1 again, rows kept, then on.
                 live = false
                 again = true
-                paged = true
+                demand = true
             } else if rows.isEmpty {
                 next = ticket.cursor
                 phase = .failed(message)
             } else if ticket.query.warm, ticket.cursor == 1 {
+                // the rows and their last check stay; the badge stops
+                // saying checking, or fresh.
                 live = false
+                freshness = Freshness(fetchedAt: freshness?.fetchedAt, stale: true, checking: false)
                 pageError = message
             } else {
                 next = ticket.cursor
@@ -331,5 +373,26 @@ public extension GitHub {
             item.actions?.reopen = false
             return item
         }
+    }
+}
+
+public extension EvClient {
+    /// Reads `ticket`'s page after its delay. Nil when cancelled first,
+    /// as when the person leaves the list: nothing is sent or applied.
+    func githubList(for ticket: GitHub.ListTicket) async -> Result<GitHub.Page, Error>? {
+        if ticket.delay > .zero {
+            try? await Task.sleep(for: ticket.delay)
+        }
+        guard !Task.isCancelled else { return nil }
+        let result: Result<GitHub.Page, Error>
+        do {
+            result = try await .success(githubList(
+                ticket.query.repository, kind: ticket.query.kind, state: ticket.query.state, page: ticket.cursor,
+                warm: ticket.query.warm, refresh: ticket.refresh, paging: ticket.paging
+            ))
+        } catch {
+            result = .failure(error)
+        }
+        return Task.isCancelled ? nil : result
     }
 }
