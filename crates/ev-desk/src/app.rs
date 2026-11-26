@@ -1242,7 +1242,7 @@ impl Desk {
                 if (opened || revealed)
                     && let Some(persist) = &self.persist
                 {
-                    persist.folds(&tab.key, &tab.data.folds(), self.compact.on());
+                    persist.folds(&tab.key, &tab.data, self.compact);
                 }
             }
             if facts {
@@ -1443,10 +1443,7 @@ impl Desk {
         }
     }
 
-    /// Toggles the fold of the row at `index` of the active feed, when
-    /// it can fold, and remembers it. Opening a collapsed group while
-    /// Compact is on turns Compact off and leaves every other group
-    /// collapsed.
+    /// Toggles one fold of the active feed without changing Compact.
     pub fn toggle_fold(&mut self, index: usize) -> Option<(u64, bool)> {
         let tab_index = self.tabs.active()?;
         self.toggle_fold_at(tab_index, index)
@@ -1454,17 +1451,8 @@ impl Desk {
 
     pub(crate) fn toggle_fold_at(&mut self, tab_index: usize, index: usize) -> Option<(u64, bool)> {
         self.again = true;
-        let compact = self.compact.on();
-        let tab = self.tabs.get_mut(tab_index)?;
-        if compact && tab.data.is_closed_group(index) {
-            let id = tab.data.row(index)?.id.0;
-            self.release_compact_at(tab_index, id);
-            return Some((id, true));
-        }
-        let toggled = tab.data.toggle(index)?;
-        if let Some(persist) = &self.persist {
-            persist.folds(&tab.key, &tab.data.folds(), compact);
-        }
+        let toggled = self.tabs.get_mut(tab_index)?.data.toggle(index)?;
+        self.remember_folds_at(tab_index);
         Some(toggled)
     }
 
@@ -1479,35 +1467,16 @@ impl Desk {
         if self.compact.on() == on {
             return;
         }
-        self.compact = if on { Compact::On } else { Compact::Off };
+        self.compact = self.compact.toggled(on);
         for tab in self.tabs.iter_mut() {
             tab.data.set_compact(on);
         }
-        self.remember_compact();
-    }
-
-    /// The reader opened the group `opened` of the active feed while
-    /// Compact was on: Compact is off from now, and the groups that were
-    /// collapsed stay so; those that come later start open.
-    fn release_compact_at(&mut self, tab_index: usize, opened: u64) {
-        self.compact = Compact::Released;
-        let active = Some(tab_index);
-        for (at, tab) in self.tabs.iter_mut().enumerate() {
-            tab.data
-                .release_compact((active == Some(at)).then_some(opened));
-        }
-        self.remember_compact();
-    }
-
-    /// Hands the records Compact and the folds that follow from it.
-    fn remember_compact(&mut self) {
         self.again = true;
-        let Some(persist) = &self.persist else {
-            return;
-        };
-        persist.compact(self.compact);
-        for tab in self.tabs.iter() {
-            persist.folds(&tab.key, &tab.data.folds(), self.compact.on());
+        if let Some(persist) = &self.persist {
+            persist.compact(
+                self.compact,
+                self.tabs.iter().map(|tab| (&tab.key, &tab.data)),
+            );
         }
     }
 

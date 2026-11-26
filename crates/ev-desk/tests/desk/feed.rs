@@ -243,9 +243,22 @@ fn jump_to_latest_scrolls_to_the_end_and_follows_it() {
 
 #[test]
 fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
-    let mut rig = Rig::new_paused(calm(), 1);
-    rig.ready();
-    // a row of a tool call that a click can reach on screen
+    let mut j = common::events::Journal::new(serde_json::json!({}));
+    j.push(0, "turn.start", serde_json::json!({"id":"t"}));
+    j.push(
+        0,
+        "message",
+        serde_json::json!({"role":"user", "text":"Inspect the fixture."}),
+    );
+    j.call(
+        1,
+        "read",
+        "read_file",
+        serde_json::json!({"path":"./fixture.txt"}),
+        serde_json::json!({"text":"fixture contents"}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    // a row of a standalone tool call that a click can reach on screen
     let (id, index) = {
         let feed = rig.desk().feed().expect("feed");
         let snap = std::sync::Arc::clone(feed.snapshot());

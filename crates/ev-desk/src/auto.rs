@@ -721,6 +721,8 @@ enum Pose {
     FindStep,
     /// Compact on, over the tool group.
     Compact,
+    /// The failed group in the activity fixture, opened individually.
+    ActivityGroupOpen,
     /// The merged shell surface of the first process opened: its status,
     /// its command and the preview of its output.
     ShellOpen,
@@ -1712,6 +1714,20 @@ static SHOTS: &[Shot] = &[
         FEED_GROUPS,
         true,
         Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "cp3-activity-open-light",
+        FEED_GROUPS,
+        false,
+        Pose::ActivityGroupOpen,
+        NARROW,
+    ),
+    sized(
+        "cp3-activity-open-dark",
+        FEED_GROUPS,
+        true,
+        Pose::ActivityGroupOpen,
         NARROW,
     ),
     sized(
@@ -2852,8 +2868,17 @@ impl Auto {
                     }
                 }
             }
-            Pose::Top => {
+            Pose::Top | Pose::ActivityGroupOpen => {
                 if let Some(feed) = desk.feed() {
+                    if matches!(pose, Pose::ActivityGroupOpen) {
+                        let first = feed
+                            .snapshot()
+                            .rows
+                            .iter()
+                            .position(|row| matches!(&*row.body, RowBody::Group(_)))
+                            .expect("activity fixture has a group");
+                        feed.toggle(first);
+                    }
                     feed.view().surface_mut().scroll_to_top();
                 }
             }

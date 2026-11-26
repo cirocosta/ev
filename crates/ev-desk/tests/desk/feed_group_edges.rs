@@ -83,14 +83,17 @@ fn a_folded_group_keeps_its_running_or_failure_mark_and_still_takes_a_click() {
         } else {
             ev_ui::slot::TEXT_DIM
         });
-        let open = marks(&mut rig, group);
-        assert_eq!(open.len(), 1, "a status icon beside the label: {open:?}");
-        assert_eq!(open[0].1, expected);
-        click_on(&mut rig, group, Hit::Fold);
+        let closed = marks(&mut rig, group);
+        assert_eq!(
+            closed.len(),
+            1,
+            "a status icon beside the label: {closed:?}"
+        );
+        assert_eq!(closed[0].1, expected);
         assert!(screen::shown(&mut rig).iter().all(|r| !r.has("./a")));
-        assert_eq!(marks(&mut rig, group), open, "folding keeps the status");
         click_on(&mut rig, group, Hit::Fold);
         assert!(screen::shown(&mut rig).iter().any(|r| r.has("./a")));
+        assert_eq!(marks(&mut rig, group), closed, "opening keeps the status");
     }
 }
 
@@ -102,6 +105,7 @@ fn folding_a_group_preserves_the_call_result_opened_inside_it() {
     let mut rig = Rig::with_journal(&j.text());
     let group = group(&mut rig);
     let call = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0].1;
+    click_on(&mut rig, group, Hit::Fold);
     click_on(&mut rig, call, Hit::Fold);
     assert!(
         screen::shown(&mut rig)
@@ -178,7 +182,7 @@ fn approvals_questions_recall_notes_and_user_messages_end_a_group_on_screen() {
             .map(|&(_, id)| painted(&mut rig, id).texts[0].text.clone())
             .collect();
         assert_eq!(labels, ["2 tool calls", "2 tool calls"], "{boundary}");
-        click_on(&mut rig, heads[0].1, Hit::Fold);
+        click_on(&mut rig, heads[1].1, Hit::Fold);
         let shown = screen::shown(&mut rig);
         assert!(
             shown.iter().all(|r| !r.has("./a") && !r.has("./b")),

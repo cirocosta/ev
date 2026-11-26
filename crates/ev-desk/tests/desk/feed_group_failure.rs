@@ -39,7 +39,11 @@ fn a_live_group_keeps_its_failure_ink_when_the_failure_count_does_not_fit() {
     let mut rig = Rig::with_journal(&j.text());
     rig.resize(640.0, 800.0);
     let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
-    for _ in 0..2 {
+    for folded in [true, false] {
+        assert_eq!(
+            rig.desk().feed().unwrap().view().surface().is_folded(group),
+            folded
+        );
         let row = painted(&mut rig, group);
         assert!(
             !row.has("1 call failed"),
@@ -65,6 +69,8 @@ fn a_live_group_keeps_its_failure_ink_when_the_failure_count_does_not_fit() {
             })
             .collect();
         assert_eq!(inks, [Paint::indexed(ev_desk::theme::slots::FAILED)]);
-        click_on(&mut rig, group, Hit::Fold);
+        if folded {
+            click_on(&mut rig, group, Hit::Fold);
+        }
     }
 }

@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ev_live::SessionKey;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::feed::{Folds, Restore};
 use crate::record::Seen;
@@ -82,6 +82,7 @@ pub struct Restored {
     /// When the reader last saw each session.
     pub seen: Seen,
     sessions: FxHashMap<SessionKey, Restore>,
+    saved_sessions: workbench::Sessions,
 }
 
 impl Restored {
@@ -98,9 +99,10 @@ impl Restored {
             terminals: Vec::new(),
             terminal_active: None,
             workbench: workbench::Workbench::default(),
-            compact: layout.compact,
+            compact: Compact::legacy(layout.compact),
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             sessions: FxHashMap::default(),
+            saved_sessions: workbench::Sessions::default(),
         }
     }
 
@@ -122,22 +124,53 @@ impl Restored {
 
     /// Where to put the reader of `key`, and what they had opened.
     pub fn session(&self, key: &SessionKey) -> Restore {
-        self.sessions.get(key).cloned().unwrap_or_default()
+        self.sessions
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.saved_folds(key))
+    }
+
+    fn saved_folds(&self, key: &SessionKey) -> Restore {
+        restore_folds(self.saved_sessions.get(&record_key(key)))
+    }
+
+    pub(crate) fn remember_folds(
+        &mut self,
+        key: &SessionKey,
+        tab: &crate::feed::FeedTab,
+        compact: Compact,
+    ) {
+        let saved = &self.saved_sessions;
+        let entry = self
+            .sessions
+            .entry(key.clone())
+            .or_insert_with(|| restore_folds(saved.get(&record_key(key))));
+        entry.expanded = tab.folds().expanded.iter().copied().collect();
+        entry.collapsed = tab.folds().collapsed.iter().copied().collect();
+        (entry.compact, entry.group_fold_epoch) = compact.stamp();
+        entry
+            .pending_group_reset
+            .clone_from(tab.pending_group_reset());
     }
 }
 
 #[derive(Clone, Default)]
 struct PerSession {
     anchor: Option<(u64, f32)>,
-    expanded: Vec<u64>,
-    collapsed: Vec<u64>,
-    /// Compact was on when the folds were chosen.
-    compact: bool,
+    folds: Option<SavedFolds>,
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
     draft: Option<Arc<str>>,
     /// The chips were set this run: the record follows them.
     chips: Option<Vec<SavedChip>>,
+}
+
+#[derive(PartialEq, Clone)]
+struct SavedFolds {
+    expanded: BTreeSet<u64>,
+    collapsed: BTreeSet<u64>,
+    pending_group_reset: BTreeSet<u64>,
+    compact: Compact,
 }
 
 // independent switches of the model, not a state machine
@@ -332,11 +365,7 @@ impl Persist {
                         key.clone(),
                         PerSession {
                             anchor: r.anchor,
-                            expanded: r.expanded.clone(),
-                            collapsed: r.collapsed.clone(),
-                            compact: r.compact,
-                            draft: None,
-                            chips: None,
+                            ..PerSession::default()
                         },
                     )
                 })
@@ -491,28 +520,36 @@ impl Persist {
         true
     }
 
-    /// Remembers whether Compact is on: one setting for the whole viewer.
-    pub fn compact(&self, compact: Compact) {
+    /// Saves the bulk preference and current tabs' folds in one workbench write.
+    pub(crate) fn compact<'a>(
+        &self,
+        compact: Compact,
+        tabs: impl Iterator<Item = (&'a SessionKey, &'a crate::feed::FeedTab)>,
+    ) {
         let mut model = lock(&self.shared.model);
-        if model.layout.compact != compact {
-            model.layout.compact = compact;
-            self.touch(model);
+        model.file.content.state.activity_groups = Some(compact);
+        for (key, tab) in tabs {
+            save_folds(
+                &mut model,
+                key,
+                &tab.folds(),
+                tab.pending_group_reset(),
+                compact,
+            );
         }
+        self.touch(model);
     }
 
-    /// Remembers the folds the reader chose in `key`, under the Compact
-    /// setting `compact`.
-    pub fn folds(&self, key: &SessionKey, folds: &Folds, compact: bool) {
-        let mut expanded: Vec<u64> = folds.expanded.iter().copied().collect();
-        let mut collapsed: Vec<u64> = folds.collapsed.iter().copied().collect();
-        expanded.sort_unstable();
-        collapsed.sort_unstable();
+    /// Remembers the folds the reader chose in `key`.
+    pub(crate) fn folds(&self, key: &SessionKey, tab: &crate::feed::FeedTab, compact: Compact) {
         let mut model = lock(&self.shared.model);
-        let entry = model.sessions.entry(key.clone()).or_default();
-        if entry.expanded != expanded || entry.collapsed != collapsed || entry.compact != compact {
-            entry.expanded = expanded;
-            entry.collapsed = collapsed;
-            entry.compact = compact;
+        if save_folds(
+            &mut model,
+            key,
+            &tab.folds(),
+            tab.pending_group_reset(),
+            compact,
+        ) {
             self.touch(model);
         }
     }
@@ -845,9 +882,14 @@ fn merged(model: &Model) -> WorkbenchFile {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
         state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
         state.tail = entry.anchor.is_none();
-        state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
-        state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
-        state.compact = entry.compact;
+        if let Some(saved) = &entry.folds {
+            state.folds.expanded.clone_from(&saved.expanded);
+            state.folds.collapsed.clone_from(&saved.collapsed);
+            (state.compact, state.group_fold_epoch) = saved.compact.stamp();
+            state
+                .pending_group_reset
+                .clone_from(&saved.pending_group_reset);
+        }
         if let Some(chips) = &entry.chips {
             state.attachments.clone_from(chips);
         }
@@ -1081,6 +1123,38 @@ fn merge_placement(
     bench
 }
 
+fn save_folds(
+    model: &mut Model,
+    key: &SessionKey,
+    folds: &Folds,
+    pending: &FxHashSet<u64>,
+    compact: Compact,
+) -> bool {
+    let saved = SavedFolds {
+        expanded: folds.expanded.iter().copied().collect(),
+        collapsed: folds.collapsed.iter().copied().collect(),
+        pending_group_reset: pending.iter().copied().collect(),
+        compact,
+    };
+    let entry = model.sessions.entry(key.clone()).or_default();
+    if entry.folds.as_ref() == Some(&saved) {
+        return false;
+    }
+    entry.folds = Some(saved);
+    true
+}
+
+fn restore_folds(state: Option<&SessionState>) -> Restore {
+    state.map_or_else(Restore::default, |s| Restore {
+        expanded: s.folds.expanded.iter().copied().collect(),
+        collapsed: s.folds.collapsed.iter().copied().collect(),
+        compact: s.compact,
+        group_fold_epoch: s.group_fold_epoch,
+        pending_group_reset: s.pending_group_reset.iter().copied().collect(),
+        ..Restore::default()
+    })
+}
+
 /// What the records say, as the window wants it.
 fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restored {
     let state = &file.content.state;
@@ -1139,14 +1213,8 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
                     .filter(|s| !s.tail)
                     .and_then(|s| s.anchor.as_ref())
                     .map(|a| (a.row, a.offset)),
-                expanded: state
-                    .map(|s| s.folds.expanded.iter().copied().collect())
-                    .unwrap_or_default(),
-                collapsed: state
-                    .map(|s| s.folds.collapsed.iter().copied().collect())
-                    .unwrap_or_default(),
-                compact: state.is_some_and(|s| s.compact),
                 attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
+                ..restore_folds(state)
             };
             (key.clone(), restore)
         })
@@ -1161,9 +1229,12 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
         terminals,
         terminal_active,
         workbench: state.workbench.clone(),
-        compact: layout.compact,
+        compact: state
+            .activity_groups
+            .unwrap_or_else(|| Compact::legacy(layout.compact)),
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
+        saved_sessions: state.sessions.clone(),
     }
 }
 
@@ -1435,7 +1506,15 @@ mod tests {
                 expanded: [9u64, 4].into_iter().collect(),
                 collapsed: [5u64].into_iter().collect(),
             };
-            persist.folds(&key(2), &folds, false);
+            let mut model = lock(&persist.shared.model);
+            assert!(save_folds(
+                &mut model,
+                &key(2),
+                &folds,
+                &FxHashSet::default(),
+                Compact::default()
+            ));
+            persist.touch(model);
             persist.draft(&key(2), "half a thought");
             persist.flush().expect("flush");
         }

@@ -405,10 +405,15 @@ pub struct SessionState {
     pub tail: bool,
     /// The folds.
     pub folds: Folds,
-    /// Whether Compact was on when the folds were chosen: activity groups
-    /// open or closed under the other setting are dropped on restore.
+    /// The legacy Compact baseline (or the mode of the stamped choice).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
+    /// The bulk choice under which these folds were saved, zero for legacy.
+    #[serde(skip_serializing_if = "super::layout::is_zero")]
+    pub group_fold_epoch: u64,
+    /// Old folds to discard only if replay identifies them as activity groups.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_group_reset: BTreeSet<u64>,
     /// The images above the composer's box.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<SavedChip>,
@@ -566,6 +571,9 @@ pub struct State {
     /// Folds and scroll anchors by row id.
     #[serde(default)]
     pub sessions: Sessions,
+    /// The explicit group preference, absent before the first bulk toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_groups: Option<super::Compact>,
     /// The open file tabs, left to right.
     #[serde(
         default,
@@ -595,6 +603,7 @@ impl Default for State {
             workbench: Workbench::default(),
             surfaces: empty_array(),
             sessions: Sessions::default(),
+            activity_groups: None,
             files: Vec::new(),
             views: Vec::new(),
             extra: BTreeMap::new(),
