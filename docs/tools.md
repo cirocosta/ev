@@ -35,6 +35,7 @@ accept absolute paths and `..`, and can reach any file that account can.
 | `plan` | Replaces the task plan that clients show | Always |
 | `codemode` | Runs a small program that composes other tools; see [Code mode](#code-mode) | Always |
 | `session_self`, `session_list`, `session_read`, `session_send`, `session_attention`, `session_context` | Inspect this session and other sessions, and send them mail; see [Subagents](subagents.md) | Always |
+| `session_update` | Save a title or working summary for this session. Replacing a human-set title requires controller confirmation. Saving a summary does not archive or review the session. | Native model turns only |
 | `skill` | Reads an installed skill; see [Skills](#skills) | When the session found at least one skill |
 | `ask` | Asks you one to four questions and waits | Sessions that are not subagents |
 | `memory` | Keeps short durable facts; see [Memory](memory.md) | Unless memory is turned off |

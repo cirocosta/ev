@@ -116,8 +116,12 @@ impl MetaRequest {
 
 fn meta_content(change: &crate::MetaChange) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
-    let fields = serde_json::to_vec(&(&change.title, &change.description))
-        .expect("metadata is serializable");
+    let fields = if change.session_authored {
+        serde_json::to_vec(&(true, &change.proposal))
+    } else {
+        serde_json::to_vec(&(&change.title, &change.description))
+    }
+    .expect("metadata is serializable");
     Sha256::digest(fields).into()
 }
 
@@ -215,14 +219,12 @@ impl State {
     fn apply_meta(&mut self, e: &Event) -> Result<(), String> {
         self.check_meta_event(e)?;
         let change = e.meta.as_deref().expect("validated metadata");
+        self.meta.edit(change, e.seq, e.time);
         if !change.request.is_empty() {
-            let title_edit = change
-                .title
-                .as_deref()
-                .map(|text| crate::command::TitleEdit {
-                    seq: e.seq,
-                    title: crate::event::edited(text, &change.client, e.time),
-                });
+            let title_edit = change.title.as_ref().map(|_| crate::command::TitleEdit {
+                seq: e.seq,
+                title: self.meta.title.clone(),
+            });
             let request = MetaRequest {
                 seq: e.seq,
                 title_edit,
@@ -230,7 +232,6 @@ impl State {
             };
             self.meta_requests.insert(change.request.clone(), request);
         }
-        self.meta.edit(change, e.seq, e.time);
         Ok(())
     }
 

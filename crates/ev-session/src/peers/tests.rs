@@ -222,6 +222,183 @@ fn decide(session: &Session, approved: bool) -> Value {
 }
 
 #[test]
+fn session_update_rechecks_both_fields_after_controller_confirmation() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.session("update", &id, None);
+    let edit = |title: &str| {
+        session
+            .set_meta(
+                "client",
+                ev_protocol::MetaChange {
+                    title: Some(title.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    edit("A");
+    let script = fixture.script("update");
+    script.reply(call(
+        "save",
+        "session_update",
+        json!({"summary":"decision"}),
+    ));
+    session
+        .submit("client", input("save our decision"))
+        .unwrap();
+    idle_after_turns(&session, 1);
+    let saved = result_of(&session, "save");
+    assert_eq!(saved["failed"], false, "{saved}");
+    assert_eq!(kinds(&session, "approval"), [] as [Value; 0]);
+    let changes = kinds(&session, "meta");
+    assert_eq!(changes.last().unwrap()["meta"]["description"], "decision");
+    assert_eq!(changes.last().unwrap()["meta"]["client"], id);
+
+    script.reply(call(
+        "rename",
+        "session_update",
+        json!({"title":"new","summary":"new text"}),
+    ));
+    session
+        .submit("client", input("rename and revise"))
+        .unwrap();
+    wait(|| text(&session.info(), "status") == "approval");
+    let approval = session.info()["approval"].clone();
+    assert_eq!(approval["required"], true);
+    assert!(text(&approval, "effect").contains("new text"));
+    edit("B");
+    edit("A");
+    decide(&session, true);
+    idle_after_turns(&session, 2);
+    let refused = result_of(&session, "rename");
+    assert_eq!(refused["failed"], true, "{refused}");
+    assert!(text(&refused, "text").contains("changed"), "{refused}");
+    assert_eq!(kinds(&session, "meta").len(), changes.len() + 2);
+
+    script.reply(call(
+        "approved",
+        "session_update",
+        json!({"title":"new","summary":"new text"}),
+    ));
+    session.submit("client", input("try again")).unwrap();
+    decide(&session, true);
+    idle_after_turns(&session, 3);
+    assert_eq!(result_of(&session, "approved")["failed"], false);
+    let info = session.info();
+    assert_eq!(info["meta"]["title"]["text"], "new");
+    assert_eq!(info["meta"]["description"]["text"], "new text");
+    assert_eq!(
+        info["meta"]["title_revision"],
+        info["meta"]["description_revision"]
+    );
+}
+
+#[test]
+fn session_update_ignores_unrelated_edits_and_replays_the_original_write() {
+    use std::sync::atomic::Ordering;
+
+    let fixture = Fixture::new();
+    let session = fixture.session("update", &new_id(), None);
+    let script = fixture.script("update");
+    script.reply(call(
+        "first",
+        "session_update",
+        json!({"title":"agent title"}),
+    ));
+    script.reply(call(
+        "next",
+        "session_update",
+        json!({"title":"next title"}),
+    ));
+    session
+        .submit("client", input("set a title twice"))
+        .unwrap();
+    idle_after_turns(&session, 1);
+    assert_eq!(result_of(&session, "first")["failed"], false);
+    assert_eq!(result_of(&session, "next")["failed"], false);
+    assert_eq!(kinds(&session, "approval"), [] as [Value; 0]);
+
+    script.release.store(false, Ordering::Release);
+    let requests = script.requests().len();
+    let save = call("save", "session_update", json!({"summary":"decision"}));
+    script.reply(save.clone());
+    session.submit("client", input("save the summary")).unwrap();
+    wait(|| script.requests().len() > requests);
+    session
+        .set_meta(
+            "client",
+            ev_protocol::MetaChange {
+                title: Some("human title".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    script.release.store(true, Ordering::Release);
+    idle_after_turns(&session, 2);
+    let original = result_of(&session, "save");
+    assert_eq!(original["failed"], false, "{original}");
+
+    session
+        .set_meta(
+            "client",
+            ev_protocol::MetaChange {
+                description: Some("newer summary".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let before = kinds(&session, "meta");
+    script.reply(save);
+    script.reply(call(
+        "unchanged",
+        "session_update",
+        json!({"title":"human title","summary":"newer summary"}),
+    ));
+    session
+        .submit("client", input("replay and check unchanged"))
+        .unwrap();
+    idle_after_turns(&session, 3);
+    let replies: Vec<_> = kinds(&session, "message")
+        .into_iter()
+        .filter(|e| e["message"]["tool_call_id"] == "save")
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1]["message"], original);
+    assert_eq!(result_of(&session, "unchanged")["failed"], false);
+    assert_eq!(kinds(&session, "meta"), before);
+    assert_eq!(kinds(&session, "approval"), [] as [Value; 0]);
+
+    script.reply(call(
+        "mixed",
+        "session_update",
+        json!({"title":"human title","summary":"final summary"}),
+    ));
+    script.reply(call(
+        "unchanged",
+        "session_update",
+        json!({"title":"human title","summary":"newer summary"}),
+    ));
+    session
+        .submit("client", input("edit the summary, retry the old no-op"))
+        .unwrap();
+    idle_after_turns(&session, 4);
+    let after = kinds(&session, "meta");
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(
+        after.last().unwrap()["meta"]["description"],
+        "final summary"
+    );
+    assert!(after.last().unwrap()["meta"].get("title").is_none());
+    let results: Vec<_> = kinds(&session, "message")
+        .into_iter()
+        .filter(|e| e["message"]["tool_call_id"] == "unchanged")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["message"], results[1]["message"]);
+}
+
+#[test]
 fn mail_is_durable_idempotent_and_never_wakes_an_idle_recipient() {
     let fixture = Fixture::new();
     let sender = fixture.session("sender", &new_id(), None);
