@@ -338,6 +338,37 @@ fn meta_revisions_fold_from_record_seqs_and_requests_are_unique() {
 }
 
 #[test]
+fn session_update_noop_receipts_index_on_both_replay_paths() {
+    let request = "a".repeat(32);
+    let proposal = "b".repeat(64);
+    let mut live = state();
+    let mut replay = live.clone();
+    start(&mut live);
+    start(&mut replay);
+    assert_eq!(live.session_update_noop(&request), None);
+    let raw = event(
+        &live,
+        "message",
+        "message",
+        json!({
+            "role":"tool", "tool_call_id":"update", "text":"{\"unchanged\":true}",
+            "session_update_noop":{"request":request,"proposal":proposal}
+        }),
+    );
+    live.apply(&raw).unwrap();
+    let mut line = serde_json::to_vec(&raw).unwrap();
+    line.push(b'\n');
+    replay.apply_line(&raw, &line.into()).unwrap();
+    assert_eq!(live.session_update_noop(&request), Some(proposal.as_str()));
+    assert_eq!(
+        replay.session_update_noop(&request),
+        Some(proposal.as_str())
+    );
+    assert_eq!(live.view.meta.title_revision, 0);
+    assert_eq!(replay.view.meta.description_revision, 0);
+}
+
+#[test]
 fn project_association_projects_without_rewriting_header_and_rejects_identity_reuse() {
     let mut s = state();
     let original = s.session.clone();

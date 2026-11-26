@@ -77,12 +77,8 @@ impl Session {
                 return Ok(Some(done.seq));
             }
             // an identical update records only its normal tool result, not metadata.
-            if let Some(receipt) = owner
-                .journal
-                .mentioning(&change.request)
-                .find(|event| event["message"]["session_update_noop"]["request"] == change.request)
-            {
-                if receipt["message"]["session_update_noop"]["proposal"] != change.proposal {
+            if let Some(proposal) = owner.state.session_update_noop(&change.request) {
+                if proposal != change.proposal {
                     return Err(SessionError::conflict(
                         "metadata request identity belongs to different content",
                     ));
