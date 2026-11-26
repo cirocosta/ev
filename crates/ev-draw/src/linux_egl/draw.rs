@@ -1353,6 +1353,45 @@ mod tests {
 
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn unused_thumbnail_remains_evictable_in_the_store() {
+        use crate::image::{Budgets, ImageState, Pixels};
+
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), 256);
+        let store = ImageStore::new();
+        let mut renderer = RetainedGl::new(blocks, arena, Atlas::default(), 64, 48)
+            .unwrap()
+            .with_images(store.clone());
+        store.request(THUMBNAIL, |_| Pixels::from_straight(1, 1, RED.to_vec()));
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        store.insert_rgba(FULL_IMAGE, 1, 1, GREEN.to_vec()).unwrap();
+
+        let palette = Palette::default();
+        let mut frame = preview_frame();
+        draw_images(&mut frame, [ImageDraw::new(PREVIEW, THUMBNAIL)]);
+        renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(preview_pixel(&renderer), RED);
+        renderer.draw(&preview_frame(), &palette).unwrap();
+
+        let mut frame = preview_frame();
+        draw_images(
+            &mut frame,
+            [ImageDraw::new(PREVIEW, FULL_IMAGE).fallback(THUMBNAIL)],
+        );
+        renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(preview_pixel(&renderer), GREEN);
+        store.set_budgets(Budgets {
+            textures: 4,
+            ..Budgets::default()
+        });
+        assert!(
+            !matches!(store.peek(THUMBNAIL), ImageState::Ready(_)),
+            "an unused fallback must not gain store recency from the prepass"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
     fn mixed_atlas_pages_grow_without_reuploading_or_losing_old_pixels() {
         use crate::atlas::GlyphKey;
         let atlas = Atlas::with_page_limit(8, 3);
