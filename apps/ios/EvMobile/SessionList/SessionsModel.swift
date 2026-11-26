@@ -166,9 +166,18 @@ final class SessionsModel {
             }
             recount()
         }
-        let failing = machines.compactMap { m in m.error.map { (name: m.name, text: $0) } }
-        error = failing.isEmpty ? nil : ErrorText(listing: failing)
+        settleReach()
         loaded = true
+    }
+
+    /// What the machines' answers add up to: who failed, and who is
+    /// somewhere to start a session.
+    private func settleReach() {
+        let failing = machines.compactMap { m in m.error.map { (name: m.name, text: $0) } }
+        let said = failing.isEmpty ? nil : ErrorText(listing: failing)
+        if said != error {
+            error = said
+        }
         // from each machine's own answer, not from there being an error:
         // one machine that answers is somewhere to start a session.
         let waits = machines.contains { $0.error == nil && snapshots[$0.id] == nil }
@@ -176,6 +185,46 @@ final class SessionsModel {
         if reached != reach {
             reach = reached
         }
+    }
+
+    /// Follows the machines paired now, without starting over (#1541): a
+    /// machine kept as it was keeps its client, its sessions and its
+    /// requests, so adding one leaves the pages over the others alone.
+    /// One removed takes its sessions and what was kept of it along; one
+    /// paired again under another token starts over with it, and an
+    /// answer to the old token, still on its way, is dropped. Returns
+    /// the machines that are new or new again, to ask at once.
+    @discardableResult
+    func reconcile(_ clients: [EvClient]) -> [URL] {
+        guard clients.map(\.endpoint) != machines.map(\.client.endpoint) else { return [] }
+        let before = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var fresh: [URL] = []
+        let next = clients.map { client in
+            if let kept = before[client.endpoint.baseURL], kept.client.endpoint == client.endpoint {
+                return kept
+            }
+            fresh.append(client.endpoint.baseURL)
+            return Machine(client: client)
+        }
+        let staying = Set(next.map(\.id))
+        let retired = before.keys.filter { !staying.contains($0) || fresh.contains($0) }
+        for id in retired {
+            // what it said under the old pairing, and any answer to it
+            // still on its way: the generation it carries is now too old.
+            accepted[id] = started[id, default: 0]
+            snapshots[id] = nil
+            tags[id] = nil
+            labelled[id] = nil
+            projectNames[id] = nil
+            seen[id] = nil
+        }
+        machines = next
+        if !retired.isEmpty {
+            sessions = arrange(machines.map { snapshots[$0.id] ?? [] })
+            recount()
+        }
+        settleReach()
+        return fresh
     }
 
     /// Machine `i`'s name, with its port when another machine shares it.

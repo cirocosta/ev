@@ -86,14 +86,16 @@ struct Board: View {
                         }
                 }
                 .navigationDestination(for: GitHubRoute.self) { route in
-                    GitHubDestination(route: route, model: model) { server, url in
-                        let pull = Route.pull(server, url)
-                        opening = pull.opening(pending: opening)
-                        path.append(pull)
+                    on(route.server) { _ in
+                        GitHubDestination(route: route, model: model) { server, url in
+                            let pull = Route.pull(server, url)
+                            opening = pull.opening(pending: opening)
+                            path.append(pull)
+                        }
                     }
                 }
                 .navigationDestination(for: Started.self) { started in
-                    if let client = model.client(for: started.ref.server) {
+                    on(started.ref.server) { client in
                         SessionView(
                             client: client, id: started.ref.id, initial: model.session(started.ref),
                             first: started.message, firstID: started.input, live: started.live
@@ -105,31 +107,38 @@ struct Board: View {
                 .navigationDestination(for: JiraRoute.self) { route in
                     switch route {
                     case let .mine(server):
-                        if let client = model.client(for: server) {
-                            JiraMine(client: client)
-                        }
+                        on(server) { JiraMine(client: $0) }
                     case let .issue(server, key):
-                        if let client = model.client(for: server) {
-                            JiraIssuePage(client: client, key: key)
-                        }
+                        on(server) { JiraIssuePage(client: $0, key: key) }
                     }
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
-                    if let client = model.client(for: ref.server) {
+                    on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
                         SessionView(client: client, id: ref.id, initial: model.session(ref), recovers: true)
-                        .onAppear { opened(ref) }
-                        .onDisappear { closed(ref) }
+                            .onAppear { opened(ref) }
+                            .onDisappear { closed(ref) }
                     }
                 }
         }
         .alertBanner(alerts, machines: model.machines) { app.arrive(.session($0)) }
         // only while the app is in front: a stream held in the background
         // is cut by the system anyway, and following again brings a
-        // snapshot that raises only what is new.
-        .task(id: phase == .active) {
-            guard phase == .active else { return }
-            await alerts.follow(model.machines.map(\.client))
+        // snapshot that raises only what is new. one stream per machine,
+        // so pairing another starts only its own.
+        .background {
+            if phase == .active {
+                ForEach(model.machines) { machine in
+                    Color.clear.task(id: machine.client.endpoint) { await alerts.follow([machine.client]) }
+                }
+            }
+        }
+        // the machines paired change under the pages, which stay: only
+        // the machine added, removed or paired again is touched (#1541).
+        .onChange(of: app.endpoints) {
+            for server in model.reconcile(app.clients) {
+                Task { await model.refresh(only: server) }
+            }
         }
         // a session reaches the others through it, to hand them an answer.
         .environment(model)
@@ -170,6 +179,21 @@ struct Board: View {
             if let id = ProcessInfo.processInfo.environment["EV_OPEN"], let first = model.machines.first {
                 path.append(SessionRef(server: first.id, id: id))
             }
+        }
+    }
+
+    /// A page of one machine's, made with its client: made again when
+    /// the machine is paired again under another token, and said to be
+    /// gone, not blank, once it is removed.
+    @ViewBuilder
+    private func on(_ server: URL, @ViewBuilder page: (EvClient) -> some View) -> some View {
+        if let client = model.client(for: server) {
+            page(client).id(client.endpoint)
+        } else {
+            ContentUnavailableView(
+                "Machine Removed", systemImage: "desktopcomputer",
+                description: Text("This page was on a machine no longer paired here. Add the machine again to return.")
+            )
         }
     }
 
