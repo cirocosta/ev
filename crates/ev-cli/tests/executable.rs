@@ -199,6 +199,9 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
         let actual = checked(run(args));
         assert_eq!(actual.stdout, expected.stdout, "{args:?}");
         assert_eq!(actual.stderr, b"");
+        let configured = checked(command(dir.path()).args(args).output().unwrap());
+        assert_eq!(configured.stdout, expected.stdout, "{args:?}");
+        assert_eq!(configured.stderr, b"");
     }
     let mut ask = command(dir.path());
     ask.env_clear()
@@ -207,17 +210,26 @@ fn option_help_uses_the_command_parser_without_a_home_directory() {
     // bounded keeps the writer open until the process exits.
     let actual = checked(bounded(ask));
     assert_eq!(actual.stdout, checked(run(&["help", "ask"])).stdout);
-    assert!(actual.stderr.is_empty());
+    assert_eq!(actual.stderr, b"");
 
     let decision = run(&["decide", "--model", "small", "--help"]);
     assert_eq!(decision.status.code(), Some(2));
-    assert!(decision.stdout.is_empty());
+    assert_eq!(decision.stdout, b"");
     assert!(String::from_utf8_lossy(&decision.stderr).contains("decide answers a question"));
 
-    let view = run(&["view", "./missing"]);
-    assert_eq!(view.status.code(), Some(1));
-    assert!(view.stdout.is_empty());
-    assert_eq!(view.stderr, b"ev: HOME is required to locate ev files\n");
+    // These invocations reach path discovery: the help spelling was an
+    // option value or a literal session reference, or no help was requested.
+    for args in [
+        &["show", "--remote", "--help"][..],
+        &["show", "--", "--help"],
+        &["view", "./missing"],
+    ] {
+        let actual = run(args);
+        assert_eq!(actual.status.code(), Some(1), "{args:?}");
+        assert_eq!(actual.stdout, b"", "{args:?}");
+        assert_eq!(actual.stderr, b"ev: HOME is required to locate ev files\n");
+    }
+    assert!(!dir.path().join("state").exists());
 }
 
 #[test]
