@@ -324,6 +324,7 @@ fn merge(login: &str, current: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod cleanup;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
