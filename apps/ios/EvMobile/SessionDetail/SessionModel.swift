@@ -135,6 +135,7 @@ final class SessionModel {
     /// tests hold receipts or fail them.
     typealias Submit = @MainActor (Command) async throws -> Void
     let submit: Submit
+    private let submitPlanningInput: Submit
 
     /// A first message waits here until the view follows the session:
     /// SwiftUI may build models it then discards, which must send nothing.
@@ -165,6 +166,8 @@ final class SessionModel {
         self.firsts = firsts
         tracked = firstID
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
+        // Plan input must not silently claim and repost after the feed check.
+        self.submitPlanningInput = submit ?? { try await client.command(id, $0) }
         // A new start has the server's Plan receipt before this follow begins.
         state.planning = planning
         if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
@@ -411,7 +414,11 @@ final class SessionModel {
             return
         }
         do {
-            try await submit(item.command)
+            if item.planningReceipt != nil {
+                try await submitPlanningInput(item.command)
+            } else {
+                try await submit(item.command)
+            }
             await holdFirst(item.id, at: "receipt")
             await settleFirst(item.id)
             // still here only if its record has not shown yet.

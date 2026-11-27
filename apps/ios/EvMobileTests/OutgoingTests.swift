@@ -131,6 +131,28 @@ private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.Stre
 }
 
 @MainActor
+@Test func planningRetryAfterControlRefusalRechecksFeed() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.receive(.named("one"))
+    model.receive(try planningFrame(true, seq: 1))
+    model.receive(liveFrame())
+    let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
+    let id = try #require(model.send("keep this", mode: .queue, planningReceipt: proof))
+    await receipts.settle(posts: 1)
+    model.receive(try planningFrame(false, seq: 2))
+    receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "Take control"))
+    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    let refused = try #require(model.outgoing.first)
+    #expect(refused.rejected)
+    model.retry(refused)
+    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    #expect(receipts.posted == [id])
+    #expect(model.outgoing.first?.failure == "Plan is not confirmed. No message sent on this attempt.")
+    #expect(model.outgoing.first?.text == "keep this")
+}
+
+@MainActor
 func userRows(_ model: SessionModel) -> [String] {
     model.blocks.compactMap {
         if case let .item(item) = $0, case let .user(user) = item.kind {
