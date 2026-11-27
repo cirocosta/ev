@@ -67,11 +67,14 @@ fn drained(
 }
 
 fn accepted_input(ui: &mut Ui<'_>, text: &str) {
+    accepted_input_with_id(ui, "stable", text);
+}
+fn accepted_input_with_id(ui: &mut Ui<'_>, id: &str, text: &str) {
     let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
     if ui.state.last_seq == 0 {
         ui.apply_history(&first).unwrap();
     }
-    let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
+    let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":id,"mode":"queue","text":text}})).unwrap();
     ui.apply_history(&input).unwrap();
 }
 fn recorded_turn_endings(ui: &mut Ui<'_>, endings: &[(&str, &str)]) {
@@ -596,9 +599,43 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
 }
 
 #[test]
+fn a_history_search_reports_replay_before_a_historical_approval() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.search = Some(history::Search::default());
+    ui.approval = Some(Approval::default());
+    assert_eq!(
+        ui.status(80),
+        "replaying session · Esc returns to the prompt"
+    );
+    ui.reconnect = Reconnect::Disconnected;
+    assert_eq!(ui.status(80), "disconnected · Esc returns to the prompt");
+    ui.go_live(None).unwrap();
+    assert_eq!(
+        ui.status(80),
+        "approval pending · Esc returns to the prompt"
+    );
+}
+
+#[test]
+fn replay_progress_never_presents_a_historical_queue_as_current() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    accepted_input(&mut ui, "a previous input");
+    assert_eq!(ui.status(80), "[replaying · event 2] ");
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.status(80), "[1 queued] ");
+    ui.reconnect = Reconnect::Disconnected;
+    assert_eq!(ui.status(80), "[disconnected] ");
+    ui.reconnect = Reconnect::Replaying;
+    assert_eq!(ui.status(80), "[replaying · event 2] ");
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.live = true;
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
     assert_eq!(ui.status(80), "[waiting for model] ");
@@ -1944,6 +1981,90 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn missed_discards_wait_for_the_reconnected_controller() {
+    let app = test_app();
+    for (controller, newer, expected) in [
+        ("other", "", ""),
+        ("test-client", "", "recover me"),
+        ("test-client", "already editing", "already editing"),
+    ] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.submit("recover me", "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        accepted_input_with_id(&mut ui, &id, "recover me");
+        ui.update(Update::Follow(Signal::Lost("fixture".into())))
+            .unwrap();
+        ui.update(Update::Follow(Signal::Connected)).unwrap();
+        ui.apply_history(
+            &serde_json::from_value(serde_json::json!({
+                "seq":3, "time":"2026-10-23T00:00:00Z", "type":"discard",
+                "discard":{"input":id,"reason":"server restarted"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(ui.draft.is_empty(), "ownership is still unknown");
+        ui.draft.insert(newer);
+        let live = serde_json::from_value(serde_json::json!({"controller":controller})).unwrap();
+        ui.go_live(Some(&live)).unwrap();
+        assert_eq!(&*ui.draft, expected);
+    }
+}
+
+#[test]
+fn only_recorded_input_events_change_local_recovery() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.submit("my words", "queue").unwrap();
+    let id = ui.unconfirmed[0].0.clone();
+    let frame = |value| serde_json::from_value(value).unwrap();
+    ui.apply_history(&frame(serde_json::json!({
+        "time":"2026-10-23T00:00:00Z", "type":"input",
+        "input":{"id":id, "mode":"queue", "text":"my words"}
+    })))
+    .unwrap();
+    assert!(ui.unconfirmed_note().contains("my words"));
+    accepted_input_with_id(&mut ui, &id, "my words");
+    assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
+    ui.apply_history(&frame(serde_json::json!({
+        "time":"2026-10-23T00:00:00Z", "type":"status",
+        "message":{"role":"user","input":id,"text":"my words"},
+        "discard":{"input":id,"reason":"unused payload"}
+    })))
+    .unwrap();
+    assert!(ui.draft.is_empty());
+    assert!(ui.queued_here.contains(&id));
+    ui.apply_history(&frame(serde_json::json!({
+        "seq":3,"time":"2026-10-23T00:00:00Z","type":"discard",
+        "discard":{"input":id,"reason":"server restarted"}
+    })))
+    .unwrap();
+    assert_eq!(&*ui.draft, "my words");
+}
+
+#[test]
+fn an_identical_message_from_another_client_stays_out_of_the_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("same words");
+    ui.send_line("same words".into(), "queue").unwrap();
+    assert_ne!(ui.unconfirmed[0].0, "stable");
+    accepted_input(&mut ui, "same words");
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":3, "time":"2026-10-23T00:00:00Z", "type":"discard",
+            "discard":{"input":"stable", "reason":"the server restarted before this input ran"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(ui.draft.is_empty(), "recovered another client's input");
+}
+
+#[test]
 fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     let app = test_app();
     // live, sent here, controlling, what the draft held, what it holds after.
@@ -1958,15 +2079,19 @@ fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     ] {
         let mut ui = test_ui(&app);
         ui.live = live;
-        if sent {
-            ui.remember("words");
-        }
+        let id = if sent {
+            ui.submit("words", "queue").unwrap();
+            ui.unconfirmed[0].0.clone()
+        } else {
+            "other".into()
+        };
         if !controlling {
             ui.controller = "other".into();
         }
-        accepted_input(&mut ui, "words");
+        accepted_input_with_id(&mut ui, &id, "words");
         ui.draft.set(held);
-        ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
+        ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":id,"reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
+        assert!(ui.queued_here.is_empty());
         assert_eq!(&*ui.draft, expected, "{live} {sent} {controlling} {held}");
         if !live {
             assert_eq!(
@@ -2881,6 +3006,7 @@ fn the_terminal_reader_stops_while_the_queue_is_full() {
 fn a_long_command_leaves_what_is_pending_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
+    ui.live = true;
     accepted_input(&mut ui, "pending steer");
     ui.turn = "turn".into();
     ui.planning = true;
