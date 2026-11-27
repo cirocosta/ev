@@ -138,7 +138,10 @@ fn command_help_shows_only_the_requested_topic_offline() {
     assert_eq!(run(&["show", "last", "-h"]), help);
     let text = String::from_utf8(help).unwrap();
     assert!(text.contains("ev show [--remote"), "{text}");
-    assert!(text.contains("ev show --transcript --json last"), "{text}");
+    assert!(
+        text.contains("ev show --transcript --last 3 --json last"),
+        "{text}"
+    );
     assert!(
         !text.contains("ev vm") && !text.contains("Session flags:"),
         "{text}"
@@ -3807,6 +3810,43 @@ fn show_only_reads_the_events() {
     );
 }
 
+#[test]
+fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
+    for (args, expected) in [
+        (&[id, "--last", "1"][..], "--last requires --transcript"),
+        (
+            &[id, "--answer", "--last=2"],
+            "--last requires --transcript",
+        ),
+        (
+            &[id, "--transcript=false", "--last=3"],
+            "--last requires --transcript",
+        ),
+        (&[id, "--answer", "--transcript", "--last=2"], "two views"),
+        (&[id, "--transcript", "--last"], "--last requires a value"),
+        (&["--transcript", "--last=1"], "show requires one session"),
+    ] {
+        let shown = show(root, args);
+        assert_eq!(shown.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&shown.stderr).contains(expected));
+        assert_eq!(shown.stdout, b"");
+    }
+    for invalid in ["", "000", "-1", "+2", "1.5", "2x", " 3", "２"] {
+        let shown = show(root, &[id, "--transcript", "--last", invalid]);
+        assert_eq!(shown.status.code(), Some(2), "{invalid:?}");
+        assert!(
+            String::from_utf8_lossy(&shown.stderr).contains("--last requires a positive integer")
+        );
+        assert_eq!(shown.stdout, b"");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+}
+
 /// A follow retries a lost stream for good. A command that runs once
 /// fails at the first loss, and prints no answer it has not read whole.
 #[test]
@@ -3852,14 +3892,16 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let root = dir.path();
         local_home(root);
         let asked = replaying_server(root, &id, status, events);
-        let shown = show(root, &[&id]);
-        let stderr = String::from_utf8_lossy(&shown.stderr);
-        assert_eq!(shown.status.code(), Some(1), "{expected}: {stderr}");
-        assert!(stderr.starts_with(&format!("ev: {expected}")), "{stderr}");
-        assert_eq!(String::from_utf8_lossy(&shown.stdout), "", "{expected}");
+        for flags in [&[][..], &["--transcript", "--last", "1"]] {
+            let shown = show(root, &[flags, &[&id]].concat());
+            let stderr = String::from_utf8_lossy(&shown.stderr);
+            assert_eq!(shown.status.code(), Some(1), "{expected}: {stderr}");
+            assert!(stderr.starts_with(&format!("ev: {expected}")), "{stderr}");
+            assert!(shown.stdout.is_empty(), "{expected}");
+        }
         let asked = asked.lock().unwrap();
         let streams = asked.iter().filter(|asked| asked.contains("/events?"));
-        assert_eq!(streams.count(), 1, "{expected}: {asked:?}");
+        assert_eq!(streams.count(), 2, "{expected}: {asked:?}");
     }
 }
 
@@ -3895,15 +3937,19 @@ fn show_transcript_lists_each_turn_with_its_tool_calls() {
     );
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
     let last = checked(show(root, &["--transcript", "--last", "1", &id]));
-    assert_eq!(last.stdout, b"> again\ntool no-such-tool: failed\nsecond answer\n");
-    assert!(last.stderr.is_empty());
+    assert_eq!(
+        last.stdout,
+        b"> again\ntool no-such-tool: failed\nsecond answer\n"
+    );
+    assert_eq!(last.stderr, b"");
 
     let shown = checked(show(root, &["--transcript", "--json", &id]));
     let text = std::str::from_utf8(&shown.stdout).unwrap();
     assert_eq!(text.matches('\n').count(), 1, "{text:?}");
     let ends = turn_ends(root, &id);
+    let full: Value = serde_json::from_str(text).unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(text).unwrap(),
+        full,
         json!([
             {
                 "session": id, "turn": ends[0]["id"], "status": "done",
@@ -3917,6 +3963,20 @@ fn show_transcript_lists_each_turn_with_its_tool_calls() {
             },
         ])
     );
+    let last = checked(show(
+        root,
+        &["--last=01", "--transcript", "--json", "--", "last"],
+    ));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&last.stdout).unwrap(),
+        json!([full[1]])
+    );
+    let huge = "9".repeat(100);
+    let all = checked(show(
+        root,
+        &["--transcript", "--json", "--last", &huge, &id[..8]],
+    ));
+    assert_eq!(all.stdout, shown.stdout);
     // the last object, less what the transcript adds, is the answer's.
     let answer = json_result(&checked(show(root, &["--json", &id])).stdout);
     assert_eq!(answer["turn"], ends[1]["id"]);

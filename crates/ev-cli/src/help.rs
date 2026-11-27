@@ -70,7 +70,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         writeln!(out, "\nSee ev help flags for session flags.")?;
     }
     let examples = match topic {
-        Some("show") => "  ev show --answer last\n  ev show --transcript --json last",
+        Some("show") => "  ev show --answer last\n  ev show --transcript --last 3 --json last",
         Some("ask") => {
             "  ev ask --json \"explain this repository\"\n  ev ask --id last \"summarize the changes\"\n  git diff --stat | ev ask --stdin \"summarize this diff\""
         }

@@ -325,6 +325,7 @@ lists.
 ev show ID
 ev show --json ID | jq -r .answer
 ev show --transcript ID
+ev show --transcript --last 3 last
 ```
 
 `ev show --json` prints the object that `ev ask --json` prints for that
@@ -365,6 +366,12 @@ There are three open TODOs.
 | `tool NAME: STATUS` | One line for each tool call, in the order the calls were made. `STATUS` is `done`, `failed`, `interrupted`, `skipped`, or `running`. A `subagent` call has the status of its subagent, so it is `running` until the subagent's work ends. |
 | The answer | The turn's final assistant messages, as `ev ask` printed them. |
 | `turn ...` | How the turn ended, on one line, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
+
+Use `--transcript --last N` to print the most recent N turns in the same
+order, in plain text or JSON. N must be a positive integer. Each started
+turn counts, including a running turn, a local shell command, a reader
+compaction, or a turn started by a subagent's result. Queued inputs and
+session notes do not count. The command still reads the full history.
 
 The parts of a turn always come in this order. The output has no colors
 and does not change with the terminal.
