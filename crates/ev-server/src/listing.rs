@@ -1066,14 +1066,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn primed_sparse_validator_survives_a_busy_scan() {
+    async fn mixed_poll_validators_survive_a_busy_scan() {
         use axum::http::{StatusCode, header::ETAG};
-        let (_root, app) = finished(16);
-        let primed = get(&app, "/v1/sessions?status=closed,question&top_level=true")
-            .await
-            .unwrap();
-        let tag = primed.headers()[ETAG].to_str().unwrap();
-        assert!(tag.starts_with("\"filter-"));
+        let (_root, app) = finished(32);
+        let sparse = "/v1/sessions?status=closed,question&top_level=true";
+        let mut primed = Vec::new();
+        for path in ["/v1/sessions?last=1", "/v1/sessions?last=8", sparse] {
+            let response = get(&app, path).await.unwrap();
+            let tag = response.headers()[ETAG].to_str().unwrap().to_owned();
+            assert!(tag.starts_with("\"filter-"));
+            primed.push((path, tag));
+        }
 
         let (entered, paused) = tokio::sync::oneshot::channel();
         let (release, resume) = std::sync::mpsc::channel::<()>();
@@ -1082,26 +1085,31 @@ mod tests {
             let _ = resume.recv();
         }));
         let held = tokio::spawn(get(&app, "/v1/sessions?status=closed,question"));
-        let response = tokio::time::timeout(Duration::from_secs(5), async {
+        let responses = tokio::time::timeout(Duration::from_secs(5), async {
             paused.await.unwrap();
             let full = get(&app, "/v1/sessions").await.unwrap();
-            let busy = get(&app, "/v1/sessions?last=1").await.unwrap();
+            let busy = get(&app, "/v1/sessions?last=2").await.unwrap();
             assert_eq!(busy.headers()[ETAG], full.headers()[ETAG]);
             assert!(busy.extensions().get::<crate::gzip::Memo>().is_some());
-            get_with_tag(
-                &app,
-                "/v1/sessions?status=question,closed,closed&top_level=true",
-                Some(tag),
-            )
-            .await
-            .unwrap()
+            let mut responses = Vec::new();
+            for (path, tag) in primed {
+                let path = if path == sparse {
+                    "/v1/sessions?status=question,closed,closed&top_level=true"
+                } else {
+                    path
+                };
+                let response = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+                responses.push((path, tag, response));
+            }
+            responses
         })
         .await;
         drop(release);
         held.await.unwrap().unwrap();
-        let response = response.expect("a completed projection does not wait for the scan");
-        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(response.headers()[ETAG], tag);
+        for (path, tag, response) in responses.expect("completed polls do not wait for the scan") {
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{path}");
+            assert_eq!(response.headers()[ETAG], tag);
+        }
         app.sessions.shutdown().unwrap();
     }
 
