@@ -156,11 +156,15 @@ impl Ui<'_> {
     }
 
     /// The line above the prompt: streamed text, or what the session is doing.
+    #[cfg(test)]
     pub(super) fn status(&self, columns: usize) -> String {
-        self.status_and_completion(columns).0
+        self.status_and_completion(columns, self.window_size().1).0
     }
 
-    fn status_and_completion(&self, columns: usize) -> (String, Option<&'static str>) {
+    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
+        if rows == 1 {
+            return (String::new(), None);
+        }
         if let Some(search) = &self.search {
             return (search.status(self, columns), None);
         }
@@ -359,13 +363,18 @@ impl Ui<'_> {
             .search
             .as_ref()
             .map_or(&self.draft, |search| &search.query);
-        let layout =
-            editor::Layout::new(draft, prompt.label(), &self.status(columns), columns, rows);
+        let layout = editor::Layout::new(
+            draft,
+            prompt.label(),
+            &self.status_and_completion(columns, rows).0,
+            columns,
+            rows,
+        );
         if layout.leading_gap {
             write!(out, "\r\n")?;
         }
         if !layout.status.is_empty() {
-            write!(out, "{}\r\n", feed::paint(&layout.status, "90", self.color),)?;
+            write!(out, "{}\r\n", feed::paint(&layout.status, "90", self.color))?;
         }
         if layout.status_gap {
             write!(out, "\r\n")?;
@@ -425,7 +434,8 @@ impl Ui<'_> {
                     && self.draft.at_end()
                     && self.draft.starts_with('/') =>
             {
-                if let Some(name) = self.status_and_completion(usize::from(self.columns())).1 {
+                let (columns, rows) = self.window_size();
+                if let Some(name) = self.status_and_completion(usize::from(columns), rows).1 {
                     self.draft.set(name);
                 }
             }

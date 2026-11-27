@@ -407,6 +407,19 @@ fn right_completes_a_unique_command_without_running_it() {
 }
 
 #[test]
+fn a_one_row_pane_keeps_an_unshown_slash_completion_out_of_the_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.window = None;
+    ui.fallback_size = (80, 1).into();
+    ui.draft.set("/clo");
+    assert!(ui.status(80).is_empty());
+    ui.key(crossterm::event::KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "/clo");
+}
+
+#[test]
 fn completion_keeps_word_motion_attention_and_history_edits_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
