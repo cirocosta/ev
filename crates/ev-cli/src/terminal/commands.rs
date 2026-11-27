@@ -795,19 +795,7 @@ impl Ui<'_> {
             ["/edits"] | ["/edits", "--all"] => return self.list_edits(text, words.len() == 2),
             ["/queue", "edit"] => return self.edit_queue(None),
             ["/queue", "edit", id] => return self.edit_queue(Some(id)),
-            ["/queue"] | ["/queue", "--all"] => {
-                let list =
-                    super::queue::snapshot(self.state.queue(), words.len() == 2, self.columns());
-                let stale = match self.reconnect {
-                    Reconnect::Disconnected => "ev: last known queue (disconnected); draft kept\n",
-                    Reconnect::Replaying => "ev: last known queue (replaying); draft kept\n",
-                    Reconnect::None => "",
-                };
-                self.print(&format!("{stale}{list}"))?;
-                if self.reconnect != Reconnect::None {
-                    return Ok(());
-                }
-            }
+            ["/queue"] | ["/queue", "--all"] => return self.show_queue(text, words.len() == 2),
             ["/status"] => {
                 self.print(&self.session_status())?;
                 if self.reconnect != Reconnect::None {

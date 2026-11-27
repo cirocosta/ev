@@ -29,14 +29,39 @@ impl Edit {
 }
 
 impl Ui<'_> {
+    pub(super) fn show_queue(&mut self, command: &str, all: bool) -> Result<()> {
+        let list = snapshot(self.state.queue(), all, self.columns());
+        let stale = match self.reconnect {
+            Reconnect::Disconnected => "ev: last known queue (disconnected); draft kept\n",
+            Reconnect::Replaying => "ev: last known queue (replaying); draft kept\n",
+            Reconnect::None => "",
+        };
+        self.print(&format!("{stale}{list}"))?;
+        if self.reconnect == Reconnect::None {
+            self.draft.clear();
+            self.remember(command);
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_queue(&mut self, requested: Option<&str>) -> Result<()> {
         if !self.live || self.reconnect != Reconnect::None || self.transition {
             return self
                 .print("ev: wait for the live session before editing the queue; draft kept");
         }
-        if self.controller != self.client.id() || self.approval.is_some() || self.question.is_some()
+        if self.controller != self.client.id() {
+            return self.print("ev: take control before editing the queue; draft kept");
+        }
+        if self.approval.is_some() || self.question.is_some() {
+            return self
+                .print("ev: finish the pending request before editing the queue; draft kept");
+        }
+        if let Some((_, text)) = self
+            .withdrawn_edit
+            .take_if(|(id, _)| requested == Some(id.as_str()))
         {
-            return self.print("ev: editing the queue needs the control prompt; draft kept");
+            self.recover_draft(&super::commands::message_spelling(&text));
+            return Ok(());
         }
         if let Some(edit) = &self.queue_edit {
             if requested.is_some_and(|id| id != &*edit.id) {
@@ -79,10 +104,14 @@ impl Ui<'_> {
         {
             return self.print("ev: request queue is full; draft kept");
         }
+        let retrying = self.queue_edit.is_some();
         self.queue_edit = Some(Edit { id, retry: false });
+        self.painted_prompt.queue_changed();
         self.draft.clear();
         // Up retries this ID even if it has since left the queue.
-        self.remember(&original);
+        if !retrying {
+            self.remember(&original);
+        }
         self.remember(&canonical);
         Ok(())
     }
@@ -103,6 +132,7 @@ impl Ui<'_> {
             }) if !refusal.transient()
         ) {
             self.queue_edit = None;
+            self.painted_prompt.queue_changed();
             if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
                 self.observe_controller("");
             }

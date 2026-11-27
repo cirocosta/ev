@@ -88,14 +88,14 @@ fn a_held_queue_edit_is_cancelled_on_handoff_or_full_replay() {
         }
         ui.draft.set("new draft");
         let controller = ui.controller.clone();
-        ui.failed(
-            &Error::Client(ev_client::Error::Refused {
+        ui.update(Update::Finished(Completion {
+            result: Err(Error::Client(ev_client::Error::Refused {
                 status: 403,
                 code: "not_controller".into(),
                 text: "outdated refusal".into(),
-            }),
-            Failure::QueueEdit(ticket),
-        )
+            })),
+            failure: Failure::QueueEdit(ticket),
+        }))
         .unwrap();
         assert_eq!(ui.controller, controller);
         assert_eq!(&*ui.draft, "new draft");
@@ -159,4 +159,94 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     assert_eq!(&*ui.draft, "keep my draf!t");
     assert_eq!(ui.state.queue()[0].id, "newer");
     assert!(ui.queue_edit.is_none());
+    // recall the exact command while keeping the newer draft parked.
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "/queue edit stable");
+    ui.send_line(ui.draft.to_string(), "queue").unwrap();
+    assert_eq!(&*ui.draft, "same words");
+    assert!(ui.withdrawn_edit.is_none());
+    ui.key(KeyCode::Down.into()).unwrap();
+    ui.paste("?");
+    assert_eq!(&*ui.draft, "keep my draf!?t");
+}
+
+#[test]
+fn a_key_read_while_withdrawal_is_pending_cannot_withdraw_the_next_message() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for key in [KeyCode::Enter, KeyCode::Tab] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        let (reports, updates) = mpsc::sync_channel(4);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        let (client, request) = one_command("200 OK", "{}", None);
+        ui.client = client;
+        accepted_input(&mut ui, "first");
+        ui.queued_here.insert("stable".into());
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "seq":3,"time":"2026-10-23T00:00:00Z","type":"input",
+                "input":{"id":"second","text":"second message","mode":"queue"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        ui.queued_here.insert("second".into());
+        ui.send_line("/queue edit".into(), "queue").unwrap();
+        assert_eq!(request.join().unwrap()["input"], "second");
+        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+
+        ui.paste("/queue edit");
+        let pending = ui.paint_prompt();
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "seq":4,"time":"2026-10-23T00:00:00Z","type":"discard",
+                "discard":{"input":"second","reason":"discarded by user"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        ui.key_read(key.into(), pending).unwrap();
+        assert!(
+            ui.queue_edit.is_none(),
+            "old key withdrew the older message"
+        );
+        let visible = ui.paint_prompt();
+        ui.key_read(key.into(), pending).unwrap();
+        assert!(ui.queue_edit.is_none());
+        let (client, request) = one_command("200 OK", "{}", None);
+        ui.client = client;
+        ui.key_read(key.into(), visible).unwrap();
+        assert_eq!(request.join().unwrap()["input"], "stable");
+    }
+}
+
+#[test]
+fn withdrawing_during_navigation_keeps_the_next_session_prompt_empty() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    accepted_input(&mut ui, "old session message");
+    ui.queued_here.insert("stable".into());
+    let (client, request) = one_command("200 OK", "{}", None);
+    ui.client = client;
+    ui.send_line("/queue edit".into(), "queue").unwrap();
+    assert_eq!(request.join().unwrap()["input"], "stable");
+    ui.transition = true;
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":3,"time":"2026-10-23T00:00:00Z","type":"discard",
+            "discard":{"input":"stable","reason":"discarded by user"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "");
+    assert!(ui.withdrawn_edit.is_some());
+    let mut next = ui.session.clone();
+    next.id = "next".into();
+    ui.switch(next).unwrap();
+    assert_eq!(&*ui.draft, "");
+    assert!(ui.withdrawn_edit.is_none());
 }

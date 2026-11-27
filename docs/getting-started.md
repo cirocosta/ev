@@ -252,6 +252,11 @@ it. Enter runs the command.
 | `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
 
+If a withdrawal arrives while you are editing another draft, the terminal
+keeps your text and caret. It prints a command with the exact input ID
+that restores the most recently held message from this session. If you use Up to recall the withdrawal command, Down returns to the draft
+you parked.
+
 If the connection drops, `/status` labels the snapshot as last known and
 keeps the command in the draft. Press Enter to check again. The snapshot
 is current once the event stream catches up. While loading the session
