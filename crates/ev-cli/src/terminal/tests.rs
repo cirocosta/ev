@@ -31,6 +31,41 @@ fn test_app() -> App {
         client_id: "test-client".into(),
     }
 }
+// Each marker runs after all earlier jobs on its own FIFO. Any extra request
+// must reach the listener before its lane can finish.
+fn drained(
+    ui: &Ui<'_>,
+    listener: &std::os::unix::net::UnixListener,
+    updates: &mpsc::Receiver<Envelope>,
+) -> Envelope {
+    const MARKER: &str = "request lane drained";
+    for lane in [Lane::Normal, Lane::Urgent] {
+        let report = ui.reporter();
+        ui.action(lane, move |_, _| {
+            report(Update::Print(MARKER.into()));
+            Ok(None)
+        });
+    }
+    let mut result = None;
+    let mut markers = 0;
+    while markers < 2 {
+        let envelope = updates.recv_timeout(Duration::from_secs(5)).expect(MARKER);
+        match envelope.update {
+            Update::Print(text) if text == MARKER => markers += 1,
+            Update::Finished(job) => assert!(job.result.unwrap().is_none()),
+            _ => assert!(
+                result.replace(envelope).is_none(),
+                "unexpected second update"
+            ),
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    result.expect("expected a command result")
+}
+
 fn accepted_input(ui: &mut Ui<'_>, text: &str) {
     let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
     if ui.state.last_seq == 0 {
@@ -225,6 +260,7 @@ fn a_leading_space_sends_slash_commands_as_ordinary_text() {
         " /model",
         " /resume",
         " /fork example",
+        " /files Straße",
         "\n/quit",
     ] {
         let mut ui = test_ui(&app);
@@ -1529,6 +1565,8 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
         ("/quit", false, ""),
         ("/exit", false, ""),
         ("/resume", false, ""),
+        ("/files source", false, ""),
+        (" /files source", true, ""),
         ("/voice status", false, ""),
         ("/model next", false, "/model next"),
         ("/quit now", false, "/quit now"),
@@ -1595,6 +1633,121 @@ fn an_observer_can_read_the_recorded_input_queue() {
         assert_eq!(ui.history.last().map(String::as_str), Some(command));
         assert_eq!(ui.controller, "other");
     }
+}
+
+#[test]
+fn a_file_search_refused_by_the_normal_lane_keeps_its_draft_and_caret() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let (started, running) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    ui.action(Lane::Normal, move |_, _| {
+        started.send(()).unwrap();
+        let _ = blocked.recv();
+        Ok(None)
+    });
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    while ui
+        .schedule(Lane::Normal, Failure::Report, |_, _| Ok(None))
+        .is_ok()
+    {}
+
+    let command = "/files  Straße  地图 ";
+    ui.draft.set(command);
+    for code in [KeyCode::Left, KeyCode::Enter] {
+        ui.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+    }
+    release.send(()).unwrap();
+    assert_eq!(&*ui.draft, command);
+    assert_eq!(ui.history, Vec::<String>::new());
+    ui.draft.insert("!");
+    assert_eq!(&*ui.draft, "/files  Straße  地图! ");
+}
+
+#[test]
+fn an_observer_searches_the_attached_workspace_and_keeps_a_new_draft() {
+    held_file_search(false);
+}
+
+#[test]
+fn a_held_file_search_cannot_print_in_the_next_session() {
+    held_file_search(true);
+}
+
+fn held_file_search(switch: bool) {
+    use std::os::unix::net::UnixListener;
+
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("attached.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (sender, results) = mpsc::sync_channel(8);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), &app.client_id),
+        serde_json::from_value(serde_json::json!({
+            "id": "remote-session", "cwd": "/only/on/server",
+            "status": "idle", "updated": "2026-10-23T00:00:00Z"
+        }))
+        .unwrap(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    ui.controller = "other".into();
+    let command = "/files BLUE ROADS";
+    ui.draft.set(command);
+    ui.send_line(command.into(), "queue").unwrap();
+    let mut request =
+        crate::test_http::accept(&listener, "GET /v1/sessions/remote-session/files/all");
+    let generation = ui.generation;
+    if switch {
+        let mut next = ui.session.clone();
+        next.id = "next-session".into();
+        let client = Client::new(
+            ev_client::Endpoint::Socket(dir.path().join("next.sock")),
+            &app.client_id,
+        );
+        ui.update(Update::Located(Box::new((client, next, "next".into()))))
+            .unwrap();
+    }
+    ui.draft.set("a newer draft");
+    let body = r#"{"files":["server/blue roads.rs","unrelated.rs"],"truncated":false}"#;
+    write!(
+        request.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+
+    if switch {
+        loop {
+            let reply = results.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(reply.update, Update::Print(_)) {
+                assert_eq!(reply.generation, generation);
+                assert_eq!(ui.receive(reply).unwrap(), Paint::Unchanged);
+                assert_eq!(&*ui.draft, "a newer draft");
+                return;
+            }
+        }
+    }
+    let reply = drained(&ui, &listener, &results);
+    let Update::Print(ref text) = reply.update else {
+        panic!("expected workspace paths")
+    };
+    assert!(
+        text.lines().any(|line| line == "server/blue roads.rs"),
+        "{text}"
+    );
+    assert!(!text.contains("unrelated.rs"), "{text}");
+    ui.receive(reply).unwrap();
+    assert_eq!(&*ui.draft, "a newer draft");
+    assert_eq!(ui.controller, "other");
 }
 
 #[test]
@@ -1714,6 +1867,7 @@ fn a_line_that_runs_no_command_stays_in_the_draft() {
     for text in [
         "/tmp/foo.rs has a bug",
         "/nosuch",
+        "/files   ",
         "/goal",
         "/fork a thing",
         "/model is wrong here",

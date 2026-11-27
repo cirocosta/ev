@@ -44,37 +44,6 @@ fn answer(listener: &UnixListener, request: &str, response: &Value) {
     .unwrap();
 }
 
-// Each marker runs after all earlier jobs on its own FIFO. Any extra request
-// must reach the listener before its lane can finish.
-fn drained(ui: &Ui<'_>, listener: &UnixListener, updates: &mpsc::Receiver<Envelope>) -> Update {
-    const MARKER: &str = "request lane drained";
-    for lane in [Lane::Normal, Lane::Urgent] {
-        let report = ui.reporter();
-        ui.action(lane, move |_, _| {
-            report(Update::Print(MARKER.into()));
-            Ok(None)
-        });
-    }
-    let mut result = None;
-    let mut markers = 0;
-    while markers < 2 {
-        match updates
-            .recv_timeout(Duration::from_secs(5))
-            .expect(MARKER)
-            .update
-        {
-            Update::Print(text) if text == MARKER => markers += 1,
-            Update::Finished(job) => assert!(job.result.unwrap().is_none()),
-            update => assert!(result.replace(update).is_none(), "unexpected second update"),
-        }
-    }
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    result.expect("expected a command result")
-}
-
 #[test]
 fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target() {
     let root = tempfile::tempdir().unwrap();
@@ -104,7 +73,7 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
     answer(&listener, "GET /v1/sessions", &catalog);
     assert!(!ui.transition);
     assert_eq!(ui.controller, "other");
-    let Update::Sessions(list) = drained(&ui, &listener, &receiver) else {
+    let Update::Sessions(list) = drained(&ui, &listener, &receiver).update else {
         panic!("expected a listing")
     };
     assert_eq!(
@@ -139,7 +108,7 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
         &format!("POST /v1/sessions/{target}/commands"),
         &json!({}),
     );
-    let Update::Located(located) = drained(&ui, &listener, &receiver) else {
+    let Update::Located(located) = drained(&ui, &listener, &receiver).update else {
         panic!("expected a located session")
     };
     assert_eq!(located.1.id, target);
