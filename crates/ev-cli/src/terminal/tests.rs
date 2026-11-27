@@ -461,7 +461,7 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     ui.key(plain(KeyCode::Enter)).unwrap();
     assert_eq!(&*ui.draft, "first\ncheck π edited");
     assert_eq!(ui.history[0], "first original");
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 
     ui.key(ctrl_r).unwrap();
     ui.paste("edited");
