@@ -1,5 +1,6 @@
 """Run with the pinned baseline ev executable; uses only disposable state."""
 
+import base64
 import contextlib
 import hashlib
 import http.client
@@ -25,16 +26,20 @@ def server(binary, root):
             self.sock.settimeout(self.timeout)
             self.sock.connect(str(sock))
 
-    def request(method, path, body=None, first_record=False):
+    def request(
+        method, path, body=None, first_record=False, headers=False, client=True
+    ):
         with contextlib.closing(Connection("localhost", timeout=10)) as conn:
             conn.request(
                 method,
                 path,
                 body,
-                {"X-Ev-Client": "fixture", "Content-Type": "application/json"},
+                {"Content-Type": "application/json"}
+                | ({"X-Ev-Client": "fixture"} if client else {}),
             )
             reply = conn.getresponse()
-            return reply.status, reply.readline() if first_record else reply.read()
+            result = reply.status, reply.readline() if first_record else reply.read()
+            return (*result, reply.headers) if headers else result
 
     env = {
         **os.environ,
@@ -64,6 +69,10 @@ def server(binary, root):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+DIGEST = hashlib.sha256(GIF).hexdigest()
 
 
 def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held=False):
@@ -183,6 +192,9 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held
             if not file.exists():
                 file.write_bytes(file.name.encode())
 
+        (files[1].parent / DIGEST).write_bytes(GIF)
+        blob_route = route + "/blobs/" + DIGEST
+
         def snapshot():
             return (
                 {
@@ -199,7 +211,23 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held
 
         before = snapshot()
         with server(binary, root) as request:
-            if action == "claim":
+            if action == "blob":
+                status, body, headers = request("GET", blob_route, headers=True)
+                if candidate:
+                    assert (status, body) == (200, GIF), (status, body)
+                    assert headers["Content-Type"] == "image/gif"
+                    assert (
+                        headers["Cache-Control"]
+                        == "private, max-age=31536000, immutable"
+                    )
+                    assert request("GET", route + "/blobs/" + "0" * 64)[0] == 404
+                else:
+                    assert status != 200 and b"reclamation is disabled" in body, (
+                        status,
+                        body,
+                    )
+                assert snapshot() == before
+            elif action == "claim":
                 status, body = request(
                     "POST", route + "/commands", '{"type":"control.claim"}'
                 )
@@ -229,17 +257,29 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held
                     "confirm": ("DELETE", "/archive/workspace"),
                 }[action]
                 status, body = request(method, route + suffix)
-            if fenced:
-                expected = (
-                    (409, b"reclamation is disabled")
-                    if candidate
-                    else (400, b"invalid payload")
-                )
+            if action == "blob":
+                pass
+            elif fenced:
+                # The pinned 93e16310d baseline already includes writer fencing.
+                expected = (409, b"reclamation is disabled")
                 assert status == expected[0] and expected[1] in body, (status, body)
                 assert snapshot() == before
             else:
                 assert 200 <= status < 300, (status, body)
                 assert journal.exists() == (action != "delete")
+        if action == "blob" and candidate and not torn:
+            append(
+                "close", {"archive": {"expected_turn": "", "keep_workspace": choice}}
+            )
+            journal.write_bytes(data + json.dumps(lines[-1]).encode() + b"\n")
+            illegal = snapshot()
+            with server(binary, root) as request:
+                status, body = request("GET", blob_route)
+                assert (
+                    status != 200
+                    and b"archive reclaim receipt cannot be replaced" in body
+                ), (status, body)
+            assert snapshot() == illegal
         if reader and fenced:
             with server(reader, root) as request:
                 status, body = request("GET", route)
@@ -265,9 +305,130 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held
         print(f"ok: {phase=} {torn=} {action=} {fenced=} {candidate=}", flush=True)
 
 
+def legacy_blob_controls(binary):
+    sid = "a" * 32
+    route = "/v1/sessions/" + sid
+    blob = route + "/blobs/" + DIGEST
+    with tempfile.TemporaryDirectory(prefix="ev-blob-legacy-") as directory:
+        root = Path(directory)
+        with server(binary, root) as request:
+            status, body = request(
+                "POST",
+                "/v1/volume-sessions",
+                json.dumps(
+                    {
+                        "id": sid,
+                        "inputs": [],
+                        "settings": {
+                            "provider": "codex",
+                            "model": "m",
+                            "permissions": "ask",
+                        },
+                    }
+                ),
+            )
+            assert status == 200, body
+            journals = root / "state/sessions"
+            journal = journals / (sid + ".jsonl")
+            blobs = journals / (sid + ".blobs")
+            blobs.mkdir(exist_ok=True)
+            (blobs / DIGEST).write_bytes(GIF)
+            assert request("GET", blob) == (200, GIF)
+            assert request("PUT", route + "/archive")[0] == 200
+        intact = journal.read_bytes()
+        journal.write_bytes(intact + b'{"type":')
+        with server(binary, root) as request:
+            assert request("GET", blob) == (200, GIF)
+            assert journal.read_bytes() == intact
+        with server(binary, root) as request:
+            assert request("GET", blob) == (200, GIF)
+            attachment = blobs / DIGEST
+            denied = request("GET", blob, client=False)
+            invalid = [
+                request("GET", path)
+                for path in (
+                    "/v1/sessions/invalid/blobs/" + DIGEST,
+                    route + "/blobs/not-a-digest",
+                    route + "/blobs/%2e%2e%2f" + DIGEST,
+                )
+            ]
+            assert denied[0] >= 400 and all(status >= 400 for status, _ in invalid)
+            attachment.write_bytes(b"wrong digest")
+            corrupt = request("GET", blob)
+            with attachment.open("wb") as file:
+                file.truncate((16 << 20) + 1)
+            oversized = request("GET", blob)
+            attachment.unlink()
+            missing = request("GET", blob)
+            target = root / "other.gif"
+            target.write_bytes(GIF)
+            attachment.symlink_to(target)
+            unsafe = request("GET", blob)
+            assert missing[0] == 404
+            assert all(status >= 400 for status, _ in (corrupt, oversized, unsafe))
+            attachment.unlink()
+            attachment.write_bytes(GIF)
+        records = [json.loads(line) for line in intact.splitlines()]
+        header = records[0]
+        variants = []
+        record = {**header, "session": {**header["session"], "id": "b" * 32}}
+        variants.append(json.dumps(record).encode() + b"\n")
+        companion = hashlib.sha256(b"ev companion\0" + sid.encode()).hexdigest()[:32]
+        record = {
+            **header,
+            "session": {"id": companion, "cwd": "", "companion": {"root": sid}},
+        }
+        (journals / (companion + ".jsonl")).write_bytes(
+            json.dumps(record).encode() + b"\n"
+        )
+        with server(binary, root) as request:
+            companion_reply = request("GET", f"/v1/sessions/{companion}/blobs/{DIGEST}")
+        assert companion_reply[0] == 404, companion_reply
+        delete = {
+            "seq": records[-1]["seq"] + 1,
+            "time": records[-1]["time"],
+            "type": "delete",
+            "delete": {},
+        }
+        variants.append(intact + json.dumps(delete).encode() + b"\n")
+        legacy_errors = []
+        for data in variants:
+            journal.write_bytes(data)
+            with server(binary, root) as request:
+                legacy_errors.append(request("GET", blob))
+            assert journal.read_bytes() == data
+        assert b"journal session id does not match its filename" in legacy_errors[0][1]
+        assert json.loads(legacy_errors[1][1])["code"] == "closed", legacy_errors[1]
+        legacy_errors.append(companion_reply)
+        journal.write_bytes(b"")
+        with server(binary, root) as request:
+            empty = request("GET", blob)
+            assert empty[0] == 404 and not journal.exists(), empty
+            orphan = request("GET", blob)
+            assert orphan == empty, (orphan, empty)
+        assert (blobs / DIGEST).read_bytes() == GIF
+        return (
+            empty,
+            orphan,
+            denied,
+            invalid,
+            corrupt,
+            oversized,
+            missing,
+            unsafe,
+            legacy_errors,
+        )
+
+
 if __name__ == "__main__":
     baseline = str(Path(sys.argv[1]).resolve(strict=True))
     reader = str(Path(sys.argv[2]).resolve(strict=True))
+    case(baseline, "armed", True, "blob", fenced=True, held=True)
+    assert legacy_blob_controls(baseline) == legacy_blob_controls(reader)
+    for phase, torn, held in itertools.product(
+        ("armed", "retired", "reclaimed"), (False, True), (False, True)
+    ):
+        case(reader, phase, torn, "blob", fenced=True, candidate=True, held=held)
     for phase, torn, action in itertools.product(
         ("armed", "retired", "reclaimed"),
         (False, True),

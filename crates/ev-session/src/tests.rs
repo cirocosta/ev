@@ -2774,6 +2774,201 @@ fn a_failed_load_releases_its_id_for_a_retry() {
 }
 
 #[test]
+fn stored_blob_cannot_read_replacement_after_classifying_legacy() {
+    stored_blob_before_delete(true);
+}
+
+#[test]
+fn stored_blob_returns_complete_bytes_before_delete() {
+    stored_blob_before_delete(false);
+}
+
+fn stored_blob_before_delete(recreate: bool) {
+    const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x01\x44\x00\x3b";
+    use sha2::{Digest, Sha256};
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    let reference = format!("{:x}", Sha256::digest(GIF));
+    let blobs = session.blob_directory();
+    if !recreate {
+        fs::create_dir(&blobs).unwrap();
+        fs::write(blobs.join(&reference), GIF).unwrap();
+    }
+    session.close("owner").unwrap();
+    let mut config = (*manager.config).clone();
+    config.bugs = None;
+    drop(session);
+    manager.shutdown().unwrap();
+    drop(manager);
+    let manager = Manager::open(config).unwrap();
+    let classified = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (classified, resume) = (classified.clone(), resume.clone());
+        move |_, step| {
+            if step == "legacy blob classified" {
+                classified.wait();
+                resume.wait();
+            }
+        }
+    }));
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| manager.stored_blob(&id, &reference));
+        classified.wait();
+        drop(manager.admit(&new_id()));
+        let queued = Arc::new(std::sync::Barrier::new(2));
+        let replace = scope.spawn({
+            let queued = queued.clone();
+            let (manager, id, root, reference) = (&manager, &id, &root, &reference);
+            move || {
+                queued.wait();
+                manager.delete(&id).unwrap();
+                if !recreate {
+                    return;
+                }
+                let replacement = manager
+                    .create(
+                        &id,
+                        root.to_str().unwrap(),
+                        Vec::new(),
+                        settings_for_test(),
+                        None,
+                    )
+                    .unwrap();
+                let blobs = replacement.blob_directory();
+                fs::create_dir(&blobs).unwrap();
+                fs::write(blobs.join(reference), GIF).unwrap();
+            }
+        });
+        queued.wait();
+        let waiting = manager.operations.wait_for_admission_waiter(&id);
+        resume.wait();
+        assert!(
+            waiting,
+            "Delete did not wait on the classified read's reservation"
+        );
+        let result = read.join().unwrap();
+        if recreate {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::NotFound, "{error}");
+            assert!(error.to_string().contains("no such attachment"));
+        } else {
+            assert_eq!(result.unwrap(), GIF);
+        }
+        replace.join().unwrap();
+    });
+    *lock(&manager.dormancy.hook) = None;
+    if recreate {
+        assert_eq!(manager.stored_blob(&id, &reference).unwrap(), GIF);
+    } else {
+        assert_eq!(
+            manager.stored_blob(&id, &reference).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert!(!blobs.exists());
+        assert!(!manager.path(&id).exists());
+        assert!(manager.loaded(&id).is_none());
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stored_blob_sees_unload_and_recreate_before_reservation() {
+    use sha2::{Digest, Sha256};
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    let bytes = b"stored attachment";
+    let reference = format!("{:x}", Sha256::digest(bytes));
+    let seed = |session: &Session| {
+        let directory = session.blob_directory();
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join(&reference), bytes).unwrap();
+    };
+    seed(&session);
+    drop(session);
+    for recreate in [false, true] {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        *lock(&manager.dormancy.hook) = Some(Arc::new({
+            let (entered, resume) = (entered.clone(), resume.clone());
+            move |_, step| {
+                if step == "before blob reservation" {
+                    entered.wait();
+                    resume.wait();
+                }
+            }
+        }));
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| manager.stored_blob(&id, &reference));
+            entered.wait();
+            let result = if recreate {
+                manager
+                    .get(&id)
+                    .and_then(|session| session.close("owner"))
+                    .and_then(|()| manager.delete(&id))
+                    .and_then(|()| {
+                        manager
+                            .create(
+                                &id,
+                                root.to_str().unwrap(),
+                                Vec::new(),
+                                settings_for_test(),
+                                None,
+                            )
+                            .map(|session| seed(&session))
+                    })
+                    .map(|()| true)
+            } else {
+                Ok(manager.unload_idle(Duration::ZERO).contains(&id))
+            };
+            resume.wait();
+            assert!(result.unwrap());
+            assert_eq!(read.join().unwrap().unwrap(), bytes);
+        });
+        *lock(&manager.dormancy.hook) = None;
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stored_blob_rechecks_after_delete_while_reserved() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    session.close("owner").unwrap();
+    let queued = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (queued, resume) = (queued.clone(), resume.clone());
+        move |_, step| {
+            if step == "blob reserved" {
+                queued.wait();
+                resume.wait();
+            }
+        }
+    }));
+    let reference = "0".repeat(64);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| manager.stored_blob(&id, &reference));
+        queued.wait();
+        let deleted = manager.delete(&id);
+        resume.wait();
+        deleted.unwrap();
+        assert_eq!(read.join().unwrap().unwrap_err().code, ErrorCode::NotFound);
+    });
+    *lock(&manager.dormancy.hook) = None;
+    assert!(manager.loaded(&id).is_none());
+    assert!(!manager.path(&id).exists());
+    assert_eq!(
+        manager.stored_blob(&id, &reference).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn loads_racing_a_delete_never_resurrect_the_session() {
     let (root, manager, session) = fixture(&Script::new(Vec::new()));
     let id = text(&session.info(), "id").to_owned();

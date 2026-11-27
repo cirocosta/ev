@@ -1029,7 +1029,7 @@ fn creation_matches_session(
         && binding.path.as_os_str() == text(ready, "path")
 }
 
-fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
+pub(super) fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
     const LIMIT: u64 = 1 << 20;
     let file = fs::OpenOptions::new()
         .read(true)

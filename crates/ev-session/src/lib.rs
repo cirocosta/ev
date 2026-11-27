@@ -596,10 +596,16 @@ impl Manager {
         if let Some(session) = self.loaded(id) {
             return Ok(session);
         }
-        let session = self.open_session(id)?;
-        self.publish_loaded(id, &session)?;
+        let session = self.open_and_publish(id);
         drop(running);
         drop(reservation);
+        session
+    }
+
+    /// Load under a running reservation or the exclusive operation fence.
+    fn open_and_publish(&self, id: &str) -> Result<Arc<Session>> {
+        let session = self.open_session(id)?;
+        self.publish_loaded(id, &session)?;
         Ok(session)
     }
     /// The operation fence for lifecycle work: no create or load runs

@@ -231,6 +231,7 @@ impl Manager {
         &self,
         id: &str,
     ) -> Result<(Journal, crate::AuthoritativeState)> {
+        self.dormancy.step(id, "managed writer open");
         let (mut journal, state) = crate::open_journal(&self.path(id), || {
             // invalidate even if the sync after truncation fails.
             if let Some(parked) = lock(&self.dormancy.parked).get_mut(id) {
