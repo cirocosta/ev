@@ -389,6 +389,12 @@ impl FeedTab {
         &mut self.view
     }
 
+    /// Observes the painted feed without changing the active pane.
+    #[cfg(feature = "probe")]
+    pub fn presentation(&self) -> &SurfaceView<FeedList, FeedPrepare> {
+        &self.view
+    }
+
     /// Whether the slot holds something newer than what is shown.
     pub fn stale(&self) -> bool {
         if self.catching() {
@@ -691,10 +697,18 @@ impl FeedTab {
             }
         }
         // answers that were laid out may be taller than their preview
-        let headers_changed = self.code_headers.track(self.view.surface());
+        let headers_changed = self.code_headers.track(self.view.surface(), view);
         let recall_changed = self.recall_controls.track(self.view.surface());
         let pan_changed = self.track_pan_controls(scale);
-        self.judge_answers(view.w) || changed || headers_changed || recall_changed || pan_changed
+        let layout_width = self.view.surface().shown_viewport().w;
+        self.judge_answers(if layout_width > 0.0 {
+            layout_width
+        } else {
+            view.w
+        }) || changed
+            || headers_changed
+            || recall_changed
+            || pan_changed
     }
 
     /// Declares code headers and returns the latest block copy request.

@@ -534,6 +534,34 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         true
     }
 
+    /// The full layout rectangle, only when some part of it can paint.
+    pub fn visible_rect(&self, cx: &PaintCx) -> Option<Rect> {
+        let rect = cx.rect(self.full)?;
+        (!rect
+            .intersect(cx.clip(self.full).unwrap_or_default())
+            .is_empty())
+        .then_some(rect)
+    }
+
+    /// Stages a change to the given visible rectangle without exposing it.
+    pub fn stage_reflow(&mut self, cx: &PaintCx, rect: Rect) {
+        self.surface.stage_reflow(rect, cx.scale());
+        let waiting = !self.surface.reflow_ready();
+        if let Some(layout) = &mut self.last {
+            layout.needs_frame = waiting;
+        }
+    }
+
+    /// Whether all staged rows are ready for presentation.
+    pub fn reflow_ready(&self) -> bool {
+        self.surface.reflow_ready()
+    }
+
+    /// Publishes the staged rows. Call only after checking all peers' readiness.
+    pub fn commit_reflow(&mut self) {
+        self.last = Some(self.surface.commit_reflow());
+    }
+
     /// Lays the surface out for the node's rectangle and draws it. Call it
     /// from `App::paint`. A frame it asks for, for rows that wait for the
     /// pool, names the caller in the frame's cause.
@@ -557,6 +585,26 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             ev_draw::frame::SlotId,
         ),
     ) {
+        self.paint_with_layout_width(cx, None, false, draw);
+    }
+
+    /// As in [`Self::paint_with`], with an optional width for row layout only.
+    /// The node's live rectangle still determines the clip. With `prepared`,
+    /// draw the last published layout without performing any further work.
+    #[track_caller]
+    pub fn paint_with_layout_width(
+        &mut self,
+        cx: &mut PaintCx,
+        layout_width: Option<f32>,
+        prepared: bool,
+        draw: impl FnMut(
+            &Surface<L, P>,
+            u64,
+            &ev_draw::chunk::Chunk,
+            &mut ev_draw::frame::Frame,
+            ev_draw::frame::SlotId,
+        ),
+    ) {
         let Some(rect) = cx.rect(self.full) else {
             return;
         };
@@ -572,15 +620,23 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             self.last = Some(self.surface.collapse());
             return;
         }
-        let budget = inline_budget(self.budget, cx.remaining(), self.margin);
-        let layout = self.surface.layout(rect, cx.scale(), budget);
-        if layout.needs_frame {
-            cx.request_frame();
+        if prepared {
+            self.surface.move_presentation(rect);
+        } else {
+            let budget = inline_budget(self.budget, cx.remaining(), self.margin);
+            let layout_rect = Rect {
+                w: layout_width.unwrap_or(rect.w),
+                ..rect
+            };
+            let layout = self.surface.layout(layout_rect, cx.scale(), budget);
+            if layout.needs_frame {
+                cx.request_frame();
+            }
+            self.last = Some(layout);
         }
         self.draw_rows(cx, clip, edge, true, |surface, frame| {
             surface.paint_clipped_with(frame, clip, draw);
         });
-        self.last = Some(layout);
     }
 
     /// Reports held-selection edge motion to the logical page, without

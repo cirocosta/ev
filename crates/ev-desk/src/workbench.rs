@@ -68,6 +68,8 @@ pub(crate) struct Workbench {
     keyboard_reveal: Option<(PaneId, Rect)>,
     command: Option<(PaneId, Option<Resource>)>,
     resize: Option<Divider>,
+    transcript_widths: Vec<(u64, f32)>,
+    pub(crate) transcript_releasing: bool,
     scroll_line: f32,
     pointer: Option<Point>,
 }
@@ -132,6 +134,31 @@ impl Workbench {
             self.viewport.y - self.scroll[1].offset,
         )
     }
+    pub(crate) fn transcript_width(&self, serial: u64) -> Option<f32> {
+        self.transcript_widths
+            .iter()
+            .find_map(|&(id, width)| (id == serial).then_some(width))
+    }
+
+    pub(crate) fn finish_transcript_release(&mut self) {
+        self.transcript_releasing = false;
+        self.transcript_widths.clear();
+    }
+
+    pub(crate) fn hold_transcript_width(&mut self, serial: u64, width: Option<f32>) -> Option<f32> {
+        let held = self.transcript_width(serial);
+        if held.is_none()
+            && self
+                .resize
+                .is_some_and(|drag| drag.key.axis == Axis::Horizontal)
+            && let Some(width) = width
+        {
+            self.transcript_widths.push((serial, width));
+            return Some(width);
+        }
+        held
+    }
+
     pub(crate) fn pane_rect(&self, id: PaneId) -> Option<Rect> {
         self.layout.pane(id).map(|rect| self.translated(rect))
     }
@@ -552,6 +579,7 @@ impl Desk {
     fn resize_panes(&mut self, ui: &mut Ui) {
         if self.covered() || self.expansion.blocked() {
             self.workbench.resize = None;
+            self.workbench.finish_transcript_release();
             for scroll in &mut self.workbench.scroll {
                 scroll.drag = None;
             }
@@ -595,6 +623,21 @@ impl Desk {
                 if !self.panes.freeze(&self.workbench.layout) {
                     break;
                 }
+                self.workbench.finish_transcript_release();
+                if divider.key.axis == Axis::Horizontal && !drag.ended {
+                    // keep the last painted transcript widths while the pane clips move.
+                    for &resource in &self.workbench.visible {
+                        if let Resource::Session(serial) = resource
+                            && let Some(index) = self.tabs.find_serial(serial)
+                            && let Some(tab) = self.tabs.get_mut(index)
+                        {
+                            let width = tab.data.view().surface().shown_viewport().w;
+                            if width > 0.0 {
+                                self.workbench.transcript_widths.push((serial, width));
+                            }
+                        }
+                    }
+                }
                 divider
             };
             let axis = resize.key.axis;
@@ -603,11 +646,17 @@ impl Desk {
                 axis.position(drag.current) - axis.position(drag.start),
             ) {
                 active = !drag.ended;
+                if drag.ended && !self.workbench.transcript_widths.is_empty() {
+                    self.workbench.transcript_releasing = true;
+                }
                 self.workbench.resize = Some(resize);
             }
             break;
         }
         if !active && self.workbench.resize.take().is_some() {
+            if !self.workbench.transcript_releasing {
+                self.workbench.finish_transcript_release();
+            }
             self.tabs_dirty = true;
         }
     }
