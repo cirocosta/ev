@@ -346,6 +346,8 @@ public enum GitHub {
         public var side: String?
         public var line: Int?
         public var commitId: String?
+        public var event: String?
+        public var reviewLogin: String?
 
         public var threadId: String?
         public var resolved: Bool?
@@ -372,6 +374,7 @@ public enum GitHub {
     public struct Expect: Hashable, Codable, Sendable {
         public var title: String?
         public var body: String?
+        public var headSha: String?
 
         public init(title: String? = nil, body: String? = nil) {
             self.title = title
@@ -406,6 +409,10 @@ public enum GitHub {
         public var commentId: Int?
         public var threadId: String?
         public var resolved: Bool?
+        public var repository: String?
+        public var userId: Int?
+        public var commitId: String?
+        public var state: String?
     }
 
     public struct Failure: Hashable, Codable, Sendable {

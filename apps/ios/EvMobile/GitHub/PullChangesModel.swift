@@ -140,6 +140,12 @@ final class PullChangesModel {
         if !loaded, !refreshing { await load(refreshDiscussion: false) }
     }
 
+    func refreshReviewHead() async -> String? {
+        let before = snapshot
+        await load()
+        return snapshot == before + 1 && error == nil && !stale && !refreshing ? first?.headSha : nil
+    }
+
     func load(refreshDiscussion: Bool = true) async {
         generation += 1
         let asked = generation

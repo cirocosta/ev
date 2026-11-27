@@ -20,6 +20,7 @@ struct PullChangesPage: View {
     @State private var inspectedFile: GitHub.PullFile?
     /// A new comment or a thread reply, being written.
     @State private var writing: CommentSheet?
+    @State private var reviewing: ReviewRevision?
     /// Choosing a line to act on with an ordinary tap or the keyboard,
     /// the way in that needs no long-press (#1543).
     @State private var choosing = false
@@ -42,6 +43,10 @@ struct PullChangesPage: View {
         var id: GitHub.DraftTarget {
             target
         }
+    }
+
+    private struct ReviewRevision: Identifiable {
+        let id: String
     }
 
     init(
@@ -144,6 +149,11 @@ struct PullChangesPage: View {
                             .accessibilityIdentifier("line-choose")
                     }
                 }
+                if !choosing, !model.stale, let head = model.first?.headSha {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Review", systemImage: "checkmark.bubble") { reviewing = ReviewRevision(id: head) }
+                    }
+                }
                 if model.files.count > 1 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -165,6 +175,18 @@ struct PullChangesPage: View {
         .onChange(of: chosen) { copied = false }
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .sheet(item: $inspectedFile) { DiffFileDetails(file: $0) }
+        .sheet(item: $reviewing) { revision in
+            FormalReviewSheet(
+                client: client, repository: repository, server: server, number: number, head: revision.id,
+                isOwner: { model.shared?.ownerIsCurrent ?? true },
+                refreshHead: { await model.refreshReviewHead() },
+                refreshDiscussion: {
+                    await model.reloadThreads()
+                    guard let shared = model.shared, shared.eligibleRevision != nil else { return nil }
+                    return shared.shown.value?.headSha
+                }
+            )
+        }
         .sheet(item: $writing) { comment in
             WriteSheet(client: client, repository: repository, target: comment.target, lineContext: comment.code) { _ in
                 Task { await model.reloadThreads() }
