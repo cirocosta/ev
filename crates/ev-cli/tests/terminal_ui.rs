@@ -967,6 +967,10 @@ try:
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         os.write(master, b'/mo')
         wait_for(lambda: line().strip() == '> /mo' and '/model [ID]' in ''.join(rows[y-2]), 'inline command usage')
+        assert 'Right' in ''.join(rows[y-2])
+        os.write(master, b'\x1b[C\x1b[C')
+        wait_for(lambda: line().strip() == '> /model', 'Right fills only the command name')
+        assert 'Right' not in ''.join(rows[y-2])
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear command prefix')

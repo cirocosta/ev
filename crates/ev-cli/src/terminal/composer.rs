@@ -145,12 +145,16 @@ impl Ui<'_> {
 
     /// The line above the prompt: streamed text, or what the session is doing.
     pub(super) fn status(&self, columns: usize) -> String {
+        self.status_and_completion(columns).0
+    }
+
+    fn status_and_completion(&self, columns: usize) -> (String, Option<&'static str>) {
         if let Some(search) = &self.search {
-            return search.status(self, columns);
+            return (search.status(self, columns), None);
         }
         // what was running is unknown: recovery ends a turn the server lost.
         if self.reconnect == super::Reconnect::Disconnected {
-            return "[disconnected] ".into();
+            return ("[disconnected] ".into(), None);
         }
         let observing = self.controller != self.client.id();
         let mut preview = stream_preview(&self.streamed.text, columns, observing);
@@ -212,15 +216,16 @@ impl Ui<'_> {
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             } else if self.live
+                && self.reconnect == super::Reconnect::None
                 && !self.transition
                 && self.turn.is_empty()
                 && self.approval.is_none()
                 && self.question.is_none()
             {
-                preview = super::commands::hint(&self.draft);
+                return super::commands::hint(&self.draft, self.draft.at_end());
             }
         }
-        preview
+        (preview, None)
     }
 
     pub(super) fn attention_waiting(&self) -> bool {
@@ -398,6 +403,16 @@ impl Ui<'_> {
             }
             KeyCode::Char('l') if ctrl => {}
             KeyCode::Esc => self.interrupt()?,
+            KeyCode::Right
+                if key.modifiers.is_empty()
+                    && key.kind == crossterm::event::KeyEventKind::Press
+                    && self.draft.at_end()
+                    && self.draft.starts_with('/') =>
+            {
+                if let Some(name) = self.status_and_completion(usize::from(self.columns())).1 {
+                    self.draft.set(name);
+                }
+            }
             KeyCode::Up if self.recalled > 0 => self.recall(self.recalled - 1),
             KeyCode::Down if self.recalled < self.history.len() => self.recall(self.recalled + 1),
             KeyCode::Enter
