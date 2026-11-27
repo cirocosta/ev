@@ -26,6 +26,16 @@ use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
 const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 /// How often a remote child's progress is asked for.
 const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
+#[cfg(test)]
+pub(crate) type RecoveredStopGate = (
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<bool>,
+);
+#[cfg(test)]
+pub(crate) static RECOVERED_STOP_GATE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, RecoveredStopGate>>,
+> = std::sync::LazyLock::new(Default::default);
 /// How long a wait holds a turn before it reports that no child finished;
 /// the model may wait again.
 const WAIT_CAP: Duration = Duration::from_secs(60);
@@ -487,7 +497,7 @@ impl Session {
         // read before the request is sent: whoever sees the request knows
         // the grace has begun.
         let until = clock() + STOP_GRACE;
-        let (place, machine, record_error) = {
+        let (place, machine, record_error, generation) = {
             let mut owner = lock(&self.inner);
             let delegations = owner.state.view.delegations();
             let place = delegations
@@ -539,23 +549,31 @@ impl Session {
             } else {
                 None
             };
-            (place, machine, error)
+            if !machine.is_empty() {
+                owner.remote_stop_generation = owner
+                    .remote_stop_generation
+                    .checked_add(1)
+                    .expect("remote Stop generation exhausted");
+                lock(&self.recovered_remote_stops).remove(child);
+            }
+            (place, machine, error, owner.remote_stop_generation)
         };
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
-        let interrupted =
-            |how: &str| match self.interrupt_child(&machine, child, lasting, deadline)? {
-                // the task's turn ended before the stop reached it, though this
-                // session has not recorded that yet: nothing was interrupted.
-                Some(outcome) => Ok(delegation_result(
-                    child,
-                    &outcome.status,
-                    &format!("its turn ended before the stop reached it; {DELIVERY}"),
-                )),
-                None => Ok(delegation_result(child, "interrupted", how)),
-            };
+        let interrupted = |how: &str| match self
+            .interrupt_child(&machine, child, lasting, deadline, generation)?
+        {
+            // the task's turn ended before the stop reached it, though this
+            // session has not recorded that yet: nothing was interrupted.
+            Some(outcome) => Ok(delegation_result(
+                child,
+                &outcome.status,
+                &format!("its turn ended before the stop reached it; {DELIVERY}"),
+            )),
+            None => Ok(delegation_result(child, "interrupted", how)),
+        };
         if let Some(error) = record_error.as_ref().filter(|_| !machine.is_empty()) {
             return interrupted(&format!(
                 "interrupted at once; unable to record the stop for reconnect: {error}"
@@ -631,15 +649,25 @@ impl Session {
         child: &str,
         cancel: &AtomicBool,
         deadline: Option<Instant>,
+        generation: u64,
     ) -> Result<Option<task::Outcome>> {
         if !machine.is_empty() {
             let remote = self.remote_children()?;
             let handle = remote_handle(machine, child);
-            return match deadline {
-                Some(deadline) => remote.stop_before(&handle, cancel, deadline),
-                None => remote.stop(&handle, cancel),
-            }
-            .map(|()| None);
+            let fence = |action: &mut dyn FnMut()| {
+                let owner = lock(&self.inner);
+                if owner.remote_stop_generation != generation
+                    || owner.unloaded
+                    || owner.state.closed
+                {
+                    return false;
+                }
+                action();
+                true
+            };
+            return remote
+                .stop_fenced(&handle, cancel, deadline, &fence)
+                .map(|()| None);
         }
         let session = self.manager()?.get(child)?;
         let mut task = child_task(&session, child);
@@ -794,7 +822,22 @@ impl Session {
         body: &str,
         allowed: impl FnOnce(&ev_protocol::DelegationState) -> bool,
     ) -> bool {
-        let mut owner = lock(&self.inner);
+        let updated =
+            self.update_delegation_locked(&mut lock(&self.inner), id, status, body, allowed);
+        if updated {
+            self.start_turn();
+        }
+        updated
+    }
+
+    fn update_delegation_locked(
+        &self,
+        owner: &mut Inner,
+        id: &str,
+        status: &str,
+        body: &str,
+        allowed: impl FnOnce(&ev_protocol::DelegationState) -> bool,
+    ) -> bool {
         if owner.stopping || owner.state.closed || owner.broken.is_some() {
             return false;
         }
@@ -814,21 +857,14 @@ impl Session {
         if delegation.status == status && delegation.text == body {
             return true;
         }
-        if self
-            .append(
-                &mut owner,
-                "delegation",
-                "delegation",
-                json!({"action":"update","child":id,"status":status,"text":body}),
-                AppendClass::Normal,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        drop(owner);
-        self.start_turn();
-        true
+        self.append(
+            owner,
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":id,"status":status,"text":body}),
+            AppendClass::Normal,
+        )
+        .is_ok()
     }
     /// Forward the approval `child` waits for in the task's turn, or
     /// withdraw one it no longer waits for.
@@ -1383,88 +1419,93 @@ impl Session {
             // stop still owns its report window in `stop_child`.
             let mut finish_stop = stopped;
             while !cancel.is_set() {
-                let observed = if observe_stopped {
-                    remote.observe_stopped(
-                        &handle,
-                        &description["parent"],
-                        &input,
-                        finish_stop,
-                        cancel.flag(),
-                    )
-                } else {
-                    remote.observe(&handle, cancel.flag())
+                let current = |owner: &Inner| {
+                    (!owner.ending() && !owner.unloaded && owner.broken.is_none())
+                        .then(|| owner.state.view.delegations().iter().find(|d| d.child == id && !d.terminal()).map(|d| (d.stop_requested, owner.remote_stop_generation)))
+                        .flatten()
                 };
-                match observed {
-                    Ok(info) => {
-                        let Some(session) = weak.upgrade() else {
-                            return;
-                        };
-                        for activity in info["activities"].as_array().into_iter().flatten() {
-                            session.child_activity(&id, &handle.machine, activity.clone());
-                        }
-                        session.reconcile_approval(
-                            &id,
-                            info["approval"]
-                                .as_object()
-                                .map(|_| info["approval"].clone()),
-                        );
-                        if info["ended"].is_object()
-                            && info["turn"].as_str().is_none_or(str::is_empty)
-                        {
-                            let status = text(&info["ended"], "status");
-                            let error = text(&info["ended"], "error");
-                            let answer = text(&info, "text");
-                            let result = if error.is_empty() {
-                                answer.to_owned()
-                            } else if answer.is_empty() {
-                                error.to_owned()
-                            } else {
-                                format!("{answer}\n\n{error}")
-                            };
-                            session.finish_delegated_approval(&id);
-                            if session.update_delegation_if(
-                                &id,
-                                if status.is_empty() { "done" } else { status },
-                                &result,
-                                |_| true,
-                            ) {
-                                return;
-                            }
-                            let owner = lock(&session.inner);
-                            if owner.ending()
-                                || !owner
-                                    .state
-                                    .view
-                                    .delegations()
-                                    .iter()
-                                    .any(|d| d.child == id && !d.terminal())
-                            {
-                                return;
-                            }
-                        } else if observe_stopped && info["turn"].as_str().is_none() {
-                            session.update_delegation(&id, "unreachable", "stop recorded; the remote task has no confirmed turn or outcome yet");
-                        } else {
-                            finish_stop = false;
-                            let needs_update = {
-                                let owner = lock(&session.inner);
-                                owner
-                                    .state
-                                    .view
-                                    .delegations()
-                                    .iter()
-                                    .any(|d| d.child == id && d.status != "running")
-                            };
-                            if needs_update {
-                                session.update_delegation(&id, "running", "");
-                            }
-                        }
+                let generation = {
+                    let Some(session) = weak.upgrade() else { return };
+                    let owner = lock(&session.inner);
+                    let Some(generation) = current(&owner) else { return };
+                    generation
+                };
+                let fence = |action: &mut dyn FnMut()| {
+                    let Some(session) = weak.upgrade() else { return false };
+                    let owner = lock(&session.inner);
+                    if current(&owner) != Some(generation) || cancel.is_set() {
+                        return false;
                     }
-                    Err(error) => {
-                        if let Some(session) = weak.upgrade() {
-                            session.update_delegation(&id, "unreachable", &error.to_string());
-                        } else {
-                            return;
+                    action();
+                    true
+                };
+                if let Some(mut evidence) = remote.observe_bound(
+                    &handle, &description["parent"], &input, observe_stopped, cancel.flag(), &fence,
+                ) {
+                    let recovered_fence = |action: &mut dyn FnMut()| fence(&mut || {
+                        if weak.upgrade().is_some_and(|session| lock(&session.recovered_remote_stops).contains(&id)) {
+                            action();
                         }
+                    });
+                    if finish_stop && generation.0 {
+                        #[cfg(test)]
+                        let gate = lock(&RECOVERED_STOP_GATE).remove(&id);
+                        #[cfg(test)]
+                        if let Some((entered, release, _)) = &gate {
+                            entered.send(()).unwrap();
+                            release.recv_timeout(Duration::from_secs(5)).unwrap();
+                        }
+                        let sent = matches!(evidence.interrupt(&handle, &recovered_fence), Ok(true));
+                        #[cfg(test)]
+                        if let Some((_, _, done)) = gate {
+                            done.send(sent).unwrap();
+                        }
+                        #[cfg(test)]
+                        let sent = sent || matches!(remote.interrupt_fixture(&handle, cancel.flag(), &recovered_fence), Ok(true));
+                        finish_stop = !sent;
+                    }
+                    let Some(session) = weak.upgrade() else { return };
+                    let mut owner = lock(&session.inner);
+                    let mut updated = false;
+                    let mut terminal = false;
+                    if current(&owner) == Some(generation) && !cancel.is_set() {
+                        evidence.with_current(|observed| {
+                            let (status, body) = match observed {
+                                Ok(info) => {
+                                    for mut activity in info["activities"].as_array().into_iter().flatten().cloned() {
+                                        activity["child"] = json!(id);
+                                        activity["machine"] = json!(handle.machine);
+                                        session.broadcast(&mut owner, crate::frame("child.activity", "child_activity", activity));
+                                    }
+                                    terminal = info["ended"].is_object() && info["turn"].as_str().is_none_or(str::is_empty);
+                                    if !owner.forwarding {
+                                        session.reconcile_approval_locked(&mut owner, &id,
+                                            (!terminal && info["approval"].is_object()).then(|| info["approval"].clone()));
+                                    } else if terminal {
+                                        terminal = false;
+                                        return;
+                                    }
+                                    if terminal {
+                                        let status = text(&info["ended"], "status");
+                                        let error = text(&info["ended"], "error");
+                                        let answer = text(info, "text");
+                                        let body = if error.is_empty() { answer.to_owned() } else if answer.is_empty() { error.to_owned() } else { format!("{answer}\n\n{error}") };
+                                        (if status.is_empty() { "done" } else { status }, body)
+                                    } else if observe_stopped && info["turn"].as_str().is_none() {
+                                        ("unreachable", "stop recorded; the remote task has no confirmed turn or outcome yet".into())
+                                    } else {
+                                        ("running", String::new())
+                                    }
+                                }
+                                Err(error) => ("unreachable", error.to_string()),
+                            };
+                            updated = session.update_delegation_locked(&mut owner, &id, status, &body, |_| true);
+                        });
+                    }
+                    drop(owner);
+                    if updated {
+                        session.start_turn();
+                        if terminal { return }
                     }
                 }
                 // a close, unload, or shutdown sets the flag and wakes this.
@@ -1486,6 +1527,7 @@ impl Session {
             crate::frame("child.activity", "child_activity", activity),
         );
     }
+
     fn finish_delegated_approval(&self, id: &str) {
         let mut owner = lock(&self.inner);
         while owner.forwarding && !owner.stopping {
@@ -1494,17 +1536,11 @@ impl Session {
                 .wait(owner)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        drop(owner);
-        self.reconcile_approval(id, None);
-    }
-    /// Make the parent's approval for child `id` match the child's.
-    fn reconcile_approval(&self, id: &str, approval: Option<Value>) {
-        let mut owner = lock(&self.inner);
-        if owner.forwarding || owner.stopping {
-            return;
+        if !owner.stopping {
+            self.reconcile_approval_locked(&mut owner, id, None);
         }
-        self.reconcile_approval_locked(&mut owner, id, approval);
     }
+
     fn reconcile_approval_locked(&self, owner: &mut Inner, id: &str, approval: Option<Value>) {
         let current = owner
             .state

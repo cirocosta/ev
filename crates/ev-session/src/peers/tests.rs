@@ -1337,6 +1337,22 @@ impl crate::RemoteChildren for Machines {
         }
         Ok(snapshot)
     }
+    fn interrupt_fixture(
+        &self,
+        handle: &crate::RemoteHandle,
+        cancel: &AtomicBool,
+        fence: &crate::remote_children::ObservationFence<'_>,
+    ) -> Result<bool> {
+        if !self.observe(handle, cancel)?["turn"].is_string() {
+            return Ok(false);
+        }
+        let mut claimed = false;
+        fence(&mut || claimed = true);
+        if claimed {
+            self.stop(handle, cancel)?;
+        }
+        Ok(claimed)
+    }
     fn report(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Option<String>> {
         self.manager(&handle.machine)?.task_report(&handle.session)
     }
