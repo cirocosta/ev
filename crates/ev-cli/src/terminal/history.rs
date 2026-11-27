@@ -64,16 +64,16 @@ impl Search {
 impl Ui<'_> {
     fn search_blocked(&self) -> Option<&'static str> {
         let controls = self.controller == self.client.id();
-        if controls && self.approval.is_some() {
-            Some("approval pending")
-        } else if controls && self.question.is_some() {
-            Some("answer pending")
-        } else if self.transition {
+        if self.transition {
             Some("changing sessions")
         } else if self.reconnect == Reconnect::Disconnected {
             Some("disconnected")
         } else if !self.live || self.reconnect == Reconnect::Replaying {
             Some("replaying session")
+        } else if controls && self.approval.is_some() {
+            Some("approval pending")
+        } else if controls && self.question.is_some() {
+            Some("answer pending")
         } else {
             None
         }

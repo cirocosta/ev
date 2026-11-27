@@ -176,6 +176,15 @@ impl Ui<'_> {
         if self.reconnect == super::Reconnect::Disconnected {
             return ("[disconnected] ".into(), None);
         }
+        if !self.live || self.reconnect == super::Reconnect::Replaying {
+            let seq = self.state.last_seq;
+            let status = if seq == 0 {
+                "[replaying] ".into()
+            } else {
+                format!("[replaying · event {seq}] ")
+            };
+            return (status, None);
+        }
         let observing = self.controller != self.client.id();
         let mut preview = stream_preview(&self.streamed.text, columns, observing);
         if preview.is_empty() && self.voice.here(&self.session.id) {
