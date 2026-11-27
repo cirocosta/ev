@@ -1,6 +1,7 @@
 mod file_picker;
 mod queue_edit;
 mod resume_search;
+mod shell;
 
 use super::composer::stream_preview;
 use super::*;

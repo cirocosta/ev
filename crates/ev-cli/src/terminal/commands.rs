@@ -112,6 +112,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
+                "/shell COMMAND",
+                "Runs the literal command in this session's workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
+            ),
+            (
                 "/voice [status|mute|unmute|off]",
                 "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
             ),

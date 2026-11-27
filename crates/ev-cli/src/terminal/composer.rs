@@ -106,6 +106,7 @@ pub(super) struct PaintedPrompt {
     interrupt_turn: Option<String>,
     send_since: u64,
     queue_since: u64,
+    shell_since: u64,
     picker_since: u64,
     typing_since: u64,
     escape_since: u64,
@@ -135,6 +136,10 @@ impl PaintedPrompt {
 
     pub(super) fn accepts_text(&self, token: u64) -> bool {
         token >= self.typing_since
+    }
+
+    pub(super) fn shell_changed(&mut self) {
+        self.shell_since = self.token.load(Ordering::Relaxed) + 1;
     }
 
     pub(super) fn queue_changed(&mut self) {
@@ -352,6 +357,13 @@ impl Ui<'_> {
     }
 
     fn record_prompt(&mut self, prompt: Prompt) {
+        if !self.draft.shell_painted
+            && matches!(prompt, Prompt::Message | Prompt::Observing)
+            && super::shell::command(&self.draft).is_some()
+        {
+            self.draft.shell_painted = true;
+            self.painted_prompt.shell_changed();
+        }
         let changed = !self
             .painted_prompt
             .matches(self.generation, &self.controller, &prompt);
@@ -361,6 +373,7 @@ impl Ui<'_> {
         if !changed
             && !interrupt_changed
             && self.painted_prompt.send_since <= published
+            && self.painted_prompt.shell_since <= published
             && self.painted_prompt.queue_since <= published
         {
             return;
@@ -435,7 +448,10 @@ impl Ui<'_> {
                 if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
-            } else if token < painted.send_since
+            } else if (!self.draft.shell_painted || token < painted.shell_since)
+                && super::shell::command(&self.draft).is_some()
+                && matches!(painted.prompt, Prompt::Message | Prompt::Observing)
+                || token < painted.send_since
                 || token < painted.queue_since
                     && self.draft.starts_with("/queue")
                     && self.draft.split_whitespace().eq(["/queue", "edit"])
@@ -550,6 +566,18 @@ impl Ui<'_> {
             }
             KeyCode::Enter | KeyCode::Tab => {
                 let text = self.draft.to_string();
+                if let Some(command) = super::shell::command(&text)
+                    && (self.controller != self.client.id()
+                        || self.question.is_none() && self.approval.is_none())
+                {
+                    return self.shell_line(
+                        &text,
+                        command,
+                        key.code == KeyCode::Enter
+                            && key.modifiers.is_empty()
+                            && key.kind == crossterm::event::KeyEventKind::Press,
+                    );
+                }
                 if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
                     self.send_line(
                         text,
@@ -605,6 +633,7 @@ impl Ui<'_> {
         self.recalled = target;
         if let Some(draft) = self.edits.remove(&target) {
             self.draft = draft;
+            self.draft.shell_painted = false;
         } else if let Some(line) = self.history.get(target) {
             self.draft.set(line);
         }

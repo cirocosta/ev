@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr as _;
 #[derive(Clone, Debug)]
 pub(super) enum Recovery {
     Input(String),
+    Shell(String),
     Reply(std::sync::Weak<ev_protocol::Answer>),
 }
 
@@ -19,6 +20,7 @@ pub(super) struct Draft {
     preferred_column: Option<usize>,
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
+    pub(super) shell_painted: bool,
 }
 
 impl std::ops::Deref for Draft {
@@ -47,16 +49,19 @@ impl Draft {
             cursor,
             preferred_column: None,
             recovery: None,
+            shell_painted: false,
         }
     }
     pub fn clear(&mut self) {
         self.recovery = None;
+        self.shell_painted = false;
         self.preferred_column = None;
         self.text.clear();
         self.cursor = 0;
     }
     pub fn set(&mut self, text: &str) {
         self.recovery = None;
+        self.shell_painted = false;
         self.preferred_column = None;
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();
@@ -71,6 +76,7 @@ impl Draft {
     fn insert_exact(&mut self, text: &str) {
         if !text.is_empty() {
             self.recovery = None;
+            self.shell_painted = false;
             self.preferred_column = None;
         }
         self.text.insert_str(self.cursor, text);
@@ -190,6 +196,7 @@ impl Draft {
     fn erase(&mut self, start: usize, end: usize) {
         if start != end {
             self.recovery = None;
+            self.shell_painted = false;
             self.preferred_column = None;
         }
         self.text.replace_range(start..end, "");

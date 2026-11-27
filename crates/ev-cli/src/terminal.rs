@@ -12,6 +12,7 @@ mod replay;
 mod replies;
 mod requests;
 mod sessions;
+mod shell;
 mod stream;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
@@ -237,6 +238,8 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    shell: Option<shell::Attempt>,
+    shell_control: bool,
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
     unconfirmed: Vec<(String, String)>,
@@ -432,6 +435,8 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            shell: None,
+            shell_control: true,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
             queue_edit: None,
@@ -609,6 +614,9 @@ impl<'a> Ui<'a> {
         }
     }
     fn finish_request(&mut self, completion: Completion) -> Result<()> {
+        if let Failure::Shell(ticket) = &completion.failure {
+            return self.shell_finished(ticket, completion.result.as_ref().err());
+        }
         match completion.result {
             Ok(Some(session)) => self.switch(*session),
             Ok(None) => Ok(()),
@@ -817,6 +825,9 @@ impl<'a> Ui<'a> {
             Update::Finished(completion) => self.finish_request(completion)?,
             Update::Located(target) => {
                 let (client, session, machine) = *target;
+                if client.endpoint() != self.client.endpoint() {
+                    self.forget_shell();
+                }
                 self.client = client;
                 self.args.set_remote(machine);
                 self.switch(session)?;
@@ -832,6 +843,7 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Lost(error)) => {
                 if self.reconnect != Reconnect::Disconnected {
+                    self.shell_control(false);
                     self.reconnect = Reconnect::Disconnected;
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
@@ -883,6 +895,7 @@ impl<'a> Ui<'a> {
     fn forget_history(&mut self) {
         self.cancel_file_picker();
         // a full replay cannot prove which journal accepted an earlier request.
+        self.reset_shell_proof();
         self.queued_here.clear();
         self.queue_edit = None;
         self.withdrawn_edit = None;
@@ -923,7 +936,11 @@ impl<'a> Ui<'a> {
         if !note.is_empty() {
             let _ = self.print(note.trim_start());
         }
+        if session.id != self.session.id {
+            self.forget_shell();
+        }
         self.forget_history();
+        self.shell_control(true);
         self.retry_input = None;
         self.implementation_pending = false;
         self.controller = self.client.id().to_owned();
@@ -986,6 +1003,7 @@ impl<'a> Ui<'a> {
             self.state
                 .apply(event)
                 .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+            self.shell_event(event);
         }
         self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
         match event.kind.as_str() {
@@ -1061,6 +1079,9 @@ impl<'a> Ui<'a> {
     }
 
     fn observe_controller(&mut self, client: &str) {
+        if self.live && self.reconnect == Reconnect::None {
+            self.shell_control(client == self.client.id());
+        }
         if client != self.controller {
             self.cancel_file_picker();
         }
@@ -1076,6 +1097,7 @@ impl<'a> Ui<'a> {
             // a restarted server names no controller and takes anyone's action,
             // so an observer stays one, and does not act for whoever held control.
             if !live.controller.is_empty() {
+                self.shell_control(live.controller == self.client.id());
                 self.observe_controller(&live.controller);
             }
             self.activity.clone_from(&live.status.activity);
