@@ -629,30 +629,55 @@ struct UnsentRow: View {
     let retry: () -> Void
     let edit: () -> Void
     let dismiss: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var actionSpacing = Space.close
 
     private var rejectedPlanComment: Bool {
         item.rejected && item.planRevision != nil
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            message
+            if !typeSize.isAccessibilitySize {
+                Spacer(minLength: 8)
+            }
+            actions
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibleSummary)
+    }
+
+    private var message: some View {
+        HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 10) {
             Image(systemName: item.rejected ? "exclamationmark.circle.fill" : "questionmark.circle.fill")
                 .foregroundStyle(item.rejected ? AnyShapeStyle(Theme.failed) : AnyShapeStyle(Theme.inkDim))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.footnote.weight(.semibold))
+                    .fontWeight(.semibold)
                 Text(rejectedPlanComment ? item.failure ?? summary : summary)
-                    .font(.footnote)
                     .foregroundStyle(Theme.inkDim)
-                    .lineLimit(rejectedPlanComment ? 3 : 1)
+                    .lineLimit(rejectedPlanComment ? 3 : typeSize.isAccessibilitySize ? 2 : 1)
                 // only what is known unsent is offered back to queue.
                 if missed {
                     Text("Edit it to send After This Turn.")
-                        .font(.footnote)
                         .foregroundStyle(Theme.inkDim)
                 }
             }
-            Spacer(minLength: 8)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: actionSpacing) {
             // only what the server refused can become a new message; one
             // that may have arrived is retried as itself, or left to the
             // session's record to settle.
@@ -673,12 +698,6 @@ struct UnsentRow: View {
                     .fontWeight(.semibold)
             }
         }
-        .font(.footnote)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibleSummary)
     }
 
     private var accessibleSummary: String {
