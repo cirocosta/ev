@@ -1,4 +1,10 @@
-"""Run with the pinned baseline ev executable; uses only disposable state."""
+"""Run against disposable state only.
+
+Usage: archive_reclaim_disk.py EV_93E16310D CANDIDATE [EV_217DD118B]
+The first executable is the post-format attachment baseline (409 fence).
+The optional third executable checks the pre-format writer refusal (400).
+Pass all three to exercise both historical writer matrices.
+"""
 
 import base64
 import contextlib
@@ -75,7 +81,17 @@ GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
 DIGEST = hashlib.sha256(GIF).hexdigest()
 
 
-def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held=False):
+def case(
+    binary,
+    phase,
+    torn,
+    action,
+    fenced,
+    reader=None,
+    candidate=False,
+    held=False,
+    pre_format=False,
+):
     sid = "a" * 32
     route = "/v1/sessions/" + sid
     with tempfile.TemporaryDirectory(prefix="ev-reclaim-") as directory:
@@ -260,8 +276,11 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held
             if action == "blob":
                 pass
             elif fenced:
-                # The pinned 93e16310d baseline already includes writer fencing.
-                expected = (409, b"reclamation is disabled")
+                expected = (
+                    (400, b"invalid payload")
+                    if pre_format
+                    else (409, b"reclamation is disabled")
+                )
                 assert status == expected[0] and expected[1] in body, (status, body)
                 assert snapshot() == before
             else:
@@ -423,6 +442,9 @@ def legacy_blob_controls(binary):
 if __name__ == "__main__":
     baseline = str(Path(sys.argv[1]).resolve(strict=True))
     reader = str(Path(sys.argv[2]).resolve(strict=True))
+    pre_format = (
+        str(Path(sys.argv[3]).resolve(strict=True)) if len(sys.argv) == 4 else None
+    )
     case(baseline, "armed", True, "blob", fenced=True, held=True)
     assert legacy_blob_controls(baseline) == legacy_blob_controls(reader)
     for phase, torn, held in itertools.product(
@@ -436,6 +458,16 @@ if __name__ == "__main__":
     ):
         if action != "confirm":
             case(baseline, phase, torn, action, fenced=True, reader=reader)
+            if pre_format:
+                case(
+                    pre_format,
+                    phase,
+                    torn,
+                    action,
+                    fenced=True,
+                    reader=reader,
+                    pre_format=True,
+                )
         case(reader, phase, torn, action, fenced=True, candidate=True)
     for phase, torn, action in itertools.product(
         ("armed", "retired", "reclaimed"), (False, True), ("claim", "mail")
