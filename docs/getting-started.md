@@ -195,6 +195,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-D | On an empty draft, detaches. |
 | Ctrl-Z | Suspends the client, as in a shell. |
 | Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
+| Ctrl-Home, Ctrl-End | Moves to the start or end of the whole draft. |
 | Ctrl-W | Deletes the word before the cursor. |
 | Ctrl-U, Ctrl-K | Deletes to the start or end of the current line. At that boundary, deletes the adjacent newline to join the lines. |
 

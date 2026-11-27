@@ -44,6 +44,14 @@ impl Draft {
             .next()
             .map_or(self.cursor, |character| self.cursor + character.len_utf8())
     }
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor].rfind('\n').map_or(0, |at| at + 1)
+    }
+    fn line_end(&self) -> usize {
+        self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |offset| self.cursor + offset)
+    }
     fn word_left(&self) -> usize {
         let mut at = self.cursor;
         for (index, character) in self.text[..self.cursor].char_indices().rev() {
@@ -90,11 +98,13 @@ impl Draft {
             }
             KeyCode::Char('b') if alt => self.cursor = self.word_left(),
             KeyCode::Char('f') if alt => self.cursor = self.word_right(),
+            KeyCode::Home if ctrl => self.cursor = 0,
+            KeyCode::End if ctrl => self.cursor = self.text.len(),
             KeyCode::Home | KeyCode::Char('a') if ctrl || key.code == KeyCode::Home => {
-                self.cursor = 0;
+                self.cursor = self.line_start();
             }
             KeyCode::End | KeyCode::Char('e') if ctrl || key.code == KeyCode::End => {
-                self.cursor = self.text.len();
+                self.cursor = self.line_end();
             }
             KeyCode::Backspace if alt => self.erase(self.word_left(), self.cursor),
             KeyCode::Backspace | KeyCode::Char('h') if ctrl || key.code == KeyCode::Backspace => {
@@ -105,8 +115,24 @@ impl Draft {
             }
             KeyCode::Char('d') if alt => self.erase(self.cursor, self.word_right()),
             KeyCode::Char('w') if ctrl => self.erase(self.word_left(), self.cursor),
-            KeyCode::Char('u') if ctrl => self.erase(0, self.cursor),
-            KeyCode::Char('k') if ctrl => self.erase(self.cursor, self.text.len()),
+            KeyCode::Char('u') if ctrl => {
+                let start = self.line_start();
+                self.erase(
+                    if start == self.cursor {
+                        self.previous()
+                    } else {
+                        start
+                    },
+                    self.cursor,
+                );
+            }
+            KeyCode::Char('k') if ctrl => {
+                let end = self.line_end();
+                self.erase(
+                    self.cursor,
+                    if end == self.cursor { self.next() } else { end },
+                );
+            }
             KeyCode::Char('j') if ctrl => self.insert("\n"),
             KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.insert("\n");
@@ -499,7 +525,8 @@ mod tests {
         ] {
             let mut draft = Draft::default();
             draft.insert(text);
-            draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Home, KeyModifiers::CONTROL));
+            assert_eq!(draft.cursor, 0);
             loop {
                 for columns in [0, 1, 2, 3, 4, 5, 8, 10, 80] {
                     let layout = Layout::new(&draft, "> ", text, columns);
@@ -788,6 +815,11 @@ mod tests {
     fn line_keys_edit_one_pasted_line_at_a_time() {
         let mut draft = Draft::default();
         draft.insert("first\r\n界é\r\nlast");
+        draft.edit(key(KeyCode::Home, KeyModifiers::CONTROL));
+        draft.edit(key(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        assert_eq!(&draft[..draft.cursor], "first");
+        draft.edit(key(KeyCode::End, KeyModifiers::CONTROL));
+        assert_eq!(draft.cursor, draft.len());
         draft.edit(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
         assert_eq!(&draft[..draft.cursor], "first\n界é\n");
         draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
