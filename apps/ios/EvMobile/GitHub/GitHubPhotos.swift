@@ -180,10 +180,34 @@ private struct GitHubPhotoTile: View {
         .onChange(of: visible) { _, visible in if !visible && !selected { result = nil } }
         .fullScreenCover(isPresented: $selected) {
             if let picture {
-                ZoomPreview(image: picture.image).overlay(alignment: .topTrailing) {
-                    Button("Done") { selected = false }.padding()
-                }
+                ZoomPreview(image: picture.image)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 16) { zoomActions }
+                                .fixedSize(horizontal: true, vertical: false)
+                            VStack(spacing: 4) { zoomActions }
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity)
+                        .background(.regularMaterial)
+                    }
             }
+        }
+    }
+
+    @ViewBuilder private var zoomActions: some View {
+        Link(destination: url) {
+            Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Open \(label) on GitHub")
+        Button {
+            selected = false
+        } label: {
+            Text("Done")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 }
