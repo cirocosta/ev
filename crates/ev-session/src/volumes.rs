@@ -581,6 +581,8 @@ impl Manager {
                 labels: BTreeMap::from([("session".to_owned(), id.to_owned())]),
             })
             .map_err(dirty_as_conflict)?;
+        let pod = crate::pods::session_pod(description);
+        let mut ownership = None;
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
@@ -666,9 +668,19 @@ impl Manager {
             if cancelled() {
                 return Err(SessionError::unavailable("volume composition cancelled"));
             }
-            staged.publish().map_err(dirty_as_conflict)?;
+            if pod.is_none() {
+                ownership = staged
+                    .publish_session(id, text(description, "incarnation"))
+                    .map_err(dirty_as_conflict)?;
+            } else {
+                staged.publish().map_err(dirty_as_conflict)?;
+            }
         }
-        let pod_uid = match crate::pods::session_pod(description) {
+        #[cfg(test)]
+        if tests::INTERRUPT_AFTER_PUBLISH.with(|flag| flag.replace(false)) {
+            return Err(SessionError::unavailable("interrupted after publish"));
+        }
+        let pod_uid = match pod {
             Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
             None => String::new(),
         };
@@ -688,6 +700,9 @@ impl Manager {
             "workspace_ready",
             {
                 let mut ready = json!({"id":id,"path":cwd,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
+                if let Some(ownership) = ownership {
+                    ready["creation_ownership"] = json!(ownership);
+                }
                 if !pod_uid.is_empty() {
                     ready["pod_uid"] = json!(pod_uid);
                 }
@@ -695,6 +710,40 @@ impl Manager {
             },
             AppendClass::Normal,
         )
+    }
+
+    /// Passive ownership inspection, separate from readiness and startup.
+    #[allow(dead_code)] // consumed by the future reclamation policy
+    pub(crate) fn confirms_volume_creation(&self, session: &Session) -> bool {
+        let Ok(root) = self.state_directory() else {
+            return false;
+        };
+        let Some(header) = session.event(1) else {
+            return false;
+        };
+        let info = &header["session"];
+        if crate::pods::session_pod(info).is_some() {
+            return false;
+        }
+        let Some(event) = session
+            .events_mentioning("workspace_ready")
+            .into_iter()
+            .find(|event| event["type"] == "workspace_ready")
+        else {
+            return false;
+        };
+        let ready = &event["workspace_ready"];
+        let Ok(binding) = serde_json::from_value::<ev_store::volume::CreationOwnership>(
+            ready["creation_ownership"].clone(),
+        ) else {
+            return false;
+        };
+        binding.session_id == text(&info, "id")
+            && binding.session_id == text(ready, "id")
+            && binding.incarnation == text(&info, "incarnation")
+            && binding.handle == text(&info["volume"], "handle")
+            && text(ready, "path") == text(&info, "cwd")
+            && ev_store::volume::confirms_creation(&root.join("volumes"), &binding)
     }
 
     /// The recorded volume exists where the session runs.

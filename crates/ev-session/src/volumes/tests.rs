@@ -60,6 +60,71 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn creation_ownership_survives_reopening_a_non_git_workspace() {
+    let fixture = Fixture::new();
+    let input = std::env::temp_dir().join(format!("ev-plain-{}", new_id()));
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("large"), vec![0; 8 * 1024 * 1024]).unwrap();
+    let id = new_id();
+    let session = fixture
+        .create(&id, &json!([{"name":"plain","directory":input}]))
+        .unwrap();
+    assert!(fixture.manager.confirms_volume_creation(&session));
+    assert_eq!(
+        fs::metadata(cwd(&session).join("plain/large"))
+            .unwrap()
+            .len(),
+        8 * 1024 * 1024
+    );
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let reopened = Manager::open(config).unwrap();
+    let session = reopened.get(&id).unwrap();
+    assert!(reopened.confirms_volume_creation(&session));
+    assert!(lock(&session.inner).state.workspace_ready());
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(input).unwrap();
+}
+
+thread_local! {
+    pub(super) static INTERRUPT_AFTER_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn creation_ownership_is_not_recovered_after_interrupted_publication() {
+    let fixture = Fixture::new();
+    let input = std::env::temp_dir().join(format!("ev-plain-{}", new_id()));
+    fs::create_dir(&input).unwrap();
+    let inputs = json!([{"name":"plain","directory":input}]);
+    let id = new_id();
+    INTERRUPT_AFTER_PUBLISH.with(|flag| flag.set(true));
+    let error = fixture
+        .create(&id, &inputs)
+        .err()
+        .expect("injected failure");
+    assert!(error.to_string().contains("interrupted after publish"));
+    let session = fixture.manager.get(&id).unwrap();
+    assert!(cwd(&session).exists());
+    assert!(!fixture.manager.confirms_volume_creation(&session));
+    drop(session);
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    let reopened = Manager::open(config).unwrap();
+    let session = reopened.create_volumes(
+        json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+        Vec::new(), false, &CancellationToken::new(), &|_| {},
+    ).unwrap();
+    assert!(lock(&session.inner).state.workspace_ready());
+    assert!(!reopened.confirms_volume_creation(&session));
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(input).unwrap();
+}
+
 fn git(directory: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(directory)
