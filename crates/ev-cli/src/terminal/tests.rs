@@ -192,6 +192,7 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
         provider: "docker".into(),
         name: "build".into(),
         context: "engine".into(),
+        workspace: "/work/shop".into(),
         ..Default::default()
     });
     ui.state.session.settings = ev_protocol::Settings {
@@ -204,8 +205,21 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
     ui.state.usage.output_tokens = 140;
     assert_eq!(
         ui.session_status(),
-        "Session  abc  ·  dev\nPlace    container build on engine\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4200 input  ·  140 output"
+        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4200 input  ·  140 output"
     );
+}
+
+#[test]
+fn a_leading_space_sends_status_as_ordinary_text() {
+    let app = test_app();
+    for text in [" /status", " /status route is broken"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(ui.unconfirmed.len(), 1);
+        assert_eq!(ui.unconfirmed[0].1, text);
+    }
 }
 
 #[test]

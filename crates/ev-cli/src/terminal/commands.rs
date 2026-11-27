@@ -244,8 +244,8 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"] | ["/status", ..]
-        );
+            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
+        ) || text.starts_with('/') && words.first() == Some(&"/status");
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
         // which takes every line but /fork. at a question, a leading space says
@@ -342,11 +342,16 @@ impl Ui<'_> {
     pub(super) fn session_status(&self) -> String {
         let settings = &self.state.session.settings;
         let usage = &self.state.usage;
+        let mut place = super::place(&self.session);
+        if let Some(pod) = &self.session.pod {
+            place.push_str("  ·  ");
+            place.push_str(pod.workspace(&self.session.cwd));
+        }
         format!(
             "Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
             single_line(&self.session.id),
             displayed(self.args.get("remote"), "local"),
-            single_line(&super::place(&self.session)),
+            single_line(&place),
             provider(settings),
             model(settings),
             effort(settings),

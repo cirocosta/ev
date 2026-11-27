@@ -441,7 +441,8 @@ def control():
     wait(lambda: 'Commands:' in text(mark), 'help after a bare Enter')
     assert session(id)['controller'] == 'observer-qa', 'a bare Enter took control'
     assert 'taking control' not in text(mark), text(mark)
-    enter(b'/status extra', 'usage: /status; draft kept')
+    os.write(master, b'/status extra\r')
+    wait(lambda: 'usage: /status; draft kept' in text(mark), 'malformed status keeps the draft')
     os.write(master, b'\x17\x7f\r')
     wait(lambda: 'Reported tokens (ended turns)' in text(mark), 'corrected status while observing')
     assert 'Session  ' + id in text(mark), text(mark)
