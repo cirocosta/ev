@@ -1066,6 +1066,7 @@ impl<'a> Ui<'a> {
                     self.replay.turn();
                 }
                 if let Some(start) = event.turn_start {
+                    self.activity.clear();
                     self.turn = start.id;
                 }
             }
