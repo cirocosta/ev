@@ -520,6 +520,15 @@ impl Session {
     }
 
     pub fn changes(&self) -> Result<Value> {
+        Ok(self.read_changes(true))
+    }
+
+    /// The same file rows and net counts, without constructing patch hunks.
+    pub fn changes_summary(&self) -> Result<Value> {
+        Ok(self.read_changes(false))
+    }
+
+    fn read_changes(&self, hunks: bool) -> Value {
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");
         // a pod reports its own edits; never read a server file it names.
@@ -578,6 +587,9 @@ impl Session {
         for path in order {
             let (first, count, human, last, chained) = edits.remove(&path).expect("ordered edit");
             let mut value = json!({"path":path,"edits":count,"human_edits":human,"created":first["created"].as_bool().unwrap_or(false)});
+            if !hunks {
+                value["net_available"] = json!(false);
+            }
             let before = text(&first, "before");
             if !first["created"].as_bool().unwrap_or(false)
                 && short_hash(before.as_bytes()) != text(&first, "before_hash")
@@ -594,11 +606,17 @@ impl Session {
                     changes.push(value);
                     continue;
                 };
-                let facts = ev_tools::files::edit_facts(Path::new(&path), before, &after, false);
-                let edit = facts.edit.expect("edit facts");
+                let edit = if hunks {
+                    let facts =
+                        ev_tools::files::edit_facts(Path::new(&path), before, &after, false);
+                    value["net"] = json!(facts.diff);
+                    facts.edit.expect("edit facts")
+                } else {
+                    value["net_available"] = json!(true);
+                    ev_tools::files::edit_summary(Path::new(&path), before, &after, false)
+                };
                 value["added"] = json!(edit.added);
                 value["removed"] = json!(edit.removed);
-                value["net"] = json!(facts.diff);
                 let mut notes = Vec::new();
                 if !Path::new(&path).exists() {
                     notes.push("It is gone now.");
@@ -613,7 +631,7 @@ impl Session {
             }
             changes.push(value);
         }
-        Ok(json!({"files":changes}))
+        json!({"files":changes})
     }
 }
 fn short_hash(bytes: &[u8]) -> String {

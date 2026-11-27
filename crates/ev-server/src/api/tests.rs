@@ -4469,7 +4469,47 @@ async fn native_editor_round_trip_rejects_stale_save() {
         "",
     )
     .await;
-    assert_eq!(value(response).await["files"][0]["human_edits"], 1);
+    let full = value(response).await["files"][0].clone();
+    assert_eq!(full["human_edits"], 1);
+    assert!(full["net"]["hunks"].is_array());
+    assert!(full.get("net_available").is_none());
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/changes?view=summary"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut expected = full;
+    expected.as_object_mut().unwrap().remove("net");
+    expected["net_available"] = json!(true);
+    assert_eq!(value(response).await["files"][0], expected);
+    // reverting an edit has known zero counts. A binary replacement has none.
+    for (bytes, available) in [(b"before\n".as_slice(), true), (&[0xff], false)] {
+        std::fs::write(root.path().join("note.txt"), bytes).unwrap();
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/changes?view=summary"),
+            "",
+        )
+        .await;
+        let row = &value(response).await["files"][0];
+        assert_eq!(row["net_available"], available);
+        assert!(row.get("net").is_none());
+        if available {
+            assert_eq!((&row["added"], &row["removed"]), (&json!(0), &json!(0)));
+            assert_eq!(
+                row["note"],
+                "It changed after this session last changed it."
+            );
+        } else {
+            assert!(row.get("added").is_none());
+            assert!(row.get("removed").is_none());
+            assert_eq!(row["note"], "It is not a text file now.");
+        }
+    }
     let response = request(app, "GET", "/v1/server/machine", "").await;
     let _: ev_client::MachineReport = serde_json::from_value(value(response).await).unwrap();
 }

@@ -354,12 +354,25 @@ impl Client {
 
     /// Each file a session changed, from before its first change to now.
     pub fn changes(&self, session: &str) -> Result<Vec<ev_protocol::FileChange>, Error> {
+        self.read_changes(session, "")
+    }
+
+    /// Net line counts for each file. Older servers may also return the hunks.
+    pub fn changes_summary(&self, session: &str) -> Result<Vec<ev_protocol::FileChange>, Error> {
+        self.read_changes(session, "?view=summary")
+    }
+
+    fn read_changes(
+        &self,
+        session: &str,
+        query: &str,
+    ) -> Result<Vec<ev_protocol::FileChange>, Error> {
         #[derive(serde::Deserialize)]
         struct Changes {
             #[serde(default)]
             files: Vec<ev_protocol::FileChange>,
         }
-        let changes: Changes = self.get_json(&format!("/v1/sessions/{session}/changes"))?;
+        let changes: Changes = self.get_json(&format!("/v1/sessions/{session}/changes{query}"))?;
         Ok(changes.files)
     }
 

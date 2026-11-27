@@ -769,6 +769,37 @@ pub(super) fn server(
     (client, task)
 }
 
+#[test]
+fn changes_summary_accepts_legacy_rows_and_rejects_malformed_patches() {
+    let (client, requests) = server(vec![
+        r#"{"files":[{"net":{}}]}"#.into(),
+        r#"{"files":[{"net":{}},{"added":9},{"net_available":true,"added":3}]}"#.into(),
+        r#"{"files":[{"net":{"hunks":42}}]}"#.into(),
+    ]);
+    assert!(client.changes("session").unwrap()[0].net.is_some());
+    let files = client.changes_summary("session").unwrap();
+    assert!(files[0].net.is_some());
+    assert_eq!(files[0].net_available, None);
+    assert!(files[1].net.is_none());
+    assert_eq!(files[1].net_available, None);
+    assert_eq!(files[2].net_available, Some(true));
+    assert!(client.changes_summary("session").is_err());
+    let requests: Vec<_> = requests
+        .join()
+        .unwrap()
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            "GET /v1/sessions/session/changes HTTP/1.1\r\n",
+            "GET /v1/sessions/session/changes?view=summary HTTP/1.1\r\n",
+            "GET /v1/sessions/session/changes?view=summary HTTP/1.1\r\n",
+        ]
+    );
+}
+
 fn request() -> Create {
     Create {
         id: "a".repeat(32),

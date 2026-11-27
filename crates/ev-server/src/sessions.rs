@@ -361,7 +361,13 @@ pub(crate) fn verdicts(call: &Call) -> Reply {
     ))
 }
 pub(crate) fn changes(call: &Call) -> Reply {
-    Ok(json_response(session(call)?.changes()?))
+    let session = session(call)?;
+    let changes = if call.query("view") == "summary" {
+        session.changes_summary()?
+    } else {
+        session.changes()?
+    };
+    Ok(json_response(changes))
 }
 
 pub(crate) fn read_file(call: &Call) -> Reply {

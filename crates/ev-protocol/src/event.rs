@@ -1242,6 +1242,9 @@ pub struct FileChange {
     pub added: u64,
     pub removed: u64,
     pub net: Option<DiffFacts>,
+    /// In the summary view, whether the file has net line counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_available: Option<bool>,
     pub note: String,
 }
 

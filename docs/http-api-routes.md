@@ -139,7 +139,7 @@ never echoes a credential.
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
-| `GET /v1/sessions/{id}/changes` | client | Files the session changed, as `{"files": [...]}`. |
+| `GET /v1/sessions/{id}/changes` | client | Files the session changed, in first-edit order, as `{"files": [...]}`. The default includes a `net` diff when available. With `?view=summary`, rows omit `net` and include `net_available`. When true, `added` and `removed` give the net line counts, including zero for a reverted edit. Older servers may return the full rows. |
 | `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
 
 ### Archiving a session
