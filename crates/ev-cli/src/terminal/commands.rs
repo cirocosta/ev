@@ -5,11 +5,13 @@ use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, SettingsNotice, Ui, Update, replies};
+use crate::selection::single_line;
 use crate::{Error, Result};
 
 const USAGES: &[&str] = &[
     "/new",
     "/resume [ID]",
+    "/status",
     "/close",
     "/provider [NAME [MODEL]]",
     "/model [ID]",
@@ -63,6 +65,23 @@ fn invalid_command(name: &str) -> String {
         Some(usage) => format!("ev: usage: {usage}; draft kept"),
         None => "ev: unknown command; /help lists commands; a leading space sends it as text; draft kept".into(),
     }
+}
+
+fn displayed(value: &str, fallback: &str) -> String {
+    single_line(if value.is_empty() { fallback } else { value })
+}
+
+fn model(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.model, "unknown (not yet known)")
+}
+
+fn effort(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.effort, "provider default")
+}
+
+// an empty recorded provider denotes the legacy Codex provider.
+fn provider(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.provider, "codex")
 }
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
@@ -225,7 +244,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
+            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"] | ["/status", ..]
         );
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
@@ -320,19 +339,34 @@ impl Ui<'_> {
         Ok(())
     }
 
+    pub(super) fn session_status(&self) -> String {
+        let settings = &self.state.session.settings;
+        let usage = &self.state.usage;
+        format!(
+            "Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
+            single_line(&self.session.id),
+            displayed(self.args.get("remote"), "local"),
+            single_line(&super::place(&self.session)),
+            provider(settings),
+            model(settings),
+            effort(settings),
+            displayed(&settings.permissions, "not reported"),
+            usage.input_tokens,
+            usage.output_tokens,
+        )
+    }
+
     /// Shows or changes a setting. False when the line fits neither, so the
     /// draft keeps it.
     fn configure(&mut self, words: &[&str]) -> Result<bool> {
         let settings = &self.state.session.settings;
         let change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
-                let (value, unset) = match *command {
-                    "/model" => (&settings.model, "unknown (not yet known)"),
-                    "/effort" => (&settings.effort, "provider default"),
-                    // an empty recorded provider is the legacy Codex provider.
-                    _ => (&settings.provider, "codex"),
+                let value = match *command {
+                    "/model" => model(settings),
+                    "/effort" => effort(settings),
+                    _ => provider(settings),
                 };
-                let value = if value.is_empty() { unset } else { value };
                 self.print(&format!("ev: {}: {value}", &command[1..]))?;
                 return Ok(true);
             }
@@ -519,6 +553,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] => self.print(&help())?,
+            ["/status"] => self.print(&self.session_status())?,
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();
