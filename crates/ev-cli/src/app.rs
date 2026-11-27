@@ -326,7 +326,7 @@ impl App {
     }
 
     fn ask(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &["json"])?;
+        let args = Args::parse(input, &[], &["json", "stdin"])?;
         if args.continues() {
             keeps_permissions(&args)?;
             if args.has("cwd") {
@@ -1445,7 +1445,25 @@ const MAX_STDIN_BYTES: usize = 2 << 20;
 
 /// Validate the text before creating a session or taking control of one.
 fn session_prompt(args: &Args) -> Result<String> {
-    let prompt = words_or_stdin(args, session_stdin)?;
+    let prompt = if args.flag("stdin") {
+        let input = std::io::stdin();
+        if input.is_terminal() {
+            return Err(Error::Usage(
+                "--stdin needs a pipe or a redirected file".into(),
+            ));
+        }
+        let words = args.words.join(" ");
+        let instruction = words.trim();
+        let message = trimmed_prompt(session_stdin(input, instruction)?);
+        if message.len() <= instruction.len() {
+            return Err(Error::Usage(
+                "--stdin needs nonempty text from a pipe or file".into(),
+            ));
+        }
+        message
+    } else {
+        words_or_stdin(args, |input| session_stdin(input, ""))?
+    };
     check_prompt_length(prompt.len())?;
     Ok(prompt)
 }
@@ -1459,30 +1477,55 @@ fn check_prompt_length(bytes: usize) -> Result<()> {
     Ok(())
 }
 
+fn trimmed_prompt(mut text: String) -> String {
+    text.truncate(text.trim_end().len());
+    let leading = text.len() - text.trim_start().len();
+    text.drain(..leading);
+    // a heavily padded pipe should release its unused storage before the turn.
+    if text.len() < text.capacity() / 2 {
+        text.shrink_to_fit();
+    }
+    text
+}
+
 /// The prompt in the arguments, or else on stdin when it is no terminal.
 fn words_or_stdin(
     args: &Args,
     read: impl FnOnce(std::io::Stdin) -> Result<String>,
 ) -> Result<String> {
-    let prompt = args.words.join(" ").trim().to_owned();
+    let prompt = trimmed_prompt(args.words.join(" "));
     if prompt.is_empty() && !std::io::stdin().is_terminal() {
-        return Ok(read(std::io::stdin())?.trim().to_owned());
+        return read(std::io::stdin()).map(trimmed_prompt);
     }
     Ok(prompt)
 }
 
 /// A session message may fit after trimming boundary whitespace. Once another
 /// non-whitespace character makes it too long, the producer need not close.
-fn session_stdin(mut input: impl Read) -> Result<String> {
-    let mut bytes = Vec::new();
-    let mut checked = 0;
+fn session_stdin(mut input: impl Read, instruction: &str) -> Result<String> {
+    let prefix = if instruction.is_empty() {
+        0
+    } else {
+        instruction.len() + 2
+    };
+    // an instruction and its blank line need at least one byte of context.
+    if prefix >= ev_protocol::MAX_INPUT_TEXT {
+        return Err(Error::Usage(
+            "instruction leaves no room for stdin within the 1 MiB limit".into(),
+        ));
+    }
+    let mut bytes = instruction.as_bytes().to_vec();
+    if prefix > 0 {
+        bytes.extend_from_slice(b"\n\n");
+    }
+    let mut checked = prefix;
     let mut first = None;
     let mut chunk = [0; 8192];
     loop {
         let limit = if bytes.len() <= ev_protocol::MAX_INPUT_TEXT {
             ev_protocol::MAX_INPUT_TEXT
         } else {
-            MAX_STDIN_BYTES
+            prefix + MAX_STDIN_BYTES
         };
         let count = chunk.len().min(limit + 1 - bytes.len());
         let read = match input.read(&mut chunk[..count]) {
@@ -1492,11 +1535,13 @@ fn session_stdin(mut input: impl Read) -> Result<String> {
         if read == 0 {
             return decode_prompt(bytes);
         }
-        if bytes.len() + read > MAX_STDIN_BYTES {
+        if bytes.len() + read - prefix > MAX_STDIN_BYTES {
             return Err(Error::Usage("prompt exceeds 2 MiB".into()));
         }
         bytes.extend_from_slice(&chunk[..read]);
-        if bytes.len() <= ev_protocol::MAX_INPUT_TEXT {
+        if bytes.len() < ev_protocol::MAX_INPUT_TEXT
+            || prefix == 0 && bytes.len() == ev_protocol::MAX_INPUT_TEXT
+        {
             continue;
         }
         let upcoming = &bytes[checked..];
@@ -1513,7 +1558,14 @@ fn session_stdin(mut input: impl Read) -> Result<String> {
             let start = first.get_or_insert_with(|| {
                 checked + significant.len() - significant.trim_start().len()
             });
-            check_prompt_length(checked + significant.len() - *start)?;
+            let leading = if prefix == 0 { *start } else { 0 };
+            check_prompt_length(checked + significant.len() - leading)?;
+        } else if prefix > 0 && first.is_none() {
+            // all input so far would be internal indentation. any nonblank
+            // payload would now exceed the limit, even with the pipe still open.
+            return Err(Error::Usage(
+                "instruction and indentation leave no room for stdin within the 1 MiB limit".into(),
+            ));
         }
         checked += valid.len();
     }
@@ -1590,6 +1642,13 @@ fn terminal_available() -> bool {
 mod prompt_tests {
     use super::*;
 
+    struct StillOpen;
+    impl Read for StillOpen {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("read past a known oversized message");
+        }
+    }
+
     #[test]
     fn oversized_prompts_report_their_size_even_mid_character() {
         let large = "é".repeat((1 << 20) + 1);
@@ -1607,16 +1666,16 @@ mod prompt_tests {
             .chain(full.as_bytes())
             .chain(&[0xe3][..])
             .chain(&[0x80, 0x80, b'\n'][..]);
-        assert_eq!(session_stdin(input).unwrap().trim(), full);
+        assert_eq!(session_stdin(input, "").unwrap().trim(), full);
         let invalid = full.as_bytes().chain(&[0xe3][..]);
         assert!(
-            session_stdin(invalid)
+            session_stdin(invalid, "")
                 .unwrap_err()
                 .to_string()
                 .contains("valid UTF-8")
         );
         assert!(
-            session_stdin(std::io::repeat(b' '))
+            session_stdin(std::io::repeat(b' '), "")
                 .unwrap_err()
                 .to_string()
                 .contains("2 MiB")
@@ -1625,12 +1684,6 @@ mod prompt_tests {
 
     #[test]
     fn another_character_makes_trailing_padding_count_without_another_read() {
-        struct StillOpen;
-        impl Read for StillOpen {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                panic!("read past a known oversized message");
-            }
-        }
         let full = "x".repeat(ev_protocol::MAX_INPUT_TEXT);
         let input = full
             .as_bytes()
@@ -1638,11 +1691,24 @@ mod prompt_tests {
             .chain(&b"z"[..])
             .chain(StillOpen);
         assert!(
-            session_stdin(input)
+            session_stdin(input, "")
                 .unwrap_err()
                 .to_string()
                 .contains("1 MiB")
         );
+    }
+
+    #[test]
+    fn piped_context_charges_the_separator_and_leading_indentation() {
+        let instruction = "i".repeat(ev_protocol::MAX_INPUT_TEXT - 6);
+        let exact = session_stdin("  é".as_bytes(), &instruction).unwrap();
+        assert_eq!(exact.len(), ev_protocol::MAX_INPUT_TEXT);
+        assert!(exact.ends_with("\n\n  é"));
+        let padded = session_stdin(&b"x    "[..], &instruction).unwrap();
+        assert!(trimmed_prompt(padded).ends_with("\n\nx"));
+        assert!(session_stdin("   é".as_bytes(), &instruction).is_err());
+        assert!(session_stdin(&b"x"[..], &"i".repeat(ev_protocol::MAX_INPUT_TEXT - 2)).is_err());
+        assert!(session_stdin((&b"    "[..]).chain(StillOpen), &instruction).is_err());
     }
 
     #[test]

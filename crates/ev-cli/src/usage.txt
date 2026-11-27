@@ -2,8 +2,8 @@ ev: a coding agent whose sessions live on a server
 
 Usage:
   ev [flags] [PROMPT]
-  ev ask [--json] [flags] PROMPT  --json: one JSON object on stdout, with session, turn, status, answer, usage
-  ev ask --id ID|PREFIX|last [flags] PROMPT  Continues that idle session, taking control of it
+  ev ask [--json] [--stdin] [flags] [PROMPT]  --json: one JSON object on stdout, with session, turn, status, answer, usage
+  ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev resume [flags] [ID|last]
   ev show [--remote NAME] [--answer|--transcript] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a summary of every turn without taking control.
