@@ -23,9 +23,10 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem,
+    NSModalPanelRunLoopMode,
 };
 use objc2_core_foundation::{
-    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, CFString, kCFRunLoopDefaultMode,
+    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopDefaultMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 
@@ -286,9 +287,10 @@ fn make_quit_source(run_loop: &CFRunLoop) -> CFRetained<CFRunLoopSource> {
     // SAFETY: Core Foundation copies the context; it has no borrowed data.
     let source =
         unsafe { CFRunLoopSource::new(None, 0, &mut context) }.expect("AppKit quit source");
+    // SAFETY: AppKit owns this process-lifetime constant.
     run_loop.add_source(
         Some(&source),
-        Some(&CFString::from_str("NSModalPanelRunLoopMode")),
+        Some(unsafe { NSModalPanelRunLoopMode }.as_ref()),
     );
     // SAFETY: Core Foundation owns this process-lifetime constant.
     run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });

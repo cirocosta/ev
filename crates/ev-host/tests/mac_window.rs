@@ -864,6 +864,7 @@ mod window_test {
                             self.quit_requests
                         )
                     });
+                    self.finish(host);
                 }
                 _ => self.finish(host),
             }
@@ -1132,7 +1133,9 @@ mod window_test {
                 self.quit_requests += 1;
                 let mode = objc2_core_foundation::CFRunLoop::current()
                     .and_then(|loop_| loop_.current_mode())
-                    .map(|mode| mode.to_string());
+                    .map(|mode| {
+                        <_ as AsRef<objc2_foundation::NSString>>::as_ref(&*mode).to_string()
+                    });
                 eprintln!("QuitRequested #{} mode: {mode:?}", self.quit_requests);
                 if self.quit_requests == 2 {
                     check(mode.as_deref() == Some("NSModalPanelRunLoopMode"), || {
