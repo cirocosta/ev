@@ -24,10 +24,14 @@ final class GalleryTests: XCTestCase {
 
     /// Opens `section` and fails unless that section, and only it, shows.
     private func open(
-        _ section: String, size: String? = nil, appearance: String? = nil, legacyPlan: Bool = false
+        _ section: String, size: String? = nil, appearance: String? = nil, legacyPlan: Bool = false,
+        githubRefresh: Bool = false
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": section]
+        if githubRefresh {
+            app.launchEnvironment["EV_GALLERY_GITHUB_REFRESH"] = "1"
+        }
         if legacyPlan {
             app.launchEnvironment["EV_GALLERY_LEGACY_PLAN"] = "1"
         }
@@ -372,7 +376,7 @@ extension GalleryTests {
 
     func testGitHubPullThreadRefreshShowsTheChangedComment() {
         XCUIDevice.shared.orientation = .portrait
-        let app = open("github-pull-reading")
+        let app = open("github-pull-reading", githubRefresh: true)
         XCTAssertTrue(app.staticTexts["Keeps the order visible during retries. Fixes #24."]
             .waitForExistence(timeout: 5))
         app.buttons["Refresh Pull Request"].tap()
