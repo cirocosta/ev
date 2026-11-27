@@ -147,6 +147,41 @@ fn command_help_shows_only_the_requested_topic_offline() {
 }
 
 #[test]
+fn a_standalone_help_flag_needs_no_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| command(dir.path()).env_clear().args(args).output().unwrap();
+    for topic in ["ask", "show", "sessions", "stop", "serve", "remote"] {
+        let expected = checked(run(&["help", topic])).stdout;
+        for flag in ["-h", "--help", "-help"] {
+            assert_eq!(
+                checked(run(&[topic, flag])).stdout,
+                expected,
+                "{topic} {flag}"
+            );
+        }
+    }
+    assert_eq!(
+        checked(run(&["-help"])).stdout,
+        checked(run(&["-h"])).stdout
+    );
+    let decision = run(&["decide", "--help"]);
+    assert_eq!(decision.status.code(), Some(2));
+    assert_eq!(decision.stdout, b"");
+    // prompt text or an option value can itself look like a help flag.
+    for args in [
+        &["ask", "--", "--help"][..],
+        &["ask", "--model", "-h"],
+        &["ask", "explain", "--help"],
+        &["stop", "--bogus", "-h"],
+    ] {
+        let result = run(args);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
