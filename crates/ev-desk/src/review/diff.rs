@@ -578,7 +578,7 @@ impl Diff {
         let mut builder = Self::new(cx);
         // The fixture reserves a disjoint range so adoption cannot carry old chunks.
         builder.serial = serial;
-        let (rows, groups) = builder.stack_rows(files, patches, split);
+        let rows = builder.stack_rows(files, patches, split);
         let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
         surface.fill(rows.clone(), [], width);
         let mut source = BTreeMap::new();
@@ -593,7 +593,7 @@ impl Diff {
             source,
             surface,
             rows,
-            groups,
+            groups: builder.groups,
             serial: builder.serial,
         }
     }
@@ -751,8 +751,7 @@ impl Diff {
     ) {
         self.comparison_source = None;
         if reset || self.groups.len() != files.len() {
-            let (rows, groups) = self.stack_rows(files, patches, split);
-            self.groups = groups;
+            let rows = self.stack_rows(files, patches, split);
             self.replace_rows(rows);
             if reset {
                 self.view.surface_mut().scroll_to_top();
@@ -801,18 +800,18 @@ impl Diff {
         files: &[File],
         patches: &BTreeMap<usize, PreparedPatch>,
         split: bool,
-    ) -> (Rows, Vec<Group>) {
+    ) -> Rows {
+        self.groups.clear();
         let mut rows = Vec::new();
-        let mut groups = Vec::with_capacity(files.len());
         for (index, file) in files.iter().enumerate() {
             let heading = self.file_item(file, index);
             let body = self.stack_body(index, file, patches.get(&index), split);
             rows.push(heading.clone());
             let ready = body.is_some();
             rows.extend(body.into_iter().flatten());
-            groups.push(Group { heading, ready });
+            self.groups.push(Group { heading, ready });
         }
-        (Rows(rows.into_iter().collect()), groups)
+        Rows(rows.into_iter().collect())
     }
 
     fn stack_body(
