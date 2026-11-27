@@ -281,7 +281,7 @@ fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
             "totals":{"tests":24,"failed":2,"skipped":1}, "files":[{"cases":cases}]
         }}))
         .unwrap();
-        for width in [32, 40, 48] {
+        for width in [30, 32, 40, 48, 58, 60, 78, 80] {
             let mut tools = Tools::new(true);
             tools.start(
                 "",

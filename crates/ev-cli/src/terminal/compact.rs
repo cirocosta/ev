@@ -529,21 +529,27 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
     let mut used = line.width();
     let mut open = false;
     for field in status.split(" | ") {
-        let separator = if open { " | " } else { " [" };
-        let cells = field.width();
-        if used + separator.len() + cells + 1 > limit {
-            if open {
-                line.push(']');
+        for (index, part) in field.split(", ").enumerate() {
+            let separator = match (open, index) {
+                (false, _) => " [",
+                (true, 0) => " | ",
+                _ => ", ",
+            };
+            let cells = part.width();
+            if used + separator.len() + cells + 1 > limit {
+                if open {
+                    line.push(']');
+                }
+                line.push_str("\n[");
+                used = 1;
+            } else {
+                line.push_str(separator);
+                used += separator.len();
             }
-            line.push_str("\n[");
-            used = 1;
-        } else {
-            line.push_str(separator);
-            used += separator.len();
+            line.push_str(part);
+            used += cells;
+            open = true;
         }
-        line.push_str(field);
-        used += cells;
-        open = true;
     }
     line.push(']');
     line
@@ -588,12 +594,11 @@ fn row(
         prefix
     };
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
-    let continuation = if available == 0 && exceptional && !detail.is_empty() {
-        format!("\n{}", fit(detail, limit.max(2)))
+    let (detail, continuation) = if exceptional && available < first.width().min(limit.max(2)) {
+        (String::new(), format!("\n{}", fit(first, limit.max(2))))
     } else {
-        String::new()
+        (fit(detail, available), String::new())
     };
-    let detail = fit(detail, available);
     // a long name's second row exists only to carry what follows it.
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
     let line = if !heading.is_empty() && bare {
