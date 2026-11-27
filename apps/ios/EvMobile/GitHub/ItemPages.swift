@@ -353,7 +353,8 @@ private extension ItemPage {
         GitHubMarkdown(
             address: item.htmlUrl, repository: repository, kind: kind, number: number,
             previews: capabilities.contains(.mermaidPreviews) ? client : nil,
-            imagePreviews: capabilities.contains(.imagePreviews) ? client : nil
+            imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
+            imageViewer: detail?.viewer.login
         )
     }
 

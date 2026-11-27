@@ -73,7 +73,8 @@ struct PullChangesPage: View {
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
                                     reply: reply(to:), resolution: resolution(for:),
                                     gitHub: GitHubMarkdown(address: nil, repository: repository, kind: .pull,
-                                                           number: number, imagePreviews: capabilities.contains(.imagePreviews) ? client : nil),
+                                                           number: number, imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
+                                                           imageViewer: model.imageViewer),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )

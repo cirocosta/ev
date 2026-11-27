@@ -73,6 +73,15 @@ import Testing
     #expect(GitHubImagePart.selectors(in: GitHubImagePart.split(full)) == ["A", "B"])
 }
 
+@Test func githubPreviewRetryAfterUsesOwnerDelay() throws {
+    let now = Date(timeIntervalSince1970: 100)
+    let batch = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"images":[{"id":"A","retry_after":5}]}"#.utf8))
+    let seconds = try #require(batch.images.first?.retryAfter)
+    #expect(GitHubImageBatch.retryDate(after: seconds, now: now) == now.addingTimeInterval(5))
+    #expect(GitHubImageBatch.retryDate(after: 0, now: now) == now)
+    #expect(GitHubImageBatch.retryDate(after: UInt64.max, now: now) == nil)
+}
+
 @Test func githubPreviewSelectorsRejectNoncanonicalDestinations() throws {
     for suffix in ["A-123", "A%2FB", "A/B", "A?query", "A#fragment", "-A"] {
         let url = try #require(URL(string: "https://github.com/user-attachments/assets/" + suffix))

@@ -343,6 +343,8 @@ final class PullChangesModel {
     /// against the same head and base as the files on screen. The pull
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
+    private(set) var imageViewer: String?
+
     private func place(
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil,
         receipt: Int? = nil
@@ -368,6 +370,7 @@ final class PullChangesModel {
             placedGeneration = asked
             shown = order
             threadsHidden = nil
+            imageViewer = discussion.viewer.login
             threads = prepared
         }
     }
