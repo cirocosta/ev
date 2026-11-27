@@ -1,6 +1,7 @@
 //! Plain scrollback layout; terminal controls are escaped at the output boundary.
 use ev_protocol::ToolCall;
 use std::fmt::Write as _;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,9 +103,22 @@ fn bounded_preview(
     bytes: usize,
     extra_control: impl Fn(char) -> bool,
 ) -> String {
+    if width == 0 {
+        return String::new();
+    }
     let end = text.floor_char_boundary(bytes.min(text.len()));
     let mut clipped = end < text.len();
-    let text = &text[..end];
+    let text = if let Some(next) = text[end..].chars().next() {
+        // one scalar of lookahead distinguishes a complete last grapheme
+        // from the start of one that continues beyond the decoded byte limit.
+        let (safe, _) = text[..end + next.len_utf8()]
+            .grapheme_indices(true)
+            .next_back()
+            .expect("the lookahead is nonempty");
+        &text[..safe]
+    } else {
+        text
+    };
     // only the shown lines and the one that marks the clip are laid out.
     let shown = text
         .match_indices('\n')
@@ -117,26 +131,157 @@ fn bounded_preview(
             clipped = true;
             break;
         }
-        let mut row = String::new();
-        // escaped printable ASCII is one cell a byte, so an ASCII row
-        // need not be measured again for each character.
-        let mut ascii = true;
-        for ch in line.chars() {
-            let used = if ascii { row.len() } else { row.width() };
-            if used + ch.width().unwrap_or(0) > width.saturating_sub(1) {
-                row.push('…');
-                clipped = true;
-                break;
-            }
-            row.push(ch);
-            ascii &= ch.is_ascii();
+        if let Some(prefix) = clipped_row(line, width) {
+            let mut row = prefix.to_owned();
+            row.push('…');
+            result.push(row);
+            clipped = true;
+        } else {
+            result.push(line.to_owned());
         }
-        result.push(row);
     }
     if clipped {
-        result.push("… preview truncated".into());
+        let notice = ["… preview truncated", "… truncated", "…"]
+            .into_iter()
+            .find(|label| label.width() <= width)
+            .expect("at least one cell");
+        result.push(notice.into());
     }
     result.join("\n")
+}
+
+// return a prefix with room for the ellipsis only when the line overflows.
+fn clipped_row(line: &str, width: usize) -> Option<&str> {
+    let budget = width.saturating_sub(1);
+    if line.is_ascii() {
+        return (line.len() > width).then(|| &line[..budget]);
+    }
+    unicode_prefix(line, width, classic_xterm())
+}
+
+pub(super) fn classic_xterm() -> bool {
+    static CLASSIC_XTERM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let term = std::env::var("TERM").unwrap_or_default();
+        (term == "xterm" || term.starts_with("xterm-"))
+            && std::env::var("XTERM_VERSION").is_ok_and(|version| version.starts_with("XTerm("))
+            && std::env::var_os("TMUX").is_none()
+            && std::env::var_os("STY").is_none()
+    });
+    *CLASSIC_XTERM
+}
+
+fn modern_prefix(line: &str, width: usize) -> Option<&str> {
+    let budget = width.saturating_sub(1);
+    let mut cells = line.width();
+    if cells <= width {
+        return None;
+    }
+    let mut remaining = budget;
+    let mut start = 0;
+    loop {
+        let rest = &line[start..];
+        let mut estimated = 0;
+        let mut graphemes = rest.grapheme_indices(true);
+        let mut end = graphemes
+            .find(|(_, g)| {
+                estimated += g.width();
+                estimated > remaining
+            })
+            .map_or(rest.len(), |(at, g)| at + g.len());
+        // A ligature can contract across grapheme boundaries. Grow this
+        // probe until its two sides have the width of the unbroken text.
+        let used = loop {
+            let used = rest[..end].width();
+            if independent_at(rest, end, used, cells) {
+                break used;
+            }
+            end = graphemes
+                .find(|(_, g)| g.width() > 0)
+                .map_or(rest.len(), |(at, g)| at + g.len());
+        };
+        if used > remaining {
+            let prefix = &rest[..end];
+            let mut cuts = prefix.grapheme_indices(true).rev().peekable();
+            while let Some((mut at, grapheme)) = cuts.next() {
+                // A run of standalone zero-cell marks adds no room. Its right
+                // edge already failed; skip straight to the other edge.
+                if grapheme.width() == 0 && prefix[..at].width() > remaining {
+                    while let Some((earlier, _)) = cuts.next_if(|(_, g)| g.width() == 0) {
+                        at = earlier;
+                    }
+                }
+                let before = prefix[..at].width();
+                if before <= remaining && independent_at(prefix, at, before, used) {
+                    return Some(&line[..start + at]);
+                }
+            }
+            return Some(&line[..start]);
+        }
+        start += end;
+        cells -= used;
+        remaining -= used;
+    }
+}
+
+// A following grapheme may join the prefix before it joins a later one
+// instead. Check both the immediate junction and the completed line.
+fn independent_at(text: &str, at: usize, before: usize, total: usize) -> bool {
+    let tail = &text[at..];
+    if before + tail.width() != total {
+        return false;
+    }
+    let Some((next, g)) = tail.grapheme_indices(true).find(|(_, g)| g.width() > 0) else {
+        return true;
+    };
+    let end = next + g.len();
+    before + tail[..end].width() == text[..at + end].width()
+}
+
+fn unicode_prefix(line: &str, width: usize, classic_xterm: bool) -> Option<&str> {
+    let mut used = 0;
+    let mut end = 0;
+    for (at, grapheme) in line.grapheme_indices(true) {
+        let cells = if classic_xterm {
+            // classic XTerm may paint the individual pictographs in a joined emoji.
+            xterm_cells(grapheme)
+        } else if grapheme.is_ascii() {
+            1
+        } else if grapheme.width() == 2 && grapheme.chars().count() == 1 {
+            // a standalone wide character, such as a CJK ideograph.
+            2
+        } else {
+            return modern_prefix(line, width);
+        };
+        used += cells;
+        if used > width {
+            return Some(&line[..end]);
+        }
+        if used < width {
+            end = at + grapheme.len();
+        }
+    }
+    None
+}
+
+fn xterm_cells(grapheme: &str) -> usize {
+    let mut chars = grapheme.chars();
+    let first = chars.next().expect("a grapheme is nonempty");
+    let cells = grapheme.width();
+    if first.len_utf8() == grapheme.len() {
+        if !first.is_ascii() && cells == 1 {
+            // Classic XTerm can paint a bare pictograph (e.g. ✈) at its
+            // emoji width. Probe that presentation without allocating.
+            let mut bytes = [0; 7];
+            let written = first.encode_utf8(&mut bytes).len();
+            let selector = '\u{fe0f}'.encode_utf8(&mut bytes[written..]).len();
+            return std::str::from_utf8(&bytes[..written + selector])
+                .expect("two encoded scalars")
+                .width()
+                .max(cells);
+        }
+        return cells;
+    }
+    cells.max(first.width().unwrap_or(0) + chars.filter_map(UnicodeWidthChar::width).sum::<usize>())
 }
 
 pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> Option<String> {
@@ -501,7 +646,7 @@ mod tests {
         assert_eq!(text.lines().count(), 4);
         assert!(text.lines().take(3).all(|line| line.width() <= 12));
         assert!(!text.contains('\x1b'));
-        assert!(text.ends_with("… preview truncated"));
+        assert!(text.ends_with("… truncated"));
     }
 
     #[test]
@@ -514,7 +659,7 @@ mod tests {
         );
         assert_eq!(
             compact_shell_preview(&value, 16).unwrap(),
-            "a\\u{202e}界…\nnext\n… preview truncated"
+            "a\\u{202e}界…\nnext\n… truncated"
         );
     }
 
@@ -523,18 +668,89 @@ mod tests {
         let body = format!("a{}last", "\u{301}".repeat(3000));
         let value = serde_json::json!({"id":"sh1","running":false,"output":body});
         let preview = compact_shell_preview(&value, 40).unwrap();
-        let (line, marker) = preview.split_once('\n').unwrap();
-        assert_eq!(line, &body[..body.floor_char_boundary(4096)]);
-        assert_eq!(marker, "… preview truncated");
+        assert_eq!(preview, "… preview truncated");
+    }
+
+    #[test]
+    fn the_compact_byte_limit_keeps_only_complete_graphemes() {
+        for (at_limit, after, expected) in [
+            ("cafe", "\u{301}.rs", "caf"),
+            ("flag-🇫", "🇷.svg", "flag-"),
+            ("family-👨‍👩‍", "👧‍👦.svg", "family-"),
+            ("worker-👩🏽‍💻", ".snap", "worker-👩🏽‍💻"),
+            ("flags-🇫🇷", "🇬🇧.svg", "flags-🇫🇷"),
+        ] {
+            let first = "x".repeat(4096 - "\na\nb\n".len() - at_limit.len());
+            let body = format!("{first}\na\nb\n{at_limit}{after}");
+            let envelope = serde_json::json!({"id":"sh1","running":false,"output":body});
+            let preview = compact_shell_preview(&envelope, 40).unwrap();
+            assert_eq!(preview.lines().nth(3), Some(expected));
+            assert!(preview.ends_with("… preview truncated"));
+        }
+    }
+
+    #[test]
+    fn clipped_tool_output_preserves_whole_display_units() {
+        for (line, width, expected) in [
+            ("icons/👨‍👩‍👧‍👦.svg", 10, "icons/👨‍👩‍👧‍👦.…"),
+            ("flag-🇫🇷.svg", 7, "flag-…"),
+            ("assets/airports/✈️.svg", 18, "assets/airports/…"),
+            ("cafe\u{301}.rs", 5, "cafe\u{301}…"),
+            ("東京駅.rs", 6, "東京…"),
+            ("fixtures/café.rs", 16, "fixtures/café.rs"),
+            ("src/cli/terminal/feed.rs", 24, "src/cli/terminal/feed.rs"),
+            ("one\ttwo", 10, "one    two"),
+        ] {
+            let result = output_at(line, false, width + 4);
+            let expected = if classic_xterm() && line.starts_with("icons/") {
+                "icons/…"
+            } else {
+                expected
+            };
+            assert_eq!(
+                result.lines().next(),
+                Some(format!("  │ {expected}").as_str())
+            );
+            assert!(expected.width() <= width);
+        }
+        assert_eq!(unicode_prefix("icons/👩🏽‍💻.svg", 9, false), Some("icons/👩🏽‍💻"));
+        assert_eq!(unicode_prefix("icons/👩🏽‍💻.svg", 9, true), Some("icons/"));
+        assert_eq!(
+            unicode_prefix("assets/airports/✈.svg", 18, true),
+            Some("assets/airports/")
+        );
+        assert_eq!(
+            unicode_prefix("assets/airports/✈.svg", 18, false),
+            Some("assets/airports/✈")
+        );
+        // match the composer's width for a ligature that spans graphemes.
+        let ligature = "\u{2d4f}\u{2d7f}\u{2d3e}";
+        assert_eq!(
+            modern_prefix(&format!("a{ligature}xyz"), 3),
+            Some(format!("a{ligature}").as_str())
+        );
+        assert_eq!(modern_prefix(&format!("a{ligature}xyz"), 5), None);
     }
 
     #[test]
     fn previews_clip_at_exact_cells_and_lines() {
-        assert_eq!(preview("abcd", 5, 1), "abcd");
-        assert_eq!(preview("abcde", 5, 1), "abcd…\n… preview truncated");
-        assert_eq!(preview("ab界", 4, 1), "ab…\n… preview truncated");
+        assert_eq!(preview("abcde", 5, 1), "abcde");
+        assert_eq!(preview("abcdef", 5, 1), "abcd…\n…");
+        assert_eq!(preview("ab界", 4, 1), "ab界");
+        assert_eq!(preview("ab界x", 4, 1), "ab…\n…");
+        assert_eq!(preview("a", 0, 1), "");
+        assert_eq!(preview("ab", 1, 1), "…\n…");
+        for (width, notice) in [
+            (19, "… preview truncated"),
+            (18, "… truncated"),
+            (11, "… truncated"),
+            (10, "…"),
+            (1, "…"),
+        ] {
+            assert_eq!(preview("x\ny", width, 1).lines().last(), Some(notice));
+        }
         assert_eq!(preview("a\nb\n", 4, 2), "a\nb");
-        assert_eq!(preview("a\nb\n\n", 4, 2), "a\nb\n… preview truncated");
+        assert_eq!(preview("a\nb\n\n", 4, 2), "a\nb\n…");
     }
 
     #[test]
