@@ -16,7 +16,11 @@ use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
 impl App {
     pub fn show(&self, input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &["remote"], &["answer", "transcript", "json"])?;
+        let args = Args::plain(
+            input,
+            &["remote", "last"],
+            &["answer", "transcript", "json"],
+        )?;
         let reference = match args.words.as_slice() {
             [reference] => reference,
             [] => {
@@ -37,6 +41,7 @@ impl App {
                 "--answer and --transcript are two views; give one".into(),
             ));
         }
+        let last = last_turns(&args)?;
         let (client, session, _) = self.locate(&args, reference)?;
         let view = if args.flag("transcript") {
             View::Transcript
@@ -45,10 +50,25 @@ impl App {
         };
         let history = History::read(&client, &session.id, view)?;
         match history.view {
-            View::Transcript => history.print_turns(args.flag("json")),
+            View::Transcript => history.print_turns(last, args.flag("json")),
             View::Answer => history.print_answer(args.flag("json")),
         }
     }
+}
+
+fn last_turns(args: &Args) -> Result<usize> {
+    if !args.has("last") {
+        return Ok(usize::MAX);
+    }
+    if !args.flag("transcript") {
+        return Err(Error::Usage("--last requires --transcript".into()));
+    }
+    let digits = args.get("last").trim_start_matches('0');
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return Err(Error::Usage("--last requires a positive integer".into()));
+    }
+    // a count too large to fit includes every turn.
+    Ok(digits.parse().unwrap_or(usize::MAX))
 }
 
 enum View {
@@ -331,32 +351,30 @@ impl History {
         }
     }
 
-    /// Every turn in order, the one that runs included.
-    fn turns(&self) -> impl Iterator<Item = ShownTurn<'_>> {
-        // both grow by one at each turn's start.
-        self.transcript
-            .turns()
-            .zip(&self.outcomes)
-            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state))
-    }
-
     /// Prints the turns as plain text, or as one JSON array on a line.
-    fn print_turns(&self, json: bool) -> Result<()> {
+    fn print_turns(&self, last: usize, json: bool) -> Result<()> {
         let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-        self.write_turns(json, &mut out)?;
+        self.write_turns(last, json, &mut out)?;
         Ok(out.flush()?)
     }
 
     /// Writes the turns as they are formatted, so the output is never
     /// held whole: plain text with an empty line between two, or JSON.
-    fn write_turns(&self, json: bool, out: &mut impl std::io::Write) -> Result<()> {
+    fn write_turns(&self, last: usize, json: bool, out: &mut impl std::io::Write) -> Result<()> {
+        // both grow by one at each turn's start.
+        let turns = self
+            .transcript
+            .turns()
+            .zip(&self.outcomes)
+            .skip(self.outcomes.len().saturating_sub(last))
+            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state));
         if json {
             use serde::Serializer as _;
-            serde_json::Serializer::new(&mut *out).collect_seq(self.turns())?;
+            serde_json::Serializer::new(&mut *out).collect_seq(turns)?;
             return Ok(out.write_all(b"\n")?);
         }
         let mut text = String::new();
-        for (index, turn) in self.turns().enumerate() {
+        for (index, turn) in turns.enumerate() {
             text.clear();
             if index > 0 {
                 text.push('\n');
@@ -433,7 +451,7 @@ mod tests {
         /// What `ev show --transcript` prints.
         fn text(&self) -> String {
             let mut out = Vec::new();
-            self.write_turns(false, &mut out).unwrap();
+            self.write_turns(usize::MAX, false, &mut out).unwrap();
             String::from_utf8(out).unwrap()
         }
     }
@@ -441,7 +459,7 @@ mod tests {
     /// What `ev show --transcript --json` prints, one array on a line.
     fn turns(history: &History) -> Value {
         let mut out = Vec::new();
-        history.write_turns(true, &mut out).unwrap();
+        history.write_turns(usize::MAX, true, &mut out).unwrap();
         assert_eq!(out.pop(), Some(b'\n'));
         serde_json::from_slice(&out).unwrap()
     }
@@ -473,7 +491,7 @@ mod tests {
             end("t1", "done", ""),
         ]);
         for json in [true, false] {
-            let error = history.write_turns(json, &mut Closes(1000)).unwrap_err();
+            let error = history.write_turns(1, json, &mut Closes(1000)).unwrap_err();
             // the serializer's own error would make it a failure, exit 1.
             assert!(
                 matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::BrokenPipe),
