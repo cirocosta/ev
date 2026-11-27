@@ -106,19 +106,9 @@ fn bounded_preview(
     if width == 0 {
         return String::new();
     }
-    let end = text.floor_char_boundary(bytes.min(text.len()));
-    let mut clipped = end < text.len();
-    let text = if let Some(next) = text[end..].chars().next() {
-        // one scalar of lookahead distinguishes a complete last grapheme
-        // from the start of one that continues beyond the decoded byte limit.
-        let (safe, _) = text[..end + next.len_utf8()]
-            .grapheme_indices(true)
-            .next_back()
-            .expect("the lookahead is nonempty");
-        &text[..safe]
-    } else {
-        text
-    };
+    let bounded = grapheme_prefix(text, bytes);
+    let mut clipped = bounded.len() < text.len();
+    let text = bounded;
     // only the shown lines and the one that marks the clip are laid out.
     let shown = text
         .match_indices('\n')
@@ -150,8 +140,24 @@ fn bounded_preview(
     result.join("\n")
 }
 
+/// A byte-bounded prefix ending at a complete grapheme.
+pub(super) fn grapheme_prefix(text: &str, bytes: usize) -> &str {
+    let end = text.floor_char_boundary(bytes.min(text.len()));
+    if let Some(next) = text[end..].chars().next() {
+        // one scalar of lookahead distinguishes a complete last grapheme
+        // from the start of one that continues beyond the decoded byte limit.
+        let (safe, _) = text[..end + next.len_utf8()]
+            .grapheme_indices(true)
+            .next_back()
+            .expect("the lookahead is nonempty");
+        &text[..safe]
+    } else {
+        text
+    }
+}
+
 // return a prefix with room for the ellipsis only when the line overflows.
-fn clipped_row(line: &str, width: usize) -> Option<&str> {
+pub(super) fn clipped_row(line: &str, width: usize) -> Option<&str> {
     let budget = width.saturating_sub(1);
     if line.is_ascii() {
         return (line.len() > width).then(|| &line[..budget]);

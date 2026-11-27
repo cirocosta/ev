@@ -6,6 +6,8 @@ use ev_client::{Client, WorkspaceFiles};
 use ev_protocol::FileChange;
 
 use super::{Failure, Lane, Ui, Update, editor};
+
+mod patch;
 use crate::selection::search_phrase;
 
 const LIMIT: usize = 8;
@@ -23,6 +25,31 @@ impl Ui<'_> {
         let cwd = self.session.cwd.clone();
         self.read_files(command, move |client, id| {
             Ok(edits(&cwd, client.changes_summary(id)?, all))
+        })
+    }
+
+    pub(super) fn show_edit(
+        &mut self,
+        command: &str,
+        spelling: &str,
+        all: bool,
+    ) -> crate::Result<()> {
+        let Some(name) = patch::decode_path(spelling) else {
+            return self.print("ev: use /edits --file followed by a listed path; draft kept");
+        };
+        let cwd = self.session.cwd.clone();
+        let width = usize::from(self.columns()).saturating_sub(2);
+        self.read_files(command, move |client, id| {
+            match client.file_change(id, &cwd, &name) {
+                Ok(Some(file)) => Ok(patch::detail(&cwd, &file, all, width)),
+                Ok(None) => Ok("No recorded edits for this path in this session.".into()),
+                Err(ev_client::Error::Refused { status: 404, code, text })
+                    if code == "not_found" && text == "unknown API route" =>
+                {
+                    Ok("This server does not support single-file patches. Use /edits to list recorded changes.".into())
+                }
+                Err(error) => Err(error.into()),
+            }
         })
     }
 
@@ -56,28 +83,7 @@ fn edits(cwd: &str, mut files: Vec<FileChange>, all: bool) -> String {
     let shown = if all { count } else { count.min(LIMIT) };
     let mut text = String::from("Recorded file edits");
     for file in files.into_iter().take(shown) {
-        let path = Path::new(&file.path)
-            .strip_prefix(cwd)
-            .ok()
-            .filter(|path| {
-                !path.as_os_str().is_empty()
-                    && !path.components().any(|part| part == Component::ParentDir)
-            })
-            .and_then(Path::to_str)
-            .unwrap_or(&file.path);
-        text.push('\n');
-        push_escaped(&mut text, path);
-        let noun = if file.edits == 1 { "edit" } else { "edits" };
-        let _ = write!(text, "  {} {noun}", file.edits);
-        if file.net_available.unwrap_or(file.net.is_some()) {
-            let _ = write!(text, "  +{} -{}", file.added, file.removed);
-        } else {
-            text.push_str("  net unavailable");
-        }
-        if !file.note.is_empty() {
-            text.push_str("\n  ");
-            push_escaped(&mut text, &file.note);
-        }
+        edit_row(&mut text, cwd, &file);
     }
     if shown < count {
         let _ = write!(
@@ -86,6 +92,31 @@ fn edits(cwd: &str, mut files: Vec<FileChange>, all: bool) -> String {
         );
     }
     text
+}
+
+fn edit_row(text: &mut String, cwd: &str, file: &FileChange) {
+    let path = Path::new(&file.path)
+        .strip_prefix(cwd)
+        .ok()
+        .filter(|path| {
+            !path.as_os_str().is_empty()
+                && !path.components().any(|part| part == Component::ParentDir)
+        })
+        .and_then(Path::to_str)
+        .unwrap_or(&file.path);
+    text.push('\n');
+    push_escaped(text, path);
+    let noun = if file.edits == 1 { "edit" } else { "edits" };
+    let _ = write!(text, "  {} {noun}", file.edits);
+    if file.net_available.unwrap_or(file.net.is_some()) {
+        let _ = write!(text, "  +{} -{}", file.added, file.removed);
+    } else {
+        text.push_str("  net unavailable");
+    }
+    if !file.note.is_empty() {
+        text.push_str("\n  ");
+        push_escaped(text, &file.note);
+    }
 }
 
 pub(super) struct FileMatches {

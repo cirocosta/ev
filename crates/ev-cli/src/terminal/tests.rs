@@ -1862,6 +1862,24 @@ fn an_observer_lists_edits_without_taking_control() {
 }
 
 #[test]
+fn an_observer_reads_one_exact_recorded_patch_and_ignores_a_late_answer() {
+    let body = r#"{"files":[{"path":"/only/on/server/  --all & +.rs ","edits":1,"added":1,"net":{"hunks":[{"lines":["+chosen content"]}]}}]}"#;
+    for switch in [false, true] {
+        let text = held_workspace_read(
+            "/edits --file ./  --all & +.rs ",
+            "changes/file?path=.%2F%20%20--all%20%26%20%2B.rs%20",
+            body,
+            switch,
+        );
+        if switch {
+            assert!(text.is_none());
+        } else {
+            assert!(text.unwrap().contains("\n+chosen content"));
+        }
+    }
+}
+
+#[test]
 fn a_held_edits_listing_cannot_print_in_the_next_session() {
     assert!(
         held_workspace_read(
@@ -1875,6 +1893,39 @@ fn a_held_edits_listing_cannot_print_in_the_next_session() {
 }
 
 fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> Option<String> {
+    workspace_read_response(command, route, body, switch, 200)
+}
+
+#[test]
+fn only_an_unknown_single_file_route_reports_an_older_owner() {
+    for (reason, older) in [("unknown API route", true), ("no such session", false)] {
+        let body = serde_json::json!({"code":"not_found", "error":reason}).to_string();
+        let line = workspace_read_response(
+            "/edits --file file.rs",
+            "changes/file?path=file.rs",
+            &body,
+            false,
+            404,
+        )
+        .unwrap();
+        assert_eq!(
+            line.contains("does not support single-file"),
+            older,
+            "{line}"
+        );
+        if !older {
+            assert!(line.contains(reason), "{line}");
+        }
+    }
+}
+
+fn workspace_read_response(
+    command: &str,
+    route: &str,
+    body: &str,
+    switch: bool,
+    status: u16,
+) -> Option<String> {
     use std::os::unix::net::UnixListener;
 
     let app = test_app();
@@ -1919,10 +1970,33 @@ fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> 
     ui.draft.set("a newer draft");
     write!(
         request.get_mut(),
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status} reply\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
+
+    if status != 200 {
+        let first = results.recv_timeout(Duration::from_secs(5)).unwrap();
+        let text = match first.update {
+            Update::Print(hint) => {
+                let completion = results.recv_timeout(Duration::from_secs(5)).unwrap();
+                let Update::Finished(job) = completion.update else {
+                    panic!("expected completion")
+                };
+                assert!(job.result.unwrap().is_none());
+                hint
+            }
+            Update::Finished(job) => job.result.unwrap_err().to_string(),
+            _ => panic!("expected a hint or an ordinary error"),
+        };
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(&*ui.draft, "a newer draft");
+        assert_eq!(ui.controller, "other");
+        return Some(text);
+    }
 
     if switch {
         loop {

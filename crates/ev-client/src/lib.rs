@@ -362,6 +362,24 @@ impl Client {
         self.read_changes(session, "?view=summary")
     }
 
+    /// One recorded net patch. Relative paths use the attached session's cwd.
+    /// An unrecorded path has no row.
+    pub fn file_change(
+        &self,
+        session: &str,
+        cwd: &str,
+        path: &str,
+    ) -> Result<Option<ev_protocol::FileChange>, Error> {
+        let mut files = self.read_changes(session, &format!("/file?path={}", escape(path)))?;
+        let expected = std::path::Path::new(cwd).join(path);
+        match files.pop() {
+            Some(file) if std::path::Path::new(&file.path) != expected || !files.is_empty() => Err(
+                Error::Decode("unexpected file in single-file changes response".into()),
+            ),
+            file => Ok(file),
+        }
+    }
+
     fn read_changes(
         &self,
         session: &str,

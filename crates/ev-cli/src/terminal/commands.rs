@@ -83,8 +83,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Work",
         &[
             (
-                "/edits [--all]",
-                "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list.",
+                "/edits [--all] [--file PATH]",
+                "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list. With --file, paste a listed path to read its recorded net patch. Use --all --file for up to 1,024 retained rows that wrap.",
             ),
             (
                 "/plan [on|off|implement]",
@@ -809,6 +809,12 @@ impl Ui<'_> {
                 Err(reason) => return self.print(&reason),
             },
             ["/files", _, ..] => return self.search_files(text),
+            ["/edits", ..] if let Some(path) = text.strip_prefix("/edits --file ") => {
+                return self.show_edit(text, path, false);
+            }
+            ["/edits", ..] if let Some(path) = text.strip_prefix("/edits --all --file ") => {
+                return self.show_edit(text, path, true);
+            }
             ["/edits"] | ["/edits", "--all"] => return self.list_edits(text, words.len() == 2),
             ["/queue", "edit"] => return self.edit_queue(None),
             ["/queue", "edit", id] => return self.edit_queue(Some(id)),

@@ -1368,6 +1368,16 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
     assert_eq!(changes["files"][0]["path"], expected, "{changes}");
     assert_eq!(changes["files"][0]["added"], 1, "{changes}");
 
+    assert_eq!(session.file_change(&expected), changes);
+    // a recorded name now pointing outside the server copy is no longer readable.
+    let saved = volume.join("saved.md");
+    let recorded = volume.join("notes.md");
+    fs::rename(&recorded, &saved).unwrap();
+    std::os::unix::fs::symlink(instance.join("notes.md"), &recorded).unwrap();
+    assert_eq!(session.file_change(&expected), json!({"files":[]}));
+    fs::remove_file(&recorded).unwrap();
+    fs::rename(saved, recorded).unwrap();
+
     // closing brings back what the turn's copy lacks and frees the
     // directory with the pod.
     let late = session.toolset().execute(
