@@ -87,6 +87,9 @@ pub struct ShownRow<'a> {
     /// The prepared revision that the layout showed.
     #[cfg(feature = "native-measure")]
     pub prepared_revision: Option<u32>,
+    /// The shaping width of the chunk that actually painted.
+    #[cfg(any(feature = "probe", feature = "native-measure"))]
+    pub prepared_width: Option<f32>,
 }
 
 /// A row as the surface sees it. Cheap to clone: the application's row

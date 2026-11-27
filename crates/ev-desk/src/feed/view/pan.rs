@@ -251,6 +251,7 @@ impl FeedTab {
     pub(crate) fn diagram_header_controls(
         &mut self,
         ui: &mut ev_ui::Ui,
+        layout_width: Option<f32>,
         retirement: TileRetirement<'_>,
     ) {
         use ev_ui::{Align, Anchor, Sizing, Style};
@@ -258,7 +259,9 @@ impl FeedTab {
         let feed = Id::new("feed");
         for n in 0..self.diagram_headers.len() {
             let header = self.diagram_headers[n];
-            if ui.input().scale != header.scale {
+            if ui.input().scale != header.scale
+                || layout_width.is_some_and(|width| (header.width - width).abs() >= 0.01)
+            {
                 continue;
             }
             let surface = self.view.surface();
@@ -286,7 +289,8 @@ impl FeedTab {
                     offset: Point::new(rect.x, row.y - area.y + rect.y),
                 };
                 let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
-                let response = ui.painted_button(id, label, anchor, (feed, header.width), &style);
+                let width_guard = layout_width.is_none().then_some(header.width);
+                let response = ui.painted_button(id, label, anchor, (feed, width_guard), &style);
                 // Expand establishes the modal barrier in pre-input, like the canvas press.
                 if action < 2
                     && response.clicked()
@@ -525,14 +529,23 @@ impl FeedTab {
 
     // preserve layer order within one visible row traversal
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn paint_panned(&mut self, cx: &mut PaintCx, retirement: TileRetirement<'_>) {
+    pub(crate) fn paint_panned(
+        &mut self,
+        cx: &mut PaintCx,
+        layout_width: Option<f32>,
+        prepared: bool,
+        retirement: TileRetirement<'_>,
+    ) {
         let start = cx.frame().image_draws().len();
         let factor = cx.scale().0;
         let pictures = &self.prepare.pictures;
         let pans = &mut self.pans;
         let waker = &self.waker;
-        self.view
-            .paint_with(cx, |surface, id, chunk, frame, row_slot| {
+        self.view.paint_with_layout_width(
+            cx,
+            layout_width,
+            prepared,
+            |surface, id, chunk, frame, row_slot| {
                 let Some(content) = chunk.image_content() else {
                     frame.draw(chunk, row_slot);
                     return;
@@ -612,7 +625,8 @@ impl FeedTab {
                         }
                     }
                 }
-            });
+            },
+        );
         self.update_active_pans(retirement);
         let pictures = &self.prepare.pictures;
         // sample appended keys before the renderer can demand them.

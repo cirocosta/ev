@@ -360,7 +360,8 @@ impl MdPreview {
         };
         if self.declared_content {
             self.view.paint(cx);
-            if self.code_headers.track(self.view.surface()) {
+            let surface = self.view.surface();
+            if self.code_headers.track(surface, surface.shown_viewport()) {
                 cx.request_frame();
             }
         }

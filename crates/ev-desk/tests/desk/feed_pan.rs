@@ -63,6 +63,92 @@ fn pinch(rig: &mut Rig, point: (f32, f32), amount: f32, phase: Phase) {
 }
 
 #[test]
+fn zoomed_inline_detail_follows_the_divider_clip_without_rebuilding_the_row() {
+    use crate::divider_wrap::{grip, pointer};
+    use ev_host::PointerKind;
+    use std::time::Duration;
+
+    let text = journal(&[("draw it", WIDE)]);
+    let neighbor = journal(&[("other pane", "plain text")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &neighbor)]);
+    let owner = rig.desk().active_key().unwrap().clone();
+    let pane = rig.desk().panes().command();
+    rig.resize(1700.0, 760.0);
+    rig.desk()
+        .open_session_beside(pane, &ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.desk().open_session(&owner);
+    rig.nudge();
+    rig.settle("split diagram", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.view().surface().shown_rows().any(|r| {
+                r.chunk
+                    .is_some_and(|c| c.hit_rect(Hit::Source.id()).is_some())
+            })
+        })
+    });
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump();
+    let before = canvas(&mut rig);
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    let overview: Vec<_> = images(&rig, before.1)
+        .iter()
+        .map(|(im, _)| im.key)
+        .collect();
+    assert_ne!(overview.as_slice(), []);
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let entered = gate.entered();
+    let point = (before.1.x + 150.0, before.1.y + 23.0);
+    pinch(&mut rig, point, 3.0, Phase::Began);
+    pinch(&mut rig, point, 0.0, Phase::Ended);
+    gate.wait_entered(entered);
+    let start = grip(&rig, pane);
+    let draw_keys = |rig: &Rig| -> Vec<_> {
+        images(rig, before.1)
+            .into_iter()
+            .map(|(im, _)| im.key)
+            .collect()
+    };
+    let first = draw_keys(&rig);
+    assert!(first.iter().any(|key| overview.contains(key)));
+    let tile_state = |rig: &mut Rig| rig.desk().feed().unwrap().diagram_tile_storage(true);
+    let initial = tile_state(&mut rig);
+    pointer(&mut rig, PointerKind::Down, start, 0.0);
+    pointer(&mut rig, PointerKind::Moved, start, -1.0);
+    assert_eq!(draw_keys(&rig), first);
+    assert_eq!(tile_state(&mut rig).1, initial.1);
+    pointer(&mut rig, PointerKind::Moved, start, -105.0);
+    assert_eq!(canvas(&mut rig), before);
+    let crossed = tile_state(&mut rig);
+    assert!(
+        crossed.1 < initial.1,
+        "the moving clip crosses a detail tile boundary"
+    );
+    assert!(draw_keys(&rig).iter().any(|key| overview.contains(key)));
+    pointer(&mut rig, PointerKind::Moved, start, -1.0);
+    assert_eq!(draw_keys(&rig), first);
+    assert_eq!(tile_state(&mut rig).1, initial.1);
+    let frames = rig.script.handler().stats().frames;
+    gate.hold(false);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.settle("inline detail completed during drag", |desk| {
+        desk.pictures_pending() == 0
+    });
+    assert!(rig.script.handler().stats().frames > frames);
+    let final_keys = draw_keys(&rig);
+    assert!(final_keys.iter().any(|key| !overview.contains(key)));
+    assert!(final_keys.iter().any(|key| overview.contains(key)));
+    assert_eq!(canvas(&mut rig), before);
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    eprintln!(
+        "held inline tile storage initial={initial:?} crossed={crossed:?} returned={:?}",
+        tile_state(&mut rig)
+    );
+    pointer(&mut rig, PointerKind::Up, start, -1.0);
+    rig.pump();
+}
+
+#[test]
 fn held_known_size_inline_tiles_present_on_completion_without_input_or_row_rebuild() {
     let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", WIDE)]));
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));

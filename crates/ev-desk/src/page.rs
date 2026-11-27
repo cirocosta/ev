@@ -680,7 +680,7 @@ impl Desk {
                 if let Some((order, text)) = tab.data.copy_code_controls(ui, &mut self.float_marks) {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
-                tab.data.diagram_header_controls(ui, self.md_retirement.tiles(self.wiring.hub()));
+                tab.data.diagram_header_controls(ui, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
                 tab.data.pan_controls(ui, &mut self.float_marks, self.md_retirement.tiles(self.wiring.hub()));
                 recall = tab.data.recall_controls(ui, &self.styles);
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
@@ -869,6 +869,26 @@ impl Desk {
         self.icons.paint_clipped(cx, &self.marks, &self.mark_clips);
     }
 
+    // Stage every affected surface before publishing any of them. The old
+    // presentation remains usable until the pool has each visible row ready.
+    fn prepare_transcript_release(&mut self, cx: &PaintCx) -> bool {
+        let mut ready = true;
+        for &resource in &self.workbench.visible {
+            if let Resource::Session(serial) = resource
+                && let Some(width) = self.workbench.transcript_width(serial)
+                && let Some(index) = self.tabs.find_serial(serial)
+                && let Some(tab) = self.tabs.get_mut(index)
+                && let Some(rect) = tab.data.view().visible_rect(cx)
+                && width.to_bits() != rect.w.to_bits()
+            {
+                let view = tab.data.view();
+                view.stage_reflow(cx, rect);
+                ready &= view.reflow_ready();
+            }
+        }
+        ready
+    }
+
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
         if self.sidebar_open {
             self.sidebar.view().paint(cx);
@@ -884,6 +904,8 @@ impl Desk {
         }
         self.reconcile_refinement_owners();
         if !self.covered() {
+            let releasing = self.workbench.transcript_releasing;
+            let ready = releasing && self.prepare_transcript_release(cx);
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {
                     continue;
@@ -895,12 +917,35 @@ impl Desk {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             if let Some(tab) = self.tabs.get_mut(index) {
-                                tab.data
-                                    .paint_panned(cx, self.md_retirement.tiles(self.wiring.hub()));
+                                let held = self.workbench.transcript_width(serial);
+                                let mut prepared = false;
+                                let held = if releasing || held.is_none() {
+                                    let width = tab.data.view().visible_rect(cx).map(|rect| rect.w);
+                                    if releasing {
+                                        prepared = held.zip(width).is_some_and(|(old, new)| {
+                                            old.to_bits() != new.to_bits()
+                                        });
+                                        if ready && prepared {
+                                            tab.data.view().commit_reflow();
+                                        }
+                                        None
+                                    } else {
+                                        self.workbench.hold_transcript_width(serial, width)
+                                    }
+                                } else {
+                                    held
+                                };
+                                tab.data.paint_panned(
+                                    cx,
+                                    held,
+                                    prepared,
+                                    self.md_retirement.tiles(self.wiring.hub()),
+                                );
                                 if let Some(draft) = tab.data.composer.draft.as_mut() {
                                     draft.paint(cx, self.draft_frames);
                                 }
-                                if let Some(rect) = tab.data.view().rect(cx)
+                                if (!prepared || ready)
+                                    && let Some(rect) = tab.data.view().rect(cx)
                                     && tab.data.after_paint(rect, cx.scale())
                                 {
                                     cx.request_frame();
@@ -918,6 +963,9 @@ impl Desk {
                         }
                     }
                 }
+            }
+            if ready {
+                self.workbench.finish_transcript_release();
             }
         }
     }

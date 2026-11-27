@@ -87,6 +87,52 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         layout
     }
 
+    /// Stages a width change without replacing the last presented rows.
+    /// Only the pool prepares the new width, so calling this for several
+    /// surfaces does not multiply the frame's synchronous prepare budget.
+    pub(crate) fn stage_reflow(&mut self, viewport: Rect, scale: Scale) {
+        self.sync_layout_inputs(viewport, scale);
+        let scroll = self.resolve_scroll();
+        self.pick_view(scroll);
+        self.dirty = true;
+        self.schedule(0);
+    }
+
+    /// Checks the live atlas as well as the staged rows. A worker result
+    /// does not change readiness until the next staging pass absorbs it.
+    pub(crate) fn reflow_ready(&self) -> bool {
+        self.survey().2 == 0
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // same diagnostics as ordinary layout
+    pub(crate) fn commit_reflow(&mut self) -> SurfaceLayout {
+        let scroll = self.settle();
+        self.pick_view(scroll);
+        self.present();
+        self.pool.apply(&mut self.batch);
+        self.last = SurfaceLayout {
+            needs_frame: false,
+            content_height: self.index.total() as f32,
+            scroll: scroll as f32,
+            rows_in_view: self.view.cursor.map_or(0..0, |c| c.index()..self.view.end),
+            visible_rows: u32::try_from(self.shown.len()).expect("visible row count"),
+            placeholders: 0,
+        };
+        self.last.clone()
+    }
+
+    /// Relocates a held presentation if the last mouse-up also moved its node.
+    pub(crate) fn move_presentation(&mut self, rect: Rect) {
+        let dx = rect.x - self.shown_view.x;
+        let dy = rect.y - self.shown_view.y;
+        if dx != 0.0 || dy != 0.0 {
+            self.shown_view = self.shown_view.translate(dx, dy);
+            for row in &mut self.shown {
+                row.rect = row.rect.translate(dx, dy);
+            }
+        }
+    }
+
     /// Clears an empty presentation without preparing or scheduling rows.
     /// The anchor and indexed chunks remain for the next visible layout.
     #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
@@ -516,6 +562,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             chunk: s.held.as_ref().map(|h| &h.chunk),
             #[cfg(feature = "native-measure")]
             prepared_revision: s.held.as_ref().map(|h| h.rev),
+            #[cfg(any(feature = "probe", feature = "native-measure"))]
+            prepared_width: s.held.as_ref().map(|h| f32::from_bits(h.width)),
         })
     }
 

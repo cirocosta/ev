@@ -46,7 +46,11 @@ struct CodeHeader {
 impl CodeHeader {
     /// The header's float rectangle relative to the surface, when fully visible.
     fn position(&self, row: Rect, area: Rect) -> Option<Rect> {
-        let x = row.x - area.x + self.action_right - CODE_ACTION_INSET - CODE_ACTION_SIZE;
+        let mut x = row.x - area.x + self.action_right - CODE_ACTION_INSET - CODE_ACTION_SIZE;
+        if x + CODE_ACTION_SIZE > area.w && row.w > area.w {
+            // keep the button inside the live pane when the held header is cut off.
+            x -= row.w - area.w;
+        }
         let y = row.y - area.y + self.local.y + CODE_ACTION_INSET;
         (x >= 0.0
             && y >= 0.0
@@ -65,8 +69,8 @@ impl CodeHeaders {
     pub(crate) fn track<L: RowList, P: Prepare<Row = L::Row>>(
         &mut self,
         surface: &Surface<L, P>,
+        area: Rect,
     ) -> bool {
-        let area = surface.shown_viewport();
         let visible = surface.shown_rows().filter_map(|shown| {
             let chunk = shown.chunk?;
             let local = chunk.hit_rect(CODE_HEADER)?;

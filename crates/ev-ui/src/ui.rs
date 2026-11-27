@@ -559,12 +559,13 @@ impl Ui<'_> {
 
     /// Adds keyboard access to an already painted pointer target. The
     /// button keeps its exact anchor and only accepts keys when fully visible.
+    /// Pass no width when row wrapping is held independently of the clip.
     pub fn painted_button(
         &mut self,
         id: Id,
         label: &str,
         anchor: Anchor,
-        surface: (Id, f32),
+        surface: (Id, impl Into<Option<f32>>),
         style: &Style,
     ) -> Response {
         let flags = flag::FOCUS | flag::PAINTED_BUTTON | flag::PASS_POINTER | flag::PASS_WHEEL;
@@ -577,7 +578,7 @@ impl Ui<'_> {
             .floats
             .last_mut()
             .expect("button float")
-            .painted_width = Some(surface.1);
+            .painted_width = surface.1.into();
         let response = self.core.response(at);
         self.core.close();
         response

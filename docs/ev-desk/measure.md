@@ -73,6 +73,48 @@ frames in that gesture.
 Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
 draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
 
+## Workbench divider release replay
+
+The headless cases `divider_wrap::` and
+`feed_pan::zoomed_inline_detail_follows_the_divider_clip_without_rebuilding_the_row`
+exercise the real Desk with a scripted host. They do not measure Metal
+presentation or provide native screenshots. Use a visible Mac for those:
+
+```sh
+cargo build --locked --release -p ev-desk --features native-measure
+EV_DESK_WINDOW=1500x780 target/release/ev-view showcase \
+  --sessions 40 --follows 2 --replay 300 --events 50 --summary-changes 0
+```
+
+The showcase uses seed 1 and rich synthetic history. Stop live output or use
+frozen history for comparisons. Put the two transcripts side by side, with a
+long wrapped answer and a Mermaid or code header in each pane. Scroll each to
+a reading row away from the tail. Save the checkout SHA, window/pane sizes,
+scale, display refresh rate, and the two initial row anchors. Take native
+screenshots at rest, held with the left pane narrowed by about 100 points, and
+after mouse-up. Check the visible header's right-edge control, including its
+hit target, as well as the wrap.
+
+For the cold run, start fresh and first release at a pair of widths never
+presented before. For the warm control, move out and back to the initial,
+already prepared widths before releasing. Use the `native-measure` draw
+collector in `ev-ui::selection_measure` and join the recorded pane paint
+metadata by draw serial. Time from mouse-up in the host clock to the first
+Metal-reported presentation with both panes at the final width and no
+missing or wrong-width visible chunk. Count intermediate held and mixed
+presentations separately. Record anchor row/offset, inline and pool prepares,
+and missing presentation timestamps. A geometry update is not a presentation.
+
+For the inline Mermaid control, zoom the inline diagram before pressing the
+divider (do not open the modal). With the overview ready and a detail load
+gated, move a little within one demand set, across a tile boundary, then back.
+Release the load with the pointer still held and stationary. Record Metal gaps,
+row drift, tile admission/retirement and load counts separately. The overview
+should remain visible; newly ready detail should appear without more input.
+The deterministic headless fixture uses a 1700×760 window and divider offsets
+of −1, −105 and −1 points; on the Mac, choose offsets from the observed tile
+boundary rather than assuming identical font metrics.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,

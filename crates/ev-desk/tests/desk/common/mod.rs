@@ -152,15 +152,20 @@ impl Rig {
             .clone();
         let renderer =
             NullRenderer::new(arena.clone(), heap, atlas.clone()).with_images(images.clone());
-        let pool = Arc::new(Pool::inline(
-            Arc::clone(&shaper),
-            atlas.clone(),
-            arena.clone(),
-        ));
+        let mut pool = None;
         let links = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = Arc::clone(&links);
         // the data plane needs the host's waker before the driver exists
         let mut script = Script::with_waker(|waker| {
+            let wake = waker.clone();
+            let prepares = Arc::new(Pool::new(
+                0,
+                shaper.clone(),
+                atlas.clone(),
+                arena.clone(),
+                Arc::new(move || wake.wake()),
+            ));
+            pool = Some(prepares.clone());
             let waker = match notifications {
                 Some(notifications) => notifications.observe(waker),
                 None => waker,
@@ -170,7 +175,7 @@ impl Rig {
                 shapes: Arc::new(ShapeCache::new(1 << 22)),
                 atlas: atlas.clone(),
                 arena: arena.clone(),
-                pool: Arc::clone(&pool),
+                pool: prepares,
                 scale: 2.0,
                 waker,
                 appearance: Appearance::Dark,
@@ -206,7 +211,7 @@ impl Rig {
             script,
             window,
             firehose,
-            pool,
+            pool: pool.expect("the driver created its prepare pool"),
             images,
             atlas,
             links,
@@ -224,8 +229,8 @@ impl Rig {
     pub fn pump(&mut self) -> u32 {
         let mut drawn = 0;
         for _ in 0..400 {
-            self.script.wake_pending();
             self.pool.run_pending(usize::MAX);
+            self.script.wake_pending();
             if !self.script.frame(self.window) {
                 break;
             }
