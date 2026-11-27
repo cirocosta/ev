@@ -6,6 +6,8 @@ import XCTest
 /// - `EV_GITHUB_FIXTURE`: `url,token` of a server on
 ///   scripts/github-fixture.py, started with `--slow 4 --lag 8 --drop`.
 ///   Fixture evidence.
+/// - `EV_GITHUB_LABEL_FIXTURE`: `url,token` of a label-capable server on
+///   scripts/github-fixture.py with `--reject-pull-labels-once`.
 /// - `EV_GITHUB_COUNTS_GATE`: path passed to the fixture's `--hold-counts`.
 /// - `EV_GITHUB_LEGACY`: `url,token` of a disposable older API 9 server
 ///   with its own GitHub fixture and with repository views and uploads absent.
@@ -460,4 +462,79 @@ private func assertLastCommentClearsToolbar(in app: XCUIApplication) {
     XCTAssertTrue(comment.exists)
     XCTAssertFalse(comment.frame.isEmpty)
     XCTAssertLessThanOrEqual(comment.frame.maxY, toolbar.frame.minY, "The last comment clears the toolbar")
+}
+
+extension GitHubTests {
+    func testIssueLabelsCanBeAddedAndTheLastOneRemoved() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_LABEL_FIXTURE", name: "labels")
+        open(app, repository: "app")
+        app.buttons["github-issues"].tap()
+        app.buttons["item-7"].tap()
+        let labels = app.staticTexts["github-item-labels"]
+        let apply = app.buttons["confirm-github-labels"]
+        let bug = app.buttons["github-label-bug"]
+
+        app.buttons["item-actions"].tap()
+        app.buttons["edit-issue-labels"].tap()
+        XCTAssertTrue(bug.waitForExistence(timeout: 10))
+        XCTAssertFalse(bug.isSelected)
+        bug.tap()
+        XCTAssertTrue(bug.isSelected)
+        keep("issue-label-picker")
+        apply.tap()
+        XCTAssertTrue(labels.waitForExistence(timeout: 10))
+        XCTAssertTrue(labels.label.contains("bug"))
+
+        app.buttons["item-actions"].tap()
+        app.buttons["edit-issue-labels"].tap()
+        XCTAssertTrue(bug.waitForExistence(timeout: 10))
+        XCTAssertTrue(bug.isSelected)
+        bug.tap()
+        apply.tap()
+        XCTAssertTrue(labels.waitForNonExistence(timeout: 10))
+    }
+
+    func testLabeledPullKeepsItsNumberAndRepairsOnlyTheMissingLabel() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_LABEL_FIXTURE", name: "labels")
+        open(app, repository: "app")
+        let new = app.buttons["github-new-pull"]
+        new.tap()
+        let choose = app.buttons["choose-pull-labels"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        let docs = app.buttons["github-label-documentation"]
+        XCTAssertTrue(docs.waitForExistence(timeout: 10))
+        docs.tap()
+        app.buttons["confirm-github-labels"].tap()
+        XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 5))
+        keep("new-pull-labels")
+        let head = app.textFields["composer-head"]
+        head.tap()
+        head.typeText("ios/label-test")
+        let title = app.textFields["composer-title"]
+        title.tap()
+        title.typeText("Verify label recovery")
+        app.buttons["composer-send"].tap()
+
+        let review = app.buttons["Review Labels"]
+        XCTAssertTrue(review.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["composer-send"].exists)
+        keep("created-pull-with-pending-labels")
+        app.buttons["Close"].firstMatch.tap()
+        new.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        review.tap()
+        XCTAssertTrue(docs.waitForExistence(timeout: 10))
+        XCTAssertTrue(docs.isSelected)
+        XCTAssertFalse(app.buttons["github-label-bug"].exists)
+        app.buttons["confirm-github-labels"].tap()
+        XCTAssertTrue(app.staticTexts["github-item-title"].waitForExistence(timeout: 20))
+        XCTAssertEqual(app.staticTexts["github-item-title"].label, "Verify label recovery")
+        XCTAssertTrue(app.staticTexts["github-item-labels"].label.contains("documentation"))
+        keep("labeled-pull-receipt")
+    }
 }
