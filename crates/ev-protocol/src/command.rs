@@ -27,6 +27,8 @@ pub enum Command {
     Claim(Empty),
     #[serde(rename = "input.submit")]
     Input(InputCommand),
+    #[serde(rename = "input.submit_plan")]
+    PlanInput(PlanInputCommand),
     /// Runs one command explicitly submitted by the session controller.
     #[serde(rename = "shell.run")]
     Shell(ShellCommand),
@@ -109,6 +111,13 @@ pub struct InputCommand {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanInputCommand {
+    pub lineage: String,
+    pub input: InputCommand,
+}
+
 impl From<InputCommand> for crate::Input {
     fn from(value: InputCommand) -> Self {
         Self {

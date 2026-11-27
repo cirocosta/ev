@@ -1999,7 +1999,37 @@ impl Session {
             counted: self.counted.clone(),
         })
     }
-    pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
+    pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
+        self.submit_input(client, input, None)
+    }
+
+    pub fn submit_plan_input(
+        self: &Arc<Self>,
+        client: &str,
+        input: Input,
+        lineage: &str,
+    ) -> Result<()> {
+        if input.implementation.is_some()
+            || input.plan_revision.is_some()
+            || input.review.is_some()
+            || input.resume.is_some()
+            || input.voice.is_some()
+            || input.compact
+            || (input.text.trim().is_empty() && input.attachments.is_empty())
+        {
+            return Err(SessionError::invalid(
+                "Plan input requires ordinary nonempty input",
+            ));
+        }
+        self.submit_input(client, input, Some(lineage))
+    }
+
+    fn submit_input(
+        self: &Arc<Self>,
+        client: &str,
+        mut input: Input,
+        lineage: Option<&str>,
+    ) -> Result<()> {
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
         input
@@ -2054,8 +2084,18 @@ impl Session {
             self.check_provider_compacts(&provider)?;
         }
         let mut owner = lock(&self.inner);
+        let check_lineage = |owner: &Inner| {
+            if lineage.is_some_and(|expected| expected != owner.journal.lineage) {
+                Err(SessionError::conflict(
+                    "the Plan input belongs to another journal",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_lineage(&owner)?;
         if let Some(seq) = owner.state.view.input_source(&input.id) {
-            return resubmitted(&owner, seq, &input);
+            return resubmitted_input(&owner, seq, &input, lineage.is_some());
         }
         if input.compact {
             check_compact_request(&owner)?;
@@ -2064,8 +2104,19 @@ impl Session {
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
+        check_lineage(&owner)?;
         if let Some(seq) = owner.state.view.input_source(&input.id) {
-            return resubmitted(&owner, seq, &input);
+            return resubmitted_input(&owner, seq, &input, lineage.is_some());
+        }
+        if lineage.is_some()
+            && !owner
+                .state
+                .view
+                .planning
+                .as_ref()
+                .is_some_and(|mode| mode.enabled)
+        {
+            return Err(SessionError::conflict("Plan mode is no longer on"));
         }
         // any input clears a pause, so a resume may find its turn no longer
         // paused; a retry of the one that cleared it returned above.
@@ -2087,13 +2138,11 @@ impl Session {
         if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
             return Err(SessionError::steer_turn_mismatch());
         }
-        self.append(
-            &mut owner,
-            "input",
-            "input",
-            json!(input),
-            AppendClass::Normal,
-        )?;
+        let mut record = json!(input);
+        if lineage.is_some() {
+            record["plan_only"] = json!(true);
+        }
+        self.append(&mut owner, "input", "input", record, AppendClass::Normal)?;
         self.changed.notify_all();
         drop(owner);
         self.start_turn();
@@ -3133,11 +3182,20 @@ fn check_compact_request(owner: &Inner) -> Result<()> {
 }
 
 fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
+    resubmitted_input(owner, seq, input, false)
+}
+
+fn resubmitted_input(owner: &Inner, seq: u64, input: &Input, plan_only: bool) -> Result<()> {
     let recorded = usize::try_from(seq - 1)
         .ok()
         .and_then(|index| owner.journal.records(index).next())
         .unwrap_or_default();
     let recorded = &recorded["input"];
+    if plan_only && (recorded["plan_only"] != true || text(recorded, "id") != input.id) {
+        return Err(SessionError::conflict(
+            "this input id did not record a Plan-only input",
+        ));
+    }
     if text(recorded, "id") != input.id {
         // generated input cannot be an exact retry of saved-plan work.
         if input.implementation.is_some() || input.plan_revision.is_some() {

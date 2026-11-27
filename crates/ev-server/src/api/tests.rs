@@ -6278,6 +6278,105 @@ async fn planning_receipt_names_the_owner_journal_even_without_an_append() {
 }
 
 #[tokio::test]
+async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
+    let (root, app) = fixture(true);
+    let id = "cccccccccccccccccccccccccccccccc";
+    assert!(
+        request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":root.path()}).to_string()
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    let path = format!("/v1/sessions/{id}/commands");
+    let on = r#"{"type":"planning.set","enabled":true}"#;
+    let off = r#"{"type":"planning.set","enabled":false}"#;
+    let receipt = value(request(app.clone(), "POST", &path, on).await).await;
+    let input = json!({"id":"dddddddddddddddddddddddddddddddd","text":"draft","mode":"queue"});
+    let guarded =
+        json!({"type":"input.submit_plan","lineage":receipt["lineage"],"input":input}).to_string();
+    // Stage the POST while Plan is on, but release it only after the owner turns Plan off.
+    let held = request(app.clone(), "POST", &path, &guarded);
+    assert_eq!(
+        request(app.clone(), "POST", &path, off).await.status(),
+        StatusCode::OK
+    );
+    let owner = app.sessions.get(id).unwrap();
+    let before = owner.last_seq();
+    assert_eq!(held.await.status(), StatusCode::CONFLICT);
+    assert_eq!(owner.last_seq(), before);
+    assert_eq!(
+        request(app.clone(), "POST", &path, on).await.status(),
+        StatusCode::OK
+    );
+    let wrong = json!({"type":"input.submit_plan","lineage":"other","input":input}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &wrong).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &guarded).await.status(),
+        StatusCode::OK
+    );
+    // The fixture has no model, so withdraw the queued input before switching.
+    let _ = request(
+        app.clone(),
+        "POST",
+        &path,
+        r#"{"type":"input.discard","input":"dddddddddddddddddddddddddddddddd"}"#,
+    )
+    .await;
+    let _ = request(app.clone(), "POST", &path, r#"{"type":"turn.interrupt"}"#).await;
+    for _ in 0..100 {
+        if request(app.clone(), "POST", &path, off).await.status() == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        request(app.clone(), "POST", &path, off).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &guarded).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &wrong).await.status(),
+        StatusCode::CONFLICT
+    );
+    let mut ordinary = input.clone();
+    ordinary["id"] = json!("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+    let ordinary_guarded =
+        json!({"type":"input.submit_plan","lineage":receipt["lineage"],"input":ordinary})
+            .to_string();
+    ordinary["type"] = json!("input.submit");
+    let ordinary = ordinary.to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &ordinary)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &path, &ordinary)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app, "POST", &path, &ordinary_guarded)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
 async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits() {
     let (root, app) = fixture(true);
     let id = "cccccccccccccccccccccccccccccccc";
