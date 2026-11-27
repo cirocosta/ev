@@ -1,3 +1,4 @@
+mod file_picker;
 mod queue_edit;
 mod resume_search;
 
@@ -1790,6 +1791,19 @@ fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
         ui.draft.insert("!");
         assert_eq!(&*ui.draft, format!("{}! ", command.trim_end()));
     }
+    ui.draft.set("draft text");
+    ui.key(KeyCode::Left.into()).unwrap();
+    ui.key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("file");
+    ui.key(KeyCode::Enter.into()).unwrap();
+    assert_eq!(
+        &*ui.file_picker.as_ref().unwrap().line,
+        "request queue is full"
+    );
+    ui.key(KeyCode::Esc.into()).unwrap();
+    ui.paste("!");
+    assert_eq!(&*ui.draft, "draft tex!t");
     release.send(()).unwrap();
 }
 

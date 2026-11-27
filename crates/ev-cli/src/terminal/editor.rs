@@ -510,7 +510,7 @@ impl Layout {
             "> "
         };
         // the draft is what is being edited, so it keeps at least half the line.
-        let mut prompt = fit(
+        let prompt = fit(
             if prompt.len() <= WINDOW_SIDE_BYTES && prompt.width() * 2 <= budget {
                 prompt
             } else {
@@ -518,6 +518,19 @@ impl Layout {
             },
             budget,
         );
+        Self::with_label(draft, prompt, status, columns, rows, idle_message)
+    }
+
+    pub(super) fn with_label(
+        draft: &Draft,
+        mut prompt: String,
+        status: &str,
+        columns: usize,
+        rows: u16,
+        idle_message: bool,
+    ) -> Self {
+        use unicode_width::UnicodeWidthStr as _;
+        let budget = columns.saturating_sub(1);
         let view = draft.view(columns.saturating_sub(prompt.width()));
         let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
         let status = if rows > 1 {

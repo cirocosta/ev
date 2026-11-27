@@ -1059,6 +1059,27 @@ try:
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear selected input')
+        name = 'picker-café\n\x1b[2J\u202e.rs'
+        with open(os.path.join(root, name), 'w'):
+            pass
+        # The directory listing supplies the spelling on this filesystem.
+        name = next(n for n in os.listdir(root) if n.startswith('picker-caf'))
+        spelling = name.replace('\n', r'\n').replace('\x1b', r'\u{1b}').replace('\u202e', r'\u{202e}')
+        start = len(raw)
+        os.write(master, b'left  right\x01' + b'\x1b[C' * 5 + b'\x14')
+        wait_for(lambda: line().strip() == 'file>', 'file query at a middle caret')
+        os.write(master, b'picker-caf\r')
+        wait_for(lambda: line().strip() == '1/1> ' + spelling, 'complete printable file choice')
+        assert_committed()
+        os.write(master, b'\r')
+        wait_for(lambda: line().strip() == '> left ' + spelling + ' right', 'insert only the path')
+        os.write(master, b'!')
+        wait_for(lambda: line().strip() == '> left ' + spelling + '! right', 'caret after inserted path')
+        assert b'\x1b[2J' not in raw[start:] and name.encode() not in raw[start:]
+        assert controller() == 'observer-qa'
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear inserted path')
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
                             ('effort', b'ev: effort: provider default'), ('status', b'Reported tokens (ended turns)'),
                             ('help', b'Commands:'), ('help /close', b'Closes this session'),

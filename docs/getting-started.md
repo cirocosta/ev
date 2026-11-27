@@ -199,6 +199,7 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Esc | Denies a pending approval; otherwise interrupts the running turn. |
 | Up, Down | Recalls earlier inputs of this client, up to 100. |
 | Ctrl-R | Searches those inputs for the text you type. In search, Ctrl-R or Up shows an older match and Down shows a newer one. Enter selects the match for editing. Esc or Ctrl-C returns to your draft. |
+| Ctrl-T | Inserts a workspace path at the cursor. Type part of the path and press Enter to search the attached server. Use Up/Down to select a match and Enter to insert it. Esc or Ctrl-C returns to the draft. Observers can use the picker. |
 | Ctrl-C | Clears the draft. On an empty draft, detaches. |
 | Ctrl-D | On an empty draft, detaches. |
 | Ctrl-Z | Suspends the client, as in a shell. |
@@ -207,7 +208,14 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-W or Alt-Backspace | Cuts the word before the cursor. |
 | Alt-D | Cuts the word after the cursor. |
 | Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
-| Ctrl-Y | Inserts the last cut at the cursor. The draft and history search share one cut buffer in this running client. |
+| Ctrl-Y | Inserts the last cut at the cursor. The draft and search queries share one cut buffer in this running client. |
+
+The path picker shows up to eight matches. A `+` after the count means more
+paths matched. `partial` means the server returned an incomplete listing.
+For pod sessions, the picker searches the server copy of the workspace.
+Use Left, Right, Home, or End to inspect a long path. Enter inserts the
+whole path. Spaces and ordinary Unicode characters are inserted literally.
+Backslashes, control characters, and directional marks use printable escapes.
 
 When a draft is wider than the terminal, the idle prompt shows where more
 text is hidden. `«` means left, `»` means right, and `↔` means both.
@@ -236,7 +244,7 @@ it. Enter runs the command.
 | Command | Effect |
 | --- | --- |
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
-| `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path into your next prompt. For a pod, the search uses the server copy. |
+| `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path from the list, or use Ctrl-T to insert one while composing. For a pod, both use the server copy. |
 | `/edits [--all]` | Lists up to eight files with recorded edits in this session, in first-edit order. Each row shows the edit count and net lines added and removed when available. Observers can read the list. Use `--all` for every file. |
 | `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
 | `/queue edit [ID]` | Withdraws the latest waiting message sent by this terminal, or one with the given full input ID. The recorded withdrawal returns the message to an empty input prompt. Submitting it again gives it a new queue position. |

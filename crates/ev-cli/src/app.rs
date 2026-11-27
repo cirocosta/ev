@@ -83,7 +83,10 @@ pub fn run(input: &[String]) -> Result<()> {
         "remote" => App::remote(rest),
         "pair" => crate::pair::run(rest),
         "view" => App::view(rest),
-        crate::login_path::REFRESH => Ok(crate::login_path::refresh(&Paths::find()?.state)?),
+        crate::login_path::REFRESH => Ok(crate::login_path::refresh(
+            &Paths::find()?.state,
+            rest == ["--notify-ready"],
+        )?),
         "dictate" => crate::dictate::run(rest),
         "ask" => App::ask(rest),
         // its exit status 1 means no, so failures take another, and only
