@@ -194,8 +194,9 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-C | Clears the draft. On an empty draft, detaches. |
 | Ctrl-D | On an empty draft, detaches. |
 | Ctrl-Z | Suspends the client, as in a shell. |
-| Ctrl-A, Ctrl-E | Moves to the start or end of the line. |
-| Ctrl-W, Ctrl-U, Ctrl-K | Deletes the word before the cursor, the text before it, or the text after it. |
+| Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
+| Ctrl-W | Deletes the word before the cursor. |
+| Ctrl-U, Ctrl-K | Deletes to the start or end of the current line. At that boundary, deletes the adjacent newline to join the lines. |
 
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
