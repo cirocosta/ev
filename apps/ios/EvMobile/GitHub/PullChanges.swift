@@ -192,8 +192,11 @@ struct PullChangesPage: View {
                 .foregroundStyle(Theme.inkDim)
             Spacer(minLength: Space.close)
             if let action {
-                Button(action.title, action: action.perform)
-                    .font(.footnote.weight(.semibold))
+                Button(action: action.perform) {
+                    Text(action.title)
+                        .font(.footnote.weight(.semibold))
+                        .hitTarget(.trailing)
+                }
             }
         }
         .padding(.horizontal, Space.block + 4)

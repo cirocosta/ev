@@ -8,13 +8,19 @@ struct ThreadResolutionControl: View {
     var placementIsCurrent: () -> Bool = { true }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.tight) {
             if let entry = discussion.record(root: root) {
                 Text(entry.acknowledged ? "Outcome unconfirmed" : "Waiting for confirmation")
                     .font(.caption)
-                Button("Check Status") { Task { await discussion.check(entry) } }
-                    .disabled(!discussion.canCheck(entry))
-                    .accessibilityIdentifier("check-thread-resolution-\(root)")
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await discussion.check(entry) }
+                } label: {
+                    Text("Check Status").hitTarget(.leading)
+                }
+                .disabled(!discussion.canCheck(entry))
+                .accessibilityIdentifier("check-thread-resolution-\(root)")
             } else if placementIsCurrent(), let intent = discussion.intent(root: root, target: target) {
                 Menu {
                     Button(intent.desired ? "Resolve" : "Reopen") {
@@ -25,7 +31,12 @@ struct ThreadResolutionControl: View {
                 }
                 .accessibilityIdentifier("thread-resolution-\(root)")
             }
-            if let notice = discussion.notice[root] { Text(notice).font(.caption) }
+            if let notice = discussion.notice[root] {
+                Text(notice)
+                    .font(.caption)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .buttonStyle(.borderless)
     }
