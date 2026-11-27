@@ -146,6 +146,21 @@ public struct GitHubImageSource: Hashable, Sendable {
     }
 }
 
+public struct GitHubImageProof: Codable, Hashable, Sendable {
+    public static func currentRevision(_ projected: String?, id: Int, live: [Int: String]?) -> String? {
+        guard let live else { return projected }
+        return live[id] == projected ? projected : nil
+    }
+
+    public let revision: String
+    public let generation: String
+
+    public init(revision: String, generation: String) {
+        self.revision = revision
+        self.generation = generation
+    }
+}
+
 public struct GitHubImageBatch: Decodable, Sendable {
     public struct Entry: Decodable, Sendable {
         public let id: String
@@ -155,6 +170,11 @@ public struct GitHubImageBatch: Decodable, Sendable {
 
     public let revision: String?
     public let viewerLogin: String?
+    public let generation: String?
+
+    public func matches(_ proof: GitHubImageProof) -> Bool {
+        revision == proof.revision && generation == proof.generation
+    }
     public let images: [Entry]
 
     public static func retryDate(after seconds: UInt64, now: Date) -> Date? {

@@ -78,7 +78,8 @@ struct PullChangesPage: View {
                                     reply: reply(to:), resolution: resolution(for:),
                                     gitHub: GitHubMarkdown(address: nil, repository: repository, kind: .pull,
                                                            number: number, imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
-                                                           imageViewer: model.imageViewer),
+                                                           imageViewer: model.imageViewer,
+                                                           liveInlineRevisions: model.previewRevisions),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
@@ -797,7 +798,8 @@ struct DiffThread: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.ink)
             if let gitHub {
-                gitHub.photos("", source: .init(.inline, id: comment.id), excerpt: comment.text) {
+                gitHub.photos("", source: .init(.inline, id: comment.id), revision: GitHubImageProof.currentRevision(comment.previewRevision, id: comment.id, live: gitHub.liveInlineRevisions),
+                              excerpt: comment.text) {
                     GitHubPhotoProse(text: comment.text)
                         .font(.footnote)
                         .foregroundStyle(Theme.ink)

@@ -53,7 +53,7 @@ struct ItemPage: View {
                         .workItemInsets(top: Space.block, bottom: Space.block)
                         .listRowSeparator(.hidden)
                     if kind == .issue {
-                        gitHub.photos(detail.item.body ?? "", source: .init(.description), expanded: GitHubDescription.expandedSources(projection.rows)) {
+                        gitHub.photos(detail.item.body ?? "", source: .init(.description), revision: detail.item.previewRevision, expanded: GitHubDescription.expandedSources(projection.rows)) {
                             descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
                         }
                     }
@@ -62,7 +62,7 @@ struct ItemPage: View {
                 if kind == .pull {
                     pullSection(detail)
                     Section {
-                        gitHub.photos(detail.item.body ?? "", source: .init(.description), expanded: GitHubDescription.expandedSources(projection.rows)) {
+                        gitHub.photos(detail.item.body ?? "", source: .init(.description), revision: detail.item.previewRevision, expanded: GitHubDescription.expandedSources(projection.rows)) {
                             descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
                         }
                     }
@@ -78,7 +78,7 @@ struct ItemPage: View {
                                     status: review.state?.lowercased()
                                 )
                                 if let body = review.body, !body.isEmpty {
-                                    gitHub.photos(body, source: .init(.review, id: review.id)) {
+                                    gitHub.photos(body, source: .init(.review, id: review.id), revision: review.previewRevision) {
                                         MarkdownText(source: body, gitHub: gitHub)
                                     }
                                 }
@@ -354,7 +354,7 @@ private extension ItemPage {
             address: item.htmlUrl, repository: repository, kind: kind, number: number,
             previews: capabilities.contains(.mermaidPreviews) ? client : nil,
             imagePreviews: capabilities.contains(.imagePreviews) ? client : nil,
-            imageViewer: detail?.viewer.login
+            imageViewer: detail?.previewGeneration
         )
     }
 
@@ -493,7 +493,7 @@ struct CommentRow: View {
                     .padding(.vertical, -Space.close)
                 }
             }
-            gitHub.photos(comment.body, source: .init(.comment, id: comment.id)) {
+            gitHub.photos(comment.body, source: .init(.comment, id: comment.id), revision: comment.previewRevision) {
                 MarkdownText(source: comment.body, gitHub: gitHub)
             }
         }
@@ -537,7 +537,7 @@ struct ThreadRow: View {
             ForEach(thread.comments) { comment in
                 VStack(alignment: .leading, spacing: Space.close) {
                     DiscussionHeader(author: comment.author?.login, time: comment.createdAt)
-                    gitHub.photos(comment.body, source: .init(.inline, id: comment.id)) {
+                    gitHub.photos(comment.body, source: .init(.inline, id: comment.id), revision: comment.previewRevision) {
                         MarkdownText(source: comment.body, gitHub: gitHub)
                     }
                 }

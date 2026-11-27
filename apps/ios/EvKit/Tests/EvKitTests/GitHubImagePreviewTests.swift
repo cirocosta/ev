@@ -73,6 +73,23 @@ import Testing
     #expect(GitHubImagePart.selectors(in: GitHubImagePart.split(full)) == ["A", "B"])
 }
 
+@Test func githubPreviewFencesOnlyTheEditedOrRemovedInlineComment() {
+    let live = [1: "unchanged", 2: "new"]
+    #expect(GitHubImageProof.currentRevision("unchanged", id: 1, live: live) == "unchanged")
+    #expect(GitHubImageProof.currentRevision("old", id: 2, live: live) == nil)
+    #expect(GitHubImageProof.currentRevision("new", id: 2, live: live) == "new")
+    #expect(GitHubImageProof.currentRevision("removed", id: 3, live: live) == nil)
+}
+
+@Test func githubPreviewRejectsResponsesFromEarlierRefreshes() throws {
+    let held = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"revision":"body-1","generation":"account-1","viewer_login":"same-login","images":[]}"#.utf8))
+    #expect(held.matches(.init(revision: "body-1", generation: "account-1")))
+    #expect(!held.matches(.init(revision: "body-1", generation: "account-2")))
+    #expect(!held.matches(.init(revision: "body-2", generation: "account-1")))
+    let legacy = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"revision":"body-1","images":[]}"#.utf8))
+    #expect(!legacy.matches(.init(revision: "body-1", generation: "account-1")))
+}
+
 @Test func githubPreviewRetryAfterUsesOwnerDelay() throws {
     let now = Date(timeIntervalSince1970: 100)
     let batch = try GitHub.decoder.decode(GitHubImageBatch.self, from: Data(#"{"images":[{"id":"A","retry_after":5}]}"#.utf8))
