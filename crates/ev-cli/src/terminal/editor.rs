@@ -26,6 +26,31 @@ impl std::ops::Deref for Draft {
     }
 }
 
+struct DraftView {
+    text: String,
+    after: usize,
+    before_hidden: bool,
+    after_hidden: bool,
+}
+
+impl DraftView {
+    fn hint(&self, cells: usize) -> &str {
+        let (label, short) = match (self.before_hidden, self.after_hidden) {
+            (true, true) => ("< more draft >", "<>"),
+            (true, false) => ("< more draft", "<"),
+            (false, true) => ("more draft >", ">"),
+            (false, false) => return "",
+        };
+        if label.len() <= cells {
+            label
+        } else if short.len() <= cells {
+            short
+        } else {
+            ""
+        }
+    }
+}
+
 impl Draft {
     pub(super) fn at_end(&self) -> bool {
         self.cursor == self.text.len()
@@ -34,7 +59,7 @@ impl Draft {
     pub(super) fn excerpt(text: &str, at: usize) -> Self {
         let (window, cursor) = render_window(text, at, WINDOW_SIDE_BYTES);
         Self {
-            text: window.to_owned(),
+            text: text[window].to_owned(),
             cursor,
             recovery: None,
         }
@@ -218,15 +243,20 @@ impl Draft {
     }
 
     pub fn display(&self, width: usize) -> (String, usize) {
+        let view = self.view(width);
+        (view.text, view.after)
+    }
+
+    fn view(&self, width: usize) -> DraftView {
         let budget = width.saturating_sub(1);
         // a wide pane can fit more than one window's grapheme count. Keep the
         // byte bound even when a longer combining sequence takes very few cells.
-        let (window, cursor) = if budget > WINDOW_SIDE_SEQUENCES && self.len() <= WINDOW_SIDE_BYTES
-        {
-            (self.text.as_str(), self.cursor)
+        let (range, cursor) = if budget > WINDOW_SIDE_SEQUENCES && self.len() <= WINDOW_SIDE_BYTES {
+            (0..self.len(), self.cursor)
         } else {
             render_window(&self.text, self.cursor, budget)
         };
+        let window = &self.text[range.clone()];
         let text = escape(window);
         let units = width_units(&text);
         let cursor = escape(&window[..cursor]).len();
@@ -255,8 +285,12 @@ impl Draft {
         }
         let start = units.get(start).map_or(text.len(), |unit| unit.start);
         let end = units.get(end).map_or(text.len(), |unit| unit.start);
-        let visible = text[start..end].to_owned();
-        (visible, after)
+        DraftView {
+            text: text[start..end].to_owned(),
+            after,
+            before_hidden: range.start != 0 || start != 0,
+            after_hidden: range.end != self.len() || end != text.len(),
+        }
     }
 }
 
@@ -265,7 +299,7 @@ impl Draft {
 const WINDOW_SIDE_BYTES: usize = 512;
 const WINDOW_SIDE_SEQUENCES: usize = 128;
 
-fn render_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+fn render_window(text: &str, cursor: usize, cells: usize) -> (std::ops::Range<usize>, usize) {
     let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
     let mut boundary = GraphemeCursor::new(cursor, text.len(), true);
     // full context preserves regional-indicator parity and joined sequences.
@@ -299,7 +333,7 @@ fn render_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
         end = next;
     }
     // omit oversized clusters, including the one containing an interior cursor.
-    (&text[start..end], anchor - start)
+    (start..end, anchor - start)
 }
 
 fn bounded_prefix(text: &str) -> &str {
@@ -479,6 +513,7 @@ impl Layout {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
+        let idle_message = prompt == "> " && status.is_empty() && rows > 1;
         let short = if prompt.starts_with("approve") {
             "y/N> "
         } else if prompt.starts_with("retry yes") {
@@ -501,20 +536,29 @@ impl Layout {
             },
             budget,
         );
-        let (visible, after) = draft.display(columns.saturating_sub(prompt.width()));
+        let view = draft.view(columns.saturating_sub(prompt.width()));
         let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
         let status = if rows > 1 {
             fit(&format!("  {status}"), budget).trim_end().to_owned()
         } else {
             String::new()
         };
+        let hint = if idle_message {
+            view.hint(budget.saturating_sub(2))
+        } else {
+            ""
+        };
         Self {
-            leading_gap: rows > 1 + u16::from(!status.is_empty()),
+            leading_gap: hint.is_empty() && rows > 1 + u16::from(!status.is_empty()),
             status_gap: rows >= 4 && !status.is_empty(),
-            status,
+            status: if hint.is_empty() {
+                status
+            } else {
+                format!("  {hint}")
+            },
             prompt,
-            draft: visible,
-            after,
+            draft: view.text,
+            after: view.after,
         }
     }
 
@@ -766,9 +810,9 @@ mod tests {
         let mut draft = Draft::default();
         draft.set(&"0123456789".repeat(12));
         for (cursor, label) in [
-            (0, "more draft →"),
-            (60, "← more draft →"),
-            (120, "← more draft"),
+            (0, "more draft >"),
+            (60, "< more draft >"),
+            (120, "< more draft"),
         ] {
             draft.cursor = cursor;
             let layout = Layout::new(&draft, "> ", "", 40, 8);
@@ -842,7 +886,8 @@ mod tests {
             draft.set(&text);
             for cursor in [0, text.char_indices().nth(20).unwrap().0, text.len()] {
                 draft.cursor = cursor;
-                let (window, local) = render_window(&text, cursor, 80);
+                let (range, local) = render_window(&text, cursor, 80);
+                let window = &text[range];
                 assert!(window.len() <= 2 * WINDOW_SIDE_BYTES);
                 assert!(window.graphemes(true).count() <= 2 * WINDOW_SIDE_SEQUENCES);
                 assert!(local <= window.len());
@@ -869,13 +914,9 @@ mod tests {
     #[test]
     fn cursor_local_windows_match_forward_segmentation() {
         fn check(text: &str, cursor: usize, cells: usize) {
-            fn bounds(text: &str, value: (&str, usize)) -> (usize, usize, usize) {
-                let start = value.0.as_ptr() as usize - text.as_ptr() as usize;
-                (start, start + value.0.len(), value.1)
-            }
             assert_eq!(
-                bounds(text, render_window(text, cursor, cells)),
-                bounds(text, forward_window(text, cursor, cells)),
+                render_window(text, cursor, cells),
+                forward_window(text, cursor, cells),
                 "cursor={cursor} cells={cells} text={text:?}"
             );
         }
@@ -934,7 +975,7 @@ mod tests {
     }
 
     // the original forward traversal is an independent differential oracle.
-    fn forward_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+    fn forward_window(text: &str, cursor: usize, cells: usize) -> (std::ops::Range<usize>, usize) {
         let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
         let mut before = std::collections::VecDeque::new();
         let mut start = cursor;
@@ -971,7 +1012,7 @@ mod tests {
             }
         }
         // a single oversized grapheme is omitted rather than split or escaped.
-        (&text[start..end], anchor - start)
+        (start..end, anchor - start)
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
