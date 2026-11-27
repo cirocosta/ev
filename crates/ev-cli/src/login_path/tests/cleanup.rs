@@ -84,10 +84,10 @@ fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
 #[test]
 #[ignore = "runs in a private process group under a watchdog"]
 fn stopped_helper_fixture() {
+    use rustix::process::{WaitOptions, kill_process, waitpid};
     if std::env::var_os("EV_TEST_STOPPED_HELPER").is_none() {
         return;
     }
-    use rustix::process::{WaitOptions, kill_process, waitpid};
     let (done, held) = io::pipe().unwrap();
     let helper = Command::new("/bin/sleep")
         .arg("10")
