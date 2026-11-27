@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The composer, as one card on both the home page and a session. The
 /// words are on top, where they have the card's whole width; under them is
@@ -8,8 +9,8 @@ import SwiftUI
 struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     let placeholder: String
     @Binding var text: String
-    let focused: FocusState<Bool>.Binding
-    var selection: Binding<TextSelection?> = .constant(nil)
+    var focused: FocusState<Bool>.Binding?
+    var native: (focus: Binding<Bool>, rewrite: (String, Int) -> (String, Int)?)?
     var lines: ClosedRange<Int> = 1 ... 8
     /// At rest the card is one line: the controls with the field between
     /// them. It opens into the field over a row of controls when it is
@@ -32,10 +33,25 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
 
     var body: some View {
         ComposerLayout(compact: compact, singleRow: singleRow) {
-            TextField(placeholder, text: $text, selection: selection, axis: .vertical)
-                .lineLimit(compact ? 1 ... 1 : shownLines)
-                .focused(focused)
-                .accessibilityIdentifier("composer")
+            if let native {
+                ShortcutField(text: $text, focused: native.focus, placeholder: placeholder,
+                              lines: compact ? 1 : shownLines.upperBound, rewrite: native.rewrite)
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text(placeholder)
+                                .font(.body)
+                                .foregroundStyle(Color(uiColor: .placeholderText))
+                                .lineLimit(1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            } else if let focused {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .lineLimit(compact ? 1 ... 1 : shownLines)
+                    .focused(focused)
+                    .accessibilityIdentifier("composer")
+            }
             HStack(spacing: 0) { leading }
             HStack(spacing: 0) {
                 speaking
@@ -44,7 +60,10 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         }
         // a tap anywhere on the card is a tap on the field.
         .contentShape(.rect)
-        .onTapGesture { focused.wrappedValue = true }
+        .onTapGesture {
+            if let native { native.focus.wrappedValue = true }
+            else { focused?.wrappedValue = true }
+        }
         .glassEffect(.regular, in: shape)
         .overlay {
             Group {
@@ -82,6 +101,99 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         case (false, false): lines.upperBound
         }
         return lines.lowerBound ... min(lines.upperBound, max(lines.lowerBound, most))
+    }
+}
+
+private struct ShortcutField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let placeholder: String
+    let lines: Int
+    let rewrite: (String, Int) -> (String, Int)?
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = ShortcutTextView()
+        let coordinator = context.coordinator
+        view.delegate = coordinator
+        view.pasteShortcut = { [weak coordinator] view, text in
+            coordinator?.replaceShortcut(in: view, range: view.selectedRange, with: text) == true
+        }
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = true
+        view.accessibilityIdentifier = "composer"
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.field = self
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        if view.font != font { view.font = font }
+        if view.accessibilityLabel != placeholder { view.accessibilityLabel = placeholder }
+        if view.markedTextRange == nil, view.text != text { view.text = text }
+        if focused != view.isFirstResponder {
+            // changing UIKit's responder calls its delegate synchronously.
+            // let the SwiftUI update finish before that callback mutates state.
+            Task { @MainActor [weak view, weak coordinator] in
+                guard let view, view.window != nil, let coordinator else { return }
+                let wanted = coordinator.field.focused
+                guard wanted != view.isFirstResponder else { return }
+                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let line = UIFont.preferredFont(forTextStyle: .body).lineHeight.rounded(.up)
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: min(line * CGFloat(lines), max(line, measured)))
+    }
+
+    final class ShortcutTextView: UITextView {
+        var pasteShortcut: ((UITextView, String) -> Bool)?
+
+        override func paste(_ sender: Any?) {
+            // apply a mode shortcut in one edit, including the caret.
+            if let text = UIPasteboard.general.string, text.hasPrefix("/"), pasteShortcut?(self, text) == true {
+                return
+            }
+            super.paste(sender)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var field: ShortcutField
+        init(_ field: ShortcutField) { self.field = field }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !field.focused { field.focused = true }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if field.focused { field.focused = false }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if field.text != textView.text { field.text = textView.text }
+        }
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+            !replaceShortcut(in: view, range: range, with: replacement)
+        }
+
+        func replaceShortcut(in view: UITextView, range: NSRange, with replacement: String) -> Bool {
+            guard view.markedTextRange == nil, let edit = Range(range, in: view.text) else { return false }
+            let raw = view.text.replacingCharacters(in: edit, with: replacement)
+            guard let (text, caret) = field.rewrite(raw, range.location + replacement.utf16.count) else { return false }
+            view.text = text
+            view.selectedRange = NSRange(location: caret, length: 0)
+            field.text = text
+            return true
+        }
     }
 }
 
