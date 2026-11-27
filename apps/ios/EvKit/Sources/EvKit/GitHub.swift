@@ -1,5 +1,13 @@
 import Foundation
 
+extension KeyedDecodingContainer {
+    fileprivate func decode(
+        _ type: GitHub.OptionalResolutionTarget.Type, forKey key: Key
+    ) throws -> GitHub.OptionalResolutionTarget {
+        try decodeIfPresent(type, forKey: key) ?? .init()
+    }
+}
+
 /// GitHub as the server presents it: repositories it is configured for,
 /// their issues and pull requests, checks and job logs, and writes that
 /// survive a lost reply. The server holds the credential; the app never
@@ -129,7 +137,36 @@ public enum GitHub {
         public var outdated: Bool
         /// Nil when the server could not learn it.
         public var resolved: Bool?
+        @OptionalResolutionTarget public var resolutionTarget: ResolutionTarget?
         public var comments: [Comment]
+    }
+
+    public struct ResolutionTarget: Hashable, Codable, Sendable {
+        public let threadId: String
+        public let viewerCanResolve: Bool
+        public let viewerCanUnresolve: Bool
+
+        public func desiredState(from resolved: Bool?) -> Bool? {
+            guard !threadId.isEmpty, let resolved else { return nil }
+            return (resolved ? viewerCanUnresolve : viewerCanResolve) ? !resolved : nil
+        }
+    }
+
+    @propertyWrapper
+    public struct OptionalResolutionTarget: Hashable, Codable, Sendable {
+        public var wrappedValue: ResolutionTarget?
+
+        public init(wrappedValue: ResolutionTarget? = nil) {
+            self.wrappedValue = wrappedValue
+        }
+
+        public init(from decoder: Decoder) throws {
+            wrappedValue = try? ResolutionTarget(from: decoder)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            try wrappedValue.encode(to: encoder)
+        }
     }
 
     public struct Detail: Decodable, Sendable {
@@ -298,6 +335,18 @@ public enum GitHub {
         public var line: Int?
         public var commitId: String?
 
+        public var threadId: String?
+        public var resolved: Bool?
+
+        public static func setResolution(number: Int, root: Int, target: ResolutionTarget, resolved: Bool) -> Self {
+            var result = Self(kind: "review_thread.set_resolution")
+            result.number = number
+            result.commentId = root
+            result.threadId = target.threadId
+            result.resolved = resolved
+            return result
+        }
+
         public var requiresLabelSelection: Bool {
             labels?.isEmpty == false || kind == "issue.labels.update" || kind == "pull.labels.add"
         }
@@ -342,6 +391,9 @@ public enum GitHub {
         public var number: Int?
         public var htmlUrl: String?
         public var labelSteps: [LabelStep]?
+        public var commentId: Int?
+        public var threadId: String?
+        public var resolved: Bool?
     }
 
     public struct Failure: Hashable, Codable, Sendable {
