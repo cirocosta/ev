@@ -2240,6 +2240,11 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        // drafts have already been flushed when quit is waiting for voice.
+        if self.quit_requested {
+            cx.handled();
+            return;
+        }
         if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
             return;
         }
@@ -2274,6 +2279,11 @@ impl App for Desk {
     }
 
     fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if self.quit_requested {
+            self.drive_quit(cx.host());
+            cx.handled();
+            return;
+        }
         if self.expansion_owns_event(event) || self.canvas_owns_event(event) {
             cx.handled();
             return;
