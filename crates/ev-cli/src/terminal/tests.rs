@@ -709,6 +709,50 @@ fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
 }
 
 #[test]
+fn repeated_approval_keys_schedule_one_decision_until_confirmation() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "first".into(),
+        ..Approval::default()
+    });
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.draft.set("y");
+    let approval = ui.paint_prompt();
+    for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc] {
+        ui.key_read(code.into(), approval).unwrap();
+    }
+    let pending = ui.paint_prompt();
+    ui.draft.set("unfinished notes");
+    for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Tab] {
+        ui.key_read(code.into(), pending).unwrap();
+    }
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    let mut attempts = 0;
+    loop {
+        let Update::Finished(done) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+        else {
+            panic!("expected a request completion");
+        };
+        if done.result.is_ok() {
+            break;
+        }
+        attempts += 1;
+    }
+    assert_eq!(
+        attempts, 1,
+        "a pending approval accepts only its first decision"
+    );
+    assert_eq!(&*ui.draft, "unfinished notes");
+}
+
+#[test]
 fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
     use crossterm::event::KeyCode;
     use serde_json::json;
