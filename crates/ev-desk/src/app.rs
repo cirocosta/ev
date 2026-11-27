@@ -1422,9 +1422,7 @@ impl Desk {
         let Some(persist) = &self.persist else {
             return true;
         };
-        if !self.remember_anchors(persist) {
-            return false;
-        }
+        let anchors_saved = self.remember_anchors(persist);
         if self.tabs_dirty {
             persist.arrangement(self.saved_arrangement());
             persist.files(&self.open_files());
@@ -1435,10 +1433,11 @@ impl Desk {
             );
             self.tabs_dirty = false;
         }
-        true
+        anchors_saved
     }
 
     fn remember_anchors(&self, persist: &Persist) -> bool {
+        let mut anchors_saved = true;
         for tab in self
             .tabs
             .iter()
@@ -1448,11 +1447,9 @@ impl Desk {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),
             };
-            if !persist.anchor(&tab.key, anchor) {
-                return false;
-            }
+            anchors_saved &= persist.anchor(&tab.key, anchor);
         }
-        true
+        anchors_saved
     }
 
     /// What a click on a sidebar row does.
