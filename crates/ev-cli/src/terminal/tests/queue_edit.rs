@@ -139,8 +139,7 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     ui.draft.set("/queue edit");
     ui.send_line("/queue edit".into(), "queue").unwrap();
     assert_eq!(&*ui.draft, "");
-    ui.key(KeyCode::Up.into()).unwrap();
-    assert_eq!(&*ui.draft, "/queue edit stable");
+    ui.paste("/queue edit stable");
     ui.send_line(ui.draft.to_string(), "queue").unwrap();
     assert_eq!(request.join().unwrap()["input"], "stable");
     ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
@@ -168,6 +167,46 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     ui.key(KeyCode::Down.into()).unwrap();
     ui.paste("?");
     assert_eq!(&*ui.draft, "keep my draf!?t");
+}
+
+#[test]
+fn a_recalled_withdrawal_retry_preserves_the_parked_draft_and_caret() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let (reports, updates) = mpsc::sync_channel(4);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let (first, request) = one_command("503 Service Unavailable", "{}", None);
+    ui.client = first;
+    accepted_input(&mut ui, "original words");
+    ui.queued_here.insert("stable".into());
+    ui.send_line("/queue edit".into(), "queue").unwrap();
+    assert_eq!(request.join().unwrap()["input"], "stable");
+    ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    ui.paste("newer draft");
+    ui.key(KeyCode::Left.into()).unwrap();
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "/queue edit stable");
+    let (second, request) = one_command("200 OK", "{}", None);
+    ui.client = second;
+    ui.send_line(ui.draft.to_string(), "queue").unwrap();
+    assert_eq!(request.join().unwrap()["input"], "stable");
+    ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":3,"time":"2026-10-23T00:00:00Z","type":"discard",
+            "discard":{"input":"stable","reason":"discarded by user"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "original words");
+    ui.key(KeyCode::Down.into()).unwrap();
+    ui.paste("!");
+    assert_eq!(&*ui.draft, "newer draf!t");
 }
 
 #[test]

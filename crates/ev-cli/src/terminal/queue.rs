@@ -108,11 +108,13 @@ impl Ui<'_> {
         self.queue_edit = Some(Edit { id, retry: false });
         self.painted_prompt.queue_changed();
         self.draft.clear();
-        // Up retries this ID even if it has since left the queue.
-        if !retrying {
-            self.remember(&original);
+        // recalling the exact command parks a draft and its caret on another row.
+        if self.history.get(self.recalled) != Some(&canonical) {
+            if !retrying {
+                self.remember(&original);
+            }
+            self.remember(&canonical);
         }
-        self.remember(&canonical);
         Ok(())
     }
 

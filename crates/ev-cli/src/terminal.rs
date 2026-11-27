@@ -604,6 +604,17 @@ impl<'a> Ui<'a> {
             });
         }
     }
+    fn finish_request(&mut self, completion: Completion) -> Result<()> {
+        match completion.result {
+            Ok(Some(session)) => self.switch(*session),
+            Ok(None) => Ok(()),
+            Err(error) => match completion.failure {
+                Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
+                other => self.failed(&error, other),
+            },
+        }
+    }
+
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
         if let Failure::Decision(decision) = failure {
             if self
@@ -796,20 +807,7 @@ impl<'a> Ui<'a> {
                     }
                 }
             },
-            Update::Finished(Completion {
-                result: Err(error),
-                failure,
-            }) => match failure {
-                Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error)?,
-                other => self.failed(&error, other)?,
-            },
-            Update::Finished(Completion {
-                result: Ok(Some(session)),
-                ..
-            }) => self.switch(*session)?,
-            Update::Finished(Completion {
-                result: Ok(None), ..
-            }) => {}
+            Update::Finished(completion) => self.finish_request(completion)?,
             Update::Located(target) => {
                 let (client, session, machine) = *target;
                 self.client = client;
