@@ -182,7 +182,8 @@ impl Service {
         let legacy = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
         let mut query = modern;
         let mut found = Vec::new();
-        let mut after = Value::Null;
+        let mut after = None::<String>;
+        let mut cursors = std::collections::HashSet::new();
         for _ in 0..10 {
             let body = json!({"query": query, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
             let answer = self
@@ -194,7 +195,8 @@ impl Service {
             {
                 query = legacy;
                 found.clear();
-                after = Value::Null;
+                after = None;
+                cursors.clear();
                 continue;
             }
             if !answer.status.is_success() || answer.body.get("errors").is_some() {
@@ -215,10 +217,18 @@ impl Service {
                     target: (query == modern).then(|| resolution_target(node)).flatten(),
                 });
             }
-            if threads["pageInfo"]["hasNextPage"] != true {
+            let page = &threads["pageInfo"];
+            if !page["hasNextPage"].as_bool()? {
                 return Some(found);
             }
-            after = threads["pageInfo"]["endCursor"].clone();
+            let cursor = page["endCursor"].as_str()?;
+            if cursor.trim().is_empty()
+                || cursor.chars().any(char::is_control)
+                || !cursors.insert(cursor.to_owned())
+            {
+                return None;
+            }
+            after = Some(cursor.to_owned());
         }
         None
     }

@@ -168,6 +168,12 @@ struct LabelStep {
 }
 
 impl OperationRequest {
+    fn uses_startup_admission(&self) -> bool {
+        self.explicit_labels()
+            || self.labeled_create()
+            || self.kind == "review_thread.set_resolution"
+    }
+
     fn explicit_labels(&self) -> bool {
         matches!(
             self.kind.as_str(),
@@ -387,8 +393,7 @@ impl Service {
             // a write queued long before this start is not sent unasked.
             let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
                 .is_ok_and(|created| chrono::Utc::now() - created.to_utc() > STALE_QUEUE);
-            let label_write = record.request.explicit_labels() || record.request.labeled_create();
-            if !label_write && record.phase == Phase::Queued && stale {
+            if !record.request.uses_startup_admission() && record.phase == Phase::Queued && stale {
                 let error = SessionError::unavailable(
                     "the server restarted long after this write was submitted; nothing was sent",
                 );
@@ -409,7 +414,7 @@ impl Service {
 
     /// Moves a record as far as it can go now. The caller holds its lock.
     async fn drive(&self, mut record: Record) -> Result<Record> {
-        // Freeze label age at service startup, independent of which caller
+        // Freeze admission age at service startup, independent of which caller
         // gets the lock first or when a create's marker becomes visible.
         let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
             .is_ok_and(|created| self.started - created.to_utc() > STALE_QUEUE);
@@ -436,9 +441,7 @@ impl Service {
                     return Ok(record);
                 }
                 Phase::Queued => {
-                    if stale
-                        && (record.request.explicit_labels() || record.request.labeled_create())
-                    {
+                    if stale && record.request.uses_startup_admission() {
                         return self.reject(record, &SessionError::unavailable(
                             "the server restarted long after this write was submitted; nothing was sent",
                         )).await;
