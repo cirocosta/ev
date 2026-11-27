@@ -62,6 +62,89 @@ impl Drop for Fixture {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn fenced_stored_blob_never_opens_writer_or_publishes() {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let ready = durable_ready(&session);
+    let binding = &ready["creation_ownership"];
+    assert!(binding.is_object());
+    let config = (*fixture.manager.config).clone();
+    let path = fixture.manager.path(&id);
+    let bytes = b"stored bytes";
+    let reference = format!("{:x}", Sha256::digest(bytes));
+    let blobs = session.blob_directory();
+    fs::create_dir(&blobs).unwrap();
+    fs::write(blobs.join(&reference), bytes).unwrap();
+    drop(session);
+    fixture.manager.shutdown().unwrap();
+    let mut journal = fs::read(&path).unwrap();
+    let seq = journal.split(|b| *b == b'\n').count();
+    let close = json!({"seq":seq,"time":"2026-01-01T00:00:00Z","type":"close",
+        "close":{"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding}}}});
+    journal.extend_from_slice(format!("{close}\n{{\"type\":").as_bytes());
+    fs::write(&path, &journal).unwrap();
+    let manager = Manager::open(config).unwrap();
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new(|_, step| {
+        assert_ne!(step, "managed writer open");
+    }));
+    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    assert!(manager.loaded(&id).is_none());
+    assert_eq!(fs::read(&path).unwrap(), journal);
+    assert_eq!(fs::read(blobs.join(&reference)).unwrap(), bytes);
+
+    // Delete waits on this cold read's reservation, then refuses the receipt.
+    let reserved = Arc::new(std::sync::Barrier::new(2));
+    let resume = Arc::new(std::sync::Barrier::new(2));
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (reserved, resume) = (reserved.clone(), resume.clone());
+        move |_, step| {
+            if step == "blob reserved" {
+                reserved.wait();
+                resume.wait();
+            }
+        }
+    }));
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| manager.stored_blob(&id, &reference));
+        reserved.wait();
+        let delete = scope.spawn(|| manager.delete(&id));
+        let waiting = manager.operations.wait_for_admission_waiter(&id);
+        resume.wait();
+        assert!(waiting);
+        assert_eq!(read.join().unwrap().unwrap(), bytes);
+        assert_eq!(
+            delete.join().unwrap().unwrap_err().reason,
+            Some("archive_reclaim_disabled")
+        );
+    });
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new(|_, step| {
+        assert_ne!(step, "managed writer open");
+    }));
+    assert!(manager.loaded(&id).is_none());
+    assert_eq!(fs::read(&path).unwrap(), journal);
+    assert_eq!(fs::read(blobs.join(&reference)).unwrap(), bytes);
+
+    // A complete illegal record cannot be ignored like the torn tail.
+    journal.truncate(journal.len() - b"{\"type\":".len());
+    let mut duplicate = close;
+    duplicate["seq"] = json!(seq + 1);
+    journal.extend_from_slice(format!("{duplicate}\n").as_bytes());
+    fs::write(&path, &journal).unwrap();
+    let error = manager.stored_blob(&id, &reference).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("archive reclaim receipt cannot be replaced")
+    );
+    assert!(manager.loaded(&id).is_none());
+    assert_eq!(fs::read(&path).unwrap(), journal);
+    manager.shutdown().unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn creation_ownership_survives_reopening_a_non_git_workspace() {
     let fixture = Fixture::new();
     let input = std::env::temp_dir().join(format!("ev-plain-{}", new_id()));

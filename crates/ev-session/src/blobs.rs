@@ -1,11 +1,63 @@
 use crate::{
-    ErrorCode, Input, PathBuf, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
+    AuthoritativeState, ErrorCode, Input, Journal, Manager, PathBuf, Result, Session, SessionError,
+    Value, fs, json, lock, new_id, text, validate_id,
 };
 use sha2::{Digest as _, Sha256};
 use std::io::{Read, Write};
 
 /// The largest attachment a session stores, in bytes.
 pub const MAX_BLOB: usize = 16 << 20;
+impl Manager {
+    /// Read a stored attachment without recovering fenced history.
+    pub fn stored_blob(&self, id: &str, reference: &str) -> Result<Vec<u8>> {
+        validate_id(id)?;
+        self.dormancy.step(id, "before blob reservation");
+        let reservation = self.operations.reserve(self.admit(id), id);
+        self.dormancy.step(id, "blob reserved");
+        let _running = reservation.run();
+        if let Some(session) = self.loaded(id) {
+            return session.blob(reference);
+        }
+        let path = self.path(id);
+        // A valid session header establishes the volume binding; later
+        // workspace readiness can add ownership but cannot add a volume.
+        let legacy = crate::volumes::passive_volume_header(&path).is_some_and(|(header, _)| {
+            let mut state = AuthoritativeState::default();
+            state.apply(&header).is_ok()
+                && text(&state.session, "id") == id
+                && !state.session["companion"].is_object()
+                && state.session["volume"].is_null()
+        });
+        if !legacy {
+            let mut state = AuthoritativeState::default();
+            let replay = Journal::fold(&path, |text, line| {
+                state.apply_text(text, &line)?;
+                Ok(())
+            });
+            if state.archive_reclaim.is_some() {
+                replay?;
+                if text(&state.session, "id") != id {
+                    return Err(SessionError::invalid(
+                        "journal session id does not match its filename",
+                    ));
+                }
+                if state.session["companion"].is_object() {
+                    return Err(SessionError::not_found());
+                }
+                if state.delete.is_some() {
+                    return Err(SessionError::closed());
+                }
+                return read_blob(
+                    &self.config.directory.join(format!("{id}.blobs")),
+                    reference,
+                );
+            }
+        }
+        self.dormancy.step(id, "legacy blob classified");
+        self.open_and_publish(id)?.blob(reference)
+    }
+}
+
 impl Session {
     pub(crate) fn blob_directory(&self) -> PathBuf {
         self.config.directory.join(format!(
@@ -68,43 +120,50 @@ impl Session {
         Ok(description)
     }
     pub fn blob(&self, reference: &str) -> Result<Vec<u8>> {
-        if !valid_reference(reference) {
-            return Err(SessionError::invalid(
-                "attachment reference must be a SHA-256 hash",
-            ));
-        }
-        let path = self.blob_directory().join(reference);
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let mut file = options.open(path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                SessionError::new(ErrorCode::NotFound, "no such attachment")
-            } else {
-                error.into()
-            }
-        })?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > MAX_BLOB as u64 {
-            return Err(SessionError::invalid(
-                "attachment must be a bounded regular file",
-            ));
-        }
-        let mut data = Vec::new();
-        Read::by_ref(&mut file)
-            .take((MAX_BLOB + 1) as u64)
-            .read_to_end(&mut data)?;
-        if data.len() > MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
-            return Err(SessionError::invalid(
-                "attachment content does not match its reference",
-            ));
-        }
-        Ok(data)
+        read_blob(&self.blob_directory(), reference)
     }
+}
+
+fn read_blob(directory: &std::path::Path, reference: &str) -> Result<Vec<u8>> {
+    if !valid_reference(reference) {
+        return Err(SessionError::invalid(
+            "attachment reference must be a SHA-256 hash",
+        ));
+    }
+    let path = directory.join(reference);
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            SessionError::new(ErrorCode::NotFound, "no such attachment")
+        } else {
+            error.into()
+        }
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_BLOB as u64 {
+        return Err(SessionError::invalid(
+            "attachment must be a bounded regular file",
+        ));
+    }
+    let mut data = Vec::new();
+    Read::by_ref(&mut file)
+        .take((MAX_BLOB + 1) as u64)
+        .read_to_end(&mut data)?;
+    if data.len() > MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
+        return Err(SessionError::invalid(
+            "attachment content does not match its reference",
+        ));
+    }
+    Ok(data)
+}
+
+impl Session {
     pub(crate) fn resolve_attachments(&self, input: &mut Input) -> Result<()> {
         if input.attachments.len() > 8 {
             return Err(SessionError::invalid(

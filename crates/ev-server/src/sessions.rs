@@ -424,7 +424,10 @@ pub(crate) fn put_blob(call: &Call) -> Reply {
     Ok(json_response(session(call)?.put_blob(&call.body)?))
 }
 pub(crate) fn blob(call: &Call) -> Reply {
-    let data = session(call)?.blob(call.param(1))?;
+    let data = call
+        .app
+        .sessions
+        .stored_blob(call.param(0), call.param(1))?;
     let mime = crate::files::image_type(&data).unwrap_or("application/octet-stream");
     Ok(bytes_response(
         data,

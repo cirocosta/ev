@@ -39,6 +39,8 @@ pub(crate) struct Admissions {
     slots: usize,
     /// Fences waiting for `running` to drain.
     fences: usize,
+    #[cfg(test)]
+    waiting: std::collections::HashMap<String, usize>,
 }
 
 pub(crate) type Operation<'a> = MutexGuard<'a, Admissions>;
@@ -68,11 +70,41 @@ impl Operations {
     /// other create or load of `id` is in flight.
     pub(crate) fn admit(&self, id: &str) -> Operation<'_> {
         let state = self.lock();
-        self.settled
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            *state.waiting.entry(id.to_owned()).or_default() += 1;
+            self.settled.notify_all();
+            state
+        };
+        let state = self
+            .settled
             .wait_while(state, |state| {
                 state.fences > 0 || state.reserved.contains(id)
             })
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            let count = state.waiting.get_mut(id).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                state.waiting.remove(id);
+            }
+            state
+        };
+        state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_admission_waiter(&self, id: &str) -> bool {
+        let (state, _) = self
+            .settled
+            .wait_timeout_while(self.lock(), std::time::Duration::from_secs(5), |state| {
+                !state.waiting.contains_key(id)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        state.waiting.contains_key(id)
     }
 
     /// Reserve `id` and release the lock: until the reservation drops,
