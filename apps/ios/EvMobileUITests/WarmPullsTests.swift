@@ -14,9 +14,12 @@ final class WarmPullsTests: XCTestCase {
         XCUIDevice.shared.appearance = .light
     }
 
-    private func open(_ section: String) -> XCUIApplication {
+    private func open(_ section: String, size: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": section]
+        if let size {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
+        }
         app.launch()
         XCTAssertTrue(app.otherElements["gallery-\(section)"].waitForExistence(timeout: 10))
         return app
@@ -112,5 +115,32 @@ final class WarmPullsTests: XCTestCase {
         XCTAssertEqual(row.frame, before, "an unchanged check moves nothing")
         keep("github-warm-scroll-light", of: app)
         app.terminate()
+    }
+
+    func testAnUpdatedTimeWhileScrolledKeepsTheRowInPlace() {
+        let app = open("github-warm-scroll-metadata")
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(app.buttons["item-1660"].waitForExistence(timeout: 5))
+        list.swipeUp(velocity: .slow)
+        let row = app.buttons["item-1650"]
+        XCTAssertTrue(row.waitForExistence(timeout: 2) && row.isHittable)
+        let position = row.frame.minY
+        let previous = row.label
+        XCTAssertTrue(previous.contains("Updated"), previous)
+        let format = Date.RelativeFormatStyle(presentation: .numeric, unitsStyle: .abbreviated)
+        let updated = Date(timeIntervalSinceNow: -180).formatted(format)
+        let newer = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", updated), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [newer], timeout: 18), .completed)
+        XCTAssertTrue(row.label.contains("Updated"), row.label)
+        XCTAssertEqual(row.frame.minY, position, accuracy: 1)
+        keep("github-warm-scroll-metadata-light", of: app)
+    }
+
+    func testTheUpdatedTimeIsReadableAtLargestTextSize() {
+        let app = open("github-warm", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let row = app.buttons["item-1660"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains("Updated"), row.label)
+        keep("github-warm-updated-accessibility", of: app)
     }
 }

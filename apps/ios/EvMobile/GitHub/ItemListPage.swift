@@ -298,7 +298,8 @@ struct ItemRow: View {
 
     var body: some View {
         let metadata = "#\(item.number) · \(item.author?.login ?? "someone")\(comments)"
-        WorkItemRow(title: item.title, metadata: metadata) {
+        let updatedAt = item.kind == .pull ? item.updatedAt.flatMap(EvTime.parse) : nil
+        WorkItemRow(title: item.title, metadata: metadata, updatedAt: updatedAt) {
             if showsState {
                 StateChip(state: item.state)
             }
