@@ -214,7 +214,8 @@ struct PullChangesPage: View {
             server: client.endpoint.baseURL, repository: repository, purpose: "line-comment", kind: .pull,
             number: number, anchor: anchor
         )
-        writing = LineComment(target: target, code: code)
+        let preview = Excerpt.head(of: code, lines: 2, bytes: 509) ?? code
+        writing = LineComment(target: target, code: preview)
     }
 
     private func choose(_ row: Diff.Row, in file: GitHub.PullFile) {

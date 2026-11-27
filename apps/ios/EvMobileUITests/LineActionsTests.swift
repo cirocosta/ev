@@ -8,11 +8,15 @@ import XCTest
 /// are as quiet as before: no buttons.
 @MainActor
 final class LineActionsTests: XCTestCase {
-    private func launch() -> XCUIApplication {
+    private func launch(longLine: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": "changes"]
+        if longLine {
+            app.launchEnvironment["EV_GALLERY_LONG_DIFF"] = "1"
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
         app.launch()
         return app
     }
@@ -78,6 +82,30 @@ final class LineActionsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Line 174, as it is now"].waitForExistence(timeout: 5))
         XCTAssertTrue(code.label.contains("Whether the lines above the first error are shown."), code.label)
         keep("4-comment-sheet-new-side", of: app)
+    }
+
+    func testLongLineCommentHasABoundedExcerptAtLargestType() {
+        continueAfterFailure = false
+        let app = launch(longLine: true)
+        let choose = app.buttons["line-choose"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 15))
+        choose.tap()
+        let added = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Added line 174'")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 10))
+        added.tap()
+        UIPasteboard.general.items = []
+        app.buttons["line-copy"].tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+        XCTAssertTrue(UIPasteboard.general.hasStrings)
+        app.buttons["line-comment"].tap()
+        let path = app.staticTexts["line-comment-path"]
+        XCTAssertTrue(path.waitForExistence(timeout: 5))
+        XCTAssertEqual(path.label, "apps/ios/EvMobile/GitHub/CheckPages.swift")
+        XCTAssertTrue(app.staticTexts["Line 174, as it is now"].exists)
+        let code = app.staticTexts["line-comment-code"].label
+        XCTAssertTrue(code.hasPrefix("const config=") && code.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(code.utf8.count, 512)
+        keep("inline-comment-large-type-long-line", of: app)
     }
 
     /// The mode passes the system's accessibility audit: each line is a
