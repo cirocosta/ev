@@ -3,8 +3,43 @@ use std::io::{self, Write as _};
 
 use crate::{Result, USAGE};
 
+const OVERVIEW: &str = "\
+ev: a coding agent whose sessions live on a server
+
+Usage:
+  ev [flags] [PROMPT]                Start an interactive session
+  ev ask \"Explain this repository\"   Print one answer
+  ev show --answer last              Read the latest answer
+  ev resume last                     Return to the latest session
+
+Commands:
+  Sessions   ask  decide  resume  sessions  show  close
+  Clients    view  dictate  pair
+  Machines   machines  compute  top  pod  vm  volumes
+  Server     serve  restart  stop  remote  mcp
+  General    help  version
+
+  ev help COMMAND    Usage for one command
+  ev help flags      Session flags and workspace inputs
+  ev help --all      Full command and flag reference
+";
+
 pub(super) fn print(args: &[String]) -> Result<()> {
     let mut out = io::stdout().lock();
+    if let [help, topic] = args
+        && help == "help"
+    {
+        match topic.as_str() {
+            "--all" => return Ok(out.write_all(USAGE.as_bytes())?),
+            "flags" => {
+                for line in USAGE.lines().skip_while(|line| *line != "Session flags:") {
+                    writeln!(out, "{line}")?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let first = args.first().map(String::as_str);
     let topic = match first {
         Some("help" | "--help" | "-h") => args.get(1).map(String::as_str),
@@ -20,7 +55,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         })
         .collect();
     if lines.is_empty() {
-        out.write_all(USAGE.as_bytes())?;
+        out.write_all(OVERVIEW.as_bytes())?;
         return Ok(());
     }
     writeln!(out, "Usage:")?;
@@ -32,7 +67,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         }
     }
     if matches!(topic, Some("ask" | "decide" | "resume")) {
-        writeln!(out, "\nSee ev --help for session flags.")?;
+        writeln!(out, "\nSee ev help flags for session flags.")?;
     }
     let examples = match topic {
         Some("show") => "  ev show --answer last\n  ev show --transcript --json last",
