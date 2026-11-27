@@ -1,6 +1,8 @@
 @testable import ev
 import EvKit
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 /// Stands in for the server's command route: records each submission and
@@ -104,6 +106,36 @@ private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.Stre
     model.receive(try planningFrame(true, seq: 3))
     model.receive(liveFrame())
     #expect(!model.confirmsPlanning(receipt))
+}
+
+@MainActor
+@Test func planningReceiptObservationIgnoresTenThousandCursorAdvances() throws {
+    let model = session(Receipts())
+    model.receive(.named("one"))
+    model.receive(try planningFrame(true, seq: 1))
+    model.receive(liveFrame())
+    model.watchPlanningReceipt(.init(lineage: "one", sequence: 10_002))
+    let changes = Mutex(0)
+    withObservationTracking {
+        #expect(!model.canSendPlanningDraft)
+    } onChange: {
+        changes.withLock { $0 += 1 }
+    }
+    for seq in 2...10_001 {
+        model.receive(try planningFrame(true, seq: UInt64(seq)))
+    }
+    #expect(changes.withLock { $0 } == 0)
+    model.receive(try planningFrame(true, seq: 10_002))
+    #expect(changes.withLock { $0 } == 1)
+    #expect(model.canSendPlanningDraft)
+    withObservationTracking {
+        #expect(model.canSendPlanningDraft)
+    } onChange: {
+        changes.withLock { $0 += 1 }
+    }
+    model.receive(try planningFrame(false, seq: 10_003))
+    #expect(changes.withLock { $0 } == 2)
+    #expect(!model.canSendPlanningDraft)
 }
 
 @MainActor
