@@ -434,14 +434,7 @@ impl App {
         }
         let args = Args::plain(input, &["remote", "status", "search"], &["top-level"])?;
         no_words(&args)?;
-        let search = args.get("search").trim();
-        let folded = unicase::UniCase::new(search).to_folded_case();
-        let matches = |text: &str| {
-            text.contains(search)
-                || unicase::UniCase::new(text)
-                    .to_folded_case()
-                    .contains(&folded)
-        };
+        let matches = crate::selection::search_phrase(args.get("search"));
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
