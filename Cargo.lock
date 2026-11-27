@@ -1264,6 +1264,7 @@ dependencies = [
  "ev-raster",
  "ev-server",
  "ev-ui",
+ "ev-voice",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
