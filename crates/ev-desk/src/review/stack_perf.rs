@@ -188,8 +188,8 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
     };
     for _ in 0..41 {
         let mut review = Review::new(&cx, "local".into(), "/fixture".into(), Some("head".into()));
-        review.patch.files = Some(files.clone());
-        review.patch.patches = patches.clone();
+        review.patch.files = Some(files.clone().into());
+        review.patch.patches = patches.clone().into();
         let files = review.patch.files.as_deref().unwrap();
         review
             .diff
@@ -208,6 +208,7 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
             assert_eq!(review.diff.view.surface().len(), 50_001 - N * edits);
         } else {
             let arriving = patch(&files[0]);
+            let map = std::sync::Arc::as_ptr(&review.patch.patches);
             review.pending = Some((1, operation.clone()));
             run.sample(|| {
                 assert!(review.answer(1, Ok(Received::Patch(arriving))));
@@ -218,6 +219,7 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
                     false,
                 );
             });
+            assert_eq!(map, std::sync::Arc::as_ptr(&review.patch.patches));
             assert!(review.diff.patch_ready(0));
             assert_eq!(review.diff.view.surface().len(), 50_100);
             assert_eq!(review.diff.view.surface().anchor(), anchor);

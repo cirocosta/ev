@@ -66,13 +66,13 @@ impl History {
 #[allow(clippy::struct_excessive_bools)]
 struct Patch {
     trees: Option<Trees>,
-    files: Option<Vec<File>>,
+    files: Option<Arc<[File]>>,
     totals: (u64, u64),
     selected: usize,
     detail: bool,
     focus_file: bool,
     answer: Option<diff::PreparedPatch>,
-    patches: BTreeMap<usize, diff::PreparedPatch>,
+    patches: Arc<BTreeMap<usize, diff::PreparedPatch>>,
     jump: Option<usize>,
     file_picker: bool,
     split: bool,
@@ -505,7 +505,7 @@ impl Review {
                 self.patch.totals = files.iter().fold((0_u64, 0_u64), |(a, r), file| {
                     (a.saturating_add(file.added), r.saturating_add(file.removed))
                 });
-                self.patch.files = Some(files);
+                self.patch.files = Some(files.into());
             }
             (Received::Patch(patch), Operation::Patch { path, .. }) => {
                 if self.stacked() {
@@ -514,7 +514,7 @@ impl Review {
                             .iter()
                             .position(|file| !file.unreadable_path && file.path == path)
                     }) {
-                        self.patch.patches.insert(index, patch);
+                        Arc::make_mut(&mut self.patch.patches).insert(index, patch);
                     }
                 } else {
                     self.patch.answer = Some(patch);

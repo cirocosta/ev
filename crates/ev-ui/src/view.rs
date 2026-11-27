@@ -274,16 +274,28 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     /// Declares a virtual span in a logical flow. Pointer input and selection
     /// use the last presented rows. The page owns wheel and navigation keys.
     pub fn declare_in_flow(&mut self, ui: &mut Ui) -> ViewResponse {
+        let response = self.declare_flow_span(ui);
+        self.read_input(ui, response, false)
+    }
+
+    /// Routes input to the last presented span without declaring a new one.
+    /// Call once per frame in the same ID scope as `declare_flow_span`.
+    pub fn read_flow_input(&mut self, ui: &mut Ui) -> ViewResponse {
+        self.full = ui.scoped(self.id);
+        self.read_input(ui, ui.response(self.id), false)
+    }
+
+    /// Declares the span without replaying input already routed by the caller.
+    pub fn declare_flow_span(&mut self, ui: &mut Ui) -> Response {
         self.full = ui.scoped(self.id);
         self.flow_placed = false;
         self.flow_edge = None;
-        let response = ui.virtual_span_with(
+        ui.virtual_span_with(
             self.id,
             self.surface.content_extent(),
             Role::List,
             crate::NO_RING | crate::node::flag::TRACK_POINTER,
-        );
-        self.read_input(ui, response, false)
+        )
     }
 
     #[allow(

@@ -126,7 +126,8 @@ impl Reader {
         let mut changed = false;
         let mut can_read = true;
         let can_split = width >= page::SPLIT;
-        ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
+        let mut flow = std::mem::replace(&mut self.flow, LogicalFlow::new(&[]));
+        ui.logical_flow_with_state(ROOT, &mut flow, &Style::column().grow(), |ui, flow| {
             ui.flow_block(INTRO, &block, |ui| {
                 if walking {
                     can_read = page::repository_intro(
@@ -171,31 +172,84 @@ impl Reader {
             } else {
                 review.pinned.as_ref()
             };
+            let has_commit = commit.is_some();
             if let Some(commit) = commit {
                 if self.show_message {
                     self.message.declare(ui, commit, clipboard);
                 }
-                ui.flow_block(ACTIONS, &block, |ui| match &review.patch.files {
-                    None if review.error.is_none() => {
-                        page::state(ui, styles, "Loading changed files…");
+            }
+            self.show_patch = has_commit
+                && review
+                    .patch
+                    .files
+                    .as_ref()
+                    .is_some_and(|files| !files.is_empty());
+            if self.show_patch {
+                let response = review.diff.view.read_flow_input(ui);
+                if let Some((order, text)) = response.selection_copy {
+                    clipboard.offer(order, FeedCopy::Text(text));
+                }
+            }
+            let mut finish_input =
+                |reader: &mut Self, ui: &mut Ui, review: &mut Review, selected| {
+                    std::mem::swap(&mut reader.flow, flow);
+                    reader.finish_stack_input(
+                        ui,
+                        review,
+                        root,
+                        height,
+                        focus_order,
+                        selected,
+                        walking && changed,
+                    );
+                    std::mem::swap(&mut reader.flow, flow);
+                    reader.prepare_patch(review, can_split);
+                };
+            if has_commit {
+                ui.flow_block(ACTIONS, &block, |ui| {
+                    match &review.patch.files {
+                        None if review.error.is_none() => {
+                            page::state(ui, styles, "Loading changed files…");
+                        }
+                        Some(files) if files.is_empty() => {
+                            page::state(ui, styles, "No files changed.");
+                        }
+                        Some(_) => {
+                            selected = page::stack_controls(ui, styles, review, can_split, width);
+                        }
+                        None => {}
                     }
-                    Some(files) if files.is_empty() => {
-                        page::state(ui, styles, "No files changed.");
+                    finish_input(self, ui, review, selected);
+                    if self.show_patch {
+                        page::split_labels(ui, styles, review.drawn_split);
                     }
-                    Some(_) => {
-                        selected = page::stack_controls(ui, styles, review, can_split, width);
-                        page::split_labels(ui, styles, can_split && review.patch.split);
-                        self.show_patch = true;
-                    }
-                    None => {}
                 });
+            } else {
+                finish_input(self, ui, review, None);
             }
             if self.show_patch {
-                declare_diff(ui, &mut review.diff, clipboard);
+                review.diff.view.declare_flow_span(ui);
             }
         });
+        self.flow = flow;
+        open
+    }
 
-        if walking && changed {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "replay input against the presented stack"
+    )]
+    fn finish_stack_input(
+        &mut self,
+        ui: &mut Ui,
+        review: &mut Review,
+        root: Id,
+        height: f32,
+        focus_order: Option<usize>,
+        selected: Option<(usize, usize)>,
+        retargeted: bool,
+    ) {
+        if retargeted {
             // events routed to the previous commit cannot address this page
             self.flow.set_offset(0.0);
             self.file_jump = None;
@@ -215,14 +269,7 @@ impl Reader {
         }
         review.patch.jump = None;
 
-        let focus_order = if walking && changed {
-            None
-        } else {
-            focus_order
-        };
-        self.finish_navigation(review, height, focus_order);
-        self.prepare_patch(review, can_split);
-        open
+        self.finish_navigation(review, height, if retargeted { None } else { focus_order });
     }
 
     pub(super) fn show_compare(
