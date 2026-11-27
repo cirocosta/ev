@@ -526,12 +526,13 @@ fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
     let mut ui = test_ui(&app);
     ui.live = true;
     ui.draft.set("next task");
+    let token = ui.paint_prompt();
     let (sender, queue) = mpsc::sync_channel(2);
     for code in [KeyCode::Enter, KeyCode::Tab] {
         sender
             .send(Envelope {
                 generation: ANY_GENERATION,
-                update: Update::Terminal(TerminalEvent::Key(code.into()), Instant::now()),
+                update: Update::Terminal(TerminalEvent::Key(code.into()), token),
             })
             .unwrap();
     }
@@ -558,21 +559,19 @@ fn each_question_part_accepts_only_keys_read_after_it_was_shown() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
+    let earlier = ui.paint_prompt();
     ui.question = Some(Question {
         id: "q".into(),
         questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
         ..Question::default()
     });
-    let earlier = Instant::now();
-    let shown = earlier + Duration::from_millis(1);
-    let fresh = shown + Duration::from_millis(1);
-    ui.prompt_painted(shown);
+    let fresh = ui.paint_prompt();
     ui.draft.set("first answer");
     ui.key_read(KeyCode::Enter.into(), earlier).unwrap();
     assert_eq!(&*ui.draft, "first answer");
     assert_eq!(ui.replies.len(), 0);
     // A second paint of the same destination is just a new frame.
-    ui.prompt_painted(fresh + Duration::from_millis(1));
+    assert_eq!(ui.paint_prompt(), fresh);
     ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
     assert_eq!(ui.replies.len(), 1);
     ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
@@ -581,16 +580,14 @@ fn each_question_part_accepts_only_keys_read_after_it_was_shown() {
         1,
         "the second question has not appeared yet"
     );
-    let second = fresh + Duration::from_millis(2);
-    ui.prompt_painted(second);
+    let second = ui.paint_prompt();
     ui.key_read(KeyCode::Tab.into(), fresh).unwrap();
     assert_eq!(
         ui.replies.len(),
         1,
         "an older read can arrive after repaint"
     );
-    ui.key_read(KeyCode::Tab.into(), second + Duration::from_millis(1))
-        .unwrap();
+    ui.key_read(KeyCode::Tab.into(), second).unwrap();
     assert_eq!(ui.replies.len(), 2);
 }
 
@@ -604,26 +601,111 @@ fn withdrawing_or_replacing_a_request_keeps_its_queued_action_local() {
         id: "first".into(),
         ..Approval::default()
     });
-    let first = Instant::now();
-    ui.prompt_painted(first);
+    let original = ui.paint_prompt();
     ui.draft.set("y");
-    let read_at = first + Duration::from_millis(1);
     ui.approval.as_mut().unwrap().id = "replacement".into();
-    ui.key_read(KeyCode::Enter.into(), read_at).unwrap();
+    ui.key_read(KeyCode::Enter.into(), original).unwrap();
     assert_eq!(&*ui.draft, "y");
-    ui.prompt_painted(read_at + Duration::from_millis(1));
-    ui.key_read(KeyCode::Enter.into(), read_at).unwrap();
+    let replacement = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), original).unwrap();
     assert_eq!(&*ui.draft, "y");
     ui.approval = None;
-    ui.key_read(KeyCode::Tab.into(), read_at).unwrap();
+    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
     assert_eq!(ui.unconfirmed.len(), 0);
-    let ordinary = read_at + Duration::from_millis(2);
-    ui.prompt_painted(ordinary);
-    ui.key_read(KeyCode::Tab.into(), read_at).unwrap();
+    let ordinary = ui.paint_prompt();
+    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
     assert_eq!(ui.unconfirmed.len(), 0);
-    ui.key_read(KeyCode::Tab.into(), ordinary + Duration::from_millis(1))
-        .unwrap();
+    ui.key_read(KeyCode::Tab.into(), ordinary).unwrap();
     assert_eq!(ui.unconfirmed[0].1, "y");
+}
+
+#[test]
+fn only_the_new_presentation_accepts_an_answer_after_a_change_of_target() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for change in ["replacement", "withdrawal", "handoff"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.question = Some(Question {
+            id: "original".into(),
+            questions: vec![ev_protocol::Query::default()],
+            ..Question::default()
+        });
+        if change == "handoff" {
+            ui.controller = "another client".into();
+        }
+        ui.draft.set("next task");
+        ui.key(KeyCode::Left.into()).unwrap();
+        let before = ui.draft.display(60);
+        let held = ui.paint_prompt();
+        match change {
+            "replacement" => ui.question.as_mut().unwrap().id = "replacement".into(),
+            "withdrawal" => ui.question = None,
+            _ => ui.controller = ui.client.id().into(),
+        }
+        ui.key_read(KeyCode::Enter.into(), held).unwrap();
+        let fresh = ui.paint_prompt();
+        assert_ne!(held, fresh);
+        ui.key_read(KeyCode::Tab.into(), held).unwrap();
+        assert_eq!(
+            ui.draft.display(60),
+            before,
+            "{change} must retain the cursor"
+        );
+        assert_eq!(&*ui.draft, "next task");
+        assert_eq!(ui.replies.len() + ui.unconfirmed.len(), 0, "{change}");
+        ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+        if change == "withdrawal" {
+            assert_eq!(ui.unconfirmed.len(), 1);
+            assert_eq!(ui.unconfirmed[0].1, "next task");
+        } else {
+            assert_eq!(ui.replies.len(), 1);
+            assert_eq!(ui.replies[0].text, "next task");
+        }
+    }
+}
+
+#[test]
+fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.approval = Some(Approval {
+        id: "pending".into(),
+        ..Approval::default()
+    });
+    let search = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    assert!(ui.search.is_none());
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    let exposed = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    // the urgent lane runs in order. this marker would follow any attempted denial.
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    let next = || {
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+    };
+    assert!(matches!(
+        next(),
+        Update::Finished(Completion {
+            result: Ok(None),
+            ..
+        })
+    ));
+    ui.key_read(KeyCode::Esc.into(), exposed).unwrap();
+    // only the fresh Escape tries the deliberately absent test server.
+    assert!(matches!(
+        next(),
+        Update::Finished(Completion { result: Err(_), .. })
+    ));
 }
 
 #[test]
@@ -641,6 +723,7 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     ui.paste("command");
+    let token = ui.paint_prompt();
     let (sender, queue) = mpsc::sync_channel(4);
     for input in [
         key(KeyCode::Enter, KeyModifiers::NONE),
@@ -651,7 +734,7 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
         sender
             .send(Envelope {
                 generation: ANY_GENERATION,
-                update: Update::Terminal(input, Instant::now()),
+                update: Update::Terminal(input, token),
             })
             .unwrap();
     }
@@ -1849,7 +1932,7 @@ fn the_terminal_reader_stops_while_the_queue_is_full() {
             update: Update::Closed,
         })
         .unwrap();
-    let reader = Reader::start(sender);
+    let reader = Reader::start(sender, Arc::default());
     std::thread::sleep(READ_POLL);
     let started = std::time::Instant::now();
     drop(reader);

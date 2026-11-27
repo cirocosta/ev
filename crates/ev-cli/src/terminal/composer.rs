@@ -1,5 +1,9 @@
 //! The composer: reading keys into the draft and painting it under the transcript.
 use std::io::{self, Write};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crossterm::{
@@ -85,11 +89,19 @@ impl Prompt {
     }
 }
 
+/// The destination the terminal last flushed. Redrawing it keeps the same token.
 #[derive(Default)]
 pub(super) struct PaintedPrompt {
     session: u64,
     prompt: Prompt,
-    since: Option<Instant>,
+    controller: String,
+    pub(super) token: Arc<AtomicU64>,
+}
+
+impl PaintedPrompt {
+    fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
+        self.session == session && self.controller == controller && self.prompt == *prompt
+    }
 }
 
 impl Ui<'_> {
@@ -204,6 +216,11 @@ impl Ui<'_> {
         preview
     }
 
+    pub(super) fn attention_waiting(&self) -> bool {
+        (self.approval.is_some() || self.question.is_some())
+            && (!self.live || self.transition || self.reconnect != super::Reconnect::None)
+    }
+
     fn prompt_destination(&self) -> Prompt {
         if self.search.is_some() {
             return Prompt::Search;
@@ -211,9 +228,7 @@ impl Ui<'_> {
         if self.controller != self.client.id() {
             return Prompt::Observing;
         }
-        if (self.approval.is_some() || self.question.is_some())
-            && (!self.live || self.transition || self.reconnect != super::Reconnect::None)
-        {
+        if self.attention_waiting() {
             return Prompt::Waiting;
         }
         if let Some(approval) = &self.approval {
@@ -228,18 +243,25 @@ impl Ui<'_> {
         Prompt::Message
     }
 
-    pub(super) fn prompt_painted(&mut self, now: Instant) {
-        let prompt = self.prompt_destination();
-        if self.generation != self.painted_prompt.session || prompt != self.painted_prompt.prompt {
-            self.painted_prompt = PaintedPrompt {
-                session: self.generation,
-                prompt,
-                since: Some(now),
-            };
+    fn record_prompt(&mut self, prompt: Prompt) {
+        if !self
+            .painted_prompt
+            .matches(self.generation, &self.controller, &prompt)
+        {
+            self.painted_prompt.session = self.generation;
+            self.painted_prompt.controller.clone_from(&self.controller);
+            self.painted_prompt.prompt = prompt;
+            self.painted_prompt.token.fetch_add(1, Ordering::Release);
         }
     }
 
-    pub(super) fn key_read(&mut self, key: KeyEvent, read_at: Instant) -> Result<()> {
+    #[cfg(test)]
+    pub(super) fn paint_prompt(&mut self) -> u64 {
+        self.record_prompt(self.prompt_destination());
+        self.painted_prompt.token.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn key_read(&mut self, key: KeyEvent, token: u64) -> Result<()> {
         // search handles its own local selection and cancellation. modified Enter
         // inserts a newline in whichever text is being edited.
         let action = match key.code {
@@ -249,19 +271,16 @@ impl Ui<'_> {
             KeyCode::Tab | KeyCode::Esc => true,
             _ => false,
         };
-        if action && self.search.is_none() {
-            let prompt = self.prompt_destination();
-            if self.generation != self.painted_prompt.session
-                || prompt != self.painted_prompt.prompt
-                || self
-                    .painted_prompt
-                    .since
-                    .is_some_and(|painted| read_at <= painted)
-                || prompt == Prompt::Waiting
-                    && (key.code == KeyCode::Esc || self.live && !self.transition)
-            {
-                return Ok(());
-            }
+        if action
+            && self.search.is_none()
+            && (token != self.painted_prompt.token.load(Ordering::Relaxed)
+                || !self.painted_prompt.matches(
+                    self.generation,
+                    &self.controller,
+                    &self.prompt_destination(),
+                ))
+        {
+            return Ok(());
         }
         self.key(key)
     }
@@ -271,14 +290,14 @@ impl Ui<'_> {
             return Ok(());
         }
         let mut out = self.output.lock();
-        let prompt = self.prompt_destination().label();
+        let prompt = self.prompt_destination();
         let columns = usize::from(self.columns());
         self.erase_composer(&mut out)?;
         let draft = self
             .search
             .as_ref()
             .map_or(&self.draft, |search| &search.query);
-        let layout = editor::Layout::new(draft, prompt, &self.status(columns), columns);
+        let layout = editor::Layout::new(draft, prompt.label(), &self.status(columns), columns);
         if !layout.status.is_empty() {
             write!(
                 out,
@@ -300,7 +319,7 @@ impl Ui<'_> {
         }
         self.composer.replace(Some(layout.footprint(columns)));
         out.flush()?;
-        self.prompt_painted(Instant::now());
+        self.record_prompt(prompt);
         Ok(())
     }
 
@@ -367,6 +386,9 @@ impl Ui<'_> {
     fn interrupt(&self) {
         if self.controller != self.client.id() {
             let _ = self.print(super::OBSERVING);
+            return;
+        }
+        if self.attention_waiting() {
             return;
         }
         if let Some(approval) = &self.approval {

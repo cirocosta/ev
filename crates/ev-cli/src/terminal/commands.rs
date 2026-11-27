@@ -375,6 +375,9 @@ impl Ui<'_> {
             });
             return self.print("ev: taking control; press Enter again to send the draft");
         }
+        if self.attention_waiting() {
+            return self.print("ev: waiting for the session connection; draft kept");
+        }
         if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
             return self.decide_line(approval, text);
         }

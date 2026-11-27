@@ -244,6 +244,16 @@ fn only_enter_on_a_draft_takes_control() {
 }
 
 #[test]
+fn the_displayed_question_accepts_each_intentional_answer() {
+    client_notice_case("prompt_input");
+}
+
+#[test]
+fn a_disconnected_question_keeps_local_status_and_detach_available() {
+    client_notice_case("question_outage");
+}
+
+#[test]
 fn status_stays_local_and_labels_a_disconnected_or_replaying_snapshot() {
     client_notice_case("status_freshness");
 }
@@ -286,6 +296,8 @@ binary, root, case = sys.argv[1:]
 for name in ('home', 'codex', 'config', 'data', 'state'):
     os.mkdir(os.path.join(root, name), 0o700)
 
+ask_requested, show_question = threading.Event(), threading.Event()
+received_replies = []
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -305,6 +317,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if 'RUN-SHELL' in text and not any(m.get('role') == 'tool' for m in body['messages']):
             arguments = json.dumps({'command':'sleep 20'})
             self.stream({'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'shell','arguments':arguments}}]}, 'tool_calls')
+        elif 'ASK-TWO-PARTS' in text and not any(m.get('role') == 'tool' for m in body['messages']):
+            ask_requested.set()
+            assert show_question.wait(15)
+            args = {'questions':[{'question':'Which directory?','options':[{'title':'src'},{'title':'tests'}]},
+                                 {'question':'Which branch?','options':[{'title':'main'},{'title':'topic'}]}]}
+            self.stream({'tool_calls':[{'index':0,'id':'questions','type':'function','function':{'name':'ask','arguments':json.dumps(args)}}]}, 'tool_calls')
+        elif 'ASK-TWO-PARTS' in text:
+            received_replies.extend(m.get('content', '') for m in body['messages'] if m.get('role') == 'tool')
+            self.stream({'content':'fixture-answer'}, 'stop')
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
@@ -459,6 +480,72 @@ def control():
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
+
+def prompt_input():
+    process = client('ASK-TWO-PARTS')
+    wait(lambda: ask_requested.is_set() and 'ev session' in text(), 'turn waiting to ask')
+    os.write(master, b'workspace')
+    wait(lambda: '> workspace' in text(), 'ordinary draft')
+    mark = len(raw)
+    show_question.set()
+    wait(lambda: 'Which directory?' in text(mark) and 'answer [blank skips]> workspace' in text(mark), 'first displayed question kept the draft')
+    mark = len(raw)
+    # Hold the second question's output while the reader takes both action keys.
+    # Use another open file description so nonblocking writes do not affect ev.
+    writer = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    termios.tcflow(slave, termios.TCOOFF)
+    try:
+        filled = 0
+        while filled < 1 << 20:
+            try:
+                filled += os.write(writer, bytes(1024))
+            except BlockingIOError:
+                break
+        else:
+            raise AssertionError('PTY output did not apply backpressure')
+        def unread():
+            return struct.unpack('I', fcntl.ioctl(slave, termios.FIONREAD, bytes(4)))[0]
+        def deliver(keys):
+            # Stop only this fixture client until the keys are in its input queue.
+            os.kill(process.pid, signal.SIGSTOP)
+            os.waitpid(process.pid, os.WUNTRACED)
+            try:
+                os.write(master, keys)
+                assert unread() >= len(keys), 'fixture input was not queued'
+            finally:
+                os.kill(process.pid, signal.SIGCONT)
+            deadline = time.monotonic() + 5
+            while unread():
+                assert time.monotonic() < deadline, 'reader did not drain held input'
+                time.sleep(.001)
+        deliver(b'\r\t')
+        # An independent read of Ctrl-B requires having taken the preceding Tab.
+        deliver(b'\x02')
+    finally:
+        termios.tcflow(slave, termios.TCOON)
+        os.close(writer)
+    wait(lambda: 'Which branch?' in text(mark) and 'answer [blank skips]> ' in text(mark), 'second displayed question')
+    os.write(master, b'main\r')
+    wait(lambda: 'fixture-answer' in text(mark) and received_replies, 'finished answers')
+    assert len(received_replies) == 1 and 'workspace' in str(received_replies[0]) and 'main' in str(received_replies[0]), received_replies
+    os.write(master, b'/quit\r')
+    ended(process, 'quit after answering')
+
+def question_outage():
+    process = client('ASK-TWO-PARTS')
+    show_question.set()
+    wait(lambda: 'answer [blank skips]> ' in text(), 'visible question before outage')
+    server.kill()
+    server.wait()
+    wait(lambda: 'waiting> ' in text() and '[disconnected]' in text(), 'waiting for question reconnect')
+    mark = len(raw)
+    os.write(master, b'unsent reply\r')
+    wait(lambda: 'waiting for the session connection' in text(mark) and 'waiting> unsent reply' in text(mark), 'offline reply kept')
+    mark = len(raw)
+    os.write(master, b'\x03/status\r')
+    wait(lambda: 'last known status (disconnected)' in text(mark) and 'Reported tokens (ended turns)' in text(mark), 'held question shows local status')
+    os.write(master, b'\x03/quit\r')
+    ended(process, 'local quit with disconnected question')
 
 def status_freshness():
     import socketserver

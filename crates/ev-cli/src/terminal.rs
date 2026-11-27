@@ -65,7 +65,7 @@ impl Drop for Raw {
 }
 
 enum Update {
-    Terminal(TerminalEvent, Instant),
+    Terminal(TerminalEvent, u64),
     ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
@@ -125,7 +125,7 @@ struct Reader {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Reader {
-    fn start(sender: mpsc::SyncSender<Envelope>) -> Self {
+    fn start(sender: mpsc::SyncSender<Envelope>, painted: Arc<AtomicU64>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -133,11 +133,10 @@ impl Reader {
                 let update = match event::poll(READ_POLL) {
                     Ok(false) => continue,
                     Ok(true) => {
-                        // keep the time of the read even if the queue is full afterwards.
-                        let read_at = Instant::now();
-                        event::read().map_or_else(Update::ReadFailed, |event| {
-                            Update::Terminal(event, read_at)
-                        })
+                        // a full queue can hold this event past a change of prompt.
+                        let token = painted.load(Ordering::Acquire);
+                        event::read()
+                            .map_or_else(Update::ReadFailed, |event| Update::Terminal(event, token))
                     }
                     Err(error) => Update::ReadFailed(error),
                 };
@@ -312,8 +311,8 @@ pub fn run(
     client.claim(&session.id)?;
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
-    let reader = Reader::start(sender.clone());
-    let mut ui = Ui::new(app, client, session, args, prompt, sender);
+    let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
+    let reader = Reader::start(sender, ui.painted_prompt.token.clone());
     ui.print(&format!(
         "ev session {} | {}\n/help lists commands; Ctrl-D detaches",
         ui.session.id,
@@ -677,10 +676,10 @@ impl<'a> Ui<'a> {
 
     fn update(&mut self, update: Update) -> Result<Paint> {
         match update {
-            Update::Terminal(TerminalEvent::Key(key), read_at)
+            Update::Terminal(TerminalEvent::Key(key), token)
                 if key.kind != KeyEventKind::Release =>
             {
-                self.key_read(key, read_at)?;
+                self.key_read(key, token)?;
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Paste(text), _) => {

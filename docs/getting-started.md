@@ -203,6 +203,10 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
 
+When a question or approval changes while Enter, Tab, or Esc is queued,
+the terminal keeps the draft. Read the new prompt and press the key again
+to act on it.
+
 ### Commands
 
 A line that starts with `/` is a command for the client, not text for the
