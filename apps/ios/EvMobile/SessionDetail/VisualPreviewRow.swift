@@ -7,13 +7,16 @@ import UIKit
 /// the server can draw it. Lazy stack prefetch does not start a request.
 struct VisualPreviewRow: View {
     let client: EvClient
-    let session: String
-    let sequence: UInt64
-    let offset: Int
+    enum Origin {
+        case journal(session: String, sequence: UInt64, offset: Int)
+        case mermaid(Data)
+    }
+
+    let origin: Origin
     let language: String
     let source: String
-    var load: @Sendable (VisualPreviewLocator, EvClient) async throws -> CGImage = { locator, client in
-        try await PreviewImages.shared.image(locator, from: client)
+    var load: @Sendable (VisualPreviewIdentity, EvClient) async throws -> CGImage = { identity, client in
+        try await PreviewImages.shared.image(identity, from: client)
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -54,6 +57,7 @@ struct VisualPreviewRow: View {
                             result = nil
                             attempt += 1
                         }
+                        .buttonStyle(.borderless)
                         .frame(minHeight: 44)
                     }
                     .padding(Space.block)
@@ -73,6 +77,7 @@ struct VisualPreviewRow: View {
             // small words, a full finger's target: the target reaches past
             // the words' own lines without moving what is around them.
             Button("View Source") { showingSource = true }
+                .buttonStyle(.borderless)
                 .font(.footnote)
                 .padding(.vertical, 14)
                 .padding(.trailing, Space.close)
@@ -83,7 +88,7 @@ struct VisualPreviewRow: View {
         .task(id: visible ? Request(identity: feed, attempt: attempt) : nil) {
             guard visible, current == nil else { return }
             do {
-                let image = try await load(feed.locator, client)
+                let image = try await load(feed, client)
                 try Task.checkCancellation()
                 result = VisualPreviewResult(identity: feed, image: image)
             } catch {
@@ -111,22 +116,57 @@ struct VisualPreviewRow: View {
     }
 
     private func identity(_ size: VisualPreviewLocator.Size) -> VisualPreviewIdentity {
-        let locator = VisualPreviewLocator(
-            session: session, sequence: sequence, offset: offset,
-            size: size, theme: colorScheme == .dark ? .dark : .light
-        )
-        return VisualPreviewIdentity(client: client, locator: locator)
+        let theme: VisualPreviewLocator.Theme = colorScheme == .dark ? .dark : .light
+        switch origin {
+        case let .journal(session, sequence, offset):
+            let locator = VisualPreviewLocator(
+                session: session, sequence: sequence, offset: offset, size: size, theme: theme
+            )
+            return VisualPreviewIdentity(client: client, locator: locator)
+        case let .mermaid(source):
+            return VisualPreviewIdentity(client: client, request: .mermaid(source, size, theme))
+        }
     }
 }
 
-/// A locator is only immutable within the connection that resolved it.
+/// The diagram remains available on older servers and for longer sources.
+struct MermaidSourceRow: View {
+    let source: String
+    @State private var showingSource = false
+
+    var body: some View {
+        Button { showingSource = true } label: {
+            Label("View Mermaid Source", systemImage: "point.3.connected.trianglepath.dotted")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, Space.block)
+                .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showingSource) {
+            FullText(title: "Mermaid", text: source)
+        }
+    }
+}
+
+/// A preview is only reusable within the connection that resolved it.
 struct VisualPreviewIdentity: Hashable, Sendable {
+    enum Request: Hashable, Sendable {
+        case journal(VisualPreviewLocator)
+        case mermaid(Data, VisualPreviewLocator.Size, VisualPreviewLocator.Theme)
+    }
+
     let scope: UUID
-    let locator: VisualPreviewLocator
+    let request: Request
+
+    init(client: EvClient, request: Request) {
+        scope = client.cacheScope
+        self.request = request
+    }
 
     init(client: EvClient, locator: VisualPreviewLocator) {
-        scope = client.cacheScope
-        self.locator = locator
+        self.init(client: client, request: .journal(locator))
     }
 }
 
@@ -215,7 +255,7 @@ private struct VisualPreviewDetail: View {
         }
         .task(id: identity) {
             // A failed or slow detail request does not replace the thumbnail.
-            let image = try? await PreviewImages.shared.image(identity.locator, from: client)
+            let image = try? await PreviewImages.shared.image(identity, from: client)
             if let image, !Task.isCancelled {
                 detail = VisualPreviewResult(identity: identity, image: image)
             }
@@ -281,12 +321,17 @@ private actor PreviewImages {
         return cache
     }()
 
-    func image(_ locator: VisualPreviewLocator, from client: EvClient) async throws -> CGImage {
-        let key = Key(VisualPreviewIdentity(client: client, locator: locator))
+    func image(_ identity: VisualPreviewIdentity, from client: EvClient) async throws -> CGImage {
+        let key = Key(identity)
         if let image = cache.object(forKey: key) {
             return image
         }
-        let png = try await client.visualPreview(locator)
+        let png = switch identity.request {
+        case let .journal(locator):
+            try await client.visualPreview(locator)
+        case let .mermaid(source, size, theme):
+            try await client.mermaidPreview(source, size: size, theme: theme)
+        }
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(png.data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [

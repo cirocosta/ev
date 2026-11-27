@@ -365,12 +365,29 @@ public final class EvClient: Sendable {
 
     /// Fetches the closed fence at a UTF-8 offset in a recorded message.
     public func visualPreview(_ locator: VisualPreviewLocator) async throws -> PreviewPNG {
-        var r = request("/v1/sessions/\(locator.session)/visual-preview", query: locator.query)
+        let r = request("/v1/sessions/\(locator.session)/visual-preview", query: locator.query)
+        return try await previewPNG(r, size: locator.size)
+    }
+
+    /// Renders a closed Mermaid fence from a GitHub discussion.
+    public func mermaidPreview(
+        _ source: Data, size: VisualPreviewLocator.Size, theme: VisualPreviewLocator.Theme
+    ) async throws -> PreviewPNG {
+        let r = request(
+            "/v1/mermaid-preview", method: "POST",
+            query: [.init(name: "size", value: size.rawValue), .init(name: "theme", value: theme.rawValue)],
+            body: source, contentType: "text/plain; charset=utf-8"
+        )
+        return try await previewPNG(r, size: size)
+    }
+
+    private func previewPNG(_ request: URLRequest, size: VisualPreviewLocator.Size) async throws -> PreviewPNG {
+        var r = request
         r.setValue("image/png", forHTTPHeaderField: "Accept")
         r.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await session.data(for: r)
         try Self.check(response, data)
-        return try PreviewPNG(data, mime: response.mimeType, maxSide: locator.size.maxSide)
+        return try PreviewPNG(data, mime: response.mimeType, maxSide: size.maxSide)
     }
 
     /// `PUT /v1/sessions/{id}/archive`; with `expectedTurn`, only if that
