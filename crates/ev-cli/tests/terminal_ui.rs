@@ -489,8 +489,12 @@ def control():
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     # the server can commit the claim before the client paints its new controller.
-    wait(lambda: re.search(r'\r\n  \[(?!observing)[^\]\r\n]+\]\r\n\r\n> mine', text(mark)),
+    wait(lambda: '[waiting for fixture-model]\r\n\r\n> mine' in text(mark),
          'editable draft shown under the claimed controller')
+    # a second edit can paint only after the first frame published its input destination.
+    mark = len(raw)
+    os.write(master, b'!')
+    wait(lambda: '> mine!' in text(mark), 'claimed controller accepted an edit')
     os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
 
