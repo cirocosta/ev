@@ -380,12 +380,10 @@ impl Ui<'_> {
         let replying = !observing && self.question.is_some() && !slash;
         let held = replying || !observing && self.approval.is_some();
         let reads = local_command
-            || matches!(
-                words.as_slice(),
-                ["/resume"] | ["/resume", "--all" | "--search", ..] | ["/voice", "status"]
-            );
+            || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"])
+            || matches!(words.as_slice(), ["/resume", flag, ..] if flag.starts_with("--"));
         // these claim only where they go, which leaves the driver in control here.
-        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
+        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
         if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
             return self.command(&text);
         }
@@ -752,9 +750,17 @@ impl Ui<'_> {
                 self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
             }
             ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
-            ["/resume", "--search", ..] | ["/resume", "--all", "--search", ..] => {
-                let (_, phrase) = text.split_once("--search").expect("matched search flag");
-                let phrase = phrase.trim();
+            ["/resume", flag, ..] if flag.starts_with("--") => {
+                let args = &words[1..];
+                let rest = args.strip_prefix(&["--all"]).unwrap_or(args);
+                if !rest
+                    .first()
+                    .is_some_and(|s| *s == "--search" || s.starts_with("--search="))
+                {
+                    return self.print(&invalid_command("/resume"));
+                }
+                let (_, tail) = text.split_once("--search").expect("matched search flag");
+                let phrase = tail.strip_prefix('=').unwrap_or(tail).trim();
                 if phrase.is_empty() {
                     return self.print("usage: /resume [--all] --search TEXT; draft kept");
                 }

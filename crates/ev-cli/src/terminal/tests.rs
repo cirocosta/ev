@@ -1508,6 +1508,9 @@ fn an_observer_lists_all_sessions_without_switching() {
     for command in [
         "/resume --all",
         "/resume --search blue roads",
+        "/resume --search=blue",
+        "/resume --search=blue roads",
+        "/resume --all --search=blue roads",
         "/resume --all --search roads",
     ] {
         ui.draft.set(command);
@@ -1532,6 +1535,9 @@ fn a_malformed_full_listing_keeps_an_observers_draft_and_sends_no_claim() {
     for text in [
         "/resume --all extra",
         "/resume --search",
+        "/resume --search=",
+        "/resume --unknown",
+        "/resume extra words",
         "/resume --all --search   ",
     ] {
         ui.draft.set(text);

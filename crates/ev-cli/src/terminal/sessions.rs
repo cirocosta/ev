@@ -105,7 +105,11 @@ impl Listing {
         let mut lines = Vec::new();
         if !self.all {
             lines.push(if self.searched {
-                "Matching sessions · /resume ID".into()
+                format!(
+                    "{} matching session{}",
+                    self.total,
+                    if self.total == 1 { "" } else { "s" }
+                )
             } else if self.rows.is_empty() {
                 "No open top-level sessions.".into()
             } else {
