@@ -1,13 +1,14 @@
 //! `ev show`: a session's last answer or its turns, read from its events
 //! without attaching: it claims no control and sends the session nothing.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    COMPACT_LABEL, Entry, Event, Item, Note, State, TYPE_LIVE, TYPE_TURN_START, ToolCallItem,
-    Transcript, Turn,
+    COMPACT_LABEL, Entry, Event, Item, Note, TYPE_LIVE, TYPE_TURN_START, ToolCallItem, Transcript,
+    Turn,
 };
 use serde::Serialize;
 
@@ -113,10 +114,12 @@ struct ShownTurn<'a> {
 struct Tool<'a> {
     name: &'a str,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i64>,
 }
 
 impl<'a> ShownTurn<'a> {
-    fn new(turn: &'a Turn, outcome: &'a Outcome, state: &State) -> Self {
+    fn new(turn: &'a Turn, outcome: &'a Outcome, transcript: &Transcript) -> Self {
         let mut input = String::new();
         // the request is retired, never delivered as a message.
         if turn.compact_requested() {
@@ -134,10 +137,7 @@ impl<'a> ShownTurn<'a> {
                     }
                     input.push_str(text);
                 }
-                Item::Tool(tool) => tools.push(Tool {
-                    name: &tool.call.name,
-                    status: tool_status(tool, turn.end.is_some(), state),
-                }),
+                Item::Tool(tool) => tools.push(Tool::new(tool, turn.end.is_some(), transcript)),
                 _ => {}
             }
         }
@@ -166,6 +166,9 @@ impl<'a> ShownTurn<'a> {
             text.push_str(&single_line(tool.name));
             text.push_str(": ");
             text.push_str(tool.status);
+            if let Some(exit) = tool.exit_code {
+                let _ = write!(text, " (exit {exit})");
+            }
             text.push('\n');
         }
         if let Some(answer) = self.outcome.printed() {
@@ -185,26 +188,60 @@ impl<'a> ShownTurn<'a> {
     }
 }
 
-/// How a tool call came out, in a word.
-fn tool_status(tool: &ToolCallItem, ended: bool, state: &State) -> &'static str {
-    // a subagent's call returns once its child starts; what came of it is
-    // what came of the child, as the transcript's result for it says.
-    let child_runs = tool.child.is_some()
-        && state
-            .delegations()
-            .iter()
-            .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
-    if child_runs {
-        return "running";
+fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Option<i64> {
+    if tool.call.name != "shell"
+        || !matches!(
+            tool.call.arguments["action"].as_str(),
+            None | Some("" | "run" | "poll")
+        )
+    {
+        return None;
     }
-    match &tool.result {
-        Some(result) if result.skipped => "skipped",
-        Some(result) if result.interrupted => "interrupted",
-        Some(result) if result.failed => "failed",
-        Some(_) => "done",
-        // the turn ended before the call's result was recorded.
-        None if ended => "interrupted",
-        None => "running",
+    let process = transcript.shells.process(transcript.source(seq)?)?;
+    // a run can yield before a later poll observes the exit.
+    let index = process
+        .observations
+        .binary_search_by_key(&seq, |o| o.seq)
+        .ok()?;
+    let observation = &process.observations[index];
+    observation
+        .exit_code
+        .filter(|&exit| exit != 0 && observation.running != Some(true))
+}
+
+impl<'a> Tool<'a> {
+    fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
+        // a subagent call returns once its child starts, but the child's work continues.
+        let child_runs = tool.child.is_some()
+            && transcript
+                .state
+                .delegations()
+                .iter()
+                .any(|delegation| delegation.call == tool.call.id && !delegation.terminal());
+        let (status, exit_code) = match &tool.result {
+            _ if child_runs => ("running", None),
+            Some(result) if result.skipped => ("skipped", None),
+            Some(result) if result.interrupted => ("interrupted", None),
+            Some(result) => {
+                let exit = shell_failure(tool, result.seq, transcript);
+                (
+                    if result.failed || exit.is_some() {
+                        "failed"
+                    } else {
+                        "done"
+                    },
+                    exit,
+                )
+            }
+            // the turn ended before the call's result was recorded.
+            None if ended => ("interrupted", None),
+            None => ("running", None),
+        };
+        Self {
+            name: &tool.call.name,
+            status,
+            exit_code,
+        }
     }
 }
 
@@ -367,7 +404,7 @@ impl History {
             .turns()
             .zip(&self.outcomes)
             .skip(self.outcomes.len().saturating_sub(last))
-            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state));
+            .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript));
         if json {
             use serde::Serializer as _;
             serde_json::Serializer::new(&mut *out).collect_seq(turns)?;
@@ -748,6 +785,75 @@ mod tests {
             transcript[0]["tools"],
             json!([{"name":"shell","status":"failed","exit_code":7}])
         );
+    }
+
+    #[test]
+    fn a_legacy_shell_exit_belongs_to_its_observation_and_a_requested_stop_is_done() {
+        for (action, status, row) in [
+            (
+                "poll",
+                "failed (exit -9)",
+                json!({"name":"shell","status":"failed","exit_code":-9}),
+            ),
+            ("stop", "done", json!({"name":"shell","status":"done"})),
+        ] {
+            let history = history(&[
+                start("t1"),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c1","name":"shell","arguments":{"command":"sleep 1"}}
+                ]})),
+                message(&json!({"role":"tool","tool_call_id":"c1",
+                    "text":r#"{"id":"sh1","running":true,"output":"starting"}"#})),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c2","name":"shell","arguments":{"action":action,"id":"sh1"}}
+                ]})),
+                message(&json!({"role":"tool","tool_call_id":"c2",
+                    "text":r#"{"id":"sh1","running":false,"exit_code":-9,"output":"finished"}"#})),
+                end("t1", "done", ""),
+            ]);
+            assert_eq!(
+                history.text(),
+                format!("tool shell: done\ntool shell: {status}\n")
+            );
+            assert_eq!(
+                turns(&history)[0]["tools"],
+                json!([{"name":"shell","status":"done"}, row])
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_recorded_process_failure_changes_the_tool_row() {
+        let exited = r#"{"id":"sh1","running":false,"exit_code":7,"output":"diagnostic"}"#;
+        let success = json!({"id":"sh1","exit_code":0});
+        let background = json!({"id":"sh1","background":true});
+        for (name, text, facts, flag, expected) in [
+            ("shell", exited, success, "", "done"),
+            ("shell", exited, background, "", "done"),
+            ("shell", exited, Value::Null, "skipped", "skipped"),
+            ("shell", exited, Value::Null, "interrupted", "interrupted"),
+            ("shell", "could not start", Value::Null, "failed", "failed"),
+            ("shell", r#"{"exit_code":7}"#, Value::Null, "", "done"),
+            ("read", exited, Value::Null, "", "done"),
+        ] {
+            let mut body =
+                json!({"role":"tool","tool_call_id":"c1","text":text,"facts":{"shell":facts}});
+            if !flag.is_empty() {
+                body[flag] = true.into();
+            }
+            let history = history(&[
+                start("t1"),
+                message(&json!({"role":"assistant","tool_calls":[
+                    {"id":"c1","name":name,"arguments":{"action":"run","command":"example"}}
+                ]})),
+                message(&body),
+                end("t1", "done", ""),
+            ]);
+            assert_eq!(
+                turns(&history)[0]["tools"],
+                json!([{"name":name,"status":expected}])
+            );
+        }
     }
 
     #[test]
