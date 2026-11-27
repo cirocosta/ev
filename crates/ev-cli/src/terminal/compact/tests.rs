@@ -262,6 +262,64 @@ fn compact_test_failures_name_the_case_before_runner_output() {
 }
 
 #[test]
+fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
+    let qualified = "checkout::integration::catalog::recovery::retries_preserve_draft";
+    for (case, output, diagnostic) in [
+        (Some(qualified), "Compiling shop", "retries_preserve_draft"),
+        (
+            None,
+            "cannot open the test database",
+            "cannot open the test database",
+        ),
+        (None, "", ""),
+    ] {
+        let cases: Vec<_> = case
+            .into_iter()
+            .map(|name| json!({"name":name,"status":"fail"}))
+            .collect();
+        let facts: Facts = serde_json::from_value(json!({"tests":{
+            "totals":{"tests":24,"failed":2,"skipped":1}, "files":[{"cases":cases}]
+        }}))
+        .unwrap();
+        for width in [32, 40, 48] {
+            let mut tools = Tools::new(true);
+            tools.start(
+                "",
+                &call(
+                    "c",
+                    "shell",
+                    json!({
+                        "command":"cargo test --workspace --all-targets --all-features --release"
+                    }),
+                ),
+                width,
+            );
+            let envelope = json!({"id":"sh1","exit_code":101,"output":output}).to_string();
+            let row = tools.finish(
+                "",
+                Outcome {
+                    failed: true,
+                    facts: Some(&facts),
+                    ..outcome(&envelope)
+                },
+                width,
+            );
+            for label in ["exit 101", "24 tests", "2 failed", "1 skipped", diagnostic] {
+                assert!(
+                    row.contains(label),
+                    "width {width}, missing {label:?}: {row}"
+                );
+            }
+            assert!(
+                !row.contains("exit_code") && !row.contains("Compiling shop"),
+                "{row}"
+            );
+            assert!(row.lines().all(|line| line.width() < width), "{row}");
+        }
+    }
+}
+
+#[test]
 fn a_long_test_command_keeps_its_counts_in_view() {
     for (total, skipped, expected) in [(1, 0, "1 test |"), (20, 2, "20 tests, 2 skipped |")] {
         let mut tools = Tools::new(true);
