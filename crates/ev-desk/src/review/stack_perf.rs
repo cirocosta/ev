@@ -27,12 +27,18 @@ pub(crate) const CASES: &[Case] = &[
     Case::new("desk.review_stack_above_10k", 0, adopt::<100, true>).report_only(),
     Case::new("desk.review_stack_end_50k", 0, adopt::<500, false>).report_only(),
     Case::new("desk.review_stack_above_50k", 0, adopt::<500, true>).report_only(),
-    Case::new("desk.review_files_50", 0, sweep::<50, false>).report_only(),
-    Case::new("desk.review_files_500", 0, sweep::<500, false>).report_only(),
-    Case::new("desk.review_files_5000", 0, sweep::<5000, false>).report_only(),
-    Case::new("desk.review_split_50", 0, sweep::<50, true>).report_only(),
-    Case::new("desk.review_split_500", 0, sweep::<500, true>).report_only(),
-    Case::new("desk.review_split_5000", 0, sweep::<5000, true>).report_only(),
+    Case::new("desk.review_files_50", 0, sweep::<50, false, false>).report_only(),
+    Case::new("desk.review_files_500", 0, sweep::<500, false, false>).report_only(),
+    Case::new("desk.review_files_5000", 0, sweep::<5000, false, false>).report_only(),
+    Case::new(
+        "desk.review_files_5000_retained",
+        0,
+        sweep::<5000, false, true>,
+    )
+    .report_only(),
+    Case::new("desk.review_split_50", 0, sweep::<50, true, false>).report_only(),
+    Case::new("desk.review_split_500", 0, sweep::<500, true, false>).report_only(),
+    Case::new("desk.review_split_5000", 0, sweep::<5000, true, false>).report_only(),
     Case::new("desk.review_compare_split_50k", 0, comparison).report_only(),
     Case::new("desk.review_retired_payload", 0, retired_payload).report_only(),
     Case::new("desk.review_worker_adopt", 0, worker_adopt).report_only(),
@@ -169,7 +175,7 @@ fn file(index: usize, edits: usize) -> File {
     }
 }
 
-fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
+fn sweep<const N: usize, const FORMAT: bool, const RETAINED: bool>(run: &mut Run) {
     let cx = context();
     let rows = 50_000 / N;
     let edits = if rows == 100 { 46 } else { (rows - 2) / 2 };
@@ -208,6 +214,7 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
             assert_eq!(review.diff.view.surface().len(), 50_001 - N * edits);
         } else {
             let arriving = patch(&files[0]);
+            let snapshot = RETAINED.then(|| std::sync::Arc::clone(&review.patch.patches));
             let map = std::sync::Arc::as_ptr(&review.patch.patches);
             review.pending = Some((1, operation.clone()));
             run.sample(|| {
@@ -219,7 +226,14 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
                     false,
                 );
             });
-            assert_eq!(map, std::sync::Arc::as_ptr(&review.patch.patches));
+            assert_eq!(
+                map == std::sync::Arc::as_ptr(&review.patch.patches),
+                !RETAINED
+            );
+            if let Some(snapshot) = snapshot {
+                assert_eq!(snapshot.len(), N);
+                assert!(!snapshot.contains_key(&0));
+            }
             assert!(review.diff.patch_ready(0));
             assert_eq!(review.diff.view.surface().len(), 50_100);
             assert_eq!(review.diff.view.surface().anchor(), anchor);
