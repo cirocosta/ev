@@ -114,7 +114,7 @@ fn persistence_and_quit_with_held_stderr() {
         let mut rig = Rig::with_setup(setup, feed);
         rig.ready();
         rig.cmd('q', code::Q);
-        rig.pump();
+        rig.settle("quit accepted", |desk| desk.quit_requested());
         assert!(rig.script.host().quit_called);
         assert!(
             rig.desk()
