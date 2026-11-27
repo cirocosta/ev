@@ -1908,36 +1908,43 @@ fn an_open_pipe_is_rejected_as_soon_as_its_message_exceeds_the_limit() {
     let root = dir.path();
     local_home(root);
     let _guard = guard(root);
-    let (reader, mut writer) = std::io::pipe().unwrap();
-    let mut child = command(root)
-        .args(["ask", "--json"])
-        .stdin(reader)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut message = "é".repeat(ev_protocol::MAX_INPUT_TEXT / 2);
-    message.push('x');
-    writer.write_all(message.as_bytes()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut exited = false;
-    while Instant::now() < deadline {
-        if child.try_wait().unwrap().is_some() {
-            exited = true;
-            break;
+    for (args, bytes) in [
+        (vec!["ask", "--json"], ev_protocol::MAX_INPUT_TEXT + 1),
+        (
+            vec!["ask", "--json", "--stdin", "why"],
+            ev_protocol::MAX_INPUT_TEXT - 4,
+        ),
+    ] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut child = command(root)
+            .args(args)
+            .stdin(reader)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let message = format!("{}{}", "é".repeat(bytes / 2), "x".repeat(bytes % 2));
+        writer.write_all(message.as_bytes()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        drop(writer);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            exited,
+            "ev waited for the producer to close an oversized pipe"
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.as_slice(), b"");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("1 MiB"));
+        assert!(!root.join("state/ev.sock").exists());
     }
-    drop(writer);
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        exited,
-        "ev waited for the producer to close an oversized pipe"
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(output.stdout.as_slice(), b"");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("1 MiB"));
-    assert!(!root.join("state/ev.sock").exists());
 }
 
 #[test]
@@ -2289,6 +2296,69 @@ fn ask_can_append_piped_context_to_an_instruction_as_one_message() {
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["answer"], "two lines");
     provider.join().unwrap();
+}
+
+#[test]
+fn ask_with_argv_reads_context_only_when_requested() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let (sent, received) = mpsc::channel();
+    let provider = fixture_chat(root, 3, move |body| {
+        let user = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|m| m["role"] == "user")
+            .unwrap();
+        sent.send(user["content"].as_str().unwrap().to_owned())
+            .unwrap();
+        json!({"role":"assistant","content":"ok"})
+    });
+    for (args, expected) in [
+        (vec!["ask", "standalone"], "standalone"),
+        (vec!["ask", "--stdin=false", "standalone"], "standalone"),
+        (vec!["ask", "--", "--stdin"], "--stdin"),
+    ] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"unused context").unwrap();
+        let mut ev = command(root);
+        ev.args(args).stdin(reader);
+        let output = checked(bounded(ev));
+        assert_eq!(output.stdout, b"ok\n");
+        assert_eq!(received.recv().unwrap(), expected);
+        drop(writer);
+    }
+    provider.join().unwrap();
+}
+
+#[test]
+fn invalid_piped_context_is_refused_before_claiming_an_idle_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let id = human_session(root);
+    let prior = journal(root, &id);
+    let path = root.join("context");
+    for (body, diagnostic) in [
+        (Vec::new(), "nonempty"),
+        (" \u{3000}\n".as_bytes().to_vec(), "nonempty"),
+        (vec![0xff], "UTF-8"),
+        (vec![b'x'; ev_protocol::MAX_INPUT_TEXT - 1], "1 MiB"),
+    ] {
+        fs::write(&path, body).unwrap();
+        let mut ev = command(root);
+        ev.args(["ask", "--stdin", "--json", "--id", &id, "why"])
+            .stdin(fs::File::open(&path).unwrap());
+        let output = bounded(ev);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.as_slice(), b"");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
+        assert_eq!(listed(&human(root), &id).controller, "human");
+        assert_eq!(journal(root, &id), prior);
+    }
 }
 
 #[test]
