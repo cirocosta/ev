@@ -340,3 +340,36 @@ fn normal_server_close_before_status_ends_the_call() {
         wait_for(&voice, &wake, |s| s.phase == Phase::Off).await;
     });
 }
+
+#[test]
+fn quit_waits_for_release_of_an_unanswered_admission() {
+    exercise(async |hub| {
+        let target = Target::new("machine", "s").await;
+        let mut voice = Voice::default();
+        let client = Client::new(
+            Endpoint::Tcp(target.server.local_addr().unwrap().to_string()),
+            "desk",
+        );
+        voice.start_on(
+            hub,
+            target.key.clone(),
+            Some((client, target.route.clone())),
+            Sound::Fixture(device::Config {
+                discard_output: true,
+                ..Default::default()
+            }),
+            false,
+            || {},
+        );
+        let open = admission(&target.server, &target.base).await;
+        let quitting = tokio::task::spawn_blocking(move || {
+            voice.shutdown();
+            voice.state().phase
+        });
+        let release = Request::next(&target.server, "DELETE", &target.base).await;
+        assert_eq!(release.attempt, open.attempt);
+        assert!(!quitting.is_finished());
+        release.reply("204 No Content", "").await;
+        assert_eq!(quitting.await.unwrap(), Phase::Off);
+    });
+}
