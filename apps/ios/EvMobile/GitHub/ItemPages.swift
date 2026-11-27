@@ -164,9 +164,15 @@ struct ItemPage: View {
         if let detail {
             ToolbarItem(placement: .bottomBar) {
                 if detail.item.actions?.comment ?? true {
-                    Button("Comment", systemImage: "text.bubble") { writing = target("comment") }
-                        .labelStyle(.titleAndIcon)
-                        .accessibilityIdentifier("comment-button")
+                    Button {
+                        writing = target("comment")
+                    } label: {
+                        HStack(spacing: Space.tight) {
+                            Image(systemName: "text.bubble").accessibilityHidden(true)
+                            Text("Comment")
+                        }
+                    }
+                    .accessibilityIdentifier("comment-button")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {

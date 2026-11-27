@@ -122,7 +122,9 @@
             case .pullReading:
                 frame("A pull request with a longer review thread") {
                     VStack {
-                        Button("Refresh Pull Request") { pullRefresh += 1 }
+                        if ProcessInfo.processInfo.environment["EV_GALLERY_GITHUB_REFRESH"] == "1" {
+                            Button("Refresh Pull Request") { pullRefresh += 1 }
+                        }
                         ItemPage(
                             client: Self.client, server: Self.server, repository: Self.repository, kind: .pull,
                             number: 42, start: { _, _, _, _ in },
@@ -168,23 +170,6 @@
                 repository: Self.repository.fullName, kind: .issue, state: "open",
                 page: ticket.cursor, next: second ? nil : 2, items: [item]
             ))
-        }
-
-        @ViewBuilder
-        private func frame(_ name: String, @ViewBuilder _ page: () -> some View) -> some View {
-            if framed {
-                VStack(alignment: .leading, spacing: Space.tight) {
-                    Text(name.uppercased())
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.faint)
-                    NavigationStack { page() }
-                        .frame(height: 560)
-                        .clipShape(.rect(cornerRadius: Radius.card))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
-                }
-            } else {
-                NavigationStack { page() }
-            }
         }
 
         private static func seeded<Value>(_ value: Value) -> GitHub.Retained<Value> {
@@ -395,6 +380,23 @@
     }
 
     extension GitHubGallery {
+        @ViewBuilder
+        private func frame(_ name: String, @ViewBuilder _ page: () -> some View) -> some View {
+            if framed {
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    Text(name.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.faint)
+                    NavigationStack { page() }
+                        .frame(height: 560)
+                        .clipShape(.rect(cornerRadius: Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
+                }
+            } else {
+                NavigationStack { page() }
+            }
+        }
+
         static func readingPage(_ section: String) -> AnyView? {
             guard let part = Part(rawValue: section), part == .issueReading || part == .pullReading else { return nil }
             return AnyView(Self(part: part, framed: false))
