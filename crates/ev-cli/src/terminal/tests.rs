@@ -296,6 +296,42 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
 }
 
 #[test]
+fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    for (draft, expected) in [
+        ("/", "/help lists commands"),
+        ("/p", "/provider [NAME [MODEL]]  /plan [on|off|implement]"),
+        ("/plan ", "/plan [on|off|implement]"),
+        ("/plan on", ""),
+        ("/quit", ""),
+        (" /plan", ""),
+        ("/tmp/notes", ""),
+    ] {
+        ui.draft.set(draft);
+        assert_eq!(ui.status(80), expected, "{draft}");
+    }
+    ui.draft.set("/mo");
+    assert_eq!(ui.status(80), "/model [ID]");
+    ui.transition = true;
+    assert_eq!(ui.status(80), "");
+    ui.transition = false;
+    ui.turn = "running".into();
+    ui.activity = "waiting".into();
+    assert_eq!(ui.status(80), "[waiting] ");
+    ui.turn.clear();
+    ui.question = Some(Question::default());
+    assert_eq!(ui.status(80), "");
+    ui.question = None;
+    ui.approval = Some(Approval::default());
+    assert_eq!(ui.status(80), "");
+    ui.approval = None;
+    ui.controller = "another client".into();
+    assert_eq!(ui.status(80), "[observing] ");
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -358,6 +394,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     const UP: &str = "<up>";
     const DOWN: &str = "<down>";
+    const LEFT: &str = "<left>";
     const CLEAR: &str = "<ctrl-u>";
     const CANCEL: &str = "<ctrl-c>";
     const SEND: &str = "<enter>";
@@ -372,6 +409,17 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
             (DOWN, "new"),
             (DOWN, ""),
         ][..],
+        // a round trip restores the insertion point in each draft.
+        &[
+            ("a界c", "a界c"),
+            (LEFT, "a界c"),
+            (UP, "three"),
+            (LEFT, "three"),
+            (DOWN, "a界c"),
+            ("b", "a界bc"),
+            (UP, "three"),
+            ("!", "thre!e"),
+        ],
         // a stray key on a recall leaves the draft before it reachable.
         &[
             ("orig", "orig"),
@@ -432,6 +480,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
             match *input {
                 UP => ui.key(KeyCode::Up.into()).unwrap(),
                 DOWN => ui.key(KeyCode::Down.into()).unwrap(),
+                LEFT => ui.key(KeyCode::Left.into()).unwrap(),
                 CLEAR => ui.key(ctrl('u')).unwrap(),
                 CANCEL => ui.key(ctrl('c')).unwrap(),
                 SEND => ui.key(KeyCode::Enter.into()).unwrap(),

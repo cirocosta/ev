@@ -511,6 +511,15 @@ def settings():
     mark = len(raw)
     os.write(master, b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
+    enter(b'/bogus', 'unknown command; /help lists commands')
+    os.write(master, b'\x03')
+    # a malformed command stays editable and names its accepted arguments.
+    mark = len(raw)
+    os.write(master, b'/plan typo\r')
+    wait(lambda: 'usage: /plan [on|off|implement]; draft kept' in text(mark), 'specific usage')
+    os.write(master, b'\x17on\r')
+    wait(lambda: 'ev: plan mode on' in text(mark), 'correct the same draft')
+    enter(b'/plan off', 'ev: plan mode off')
     # a bare /plan toggles, so it has to say which way it went.
     for state in ('on', 'off'):
         mark = len(raw)
@@ -737,6 +746,14 @@ try:
     assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        os.write(master, b'\x1b[200~first\nkeep old\nlast\x1b[201~')
+        # Ctrl-A, Left and Ctrl-U clear the middle line for its replacement.
+        os.write(master, b'\x01\x1b[D\x15keep new')
+        wait_for(lambda: line().strip() == r'> first\nkeep new\nlast', 'edit the middle of a paste')
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear edited paste')
     session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
     def session_info():
         return request('GET', '/v1/sessions/'+session_id)
@@ -745,6 +762,14 @@ try:
     # Deliver real typed memory on the next turn; never simulate it with a prefix.
     request('POST', '/v1/memory/facts', {'level':'machine', 'text':'MEMORY-PTY-HIDDEN use private fixtures', 'pinned':True})
     committed = [''.join(row) for row in rows[:max(0, y-1)]]
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        os.write(master, b'/mo')
+        wait_for(lambda: line().strip() == '> /mo' and '/model [ID]' in ''.join(rows[y-2]), 'inline command usage')
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear command prefix')
+        assert '/model [ID]' not in '\n'.join(''.join(row) for row in rows[len(committed):])
+        assert_committed()
     start = len(raw)
     os.write(master, b'second test prompt\r')
     wait_for(lambda: b'> second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')

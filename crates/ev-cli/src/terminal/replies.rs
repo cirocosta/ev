@@ -1,11 +1,5 @@
 use ev_protocol::{Query, Reply};
 
-#[rustfmt::skip]
-const COMMANDS: [&str; 13] = [
-    "/new", "/resume", "/close", "/provider", "/model", "/effort", "/fork",
-    "/plan", "/goal", "/voice", "/quit", "/exit", "/help",
-];
-
 pub(super) fn approval(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Some(true),
@@ -42,7 +36,7 @@ pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
     if let Some(word) = text
         .split(char::is_whitespace)
         .next()
-        .filter(|word| COMMANDS.contains(word))
+        .filter(|word| super::commands::usage(word).is_some())
     {
         return Err(format!(
             "{word} is a command; answer first, or start the line with a space to send it as text"
@@ -112,10 +106,23 @@ mod tests {
 
     #[test]
     fn a_command_is_no_reply_unless_a_space_says_it_is_text_but_a_path_is() {
-        for text in ["/help me", "/quit now", "/model next", "/close", "/goal x"] {
+        for text in [
+            "/help me",
+            "/quit now",
+            "/model next",
+            "/close",
+            "/goal x",
+            "/compact",
+        ] {
             assert!(parse(&query(false), text).is_err(), "{text}");
         }
-        for text in ["/tmp/notes", "/modelx", "/plan.md", " /model next"] {
+        for text in [
+            "/tmp/notes",
+            "/modelx",
+            "/plan.md",
+            " /model next",
+            " /compact",
+        ] {
             assert_eq!(parse(&query(false), text).unwrap().text, text);
         }
     }

@@ -156,6 +156,13 @@ impl Ui<'_> {
             }
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
+            } else if self.live
+                && !self.transition
+                && self.turn.is_empty()
+                && self.approval.is_none()
+                && self.question.is_none()
+            {
+                preview = super::commands::hint(&self.draft);
             }
         }
         preview
@@ -282,10 +289,14 @@ impl Ui<'_> {
     /// Moves to history line `target`, keeping what this line holds for a
     /// return to it. The line past the newest is the draft before any recall.
     fn recall(&mut self, target: usize) {
-        self.edits.insert(self.recalled, self.draft.to_string());
+        self.edits
+            .insert(self.recalled, std::mem::take(&mut self.draft));
         self.recalled = target;
-        let line = self.edits.get(&target).or(self.history.get(target));
-        self.draft.set(line.map_or("", String::as_str));
+        if let Some(draft) = self.edits.remove(&target) {
+            self.draft = draft;
+        } else if let Some(line) = self.history.get(target) {
+            self.draft.set(line);
+        }
     }
 
     pub(super) fn remember(&mut self, text: &str) {
