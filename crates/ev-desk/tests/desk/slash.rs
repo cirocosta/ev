@@ -366,6 +366,37 @@ fn live_voice_strip_follows_the_room_and_preserves_typed_text() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn switching_sessions_keeps_the_call_and_cancelling_a_move_preserves_both_drafts() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let journal = calm();
+    let (mut rig, _) = Rig::with_children(&journal, "", &[("other", &journal)]);
+    let owner = rig.desk().active_key().unwrap().clone();
+    let other = ev_live::SessionKey::new(&owner.machine, "other");
+    typed(&mut rig, "draft in the call");
+    rig.desk().stage_voice(VoiceState {
+        key: Some(owner.clone()),
+        attempt: 1,
+        phase: VoicePhase::Speaking,
+        ..VoiceState::default()
+    });
+    rig.until_shown("Cut In");
+    rig.desk().open_session(&other);
+    rig.nudge();
+    rig.until_shown("Start Live Voice");
+    assert!(rig.center_of("Cut In").is_none());
+    typed(&mut rig, "draft in the other session");
+    rig.click_label("Start Live Voice");
+    rig.until_shown("Continue");
+    rig.click_label("Cancel");
+    assert_eq!(text(&mut rig), "draft in the other session");
+    rig.desk().open_session(&owner);
+    rig.nudge();
+    rig.until_shown("Cut In");
+    assert_eq!(text(&mut rig), "draft in the call");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn a_voice_command_consumes_only_the_accepted_attempt_and_draft() {
     use ev_desk::{VoicePhase, VoiceState};
     let mut rig = Rig::with_journal(&calm());
