@@ -508,6 +508,13 @@ pub struct WorkProject {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Session {
+    /// The server's identity for this journal, absent from older recordings.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub incarnation: Option<String>,
     /// Explicit organizational association; absent on historical journals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,

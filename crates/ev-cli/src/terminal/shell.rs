@@ -20,6 +20,8 @@ pub(super) struct Attempt {
     ticket: Option<Arc<()>>,
     receipt: Option<u64>,
     uncertain: bool,
+    journal_reset: bool,
+    incarnation: Option<String>,
 }
 
 impl Ui<'_> {
@@ -36,9 +38,22 @@ impl Ui<'_> {
         }
     }
 
-    pub(super) fn shell_line(&mut self, text: &str, enter: bool) -> Result<()> {
+    pub(super) fn shell_line(&mut self, spelling: &str, text: &str, enter: bool) -> Result<()> {
         if !enter {
             return self.print("ev: Enter runs a shell command; draft kept");
+        }
+        if text.is_empty() && spelling == "/shell" {
+            if self
+                .shell
+                .as_ref()
+                .is_some_and(|attempt| attempt.uncertain && attempt.ticket.is_none())
+            {
+                self.retire_shell(false);
+                self.draft.clear();
+                return self
+                    .print("ev: forgot the local shell retry; the command may already have run");
+            }
+            return self.print("ev: usage: /shell COMMAND; press Enter to run it in this session");
         }
         if !self.live || self.transition || self.reconnect != Reconnect::None {
             return self.print("ev: waiting for the session connection; draft kept");
@@ -59,6 +74,16 @@ impl Ui<'_> {
                 "ev: wait for the session to be idle before running a shell command; draft kept",
             );
         }
+        if self.state.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY {
+            return self.print("ev: this session is read-only; shell command kept in the draft");
+        }
+        if self.planning {
+            return self.print("ev: turn off Plan mode before running a shell command; draft kept");
+        }
+        if self.state.session.pod.is_some() || self.session.pod.is_some() {
+            return self
+                .print("ev: direct shell commands are unavailable in pod sessions; draft kept");
+        }
         if text.trim().is_empty() || text.len() > MAX_SHELL_COMMAND_BYTES || text.contains('\0') {
             return self.print(
                 "ev: /shell requires a nonempty command of at most 64 KiB without NUL; draft kept",
@@ -68,8 +93,13 @@ impl Ui<'_> {
             if attempt.ticket.is_some() {
                 return self.print("ev: shell request pending; draft kept");
             }
+            if attempt.journal_reset {
+                return self.print("ev: history reset; the previous shell command may already have run. Use bare /shell to forget its retry before submitting a new command");
+            }
             if attempt.request.command != text {
-                return self.print("ev: resolve the previous /shell command first; Up recalls it");
+                return self.print(
+                    "ev: retry the previous /shell command, or use bare /shell to forget its retry",
+                );
             }
             attempt.request.clone()
         } else {
@@ -97,13 +127,21 @@ impl Ui<'_> {
             return self
                 .print("ev: request queue is full; shell command was not submitted; draft kept");
         }
-        self.remember(&self.draft.to_string());
+        self.remember(spelling);
         self.draft.recovery = Some(Recovery::Shell(request.id.clone()));
         let attempt = self.shell.get_or_insert(Attempt {
             request,
             ticket: None,
             receipt: None,
             uncertain: false,
+            journal_reset: false,
+            incarnation: self
+                .state
+                .session
+                .incarnation
+                .as_ref()
+                .filter(|value| ev_protocol::is_lower_hex(value, 32))
+                .cloned(),
         });
         attempt.ticket = Some(ticket);
         self.painted_prompt.shell_changed();
@@ -162,13 +200,27 @@ impl Ui<'_> {
         use ev_protocol::{TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_TURN_END, TYPE_TURN_START};
         if matches!(
             event.kind.as_str(),
-            TYPE_INPUT | TYPE_DISCARD | TYPE_TURN_START | TYPE_TURN_END
+            TYPE_INPUT
+                | TYPE_DISCARD
+                | TYPE_TURN_START
+                | TYPE_TURN_END
+                | ev_protocol::TYPE_PLANNING
+                | ev_protocol::TYPE_SETTINGS
+                | ev_protocol::TYPE_SESSION
         ) {
             self.painted_prompt.shell_changed();
         }
         let Some(attempt) = &mut self.shell else {
             return;
         };
+        // A rewind can lose a committed suffix even with the same first record.
+        // Recognize retained receipts only in the original journal.
+        if attempt.journal_reset
+            && (attempt.incarnation.is_none()
+                || attempt.incarnation != self.state.session.incarnation)
+        {
+            return;
+        }
         match event.kind.as_str() {
             TYPE_INPUT
                 if event.input.as_ref().is_some_and(|input| {
@@ -177,7 +229,7 @@ impl Ui<'_> {
                         && input.text == attempt.request.command
                 }) =>
             {
-                attempt.receipt = Some(event.seq)
+                attempt.receipt = Some(event.seq);
             }
             TYPE_DISCARD
                 if attempt.receipt.is_some()
@@ -214,6 +266,7 @@ impl Ui<'_> {
         self.shell_control(false);
         if let Some(attempt) = &mut self.shell {
             attempt.receipt = None;
+            attempt.journal_reset = true;
         }
     }
 }

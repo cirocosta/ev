@@ -69,7 +69,7 @@ fn quiet(ui: &Ui<'_>, updates: &mpsc::Receiver<Envelope>, listener: &UnixListene
     );
 }
 
-fn record(ui: &mut Ui<'_>, kind: &str, field: &str, body: Value) {
+fn record(ui: &mut Ui<'_>, kind: &str, field: &str, body: &Value) {
     ui.event(
         serde_json::from_value(
             json!({"seq":ui.state.last_seq+1,"time":"2026-10-23T00:00:00Z","type":kind,field:body}),
@@ -137,16 +137,16 @@ fn shell_needs_a_fresh_idle_paint_and_positive_control() {
         &mut ui,
         "session",
         "session",
-        json!({"id":"abc","cwd":"/tmp","settings":{}}),
+        &json!({"id":"abc","cwd":"/tmp","settings":{}}),
     );
-    record(&mut ui, "turn.start", "turn_start", json!({"id":"busy"}));
+    record(&mut ui, "turn.start", "turn_start", &json!({"id":"busy"}));
     press(&mut ui, KeyCode::Enter);
     let held = ui.paint_prompt();
     record(
         &mut ui,
         "turn.end",
         "turn_end",
-        json!({"id":"busy","status":"done"}),
+        &json!({"id":"busy","status":"done"}),
     );
     ui.key_read(KeyCode::Enter.into(), held).unwrap();
     ui.observe_controller("observer");
@@ -171,7 +171,7 @@ fn shell_receipt_alone_never_acknowledges_the_opening() {
             &mut ui,
             "session",
             "session",
-            json!({"id":"abc","cwd":"/tmp","settings":{}}),
+            &json!({"id":"abc","cwd":"/tmp","settings":{}}),
         );
         ui.draft.set("/shell pwd");
         press(&mut ui, KeyCode::Enter);
@@ -181,7 +181,7 @@ fn shell_receipt_alone_never_acknowledges_the_opening() {
             &mut ui,
             "input",
             "input",
-            json!({"id":id,"text":"pwd","mode":"queue","from":"human_shell"}),
+            &json!({"id":id,"text":"pwd","mode":"queue","from":"human_shell"}),
         );
         drop(post);
         completed(&mut ui, &updates);
@@ -192,7 +192,7 @@ fn shell_receipt_alone_never_acknowledges_the_opening() {
                 &mut ui,
                 "discard",
                 "discard",
-                json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_UNSTARTED}),
+                &json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_UNSTARTED}),
             );
             assert_eq!(&*ui.draft, "/shell pwd");
         } else {
@@ -200,24 +200,276 @@ fn shell_receipt_alone_never_acknowledges_the_opening() {
                 &mut ui,
                 "turn.start",
                 "turn_start",
-                json!({"id":"turn","human_shell":true}),
+                &json!({"id":"turn","human_shell":true}),
             );
             record(
                 &mut ui,
                 "discard",
                 "discard",
-                json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_CONSUMED}),
+                &json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_CONSUMED}),
             );
             assert!(ui.shell.is_some());
             record(
                 &mut ui,
                 "message",
                 "message",
-                json!({"role":"assistant","human_shell":true,"tool_calls":[{"id":format!("human-shell-{id}"),"name":"shell","arguments":{"command":"pwd","action":"run"}}]}),
+                &json!({"role":"assistant","human_shell":true,"tool_calls":[{"id":format!("human-shell-{id}"),"name":"shell","arguments":{"command":"pwd","action":"run"}}]}),
             );
             assert_eq!(&*ui.draft, "");
         }
         assert!(ui.shell.is_none());
+        quiet(&ui, &updates, &listener);
+    }
+}
+
+#[test]
+fn shell_enter_needs_the_painted_command_after_paste_recall_or_recovery() {
+    let app = test_app();
+    for mode in ["paste", "recall", "recover", "change"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ui, listener, updates) = attached(&app, dir.path());
+        if mode == "change" {
+            ui.draft.set("/shell old");
+        }
+        if mode == "recall" {
+            ui.remember("/shell pwd");
+        }
+        let old = ui.paint_prompt();
+        match mode {
+            "paste" => {
+                ui.update(Update::Terminal(
+                    TerminalEvent::Paste("/shell pwd".into()),
+                    old,
+                ))
+                .unwrap();
+            }
+            "recall" => ui.key_read(KeyCode::Up.into(), old).unwrap(),
+            "recover" => ui.recover_draft("/shell pwd"),
+            _ => {
+                ui.draft.clear();
+                ui.draft.insert("/shell pwd");
+            }
+        }
+        ui.key_read(KeyCode::Enter.into(), old).unwrap();
+        assert!(ui.shell.is_none(), "unpainted {mode} command was submitted");
+        let painted = ui.paint_prompt();
+        ui.key_read(KeyCode::Enter.into(), old).unwrap();
+        assert!(ui.shell.is_none(), "old Enter after new {mode} paint");
+        ui.key_read(KeyCode::Enter.into(), painted).unwrap();
+        let (post, body) = request(&listener);
+        assert_eq!(body["command"], "pwd");
+        accept(post);
+        completed(&mut ui, &updates);
+    }
+}
+
+#[test]
+fn a_full_reset_cannot_retry_the_previous_journals_uncertain_shell() {
+    let app = test_app();
+    for (before, after) in [
+        (json!("a".repeat(32)), json!("a".repeat(32))),
+        (json!("a".repeat(32)), json!("b".repeat(32))),
+        (Value::Null, Value::Null),
+        (json!("INVALID"), json!("INVALID")),
+        (json!(9), json!(9)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ui, listener, updates) = attached(&app, dir.path());
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{},"incarnation":before}),
+        );
+        ui.draft.set("/shell pwd");
+        press(&mut ui, KeyCode::Enter);
+        let (post, first) = request(&listener);
+        drop(post);
+        completed(&mut ui, &updates);
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{}, "incarnation":after}),
+        );
+        ui.go_live(Some(&ev_protocol::Live {
+            controller: app.client_id.clone(),
+            ..Default::default()
+        }))
+        .unwrap();
+        press(&mut ui, KeyCode::Enter);
+        quiet(&ui, &updates, &listener);
+        ui.draft.set("/shell");
+        press(&mut ui, KeyCode::Enter);
+        quiet(&ui, &updates, &listener);
+        ui.paste("/shell pwd");
+        press(&mut ui, KeyCode::Enter);
+        let (post, current) = request(&listener);
+        assert_ne!(current["id"], first["id"]);
+        accept(post);
+        completed(&mut ui, &updates);
+    }
+}
+
+#[test]
+fn resetting_to_the_same_session_record_cannot_execute_an_unconfirmed_command_twice() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    let opening = json!({"id":"abc","cwd":"/tmp","incarnation":"a".repeat(32),"settings":{}});
+    let count = dir.path().join("count");
+    let run = |body: &Value| {
+        let command = "printf x >> count";
+        assert_eq!(body["command"], command);
+        assert!(
+            std::process::Command::new("/bin/sh")
+                .args(["-c", command])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    record(&mut ui, "session", "session", &opening);
+    ui.draft.set("/shell printf x >> count");
+    press(&mut ui, KeyCode::Enter);
+    let (post, first) = request(&listener);
+    run(&first);
+    drop(post);
+    completed(&mut ui, &updates);
+    ui.update(Update::Follow(Signal::Reset)).unwrap();
+    record(&mut ui, "session", "session", &opening);
+    ui.go_live(Some(&ev_protocol::Live {
+        controller: app.client_id.clone(),
+        ..Default::default()
+    }))
+    .unwrap();
+    press(&mut ui, KeyCode::Enter);
+    // The barrier arrives on this socket after every prior normal request.
+    let path = dir.path().join("server.sock");
+    let (arrived, hold) = mpsc::channel();
+    ui.action(Lane::Normal, move |_, _| {
+        let mut marker = UnixStream::connect(path)?;
+        marker.write_all(
+            b"POST /v1/sessions/abc/commands HTTP/1.1\r\n\r\n{\"type\":\"fixture.barrier\"}",
+        )?;
+        hold.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(None)
+    });
+    loop {
+        let (post, body) = request(&listener);
+        if body["type"] == "fixture.barrier" {
+            arrived.send(()).unwrap();
+            break;
+        }
+        run(&body);
+        accept(post);
+    }
+    assert_eq!(std::fs::read(count).unwrap(), b"x");
+}
+
+#[test]
+fn a_mode_change_requires_a_new_shell_key_and_read_only_sends_nothing() {
+    let app = test_app();
+    for permissions in ["read-only", "ask"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ui, listener, updates) = attached(&app, dir.path());
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{"permissions":permissions}}),
+        );
+        ui.draft.set("/shell pwd");
+        if permissions == "read-only" {
+            press(&mut ui, KeyCode::Enter);
+        } else {
+            record(&mut ui, "planning", "planning", &json!({"enabled":true}));
+            press(&mut ui, KeyCode::Enter);
+            let held = ui.paint_prompt();
+            record(&mut ui, "planning", "planning", &json!({"enabled":false}));
+            ui.key_read(KeyCode::Enter.into(), held).unwrap();
+        }
+        quiet(&ui, &updates, &listener);
+        assert_eq!(&*ui.draft, "/shell pwd");
+    }
+}
+
+#[test]
+fn losing_control_before_the_worker_starts_cancels_the_shell_post() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    let (release, hold) = mpsc::channel();
+    ui.action(Lane::Normal, move |_, _| {
+        hold.recv_timeout(Duration::from_secs(3)).unwrap();
+        Ok(None)
+    });
+    ui.draft.set("/shell pwd");
+    press(&mut ui, KeyCode::Enter);
+    ui.observe_controller("other");
+    ui.observe_controller(&app.client_id);
+    ui.draft.set("new draft");
+    release.send(()).unwrap();
+    completed(&mut ui, &updates);
+    completed(&mut ui, &updates);
+    assert_eq!(&*ui.draft, "new draft");
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn only_a_retained_opening_in_the_original_journal_settles_an_uncertain_shell() {
+    let app = test_app();
+    for incarnation in ["a".repeat(32), "b".repeat(32)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ui, listener, updates) = attached(&app, dir.path());
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{},"incarnation":"a".repeat(32)}),
+        );
+        ui.draft.set("/shell pwd");
+        press(&mut ui, KeyCode::Enter);
+        let (post, body) = request(&listener);
+        let id = body["id"].as_str().unwrap();
+        drop(post);
+        completed(&mut ui, &updates);
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        ui.draft.set("/shell pwd");
+        record(
+            &mut ui,
+            "session",
+            "session",
+            &json!({"id":"abc","cwd":"/tmp","settings":{},"incarnation":incarnation}),
+        );
+        record(
+            &mut ui,
+            "input",
+            "input",
+            &json!({"id":id,"text":"pwd","mode":"queue","from":"human_shell"}),
+        );
+        record(
+            &mut ui,
+            "turn.start",
+            "turn_start",
+            &json!({"id":"turn","human_shell":true}),
+        );
+        record(
+            &mut ui,
+            "discard",
+            "discard",
+            &json!({"input":id,"reason":ev_protocol::HUMAN_SHELL_CONSUMED}),
+        );
+        record(
+            &mut ui,
+            "message",
+            "message",
+            &json!({"role":"assistant","human_shell":true,"tool_calls":[{"id":format!("human-shell-{id}"),"name":"shell","arguments":{"command":"pwd","action":"run"}}]}),
+        );
+        assert_eq!(ui.shell.is_none(), incarnation.starts_with('a'));
+        assert_eq!(&*ui.draft, "/shell pwd");
         quiet(&ui, &updates, &listener);
     }
 }

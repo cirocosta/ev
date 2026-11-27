@@ -18,6 +18,7 @@ pub(super) struct Draft {
     cursor: usize,
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
+    pub(super) shell_painted: bool,
 }
 
 impl std::ops::Deref for Draft {
@@ -45,15 +46,18 @@ impl Draft {
             text: text[window].to_owned(),
             cursor,
             recovery: None,
+            shell_painted: false,
         }
     }
     pub fn clear(&mut self) {
         self.recovery = None;
+        self.shell_painted = false;
         self.text.clear();
         self.cursor = 0;
     }
     pub fn set(&mut self, text: &str) {
         self.recovery = None;
+        self.shell_painted = false;
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();
     }
@@ -67,6 +71,7 @@ impl Draft {
     fn insert_exact(&mut self, text: &str) {
         if !text.is_empty() {
             self.recovery = None;
+            self.shell_painted = false;
         }
         self.text.insert_str(self.cursor, text);
         self.cursor = self.at_or_after(self.cursor + text.len());
@@ -142,6 +147,7 @@ impl Draft {
     fn erase(&mut self, start: usize, end: usize) {
         if start != end {
             self.recovery = None;
+            self.shell_painted = false;
         }
         self.text.replace_range(start..end, "");
         self.cursor = self.at_or_after(start);

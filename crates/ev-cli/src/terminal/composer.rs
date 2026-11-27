@@ -357,6 +357,13 @@ impl Ui<'_> {
     }
 
     fn record_prompt(&mut self, prompt: Prompt) {
+        if !self.draft.shell_painted
+            && matches!(prompt, Prompt::Message | Prompt::Observing)
+            && super::shell::command(&self.draft).is_some()
+        {
+            self.draft.shell_painted = true;
+            self.painted_prompt.shell_changed();
+        }
         let changed = !self
             .painted_prompt
             .matches(self.generation, &self.controller, &prompt);
@@ -441,7 +448,7 @@ impl Ui<'_> {
                 if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
-            } else if token < painted.shell_since
+            } else if (!self.draft.shell_painted || token < painted.shell_since)
                 && super::shell::command(&self.draft).is_some()
                 && matches!(painted.prompt, Prompt::Message | Prompt::Observing)
                 || token < painted.send_since
@@ -564,6 +571,7 @@ impl Ui<'_> {
                         || self.question.is_none() && self.approval.is_none())
                 {
                     return self.shell_line(
+                        &text,
                         command,
                         key.code == KeyCode::Enter
                             && key.modifiers.is_empty()
@@ -625,6 +633,7 @@ impl Ui<'_> {
         self.recalled = target;
         if let Some(draft) = self.edits.remove(&target) {
             self.draft = draft;
+            self.draft.shell_painted = false;
         } else if let Some(line) = self.history.get(target) {
             self.draft.set(line);
         }

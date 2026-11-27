@@ -84,7 +84,7 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/shell COMMAND",
-                "Runs the literal command in this session’s workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID.",
+                "Runs the literal command in this session’s workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
             ),
             (
                 "/edits [--all]",
