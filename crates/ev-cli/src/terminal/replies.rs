@@ -22,30 +22,16 @@ impl Ui<'_> {
         };
         // parked drafts can outlive the session that restored them.
         let attempt = std::sync::Arc::downgrade(&pending.answer);
-        let had_text = !self.draft.is_empty();
-        let mut cleared = false;
-        for draft in std::iter::once(&mut self.draft).chain(self.edits.values_mut()) {
-            if draft
-                .recovered_reply
-                .take_if(|owner| owner.ptr_eq(&attempt))
-                .is_some()
-                && clear
-            {
-                draft.clear();
-                cleared = true;
-            }
-        }
-        if had_text && self.draft.is_empty() {
-            self.painted_prompt.draft_changed();
-        }
+        self.settle_recovery(
+            |source| matches!(source, super::editor::Recovery::Reply(owner) if owner.ptr_eq(&attempt)),
+            clear,
+        );
         if !clear
             && self.draft.is_empty()
             && let Some(spelling) = pending.draft
         {
             // another answer reached the journal before the request finished.
             self.recover_draft(&spelling);
-        } else if cleared {
-            self.refresh_search();
         }
     }
 }

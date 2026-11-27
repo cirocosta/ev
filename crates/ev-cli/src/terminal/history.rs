@@ -151,6 +151,31 @@ impl Ui<'_> {
         }
     }
 
+    /// A recovery can be parked on a different history row from the visible draft.
+    pub(super) fn settle_recovery(
+        &mut self,
+        matches: impl Fn(&super::editor::Recovery) -> bool,
+        clear: bool,
+    ) {
+        let had_text = !self.draft.is_empty();
+        let mut cleared = false;
+        for draft in std::iter::once(&mut self.draft).chain(self.edits.values_mut()) {
+            if draft.recovery.as_ref().is_some_and(&matches) {
+                draft.recovery = None;
+                if clear {
+                    draft.clear();
+                    cleared = true;
+                }
+            }
+        }
+        if had_text && self.draft.is_empty() {
+            self.painted_prompt.draft_changed();
+        }
+        if cleared {
+            self.refresh_search();
+        }
+    }
+
     pub(super) fn refresh_search(&mut self) {
         if let Some(mut search) = self.search.take() {
             search.latest(self);

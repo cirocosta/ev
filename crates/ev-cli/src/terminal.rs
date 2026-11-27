@@ -14,7 +14,7 @@ mod sessions;
 mod stream;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
-use editor::Draft;
+use editor::{Draft, Recovery};
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, PendingReply, Requests};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -681,6 +681,7 @@ impl<'a> Ui<'a> {
                 let spelling = commands::message_spelling(&input.text);
                 if self.draft.is_empty() {
                     self.recover_draft(&spelling);
+                    self.draft.recovery = Some(Recovery::Input(input.id.clone()));
                 } else if *self.draft != *spelling {
                     // a full queue leaves the text in the draft and out of history.
                     // no clip: its notice would say the session holds this text.
@@ -699,7 +700,7 @@ impl<'a> Ui<'a> {
                     self.replies.pop();
                     if self.draft.is_empty() {
                         self.recover_draft(&draft);
-                        self.draft.recovered_reply = Some(Arc::downgrade(&answer));
+                        self.draft.recovery = Some(Recovery::Reply(Arc::downgrade(&answer)));
                     }
                     self.print_question()?;
                 }
@@ -920,6 +921,29 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn input_recorded(&mut self, input: &Input) {
+        self.unconfirmed.retain(|(id, _)| id != &input.id);
+        if input.implementation.is_some() {
+            self.implementation_pending = false;
+        } else if !self.queued_here.contains(&input.id) {
+            // a full replay cannot confirm ownership of the earlier request.
+            return;
+        }
+        let retry = self.retry_input.take_if(|retry| retry.id == input.id);
+        if input.implementation.is_some() {
+            if retry.is_some_and(|retry| retry.implementation.is_some())
+                && matches!(&*self.draft, "/plan implement" | "/plan implement goal")
+            {
+                self.recover_draft("");
+            }
+        } else {
+            self.settle_recovery(
+                |source| matches!(source, Recovery::Input(id) if id == &input.id),
+                true,
+            );
+        }
+    }
+
     fn apply_history(&mut self, event: &Event) -> Result<()> {
         // the fold forgets a discarded input, and the feed never showed it.
         let discard = event
@@ -938,27 +962,11 @@ impl<'a> Ui<'a> {
                 .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
         }
         self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
-        // an acknowledged retry is done; its text leaves an unchanged draft.
-        let acknowledged = match event.kind.as_str() {
+        match event.kind.as_str() {
             ev_protocol::TYPE_INPUT if event.persisted() => {
-                event.input.as_ref().is_some_and(|input| {
-                    self.unconfirmed.retain(|(id, _)| id != &input.id);
-                    if input.implementation.is_some() {
-                        self.implementation_pending = false;
-                    } else if !self.queued_here.contains(&input.id) {
-                        // keep the draft and the stable id for an explicit retry.
-                        return false;
-                    }
-                    self.retry_input
-                        .take_if(|retry| retry.id == input.id)
-                        .is_some_and(|retry| {
-                            if retry.implementation.is_some() {
-                                matches!(&*self.draft, "/plan implement" | "/plan implement goal")
-                            } else {
-                                *self.draft == *commands::message_spelling(&retry.text)
-                            }
-                        })
-                })
+                if let Some(input) = &event.input {
+                    self.input_recorded(input);
+                }
             }
             "decision" => {
                 if let Some(decision) = &event.decision {
@@ -966,12 +974,8 @@ impl<'a> Ui<'a> {
                     self.retry_decision
                         .take_if(|retry| retry.approval == decision.approval);
                 }
-                false
             }
-            _ => false,
-        };
-        if acknowledged {
-            self.recover_draft("");
+            _ => {}
         }
         self.streamed.apply(event);
         if event.persisted()

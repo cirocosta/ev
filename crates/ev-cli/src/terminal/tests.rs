@@ -2580,7 +2580,9 @@ fn a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft() 
     ui.receive(failed).unwrap();
     ui.key(KeyCode::Up.into()).unwrap();
     let parked = ui.history.len();
-    let original = ui.edits[&parked].recovered_reply.clone().unwrap();
+    let Some(Recovery::Reply(original)) = ui.edits[&parked].recovery.clone() else {
+        panic!("expected parked reply");
+    };
     assert!(original.upgrade().is_some());
     ui.update(Update::Follow(Signal::Reset)).unwrap();
     replay_question(&mut ui, "replacement");

@@ -5,12 +5,18 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 use unicode_width::UnicodeWidthStr as _;
 
+#[derive(Clone, Debug)]
+pub(super) enum Recovery {
+    Input(String),
+    Reply(std::sync::Weak<ev_protocol::Answer>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Draft {
     text: String,
     cursor: usize,
-    // moving the caret leaves a recovered reply intact. editing it makes it the user's.
-    pub(super) recovered_reply: Option<std::sync::Weak<ev_protocol::Answer>>,
+    // caret movement keeps the recovery. editing the text makes it the user's.
+    pub(super) recovery: Option<Recovery>,
 }
 
 impl std::ops::Deref for Draft {
@@ -30,16 +36,16 @@ impl Draft {
         Self {
             text: window.to_owned(),
             cursor,
-            recovered_reply: None,
+            recovery: None,
         }
     }
     pub fn clear(&mut self) {
-        self.recovered_reply = None;
+        self.recovery = None;
         self.text.clear();
         self.cursor = 0;
     }
     pub fn set(&mut self, text: &str) {
-        self.recovered_reply = None;
+        self.recovery = None;
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();
     }
@@ -52,7 +58,7 @@ impl Draft {
     }
     fn insert_exact(&mut self, text: &str) {
         if !text.is_empty() {
-            self.recovered_reply = None;
+            self.recovery = None;
         }
         self.text.insert_str(self.cursor, text);
         self.cursor = self.at_or_after(self.cursor + text.len());
@@ -127,7 +133,7 @@ impl Draft {
     }
     fn erase(&mut self, start: usize, end: usize) {
         if start != end {
-            self.recovered_reply = None;
+            self.recovery = None;
         }
         self.text.replace_range(start..end, "");
         self.cursor = self.at_or_after(start);
