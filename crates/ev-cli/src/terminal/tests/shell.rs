@@ -80,6 +80,80 @@ fn record(ui: &mut Ui<'_>, kind: &str, field: &str, body: &Value) {
 }
 
 #[test]
+fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
+    const CHILD: &str = "EV_TEST_RECORDED_SHELL_OUTPUT";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "terminal::tests::shell::a_watcher_reads_recorded_direct_shell_output_beyond_the_preview", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        let stdout = String::from_utf8(child.stdout).unwrap();
+        assert!(
+            child.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let (preview, output) = stdout.split_once("REQUEST RECORDED OUTPUT").unwrap();
+        assert!(!preview.contains("last-recorded-line"), "{preview}");
+        assert!(output.contains("last-recorded-line"), "{output}");
+        return;
+    }
+
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    ui.passive = true;
+    ui.controller = "other".into();
+    let id = "0123456789abcdef0123456789abcdef";
+    let call = "human-shell-reader-demo";
+    let output = "one\ntwo\nthree\nfour\nfive\nlast-recorded-line\n";
+    for (kind, field, body) in [
+        (
+            "session",
+            "session",
+            json!({"id":"abc","cwd":"/tmp","settings":{}}),
+        ),
+        (
+            "input",
+            "input",
+            json!({"id":id,"text":"make check","mode":"queue","from":"human_shell"}),
+        ),
+        (
+            "turn.start",
+            "turn_start",
+            json!({"id":"turn","human_shell":true}),
+        ),
+        (
+            "discard",
+            "discard",
+            json!({"input":id,"reason":"handed to the shell worker"}),
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"assistant","human_shell":true,"tool_calls":[{"id":call,"name":"shell","arguments":{"action":"run","command":"make check"}}]}),
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"tool","human_shell":true,"tool_call_id":call,"text":json!({"id":"sh1","output":output,"running":false,"exit_code":0}).to_string(),"facts":{"shell":{"id":"sh1","exit_code":0}}}),
+        ),
+        (
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done","human_shell":true}),
+        ),
+    ] {
+        record(&mut ui, kind, field, &body);
+    }
+    println!("REQUEST RECORDED OUTPUT");
+    ui.draft.set("/output");
+    press(&mut ui, KeyCode::Enter);
+    quiet(&ui, &updates, &listener);
+    assert_eq!(ui.controller, "other");
+}
+
+#[test]
 fn fresh_enter_on_shell_posts_the_literal_command() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
@@ -635,5 +709,53 @@ fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
         accept(post);
         completed(&mut ui, &updates);
     }
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    ui.approval = Some(Approval {
+        id: "approval".into(),
+        ..Default::default()
+    });
+    ui.retry_decision = Some(ev_protocol::Decision {
+        approval: "approval".into(),
+        approved: true,
+        ..Default::default()
+    });
+    for (text, kept) in [("/output", ""), ("/output invalid", "/output invalid")] {
+        ui.draft.set(text);
+        press(&mut ui, KeyCode::Enter);
+        assert_eq!(&*ui.draft, kept);
+        assert!(
+            ui.retry_decision
+                .as_ref()
+                .is_some_and(|decision| decision.approved)
+        );
+        quiet(&ui, &updates, &listener);
+    }
+    ui.approval = None;
+    ui.retry_decision = None;
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default(); 2],
+        ..Default::default()
+    });
+    ui.draft.set("/output");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(ui.replies, Vec::<Reply>::new());
+    ui.draft.set("=/output");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(ui.replies[0].text, "/output");
+    quiet(&ui, &updates, &listener);
+    ui.question = None;
+    ui.controller = "other".into();
+    ui.draft.set("/output invalid");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "/output invalid");
+    assert_eq!(ui.controller, "other");
     quiet(&ui, &updates, &listener);
 }

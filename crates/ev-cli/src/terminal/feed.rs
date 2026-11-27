@@ -93,7 +93,14 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
 }
 
 fn preview(text: &str, width: usize, lines: usize) -> String {
-    bounded_preview(text, width, lines, text.len(), |_| false)
+    bounded_preview(
+        text,
+        width,
+        lines,
+        text.len(),
+        |_| false,
+        "… preview truncated",
+    )
 }
 
 fn bounded_preview(
@@ -102,6 +109,7 @@ fn bounded_preview(
     lines: usize,
     bytes: usize,
     extra_control: impl Fn(char) -> bool,
+    notice: &str,
 ) -> String {
     if width == 0 {
         return String::new();
@@ -131,7 +139,7 @@ fn bounded_preview(
         }
     }
     if clipped {
-        let notice = ["… preview truncated", "… truncated", "…"]
+        let notice = [notice, "… preview truncated", "… truncated", "…"]
             .into_iter()
             .find(|label| label.width() <= width)
             .expect("at least one cell");
@@ -298,10 +306,11 @@ pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> 
         4,
         4096,
         super::layout_control,
+        "… preview truncated; /output",
     ))
 }
 
-fn shell_body(value: &serde_json::Value) -> Option<(&str, &str)> {
+pub(super) fn shell_body(value: &serde_json::Value) -> Option<(&str, &str)> {
     value["running"].as_bool()?;
     Some((value["id"].as_str()?, value["output"].as_str()?))
 }
@@ -322,13 +331,12 @@ impl ShellOutput {
         }
     }
 
-    pub(super) fn render(
+    pub(super) fn render_outcome(
         &mut self,
-        call_id: &str,
-        text: &str,
-        failed: bool,
+        result: &super::compact::Outcome<'_>,
         width: usize,
     ) -> String {
+        let (call_id, text, failed) = (result.id, result.text, result.failed);
         let shell = self
             .pending
             .iter()
@@ -336,8 +344,8 @@ impl ShellOutput {
             .and_then(|index| self.pending.remove(index))
             .is_some();
         if shell
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
-            && let Some((id, body)) = shell_body(&value)
+            && let Some(value) = result.shell_value()
+            && let Some((id, body)) = shell_body(value)
         {
             let exit = value["exit_code"].as_i64();
             let error = value["error"].as_str().unwrap_or_default();
@@ -457,6 +465,20 @@ pub(super) fn action_at(call: &ToolCall, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl ShellOutput {
+        fn render(&mut self, id: &str, text: &str, failed: bool, width: usize) -> String {
+            self.render_outcome(
+                &super::super::compact::Outcome {
+                    id,
+                    text,
+                    failed,
+                    ..Default::default()
+                },
+                width,
+            )
+        }
+    }
+
     #[test]
     fn typed_lines_preserve_geometry_and_reset_before_every_newline() {
         let text = format!(
@@ -670,11 +692,30 @@ mod tests {
     }
 
     #[test]
+    fn shell_truncation_names_output_only_when_its_existing_row_has_room() {
+        let body = "a\nb\nc\nd\ne";
+        let envelope = serde_json::json!({"id":"sh1", "running":false, "output":body});
+        for (width, last) in [
+            (80, "… preview truncated; /output"),
+            (26, "… preview truncated"),
+            (8, "…"),
+        ] {
+            let text = compact_shell_preview(&envelope, width).unwrap();
+            assert_eq!(text.lines().last(), Some(last));
+            assert_eq!(text.lines().count(), 5);
+        }
+        assert_eq!(
+            preview(body, 80, 4).lines().last(),
+            Some("… preview truncated")
+        );
+    }
+
+    #[test]
     fn a_compact_shell_preview_bounds_even_zero_width_output() {
         let body = format!("a{}last", "\u{301}".repeat(3000));
         let value = serde_json::json!({"id":"sh1","running":false,"output":body});
         let preview = compact_shell_preview(&value, 40).unwrap();
-        assert_eq!(preview, "… preview truncated");
+        assert_eq!(preview, "… preview truncated; /output");
     }
 
     #[test]
@@ -691,7 +732,7 @@ mod tests {
             let envelope = serde_json::json!({"id":"sh1","running":false,"output":body});
             let preview = compact_shell_preview(&envelope, 40).unwrap();
             assert_eq!(preview.lines().nth(3), Some(expected));
-            assert!(preview.ends_with("… preview truncated"));
+            assert!(preview.ends_with("… preview truncated; /output"));
         }
     }
 

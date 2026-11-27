@@ -112,12 +112,21 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
-                "/shell COMMAND",
-                "Runs the literal command in this session's workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
-            ),
-            (
                 "/voice [status|mute|unmute|off]",
                 "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
+            ),
+        ],
+    ),
+    (
+        "Shell",
+        &[
+            (
+                "/output",
+                "Shows the last direct shell command's recorded output, including its exit status when known. Up to 64 KiB and 128 logical lines. Observers can read it.",
+            ),
+            (
+                "/shell COMMAND",
+                "Runs the literal command in this session's workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
             ),
         ],
     ),
@@ -423,6 +432,10 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        // A local read must not retry a pending decision or claim control.
+        if words.first() == Some(&"/output") {
+            return self.show_output(&text);
+        }
         if !self.live {
             return self.loading_command(&text, &words);
         }
@@ -802,7 +815,7 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] if self.passive => self.print(
-                "Observing this session.\n/status   /queue   /files TEXT   /edits   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+                "Observing this session.\n/status   /queue   /files TEXT   /edits   /output   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
             )?,
             ["/help", topics @ ..] => match help(topics) {
                 Ok(text) => self.print(&text)?,

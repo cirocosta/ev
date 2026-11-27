@@ -250,6 +250,7 @@ it. Enter runs the command.
 | --- | --- |
 | `/help [COMMAND]` | Lists keys and commands. Use `/help close` or `/help /close` to read what one command does. |
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path from the list, or use Ctrl-T to insert one while composing. For a pod, both use the server copy. |
+| `/output` | Reads the latest direct shell command's recorded output from this terminal's session history. Controllers and observers can read it. At a question use `=/output` to answer with that literal text. |
 | `/shell COMMAND` | Press Enter to run a command directly in the attached session’s workspace when you control the idle session. Plan mode, read-only sessions and pods do not allow direct shell commands. Tab keeps the draft. If confirmation is lost, press Enter on the same command to retry the original request. Bare `/shell` forgets an uncertain retry locally. After a history reset, check the session before deliberately submitting a new command. |
 | `/edits [--all]` | Lists up to eight files with recorded edits in this session, in first-edit order. Each row shows the edit count and net lines added and removed when available. Observers can read the list. Use `--all` for every file. |
 | `/edits [--all] --file PATH` | Shows one recorded net patch from the attached session, including its server copy for a pod. Paste the path as printed by `/edits`, including spaces and backslash escapes. Observers can read it. The compact preview fits lines to the terminal and shows up to 24 patch rows. With `--all --file`, up to 1,024 retained rows wrap at the terminal edge. Both views show up to 4 KiB per row and report omissions. The server can omit patch lines or shorten long ones. |
@@ -304,6 +305,14 @@ The terminal client shows tool calls in a compact form. For shell commands a
 person starts directly in the session, it previews up to four lines of output
 from each run or poll. Pass `--compact=false` to see expanded tool output.
 Set the `NO_COLOR` environment variable, to any value, to turn colors off.
+
+After `/shell make check`, enter `/output` to see the end of the recorded
+output and its last reported status. It works with either feed layout and
+does not rerun the command. Output lines start with `│`. Long lines wrap.
+The terminal keeps up to 64 KiB and shows the last 128 logical lines.
+Separate notices identify earlier output omitted locally and output the shell
+owner truncated. During replay or a disconnect the status describes the
+history this terminal has received.
 
 ## One-shot and scripted use
 
