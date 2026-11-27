@@ -7,7 +7,43 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, SettingsNotice, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /compact, /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.";
+const USAGES: &[&str] = &[
+    "/new",
+    "/resume [ID]",
+    "/close",
+    "/provider [NAME [MODEL]]",
+    "/model [ID]",
+    "/effort [LEVEL]",
+    "/fork [PROMPT]",
+    "/plan [on|off|implement]",
+    "/compact",
+    "/goal OBJECTIVE|pause|resume|clear",
+    "/voice [status|mute|unmute|off]",
+    "/quit",
+    "/exit",
+    "/help",
+];
+
+pub(super) fn usage(name: &str) -> Option<&'static str> {
+    USAGES
+        .iter()
+        .copied()
+        .find(|usage| usage.split_ascii_whitespace().next() == Some(name))
+}
+
+fn help() -> String {
+    format!(
+        "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: {}\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.",
+        USAGES.join(", ")
+    )
+}
+
+fn invalid_command(name: &str) -> String {
+    match usage(name) {
+        Some(usage) => format!("ev: usage: {usage}; draft kept"),
+        None => "ev: unknown command; /help lists commands; a leading space sends it as text; draft kept".into(),
+    }
+}
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
 /// warns: the catalog lists what ev knows, not all a provider takes, such as
@@ -294,9 +330,7 @@ impl Ui<'_> {
                 ..command::Configure::default()
             },
             _ => {
-                self.print(
-                    "ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]; draft kept",
-                )?;
+                self.print(&invalid_command(words[0]))?;
                 return Ok(false);
             }
         };
@@ -464,7 +498,7 @@ impl Ui<'_> {
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
-            ["/help"] => self.print(HELP)?,
+            ["/help"] => self.print(&help())?,
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();
@@ -547,9 +581,7 @@ impl Ui<'_> {
                 self.voice(words.get(1).copied().unwrap_or("start"));
             }
             _ => {
-                return self.print(
-                    "ev: not a valid command; draft kept; a leading space sends it as text",
-                );
+                return self.print(&invalid_command(words.first().copied().unwrap_or("")));
             }
         }
         self.draft.clear();

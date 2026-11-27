@@ -511,6 +511,15 @@ def settings():
     mark = len(raw)
     os.write(master, b'/model\r')
     wait(lambda: 'ev: model: bogus-model' in text(mark), 'the model changed')
+    enter(b'/bogus', 'unknown command; /help lists commands')
+    os.write(master, b'\x03')
+    # a malformed command stays editable and names its accepted arguments.
+    mark = len(raw)
+    os.write(master, b'/plan typo\r')
+    wait(lambda: 'usage: /plan [on|off|implement]; draft kept' in text(mark), 'specific usage')
+    os.write(master, b'\x17on\r')
+    wait(lambda: 'ev: plan mode on' in text(mark), 'correct the same draft')
+    enter(b'/plan off', 'ev: plan mode off')
     # a bare /plan toggles, so it has to say which way it went.
     for state in ('on', 'off'):
         mark = len(raw)
