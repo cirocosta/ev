@@ -283,10 +283,8 @@ impl Ui<'_> {
             self.queue_full("request queue is full; draft kept", failure)?;
             return Ok(false);
         }
-        let state = &self.state;
         // a retry keeps its input id, so it stays one line.
-        self.unconfirmed
-            .retain(|(id, _)| !state.seen(id) && *id != sent);
+        self.unconfirmed.retain(|(id, _)| *id != sent);
         self.unconfirmed.push((sent, text.to_owned()));
         Ok(true)
     }
