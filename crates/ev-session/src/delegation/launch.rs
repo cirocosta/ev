@@ -62,10 +62,25 @@ pub(super) struct Claim {
 }
 
 impl State {
-    fn has_runnable_waiter(&self) -> bool {
-        self.entries
-            .values()
-            .any(|e| e.lane == Lane::Waiting && self.can_run(&e.route))
+    fn can_admit(&self, route: &str) -> bool {
+        let mut slots = HashMap::new();
+        let mut running = 0;
+        for entry in self.entries.values().filter(|e| e.lane == Lane::Running) {
+            *slots.entry(entry.route.as_str()).or_insert(0) += 1;
+            running += 1;
+        }
+        // reserve only slots that existing waiters can actually use.
+        for entry in self.entries.values().filter(|e| e.lane == Lane::Waiting) {
+            let count = slots.entry(entry.route.as_str()).or_insert(0);
+            if *count < PER_ROUTE {
+                *count += 1;
+                running += 1;
+            }
+            if running >= RUNNING {
+                return false;
+            }
+        }
+        running < RUNNING && slots.get(route).copied().unwrap_or(0) < PER_ROUTE
     }
 
     fn can_run(&self, route: &str) -> bool {
@@ -85,7 +100,7 @@ impl Launches {
             return Err(Refusal::Duplicate);
         }
         let route = route.trim_end_matches('.').to_ascii_lowercase();
-        let lane = if state.can_run(&route) && !state.has_runnable_waiter() {
+        let lane = if state.can_admit(&route) {
             Lane::Running
         } else if state
             .entries
@@ -200,6 +215,7 @@ impl Claim {
         }
         if entry.lane == Lane::Waiting && state.can_run(&entry.route) {
             state.entries.get_mut(&self.key).unwrap().lane = Lane::Running;
+            self.launches.signal(&mut state);
             return true;
         }
         false
@@ -238,10 +254,12 @@ mod tests {
         assert!(a[1].try_run());
         assert!(a[2..].iter().all(|claim| !claim.try_run()));
         assert!(matches!(launches.claim(key(34), "a"), Err(Refusal::Full)));
+        a[0].observe();
         let b = launches.claim(key(35), "b").ok().unwrap();
         assert!(b.try_run());
-        a[0].observe();
+        let generation = launches.generation();
         assert!(a[2].try_run());
+        assert_ne!(generation, launches.generation());
         assert!(matches!(
             launches.claim(key(0), "a"),
             Err(Refusal::Duplicate)
