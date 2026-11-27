@@ -28,7 +28,7 @@ mod issue_input;
 mod logs;
 mod warm;
 mod writes;
-pub use attachments::MAX_IMAGE_BYTES;
+pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
 pub use warm::CAPABILITY as WARM_PULLS_CAPABILITY;
 pub use writes::{OperationRequest, Phase};
@@ -159,6 +159,7 @@ pub struct Service {
     /// Downloads from the addresses GitHub redirects to: no credential, and
     /// no redirects of its own.
     downloads: reqwest::Client,
+    preview_cache: attachments::previews::PreviewCache,
     logins: Mutex<HashMap<String, (String, Instant)>>,
     /// The GitHub CLI's last answer, a token or why there is none, and
     /// when it was read. Held while the CLI is asked, so that concurrent
@@ -189,7 +190,7 @@ impl Service {
             if !pool {
                 builder = builder.pool_max_idle_per_host(0);
             }
-            builder.build().unwrap_or_default()
+            builder.build().expect("build no-redirect GitHub client")
         };
         Self {
             settings_path,
@@ -199,6 +200,7 @@ impl Service {
             // that the peer closed is the one case a client resends on.
             client: build(false),
             downloads: build(false),
+            preview_cache: attachments::previews::PreviewCache::default(),
             logins: Mutex::default(),
             gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
