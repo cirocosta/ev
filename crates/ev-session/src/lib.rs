@@ -228,6 +228,7 @@ mod manager_state {
         pub(crate) dormancy: Arc<attach::Dormancy>,
         /// The local children parents follow, on threads they share.
         pub(crate) followers: Arc<delegation::Followers>,
+        pub(crate) launches: Arc<delegation::launch::Launches>,
         /// What passive peer reads folded from unloaded journals.
         pub(crate) passive: peers::Passive,
         /// Repository origins `git` reported for session directories.
@@ -270,6 +271,7 @@ impl Manager {
             summaries_read: Arc::default(),
             dormancy: Arc::default(),
             followers: Arc::default(),
+            launches: Arc::default(),
             passive: peers::Passive::default(),
             origins: origins::Origins::default(),
         }));
@@ -665,6 +667,7 @@ impl Manager {
     /// Make a recovered session visible, then resume its children and
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
+        session.capture_recovered_stops();
         self.insert_loaded(id, session);
         lock(&self.environments).remove(id);
         session.resume_delegations();
@@ -1312,6 +1315,7 @@ impl Manager {
     pub fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, Ordering::Release);
         // launches still waiting resume when their parents load again.
+        self.launches.stop();
         self.followers.stop();
         let operation = self.operation();
         let sessions: Vec<_> = lock(&self.sessions)
@@ -1466,6 +1470,8 @@ pub struct Session {
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
+    recovered_remote_stops: Mutex<std::collections::HashSet<String>>,
+    remote_refill: AtomicBool,
     /// Listing row version, including watcher membership changes.
     summary_version: AtomicU64,
     /// Version of the cached state, independent of watcher membership.
@@ -1709,6 +1715,8 @@ impl Session {
             manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),
             observer_cancel: Arc::default(),
+            recovered_remote_stops: Mutex::default(),
+            remote_refill: AtomicBool::new(false),
             summary_version: AtomicU64::new(0),
             state_version: AtomicU64::new(0),
             #[cfg(feature = "test-support")]
@@ -2823,6 +2831,9 @@ impl Session {
             }
         }
         owner.broken = None;
+        if kinds.iter().any(|kind| kind == "delegation") {
+            self.enable_remote_refill();
+        }
         if let Some(refusal) = &owner.opening_refusal {
             // retain the refusal if finalizing also fails. On the next repair
             // this still isn't an interrupted worker, so leave its queue alone.
