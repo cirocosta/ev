@@ -25,6 +25,16 @@ struct RecentRepositories {
         return repositories.filter { seen.insert(identity($0)).inserted }
     }
 
+    static func selecting(_ repository: EvClient.Repository, in selected: [EvClient.Repository]) -> [EvClient.Repository] {
+        let key = identity(repository)
+        guard let position = selected.firstIndex(where: { identity($0) == key }) else {
+            return selected + [repository]
+        }
+        var updated = selected
+        updated[position] = repository
+        return updated
+    }
+
     /// Older issue actions added a slash to plain GitHub clone URLs.
     /// Compare their identity without rewriting the saved checkout address.
     static func identity(_ repository: EvClient.Repository) -> EvClient.Repository {
