@@ -18,6 +18,7 @@ pub(super) struct PendingReply {
 }
 pub(super) enum Failure {
     Report,
+    QueueEdit(std::sync::Weak<str>),
     Implementation,
     Transition,
     Decision(ev_protocol::Decision),

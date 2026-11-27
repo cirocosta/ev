@@ -1,3 +1,4 @@
+mod queue_edit;
 mod resume_search;
 
 use super::composer::stream_preview;

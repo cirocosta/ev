@@ -239,6 +239,7 @@ it. Enter runs the command.
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path into your next prompt. For a pod, the search uses the server copy. |
 | `/edits [--all]` | Lists up to eight files with recorded edits in this session, in first-edit order. Each row shows the edit count and net lines added and removed when available. Observers can read the list. Use `--all` for every file. |
 | `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
+| `/queue edit [ID]` | Withdraws the latest waiting message sent by this terminal, or one with the given full input ID. The recorded withdrawal returns the message to an empty input prompt. Submitting it again gives it a new queue position. |
 | `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
@@ -250,6 +251,11 @@ it. Enter runs the command.
 | `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
 | `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
+
+If a withdrawal arrives while you are editing another draft, the terminal
+keeps your text and caret. It prints a command with the exact input ID
+that restores the most recently held message from this session. If you use Up to recall the withdrawal command, Down returns to the draft
+you parked.
 
 If the connection drops, `/status` labels the snapshot as last known and
 keeps the command in the draft. Press Enter to check again. The snapshot

@@ -103,6 +103,7 @@ pub(super) struct PaintedPrompt {
     controller: String,
     interrupt_turn: Option<String>,
     send_since: u64,
+    queue_since: u64,
     escape_since: u64,
     pub(super) token: Arc<AtomicU64>,
 }
@@ -112,6 +113,10 @@ impl PaintedPrompt {
         // only the UI publishes tokens. reserve its next paint for the restored text.
         self.send_since = self.token.load(Ordering::Relaxed) + 1;
         self.send_since
+    }
+
+    pub(super) fn queue_changed(&mut self) {
+        self.queue_since = self.token.load(Ordering::Relaxed) + 1;
     }
 
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
@@ -200,6 +205,9 @@ impl Ui<'_> {
             let mut parts = Vec::new();
             if observing {
                 parts.push("observing".to_owned());
+            }
+            if let Some(edit) = &self.queue_edit {
+                parts.push(edit.status().into());
             }
             if !self.state.queue().is_empty() {
                 parts.push(format!("{} queued", self.state.queue().len()));
@@ -321,7 +329,11 @@ impl Ui<'_> {
         let turn = self.interrupt_target();
         let interrupt_changed = self.painted_prompt.interrupt_turn.as_deref() != turn;
         let published = self.painted_prompt.token.load(Ordering::Relaxed);
-        if !changed && !interrupt_changed && self.painted_prompt.send_since <= published {
+        if !changed
+            && !interrupt_changed
+            && self.painted_prompt.send_since <= published
+            && self.painted_prompt.queue_since <= published
+        {
             return;
         }
         let next = published + 1;
@@ -377,7 +389,11 @@ impl Ui<'_> {
                 if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
-            } else if token < painted.send_since {
+            } else if token < painted.send_since
+                || token < painted.queue_since
+                    && self.draft.starts_with("/queue")
+                    && self.draft.split_whitespace().eq(["/queue", "edit"])
+            {
                 return Ok(());
             }
         }
