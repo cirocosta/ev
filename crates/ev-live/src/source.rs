@@ -91,7 +91,7 @@ impl DirectoryRoute {
     }
 
     /// Waits until another endpoint, or none, has the machine's name.
-    pub(crate) async fn retired(mut self) {
+    pub async fn retired(mut self) {
         while self.is_current() && self.changed.changed().await.is_ok() {}
     }
 
@@ -344,6 +344,11 @@ pub trait Source: Send + Sync + 'static {
     fn refresh_machine(&self, machine: Arc<str>) -> BoxFuture<'static, Result<(), RequestError>> {
         let _ = machine;
         Box::pin(async { Ok(()) })
+    }
+
+    /// The session machine's client and a guard for that exact route.
+    fn voice_route(&self, _machine: &str) -> Option<(ev_client::Client, DirectoryRoute)> {
+        None
     }
 
     /// The network target for pairing a phone with a known machine.

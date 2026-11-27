@@ -242,6 +242,10 @@ impl Source for ClientSource {
         Box::pin(requests::models(Arc::clone(&self.inner), machine))
     }
 
+    fn voice_route(&self, machine: &str) -> Option<(Client, crate::DirectoryRoute)> {
+        self.inner.registry.voice_route(machine)
+    }
+
     fn phone_pairing(
         &self,
         machine: Arc<str>,
