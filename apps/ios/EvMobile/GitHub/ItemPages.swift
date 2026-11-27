@@ -349,17 +349,8 @@ private extension ItemPage {
 
     @ViewBuilder func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
         if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let rows = GitHubMarkdownBlock.cached(body).flatMap { block -> [(
-                block: GitHubMarkdownBlock,
-                gap: CGFloat?
-            )] in
-                if case let .markdown(markdown) = block {
-                    return FeedLine.markdownRows(of: markdown).map { (.markdown($0.block), $0.gap) }
-                }
-                return [(block, nil)]
-            }
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
+            let rows = GitHubMarkdownRow.rows(body, splitLargeBlocks: true)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 MarkdownText.row(row.block, gitHub: gitHub)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)

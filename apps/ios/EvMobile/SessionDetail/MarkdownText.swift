@@ -24,10 +24,9 @@ struct MarkdownText: View {
 
     var body: some View {
         if let gitHub {
-            let blocks = GitHubMarkdownBlock.cached(source)
             VStack(alignment: .leading, spacing: Space.block) {
-                ForEach(blocks.indices, id: \.self) { index in
-                    Self.row(blocks[index], gitHub: gitHub)
+                ForEach(GitHubMarkdownRow.rows(source)) { row in
+                    Self.row(row.block, gitHub: gitHub)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,7 +67,6 @@ struct MarkdownText: View {
             row(block, gitHub: gitHub)
         case let .disclosure(summary, source, initiallyExpanded):
             GitHubDisclosureRow(summary: summary, source: source, initiallyExpanded: initiallyExpanded, gitHub: gitHub)
-                .id(GitHubDisclosureRow.Identity(summary: summary, source: source))
         }
     }
 
@@ -165,6 +163,9 @@ extension MarkdownText {
                 return nil
             }
             for block in blocks {
+                if Task.isCancelled {
+                    return
+                }
                 switch block {
                 case let .heading(_, text), let .paragraph(text), let .quote(text):
                     _ = styled(text, gitHub: gitHub)

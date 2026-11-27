@@ -95,3 +95,50 @@ struct GitHubMarkdown: Sendable {
         return (!state.isWhitespace, String(content.dropFirst(3).drop(while: \.isWhitespace)))
     }
 }
+
+/// IDs are local to one Markdown body. A unique summary survives content
+/// edits. Ambiguous sections use their body to avoid opening a different
+/// section after a reorder.
+struct GitHubMarkdownRow: Identifiable {
+    enum RowID: Hashable {
+        case markdown(Int)
+        case disclosure(DisclosureID, occurrence: Int)
+    }
+
+    struct DisclosureID: Hashable {
+        let summary: String?
+        let ambiguousSource: String?
+    }
+
+    let id: RowID
+    let block: GitHubMarkdownBlock
+    var gap: CGFloat?
+
+    static func rows(_ source: String, splitLargeBlocks: Bool = false) -> [Self] {
+        let blocks = GitHubMarkdownBlock.cached(source)
+        var rows: [Self] = []
+        rows.reserveCapacity(blocks.count)
+        var summaries: [String: Int] = [:]
+        for case let .disclosure(summary?, _, _) in blocks {
+            summaries[summary, default: 0] += 1
+        }
+        var occurrences: [DisclosureID: Int] = [:]
+        for block in blocks {
+            switch block {
+            case let .disclosure(summary, source, _):
+                let ambiguous = summary.flatMap { summaries[$0] } != 1
+                let id = DisclosureID(summary: summary, ambiguousSource: ambiguous ? source : nil)
+                let index = occurrences[id, default: 0]
+                occurrences[id] = index + 1
+                rows.append(Self(id: .disclosure(id, occurrence: index), block: block))
+            case let .markdown(markdown) where splitLargeBlocks:
+                for row in FeedLine.markdownRows(of: markdown) {
+                    rows.append(Self(id: .markdown(rows.count), block: .markdown(row.block), gap: row.gap))
+                }
+            case .markdown:
+                rows.append(Self(id: .markdown(rows.count), block: block))
+            }
+        }
+        return rows
+    }
+}
