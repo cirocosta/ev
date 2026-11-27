@@ -44,17 +44,24 @@ fn route(world: &mut World, request: &Request, _: &str) -> Reply {
             return Reply::Json(403, json!({"message":"no"}));
         }
         ("POST", PUT_LABEL) if world.after_apply == Some("drop label") => return Reply::Drop,
+        ("POST", PUT_LABEL) if world.after_apply == Some("empty add") => json!([]),
+        ("POST", PUT_LABEL) if world.after_apply == Some("unrelated add") => {
+            json!([{"name":"Other"}])
+        }
         ("POST", PUT_LABEL) => {
             if world.extra.is_array() {
                 // An unrelated actor removes Gone and adds Concurrent.
                 assert_eq!(request.body, json!({"labels":["New"]}));
                 world.extra = json!(["A/B ?", "Keep", "Concurrent", "New"]);
             }
-            json!([{"name":"New"}])
+            json!([{"name":"NEW"}])
         }
         ("DELETE", "/repos/o/r/issues/9/labels/A%2FB%20%3F") => {
             assert_eq!(world.extra, json!(["A/B ?", "Keep", "Concurrent", "New"]));
             world.extra = json!(["Keep", "Concurrent", "New"]);
+            if world.after_apply == Some("retain remove") {
+                return Reply::Json(200, json!([{"name":"a/b ?"}]));
+            }
             if world.after_apply == Some("drop remove") {
                 return Reply::Drop;
             }
@@ -93,7 +100,12 @@ fn catalog_reads_one_page_and_honors_access() {
 
 #[test]
 fn verified_create_survives_label_refusal_or_lost_reply_and_can_be_repaired() {
-    for (mode, expected) in [("refuse", "rejected"), ("drop label", "unknown")] {
+    for (mode, expected) in [
+        ("refuse", "rejected"),
+        ("drop label", "unknown"),
+        ("empty add", "unknown"),
+        ("unrelated add", "unknown"),
+    ] {
         let fixture = Fixture::start(route);
         let home = home();
         fixture.world.lock().unwrap().after_apply = Some(mode);
@@ -184,7 +196,11 @@ fn triage() -> OperationRequest {
 
 #[test]
 fn triage_preserves_concurrent_labels_and_stops_on_partial_result() {
-    for (mode, expected) in [(None, "rejected"), (Some("drop remove"), "unknown")] {
+    for (mode, expected) in [
+        (None, "rejected"),
+        (Some("drop remove"), "unknown"),
+        (Some("retain remove"), "unknown"),
+    ] {
         let fixture = Fixture::start(route);
         let home = home();
         {
@@ -368,4 +384,71 @@ fn unlabeled_create_keeps_legacy_wire_and_journal() {
             assert_eq!(fixture.count("POST", "/repos/o/r/pulls"), 1);
         });
     }
+}
+
+#[test]
+fn stale_verified_create_is_not_labeled_before_recovery() {
+    for replay in [false, true] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        fixture.world.lock().unwrap().after_apply = Some("refuse");
+        run(async {
+            service(&fixture, home.path(), "token")
+                .submit(OWNER, REPO, "client", create())
+                .await
+                .unwrap();
+            checkpoint(home.path(), |record| {
+                record["created"] = json!("2000-01-01T00:00:00Z");
+                record["finished"] = json!("");
+                record["label_steps"][0]["phase"] = json!("queued");
+                record["label_steps"][0]["error"] = Value::Null;
+            });
+            fixture.world.lock().unwrap().after_apply = None;
+            let restarted = service(&fixture, home.path(), "token");
+            // Win the operation lock before the startup sweep reaches this record.
+            let status = if replay {
+                restarted
+                    .submit(OWNER, REPO, "client", create())
+                    .await
+                    .unwrap()
+            } else {
+                restarted.operation(ID).await.unwrap()
+            };
+            assert_eq!(status["phase"], "applied");
+            assert_eq!(status["receipt"]["number"], 9);
+            assert_eq!(status["receipt"]["label_steps"][0]["phase"], "rejected");
+            assert_eq!(restarted.recover().await, 0);
+            assert_eq!(fixture.count("POST", PUT_LABEL), 1);
+            assert_eq!(fixture.count("POST", "/repos/o/r/pulls"), 1);
+        });
+    }
+}
+
+#[test]
+fn late_marker_recovers_stale_pr_without_dispatching_labels() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    fixture.world.lock().unwrap().after_apply = Some("create");
+    fixture.world.lock().unwrap().listed = Some(0);
+    run(async {
+        let result = service(&fixture, home.path(), "token")
+            .submit(OWNER, REPO, "client", create())
+            .await
+            .unwrap();
+        assert_eq!(result["phase"], "unknown");
+        checkpoint(home.path(), |record| {
+            record["created"] = json!("2000-01-01T00:00:00Z")
+        });
+        let restarted = service(&fixture, home.path(), "token");
+        assert_eq!(restarted.recover().await, 1);
+        assert_eq!(restarted.operation(ID).await.unwrap()["phase"], "unknown");
+        fixture.world.lock().unwrap().listed = None;
+        let result = restarted.operation(ID).await.unwrap();
+        assert_eq!(result["phase"], "applied");
+        assert_eq!(result["reconciled"], true);
+        assert_eq!(result["receipt"]["number"], 9);
+        assert_eq!(result["receipt"]["label_steps"][0]["phase"], "rejected");
+        assert_eq!(fixture.count("POST", PUT_LABEL), 0);
+        assert_eq!(fixture.count("POST", "/repos/o/r/pulls"), 1);
+    });
 }
