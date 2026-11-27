@@ -2133,24 +2133,7 @@ impl App for Desk {
                 why = Some(name);
             }
         };
-        note(
-            voice_changed
-                || (self.window_active
-                    && self.voice.level() > 0.001
-                    && !self.covered()
-                    && self
-                        .voice
-                        .state()
-                        .key
-                        .as_ref()
-                        .and_then(|key| self.tabs.find(key))
-                        .and_then(|at| self.tabs.get(at))
-                        .is_some_and(|tab| {
-                            self.workbench
-                                .is_visible(crate::panes::Resource::Session(tab.serial))
-                        })),
-            "voice",
-        );
+        note(voice_changed || self.voice_meter_woke(), "voice");
         note(self.again, "changed");
         note(expanded, "expanded-diagram");
         note(canvas_image, "canvas-image");

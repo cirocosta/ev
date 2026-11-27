@@ -11,7 +11,7 @@ use crate::chrome::controls::{self, IconButton};
 use crate::icons::{Icon, Mark};
 use crate::slash::VoiceChoices;
 use crate::theme::{Styles, size, space};
-use crate::voice::{Phase, State};
+use crate::voice::{Phase, State, Voice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -106,7 +106,7 @@ impl VoiceUi {
         marks: &mut Vec<Mark>,
         state: &State,
         key: &SessionKey,
-        level: Option<f32>,
+        meter_source: Option<&Voice>,
     ) -> Option<Act> {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -160,8 +160,8 @@ impl VoiceUi {
                 return;
             }
             ui.label(Id::new("state"), label(state.phase), &styles.label, false);
-            if let Some(level) = level {
-                meter(ui, state, level);
+            if let Some(voice) = meter_source {
+                meter(ui, state, voice);
             }
             let mute = if state.muted {
                 ("Unmute", Act::Unmute)
@@ -190,17 +190,22 @@ impl VoiceUi {
     }
 }
 
-fn meter(ui: &mut Ui, state: &State, level: f32) {
-    if !ui.presentation_visible()
-        || state.muted
-        || !matches!(state.phase, Phase::Speaking | Phase::Listening)
-    {
-        return;
+fn meter_enabled(state: &State) -> bool {
+    if state.muted || !matches!(state.phase, Phase::Speaking | Phase::Listening) {
+        return false;
     }
     #[cfg(target_os = "macos")]
     if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        return false;
+    }
+    true
+}
+
+fn meter(ui: &mut Ui, state: &State, voice: &Voice) {
+    if !ui.presentation_visible() || !meter_enabled(state) {
         return;
     }
+    let level = voice.level();
     ui.container(
         Id::new("meter"),
         &Style::row()
@@ -244,6 +249,24 @@ impl Desk {
     pub fn stage_voice(&mut self, state: State) {
         self.voice = crate::voice::Voice::probe(state);
         self.cx.waker.wake();
+    }
+
+    pub(crate) fn voice_meter_woke(&self) -> bool {
+        if !self.window_active || self.covered() {
+            return false;
+        }
+        let state = self.voice.state();
+        state
+            .key
+            .as_ref()
+            .and_then(|key| self.tabs.find(key))
+            .and_then(|at| self.tabs.get(at))
+            .is_some_and(|tab| {
+                self.workbench
+                    .is_visible(crate::panes::Resource::Session(tab.serial))
+            })
+            && meter_enabled(&state)
+            && self.voice.level() > 0.001
     }
 
     pub(crate) fn voice_target(&self) -> Option<&SessionKey> {

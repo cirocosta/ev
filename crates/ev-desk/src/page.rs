@@ -855,7 +855,7 @@ impl Desk {
                     marks,
                     &state,
                     &key,
-                    self.window_active.then(|| self.voice.level()),
+                    self.window_active.then_some(&self.voice),
                 );
             }
             out = show(ui, styles, composer, &view, marks, Some(slot));
