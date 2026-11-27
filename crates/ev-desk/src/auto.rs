@@ -736,6 +736,8 @@ enum Pose {
     DiagramSource(usize),
     /// The SVG picture of the answer.
     Svg,
+    /// A synthetic room publication over an ordinary typed draft.
+    Voice(crate::voice::Phase),
     /// Text in the field of the composer.
     Typed,
     /// Missing-key recovery and its ordinary summary: prompt or /compact.
@@ -1049,6 +1051,20 @@ static SHOTS: &[Shot] = &[
     shot("51-pending-inputs-dark", WAITING, true, Pose::Waiting),
     shot("52-model-menu-light", RUNNING, false, Pose::ModelMenu),
     shot("53-effort-menu-dark", RUNNING, true, Pose::EffortMenu),
+    sized(
+        "400-live-voice-speaking-narrow-light",
+        MESSAGES,
+        false,
+        Pose::Voice(crate::voice::Phase::Speaking),
+        NARROW,
+    ),
+    sized(
+        "401-live-voice-muted-narrow-dark",
+        MESSAGES,
+        true,
+        Pose::Voice(crate::voice::Phase::Muted),
+        NARROW,
+    ),
     shot("54-composer-typed-idle-light", MESSAGES, false, Pose::Typed),
     shot("55-composer-typed-idle-dark", MESSAGES, true, Pose::Typed),
     shot("56-closed-session-light", CLOSED, false, Pose::Plain),
@@ -3002,6 +3018,21 @@ impl Auto {
                     feed.composer.staged.effort = "extended-reasoning-for-complex-problems".into();
                 }
             }
+            Pose::Voice(phase) => {
+                let key = desk.active_key().cloned();
+                desk.stage_voice(crate::voice::State {
+                    key,
+                    phase,
+                    attempt: 1,
+                    muted: phase == crate::voice::Phase::Muted,
+                    ..crate::voice::State::default()
+                });
+                if let Some(feed) = desk.feed() {
+                    feed.composer
+                        .field
+                        .set_text("Keep this draft while we talk.");
+                }
+            }
             Pose::Typed => {
                 desk.focus_composer();
                 if let Some(feed) = desk.feed() {
@@ -3315,6 +3346,7 @@ impl Script for Auto {
                 desk.set_sidebar_width(crate::theme::size::INLINE_NAVIGATION);
                 // a search a pose typed would leave the next world's
                 // sidebar with no row, which the pose waits for
+                desk.voice = crate::voice::Voice::default();
                 desk.filters.field.clear();
                 // the palette a pose opened stays over the next pose,
                 // and so does the view menu
