@@ -1,5 +1,4 @@
 //! Session selection and bounded cross-machine reads shared by CLI commands.
-use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::sync::mpsc::{self, SyncSender};
@@ -42,6 +41,7 @@ pub fn select(
         return Err(ambiguous(
             reference,
             sessions.iter().map(|s| (machine, s.id.as_str())),
+            |_| true,
         ));
     }
     Ok(sessions.pop())
@@ -51,33 +51,65 @@ pub fn select(
 pub fn ambiguous<'a>(
     reference: &str,
     candidates: impl IntoIterator<Item = (&'a str, &'a str)>,
+    addressable: impl Fn(&str) -> bool,
 ) -> Error {
     const SHOWN: usize = 3;
-    let mut groups: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (machine, id) in candidates {
-        groups.entry(machine).or_default().insert(id);
-    }
-    let count: usize = groups.values().map(BTreeSet::len).sum();
-    let across = if groups.len() > 1 {
+    let mut matches: Vec<_> = candidates.into_iter().collect();
+    matches.sort_unstable();
+    matches.dedup();
+    let groups = || matches.chunk_by(|a, b| a.0 == b.0);
+    let across = if groups().nth(1).is_some() {
         " across machines"
     } else {
         ""
     };
     let mut message = format!("session prefix {} is ambiguous{across}", label(reference));
     // show one from each machine first, even if the first has many matches.
-    let first = groups
-        .iter()
-        .map(|(machine, ids)| (machine, ids.first().expect("nonempty group")));
-    let rest = groups
-        .iter()
-        .flat_map(|(machine, ids)| ids.iter().skip(1).map(move |id| (machine, id)));
-    for (machine, id) in first.chain(rest).take(SHOWN) {
-        let _ = write!(message, "\n  {} on {}", label(id), label(machine));
+    let examples = groups()
+        .map(|g| &g[0])
+        .chain(groups().flat_map(|g| &g[1..]));
+    let mut command = None;
+    for &(machine, id) in examples.take(SHOWN) {
+        let dns = dns_name(machine);
+        let name = if dns {
+            format!("{machine:?}")
+        } else {
+            label(machine)
+        };
+        let _ = write!(message, "\n  {} on {name}", label(id));
+        if command.is_none()
+            && (dns || machine == "local")
+            && ev_protocol::peer::valid_session(id)
+            && addressable(machine)
+        {
+            command = Some((machine, id));
+        }
     }
-    if count > SHOWN {
-        let _ = write!(message, "\n  {} more", count - SHOWN);
+    if matches.len() > SHOWN {
+        let _ = write!(message, "\n  {} more", matches.len() - SHOWN);
+    }
+    if let Some((machine, id)) = command {
+        if machine != "local" {
+            message
+                .push_str("\nIf no saved profile shadows this machine name, read one match with");
+        }
+        let _ = write!(message, "\n  ev show --remote {machine} {id}");
     }
     Error::Usage(message)
+}
+
+fn dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.contains('.')
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+        })
 }
 
 fn label(value: &str) -> String {

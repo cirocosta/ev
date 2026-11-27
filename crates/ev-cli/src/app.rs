@@ -260,34 +260,31 @@ impl App {
                 .filter(|server| !server.local)
                 .collect();
             let listings = crate::selection::lists(&servers);
-            let mut found = Vec::new();
-            for (server, sessions) in &listings {
-                if let Ok(sessions) = sessions {
-                    found.extend(
-                        sessions
-                            .iter()
-                            .filter(|s| s.id.starts_with(reference))
-                            .map(|s| (server, s)),
-                    );
-                }
-            }
-            match found.as_slice() {
-                [] => {}
-                [(server, session)] => {
-                    return Ok((
-                        server.client.clone(),
-                        (*session).clone(),
-                        server.machine.clone(),
-                    ));
-                }
-                _ => {
+            let mut found = listings
+                .iter()
+                .filter_map(|(server, rows)| Some((server, rows.as_ref().ok()?)))
+                .flat_map(|(server, rows)| {
+                    rows.iter()
+                        .filter(|row| row.id.starts_with(reference))
+                        .map(move |row| (server, row))
+                });
+            if let Some((server, session)) = found.next() {
+                if let Some(second) = found.next() {
+                    let candidates = [(server, session), second].into_iter().chain(found);
                     return Err(crate::selection::ambiguous(
                         reference,
-                        found
-                            .iter()
-                            .map(|(server, s)| (server.machine.as_str(), s.id.as_str())),
+                        candidates.map(|(server, row)| (server.machine.as_str(), row.id.as_str())),
+                        |name| {
+                            name != "local"
+                                && servers.iter().filter(|s| s.machine == name).count() == 1
+                        },
                     ));
                 }
+                return Ok((
+                    server.client.clone(),
+                    session.clone(),
+                    server.machine.clone(),
+                ));
             }
         }
         Err(Error::Message(format!(

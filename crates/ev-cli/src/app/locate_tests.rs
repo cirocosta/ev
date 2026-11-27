@@ -328,6 +328,9 @@ fn ambiguous_prefix_shows_distinct_matches_in_machine_and_id_order() {
     let vm = locate(vec![list(&json!(rows))], "vm:/private/state", "aa").unwrap_err();
     assert!(vm.to_string().contains("selected VM"));
     assert!(!vm.to_string().contains("/private/state"));
+    assert!(!vm.to_string().contains("ev show --remote"));
+    let unsafe_name = locate(vec![list(&json!(rows))], "alpha.one; whoami", "aa").unwrap_err();
+    assert!(!unsafe_name.to_string().contains("ev show --remote"));
 
     let long = "a".repeat(1024);
     let mut first = row(&format!("{long}one"));
@@ -347,29 +350,65 @@ fn ambiguous_prefix_shows_distinct_matches_in_machine_and_id_order() {
 #[test]
 fn an_ambiguous_peer_lists_matches_from_both_catalogues() {
     let third = "aaaaaaaacccccccccccccccccccccccc";
-    let (a, wait_a) = script(vec![list(&json!([row(ID)]))]);
-    let (b, wait_b) = script(vec![list(&json!([row(OTHER), row(third)]))]);
-    let (client, local) = script(vec![
-        list(&json!([])),
-        info(),
-        machines(&[("alpha.one", &a), ("alpha.two", &b)]),
-    ]);
-    let error = App::locate_from(client, "", &ID[..8], None).unwrap_err();
-    local.join().unwrap();
-    wait_a.join().unwrap();
-    wait_b.join().unwrap();
-    assert!(matches!(error, Error::Usage(_)));
-    let message = error.to_string();
-    for (machine, id) in [
-        ("alpha.one", ID),
-        ("alpha.two", OTHER),
-        ("alpha.two", third),
-    ] {
+    let fourth = "aaaaaaaadddddddddddddddddddddddd";
+    for reverse in [false, true] {
+        let (a, wait_a) = script(vec![list(&json!([row(ID), row(fourth)]))]);
+        let (b, wait_b) = script(vec![list(&json!([row(ID), row(OTHER), row(third)]))]);
+        let mut peers = [("alpha.one", &a), ("alpha.two", &b)];
+        if reverse {
+            peers.reverse();
+        }
+        let (client, local) = script(vec![list(&json!([])), info(), machines(&peers)]);
+        let error = App::locate_from(client, "", &ID[..8], None).unwrap_err();
+        local.join().unwrap();
+        wait_a.join().unwrap();
+        wait_b.join().unwrap();
+        assert!(matches!(error, Error::Usage(_)));
+        let message = error.to_string();
+        assert_eq!(
+            message.lines().take(5).collect::<Vec<_>>(),
+            [
+                "session prefix \"aaaaaaaa\" is ambiguous across machines",
+                &format!("  {ID:?} on \"alpha.one\""),
+                &format!("  {ID:?} on \"alpha.two\""),
+                &format!("  {fourth:?} on \"alpha.one\""),
+                "  2 more",
+            ],
+        );
         assert!(
             message
                 .lines()
-                .any(|line| line.contains(machine) && line.contains(id)),
+                .any(|line| line.trim() == format!("ev show --remote alpha.one {ID}")),
             "{message}"
         );
+        assert!(message.contains("saved profile"), "{message}");
     }
+}
+
+#[test]
+fn the_same_exact_id_on_two_peers_remains_ambiguous() {
+    let (a, wait_a) = script(vec![list(&json!([row(ID)]))]);
+    let (b, wait_b) = script(vec![list(&json!([row(ID)]))]);
+    let common = "x".repeat(63);
+    let (first, second) = (format!("{common}.one.test"), format!("{common}.two.test"));
+    let (client, local) = script(vec![
+        exact("404 Not Found", &json!({"error":"not here"})),
+        list(&json!([])),
+        info(),
+        machines(&[(&first, &a), (&second, &b)]),
+    ]);
+    let error = App::locate_from(client, "", ID, None).unwrap_err();
+    local.join().unwrap();
+    wait_a.join().unwrap();
+    wait_b.join().unwrap();
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("{ID:?} on {first:?}")),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("{ID:?} on {second:?}")),
+        "{message}"
+    );
+    assert!(matches!(error, Error::Usage(_)));
 }
