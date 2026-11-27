@@ -2,7 +2,6 @@ import EvKit
 import SwiftUI
 
 struct QuestionSheet: View {
-    let question: Question
     let model: SessionModel
     @Environment(\.dismiss) private var dismiss
     /// The session's draft for this question: closing the sheet keeps it.
@@ -15,13 +14,12 @@ struct QuestionSheet: View {
     @State private var waited: Bool
 
     init(question: Question, model: SessionModel) {
-        self.question = question
         self.model = model
         // tall: more room for the options and less to scroll; a person
         // can pull it down to see the feed (#1551).
         _detent = State(initialValue: .large)
         // a question the session no longer holds gets a draft of its own.
-        let kept = model.questionDraft.flatMap { $0.question == question.id ? $0 : nil }
+        let kept = model.questionDraft.flatMap { $0.asked == question ? $0 : nil }
         _draft = State(initialValue: kept ?? QuestionDraft(question))
         _waited = State(initialValue: model.waitingQuestion?.id == question.id)
     }
@@ -36,16 +34,38 @@ struct QuestionSheet: View {
         waited && model.questionDraft !== draft && !draft.sending && !draft.taken
     }
 
+    private var updatedDraft: QuestionDraft? {
+        guard let latest = model.questionDraft, latest.question == draft.question, latest.asked != draft.asked
+        else { return nil }
+        return latest
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 // said in place, not closed under the person: they may
                 // be mid-sentence, and a sheet that vanishes says nothing.
                 if settled {
-                    ContentUnavailableView(
-                        "No Longer Waiting", systemImage: "checkmark.bubble",
-                        description: Text("This question was answered or withdrawn elsewhere.")
-                    )
+                    ContentUnavailableView {
+                        if updatedDraft != nil {
+                            Label("Question Updated", systemImage: "text.bubble")
+                        } else {
+                            Label("No Longer Waiting", systemImage: "checkmark.bubble")
+                        }
+                    } description: {
+                        if updatedDraft == nil {
+                            Text("This question was answered or withdrawn elsewhere.")
+                        }
+                    } actions: {
+                        if updatedDraft != nil {
+                            Button("Show Updated Question") {
+                                if let updatedDraft {
+                                    draft = updatedDraft
+                                }
+                            }
+                            .buttonStyle(.glassProminent)
+                        }
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.background)
                 } else {
@@ -74,6 +94,11 @@ struct QuestionSheet: View {
         } message: {
             Text("The session will continue without your answer.")
         }
+        .onChange(of: settled) { _, settled in
+            if settled {
+                confirmingDecline = false
+            }
+        }
         // the server took this question's answer or decline. a reply of
         // another question's draft never closes this one.
         .onChange(of: draft.taken, initial: true) { _, taken in
@@ -98,7 +123,7 @@ struct QuestionSheet: View {
                     .accessibilityIdentifier("take-control")
                 }
             }
-            ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
+            ForEach(Array(draft.asked.questions.enumerated()), id: \.offset) { i, q in
                 Section {
                     ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
                         Button {

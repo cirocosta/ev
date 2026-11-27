@@ -134,6 +134,32 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
     }
 
+    func testAnUpdatedQuestionOpensWithAFreshDraft() {
+        let app = launch("revised")
+        app.buttons.containing(.staticText, identifier: "Answer").firstMatch.tap()
+        let words = app.descendants(matching: .any)["own-words-0"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        words.typeText("original note")
+        app.buttons["Blue"].firstMatch.tap()
+
+        let updated = app.buttons["Show Updated Question"]
+        guard updated.waitForExistence(timeout: 5) else {
+            return XCTFail("a different question under the same id needs a way to open the revision")
+        }
+        updated.tap()
+        XCTAssertTrue(app.staticTexts["Green or gold?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Blue"].exists)
+        XCTAssertFalse(app.buttons["Green"].firstMatch.isSelected)
+        XCTAssertFalse(app.buttons["Gold"].firstMatch.isSelected)
+        XCTAssertNotEqual(words.value as? String, "original note")
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertFalse(send.isEnabled)
+        app.buttons["Gold"].firstMatch.tap()
+        send.tap()
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
+    }
+
     /// A question settled elsewhere while its sheet is open says so in
     /// place, with nothing left to send, and Done closes it; the draft
     /// went with the question.
