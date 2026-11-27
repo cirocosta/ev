@@ -12,6 +12,29 @@ import XCTest
 /// It uploads two small images to that session and sends nothing.
 @MainActor
 final class PasteTests: XCTestCase {
+    func testModeShortcutsKeepCaretAndRequireExplicitSubmission() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_OPEN to run against a server")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        UIPasteboard.general.string = "/plan/notes"
+        composer.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(composer.value as? String, "/plan/notes")
+        composer.typeKey("a", modifierFlags: .command)
+        UIPasteboard.general.string = "/goal Write notes"
+        composer.typeKey("v", modifierFlags: .command)
+        composer.typeText("!")
+        XCTAssertEqual(composer.value as? String, "Write notes!")
+        XCTAssertTrue(app.buttons["Set Goal"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+    }
+
     func testPastingAnImageAttachesItAndTextStillPastes() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {

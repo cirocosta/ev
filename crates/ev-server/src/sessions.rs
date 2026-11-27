@@ -197,7 +197,14 @@ pub(crate) fn command(call: &Call) -> Reply {
                 ..Accepted::default()
             }));
         }
-        Command::Planning(planning) => session.planning(client, planning.enabled)?,
+        Command::Planning(planning) => {
+            let (seq, lineage) = session.planning_receipt(client, planning.enabled)?;
+            return Ok(json_response(Accepted {
+                seq,
+                lineage: Some(lineage),
+                ..Accepted::default()
+            }));
+        }
         Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
         Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
         Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,

@@ -72,6 +72,18 @@ final class SessionModel {
     /// Messages sent but not yet acknowledged, and those that failed.
     private(set) var outgoing: [Outgoing] = []
 
+    struct PlanningReceipt: Equatable {
+        let lineage: String
+        let sequence: UInt64
+    }
+
+    private(set) var planningCursor: UInt64 = 0
+    private(set) var planningFeedGeneration = 0
+
+    func confirmsPlanning(_ receipt: PlanningReceipt) -> Bool {
+        caughtUp && lineage == receipt.lineage && planningCursor >= receipt.sequence && state.planning
+    }
+
     struct Outgoing: Identifiable, Equatable {
         let id: String
         let text: String
@@ -79,6 +91,7 @@ final class SessionModel {
         let attachments: [Attachment]
         let turn: String?
         var planRevision: String?
+        var planningReceipt: PlanningReceipt?
         var failure: String?
         /// The server answered and refused it: nothing was recorded, so it
         /// can be edited and sent again as something new. A failure without
@@ -189,6 +202,7 @@ final class SessionModel {
     private func apply(_ e: Event) {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         let change = transcript.apply(e)
+        if planningCursor != transcript.cursor { planningCursor = transcript.cursor }
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
             // fold per replayed record made opening a long session cost
@@ -219,6 +233,7 @@ final class SessionModel {
             }
             replayed = true
             caughtUp = true
+            planningFeedGeneration += 1
             connection = .live
             // the rows of the replay were just published: the sends it
             // recorded leave with them, in one update.
@@ -339,7 +354,8 @@ final class SessionModel {
     /// same id, so a lost receipt can never run it twice.
     @discardableResult
     func send(
-        _ text: String, mode: InputTarget, attachments: [Attachment] = [], planRevision: String? = nil
+        _ text: String, mode: InputTarget, attachments: [Attachment] = [], planRevision: String? = nil,
+        planningReceipt: PlanningReceipt? = nil
     ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, mode.turn != "" else { return nil }
@@ -349,7 +365,8 @@ final class SessionModel {
             mode: mode.wire,
             attachments: attachments,
             turn: mode.turn,
-            planRevision: planRevision
+            planRevision: planRevision,
+            planningReceipt: planningReceipt
         )
         outgoing.append(item)
         sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
@@ -385,6 +402,14 @@ final class SessionModel {
 
     private func deliver(_ item: Outgoing) async {
         await holdFirst(item.id, at: "send")
+        guard let item = outgoing.first(where: { $0.id == item.id }) else { return }
+        if let receipt = item.planningReceipt, !confirmsPlanning(receipt) {
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].failure = "Plan is not confirmed. No message sent on this attempt."
+                outgoing[i].rejected = !outgoing[i].uncertain
+            }
+            return
+        }
         do {
             try await submit(item.command)
             await holdFirst(item.id, at: "receipt")
@@ -458,6 +483,7 @@ extension SessionModel {
             connection = .reconnecting
             caughtUp = false
         case let .named(named):
+            if lineage != named { caughtUp = false }
             lineage = named // another life: the held draft and its banner go now (#1718).
             if draftLineage.map({ $0 != named }) == true {
                 (questionDraft, draftLineage) = (nil, nil)
@@ -467,6 +493,7 @@ extension SessionModel {
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
+            planningCursor = 0
             preparation?.cancel()
             caughtUp = false
             ToolSummaries.shared.startedOver(phraseScope)

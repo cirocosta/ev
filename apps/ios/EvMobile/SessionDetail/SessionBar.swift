@@ -16,6 +16,7 @@ struct SessionBar: View {
     @State private var approvals = 0
     /// Images the composer is uploading into the draft.
     @State private var uploads = 0
+    @State private var planDraft: Composer.PlanDraft?
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     /// Whether the composer has the keyboard.
@@ -25,7 +26,7 @@ struct SessionBar: View {
     @Environment(\.verticalSizeClass) private var heightClass
 
     private var canTakeBack: Bool {
-        Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+        planDraft == nil && Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
     }
 
     var body: some View {
@@ -74,6 +75,7 @@ struct SessionBar: View {
                         // whole, into an empty draft: its images with its words.
                         guard canTakeBack else { return }
                         if let taken = model.takeBack(item) {
+                            planDraft = taken.planningReceipt.map(Composer.PlanDraft.receipt)
                             draft = taken.text
                             attachments = taken.attachments
                         }
@@ -102,6 +104,7 @@ struct SessionBar: View {
                 startLive: startLive,
                 live: live,
                 draft: $draft,
+                planDraft: $planDraft,
                 attachments: $attachments,
                 pending: $uploads,
                 typing: $typing,

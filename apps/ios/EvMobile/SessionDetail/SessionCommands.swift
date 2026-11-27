@@ -69,6 +69,25 @@ extension SessionModel {
         }
     }
 
+    enum PlanningOutcome {
+        case accepted(PlanningReceipt)
+        case refused
+        case notAttempted
+        case unknown
+    }
+
+    func confirmPlan() async -> PlanningOutcome {
+        guard caughtUp, let lineage else { return .notAttempted }
+        do {
+            let receipt = try await client.commandReceiptClaiming(id, .setPlanning(true))
+            guard let sequence = receipt.seq, sequence > 0, receipt.lineage == lineage else { return .unknown }
+            return .accepted(PlanningReceipt(lineage: lineage, sequence: sequence))
+        } catch {
+            self.error = ErrorText(error)
+            return (error as? EvError)?.isRefusal == true ? .refused : .unknown
+        }
+    }
+
     /// Turns Plan mode on or off.
     func plan(_ on: Bool) async {
         await run(.setPlanning(on))

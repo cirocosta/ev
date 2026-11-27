@@ -17,10 +17,89 @@ struct Composer: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
     /// What the words being written are for, when not a message.
-    @State private var aim: Aim?
+    @Binding var planDraft: PlanDraft?
+    @State private var aim: UUID?
+    @State private var selection: TextSelection?
+    @State private var revision = 0
+    @State private var settingGoal = false
+    @State private var planRequest: UUID?
 
-    enum Aim {
-        case goal
+    enum PlanDraft: Equatable {
+        case pending
+        case receipt(SessionModel.PlanningReceipt)
+        case refused
+        case notAttempted
+        case unknown(Int)
+    }
+
+    private var proof: SessionModel.PlanningReceipt? {
+        if case let .receipt(receipt) = planDraft { return receipt }
+        return nil
+    }
+
+    private var canSend: Bool {
+        aim == nil && (planDraft == nil || proof.map(model.confirmsPlanning) == true)
+    }
+
+    private var status: String? {
+        switch planDraft {
+        case .pending: "Confirming Plan…"
+        case .receipt: canSend ? "Plan draft" : "Plan not confirmed"
+        case .refused: "Plan change refused"
+        case .notAttempted: "Waiting for the session feed"
+        case .unknown: "Plan change unconfirmed"
+        case nil: nil
+        }
+    }
+
+    private var canRetryPlan: Bool {
+        guard model.caughtUp, planRequest == nil else { return false }
+        switch planDraft {
+        case let .unknown(generation): return model.planningFeedGeneration > generation
+        case .receipt: return !canSend
+        case .refused, .notAttempted: return model.lineage != nil
+        default: return false
+        }
+    }
+
+    private func requestPlan() {
+        guard planRequest == nil else { return }
+        let request = UUID()
+        planRequest = request
+        aim = nil
+        planDraft = .pending
+        let generation = model.planningFeedGeneration
+        Task {
+            let outcome = await model.confirmPlan()
+            guard planRequest == request else { return }
+            planRequest = nil
+            guard planDraft == .pending else { return }
+            switch outcome {
+            case let .accepted(receipt): planDraft = .receipt(receipt)
+            case .refused: planDraft = .refused
+            case .notAttempted: planDraft = .notAttempted
+            case .unknown: planDraft = .unknown(generation)
+            }
+        }
+    }
+
+    private var editor: Binding<String> {
+        Binding(get: { draft }, set: { raw in
+            revision += 1
+            guard let parsed = Draft.Mode.parse(raw) else { draft = raw; return }
+            let suffix = zip(draft.reversed(), raw.reversed()).prefix { $0.0 == $0.1 }.count
+            let offset = max(0, parsed.text.count - suffix)
+            draft = parsed.text
+            selection = TextSelection(insertionPoint: draft.index(draft.startIndex, offsetBy: offset))
+            switch parsed.mode {
+            case .plan:
+                if planRequest != nil { aim = nil; planDraft = .pending }
+                else { requestPlan() }
+            case .goal:
+                planDraft = nil
+                aim = UUID()
+            }
+        })
     }
 
     /// The draft's images; the session view owns them, so a refused
@@ -72,6 +151,11 @@ struct Composer: View {
                     .padding(.top, 6)
                 }
                 .transition(.rise(reduced: reduceMotion))
+            }
+            if let status {
+                Text(status).font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("composer-mode-status")
             }
             card(state: model.state)
         }
@@ -159,18 +243,24 @@ struct Composer: View {
             Divider()
             // what is written next is not a message but what the
             // session works toward, turn after turn, until it is done.
-            if aim == .goal {
+            if aim != nil {
                 Button("Cancel Goal", systemImage: "flag.slash") { aim = nil }
+            } else if planDraft != nil {
+                if canRetryPlan {
+                    Button("Retry Plan", systemImage: "arrow.clockwise", action: requestPlan)
+                }
+                Button("Cancel Plan Draft", systemImage: "xmark") { planDraft = nil }
+                    .disabled(planRequest != nil)
             } else {
                 Button("Goal", systemImage: "flag") {
-                    aim = .goal
+                    aim = UUID()
                     focused = true
                 }
                 .disabled(model.state.goal.map { $0.status != .done } ?? false)
             }
             // the model drafts a plan and changes nothing until asked.
             Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
-                get: { aim != .goal && model.state.planning },
+                get: { aim == nil && model.state.planning },
                 set: { on in
                     aim = nil
                     if on != model.state.planning {
@@ -178,9 +268,10 @@ struct Composer: View {
                     }
                 }
             ))
+            .disabled(planDraft != nil || planRequest != nil)
         } label: {
-            let planning = aim != .goal && model.state.planning
-            let symbol = planning ? "list.bullet.clipboard" : aim == .goal || workingGoal ? "flag" : "plus"
+            let planning = aim == nil && (planDraft != nil || model.state.planning)
+            let symbol = planning ? "list.bullet.clipboard" : aim != nil || workingGoal ? "flag" : "plus"
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(glow ?? Theme.inkDim)
@@ -191,7 +282,7 @@ struct Composer: View {
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
-        .accessibilityValue(aim == .goal ? "Goal draft" : model.state.planning ? "Plan mode"
+        .accessibilityValue(aim != nil ? "Goal draft" : model.state.planning ? "Plan mode"
             : workingGoal ? "Goal in progress" : "")
         .photosPicker(
             isPresented: $picking, selection: $photos,
@@ -204,10 +295,10 @@ struct Composer: View {
     }
 
     private var glow: Color? {
-        if aim == .goal {
+        if aim != nil {
             return Theme.goalMode
         }
-        if model.state.planning {
+        if planDraft != nil || model.state.planning {
             return Theme.planMode
         }
         return workingGoal ? Theme.goalMode : nil
@@ -216,7 +307,7 @@ struct Composer: View {
     /// At rest, one line: nothing typed, nothing attached, and the field
     /// not in use. It opens when it is.
     private var compact: Bool {
-        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
+        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil && planDraft == nil
     }
 
     private var singleRow: Bool {
@@ -233,7 +324,7 @@ struct Composer: View {
         let running = state.isRunning
         let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
         return ComposerCard(
-            placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
+            placeholder: placeholder(running: running), text: editor, focused: $focused, selection: $selection, lines: 1 ... 6,
             compact: compact, singleRow: singleRow, glow: glow
         ) {
             adding
@@ -251,7 +342,7 @@ struct Composer: View {
                 DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
             }
         } action: {
-            if let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
+            if aim == nil, planDraft == nil, let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
                     stops += 1
                     Task { await model.run(stop) }
@@ -264,15 +355,14 @@ struct Composer: View {
                     sendMode
                         .transition(.opacity)
                 }
-                ComposerAction(
-                    title: aim == .goal ? "Set Goal" : "Send", symbol: aim == .goal ? "flag.fill" : "arrow.up",
-                    look: empty || uploading ? .idle : .ready, accent: glow
-                ) {
-                    if aim == .goal {
-                        setGoal()
-                    } else {
-                        submit(target)
+                if aim != nil || (canSend && (planDraft == nil || !empty)) {
+                    ComposerAction(
+                        title: aim != nil ? "Set Goal" : "Send", symbol: aim != nil ? "flag.fill" : "arrow.up",
+                        look: empty || uploading ? .idle : .ready, accent: glow
+                    ) {
+                        if aim != nil { setGoal() } else { submit(target) }
                     }
+                    .disabled(aim != nil && (settingGoal || empty || !goalAvailable))
                 }
             }
         }
@@ -297,10 +387,10 @@ struct Composer: View {
         if !voice, Dictation.shared.owner != nil {
             return "Listening"
         }
-        if aim == .goal {
+        if aim != nil {
             return "What should it work toward?"
         }
-        if model.state.planning {
+        if planDraft != nil || model.state.planning {
             return model.state.proposal != nil && !running ? "Ask for changes" : "What should it plan?"
         }
         return running ? "Steer or queue a message" : "Message"
@@ -308,12 +398,20 @@ struct Composer: View {
 
     /// The words become the session's goal. They stay in the field if the
     /// server refuses, with its reason shown.
+    private var goalAvailable: Bool { model.state.goal.map { $0.status == .done } ?? true }
+
     private func setGoal() {
         let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !objective.isEmpty else { return }
+        guard let intent = aim, goalAvailable, !settingGoal, !objective.isEmpty else { return }
+        let submittedRevision = revision
+        let submittedText = draft
+        settingGoal = true
         sent += 1
         Task {
-            if await model.goal(.setGoal(id: EvID.make(), objective: objective)) {
+            defer { settingGoal = false }
+            if await model.goal(.setGoal(id: EvID.make(), objective: objective)),
+               aim == intent, revision == submittedRevision, draft == submittedText
+            {
                 draft = ""
                 aim = nil
             }
@@ -321,14 +419,15 @@ struct Composer: View {
     }
 
     private func submit(_ mode: SessionModel.InputTarget) {
-        let text = draft
+        guard canSend, !uploading else { return }
         let images = attachments
+        guard model.send(draft, mode: mode, attachments: images, planningReceipt: proof) != nil else { return }
+        planDraft = nil
         draft = ""
         attachments = []
         // a refused send hands these back to the draft, pictures and all.
         restorable = Set(images.map(\.ref))
         sent += 1
-        model.send(text, mode: mode, attachments: images)
     }
 
     /// How many more images the draft can take: the server takes eight
