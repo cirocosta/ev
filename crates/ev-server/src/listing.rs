@@ -8,7 +8,7 @@ use serde::ser::SerializeMap as _;
 use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::hash::Hasher as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,7 +82,38 @@ struct Projection {
     // the ordered summaries used to form these spans also pin the entry cache's address keys.
     summaries: Vec<Arc<Value>>,
     rows: Vec<Row>,
-    completed: Mutex<Option<(Hint, Bytes, String)>>,
+    completed: Mutex<Completed>,
+}
+
+const MAX_PROJECTED_BYTES: usize = 64 << 10;
+
+#[derive(Default)]
+struct Completed {
+    replies: VecDeque<(Hint, Bytes, String)>,
+}
+
+impl Completed {
+    fn get(&self, hint: Hint) -> Option<(Bytes, String)> {
+        self.replies
+            .iter()
+            .find_map(|(key, body, tag)| (*key == hint).then(|| (body.clone(), tag.clone())))
+    }
+
+    fn insert(&mut self, hint: Hint, body: Bytes, tag: String) {
+        // A competing scan may have published this hint after our cache miss.
+        if self.replies.iter().any(|(key, ..)| *key == hint) {
+            return;
+        }
+        let mut total = body.len() + self.replies.iter().map(|(_, b, _)| b.len()).sum::<usize>();
+        while self.replies.len() >= 3 || total > MAX_PROJECTED_BYTES {
+            let (_, oldest, _) = self
+                .replies
+                .pop_front()
+                .expect("a projected reply fits alone");
+            total -= oldest.len();
+        }
+        self.replies.push_back((hint, body, tag));
+    }
 }
 /// What a listing shows besides the time: changes move one of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,10 +207,8 @@ pub(crate) fn filtered(
 ) -> Result<(Bytes, String, Option<crate::gzip::Memo>), ServerError> {
     let kept = current(app)?;
     let listed = kept.listed.as_ref().expect("a current listing");
-    if let Some((cached_hint, body, tag)) = &*listed.projection.completed.lock().unwrap()
-        && *cached_hint == hint
-    {
-        return Ok((body.clone(), tag.clone(), None));
+    if let Some((body, tag)) = listed.projection.completed.lock().unwrap().get(hint) {
+        return Ok((body, tag, None));
     }
     let (body, tag, gzip) = (listed.body.clone(), listed.tag.clone(), listed.gzip.clone());
     // a burst of scans must not take the workers that full requests need.
@@ -204,16 +233,20 @@ pub(crate) fn filtered(
     };
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&projected);
-    let body = Bytes::from(projected);
+    let body = Bytes::from(projected.into_boxed_slice());
     let tag = format!("\"filter-{:016x}\"", hash.finish());
     // a late scan can only publish to the snapshot it read.
-    *projection.completed.lock().unwrap() = Some((hint, body.clone(), tag.clone()));
+    projection
+        .completed
+        .lock()
+        .unwrap()
+        .insert(hint, body.clone(), tag.clone());
     Ok((body, tag, None))
 }
 
 fn project(body: &[u8], rows: &[Row], summaries: &[Arc<Value>], hint: Hint) -> Option<Vec<u8>> {
     debug_assert_eq!(rows.len(), summaries.len());
-    let limit = (64 << 10).min(body.len() / 2);
+    let limit = MAX_PROJECTED_BYTES.min(body.len() / 2);
     if limit < 3 {
         return None;
     }
@@ -419,7 +452,7 @@ fn rebuild(
         projection: Arc::new(Projection {
             summaries: infos,
             rows,
-            completed: Mutex::new(None),
+            completed: Mutex::default(),
         }),
     });
     Ok(())
@@ -1062,6 +1095,34 @@ mod tests {
             json!({"updated":"2025-01-02T00:00:00Z"}),
         ] {
             assert!(project_pair(&malformed).is_none());
+        }
+    }
+
+    #[test]
+    fn completed_polls_share_one_byte_budget_and_evict_in_insertion_order() {
+        let mut completed = Completed::default();
+        let hint = |n| Hint {
+            statuses: 0,
+            top_level: false,
+            last: Some(n),
+        };
+        let body = |kib: usize| Bytes::from(vec![0; kib * 1024]);
+        for (n, kib) in [(1, 24), (2, 24), (3, 16)] {
+            completed.insert(hint(n), body(kib), n.to_string());
+        }
+        assert_eq!(completed.get(hint(1)).unwrap().1, "1");
+        completed.insert(hint(1), body(24), String::from("duplicate"));
+        assert_eq!(completed.get(hint(1)).unwrap().1, "1");
+        completed.insert(hint(4), body(32), String::from("4"));
+        assert!(completed.get(hint(1)).is_none());
+        assert!(completed.get(hint(2)).is_none());
+        assert!(completed.get(hint(3)).is_some());
+        for n in [5, 6] {
+            completed.insert(hint(n), body(1), n.to_string());
+        }
+        assert!(completed.get(hint(3)).is_none());
+        for n in [4, 5, 6] {
+            assert_eq!(completed.get(hint(n)).unwrap().1, n.to_string());
         }
     }
 
