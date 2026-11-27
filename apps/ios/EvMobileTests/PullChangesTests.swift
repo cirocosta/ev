@@ -341,7 +341,8 @@ struct PullChangesTests {
         server.refuse(1, status: 502)
         await model.load()
         #expect(!model.refreshing && model.next == 2)
-        await model.more(try #require(model.pageTicket))
+        let ticket = try #require(model.pageTicket)
+        await model.more(ticket)
         server.release(2)
         await loading.value
         #expect(model.files.map(\.path) == ["a.swift", "b.swift"])
