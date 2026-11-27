@@ -83,16 +83,144 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     let seq = journal.split(|b| *b == b'\n').count();
     let close = json!({"seq":seq,"time":"2026-01-01T00:00:00Z","type":"close",
         "close":{"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding}}}});
-    journal.extend_from_slice(format!("{close}\n{{\"type\":").as_bytes());
+    let armed = json!({"seq":seq + 1,"time":close["time"],"type":"archive",
+        "archive":{"reclaim_phase":"armed","complete":false}});
+    journal.extend_from_slice(format!("{close}\n{armed}\n{{\"type\":").as_bytes());
     fs::write(&path, &journal).unwrap();
     let manager = Manager::open(config).unwrap();
-    *crate::lock(&manager.dormancy.hook) = Some(Arc::new(|_, step| {
-        assert_ne!(step, "managed writer open");
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let hashes = Arc::new(AtomicUsize::new(0));
+    let folds = Arc::new(AtomicUsize::new(0));
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (hashes, folds) = (hashes.clone(), folds.clone());
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            match step {
+                "blob proof hashed" => {
+                    hashes.fetch_add(1, Relaxed);
+                }
+                "blob proof fold" => {
+                    folds.fetch_add(1, Relaxed);
+                }
+                _ => {}
+            }
+        }
     }));
-    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| manager.stored_blob(&id, &reference)))
+            .collect();
+        for read in reads {
+            assert_eq!(read.join().unwrap().unwrap(), bytes);
+        }
+    });
+    assert_eq!(hashes.load(Relaxed), 8);
+    assert_eq!(folds.load(Relaxed), 1);
     assert!(manager.loaded(&id).is_none());
     assert_eq!(fs::read(&path).unwrap(), journal);
     assert_eq!(fs::read(blobs.join(&reference)).unwrap(), bytes);
+
+    // A changed suffix forces a verified reread. Move the journal between
+    // passes and prove neither the first hash nor the new bytes are cached.
+    let mut changed = journal.clone();
+    changed.push(b' ');
+    fs::write(&path, &changed).unwrap();
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let (path, journal) = (path.clone(), journal.clone());
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            assert_ne!(step, "blob proof fold");
+            if step == "blob proof reread" {
+                fs::write(&path, &journal).unwrap();
+            }
+        }
+    }));
+    let error = manager.stored_blob(&id, &reference).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("journal changed during attachment classification")
+    );
+    assert_eq!(fs::read(&path).unwrap(), journal);
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let folds = folds.clone();
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            if step == "blob proof fold" {
+                folds.fetch_add(1, Relaxed);
+            }
+        }
+    }));
+    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 1);
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 2);
+    crate::lock(&manager.blob_proofs).evict_for_test();
+    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 3);
+    let other = Manager::open((*manager.config).clone()).unwrap();
+    *crate::lock(&other.dormancy.hook) = crate::lock(&manager.dormancy.hook).clone();
+    assert_eq!(other.stored_blob(&id, &reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 4);
+    other.shutdown().unwrap();
+
+    // Replace the journal with an independently bound incarnation at the same ID.
+    let old_incarnation = binding["incarnation"].as_str().unwrap();
+    let new_incarnation = new_id();
+    let replacement = String::from_utf8(journal)
+        .unwrap()
+        .replace(old_incarnation, &new_incarnation)
+        .into_bytes();
+    let temporary = path.with_extension("replacement");
+    fs::write(&temporary, &replacement).unwrap();
+    fs::rename(temporary, &path).unwrap();
+    assert_eq!(manager.stored_blob(&id, &reference).unwrap(), bytes);
+    assert_eq!(folds.load(Relaxed), 5);
+    let mut journal = replacement;
+    let mut close = close;
+    close["close"]["archive"]["keep_workspace"]["binding"]["incarnation"] = json!(new_incarnation);
+
+    let unrelated = b"unrelated attachment";
+    let second = format!("{:x}", Sha256::digest(unrelated));
+    fs::write(blobs.join(&second), unrelated).unwrap();
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let bogus = String::from_utf8(journal.clone())
+        .unwrap()
+        .replace("\"armed\"", "\"bogus\"");
+    assert_eq!(bogus.len(), journal.len());
+    assert_ne!(bogus.as_bytes(), journal);
+    fs::write(&path, &bogus).unwrap();
+    fs::File::open(&path).unwrap().set_modified(mtime).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    assert!(manager.stored_blob(&id, &reference).is_err());
+    assert_eq!(folds.load(Relaxed), 6);
+    assert_eq!(fs::read(&path).unwrap(), bogus.as_bytes());
+    fs::write(&path, &journal).unwrap();
+    assert_eq!(manager.stored_blob(&id, &second).unwrap(), unrelated);
+    assert_eq!(folds.load(Relaxed), 6);
+    assert!(manager.loaded(&id).is_none());
+
+    let staged = path.with_extension("staged");
+    fs::write(&staged, &journal).unwrap();
+    *crate::lock(&manager.dormancy.hook) = Some(Arc::new({
+        let path = path.clone();
+        move |_, step| {
+            assert_ne!(step, "managed writer open");
+            if step == "fenced attachment opened" {
+                fs::rename(&staged, &path).unwrap();
+            }
+        }
+    }));
+    let error = manager.stored_blob(&id, &second).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("journal changed during attachment classification")
+    );
+    assert_eq!(fs::read(&path).unwrap(), journal);
+    assert_eq!(fs::read(blobs.join(&second)).unwrap(), unrelated);
+    assert!(manager.loaded(&id).is_none());
 
     // Delete waits on this cold read's reservation, then refuses the receipt.
     let reserved = Arc::new(std::sync::Barrier::new(2));
@@ -129,7 +257,7 @@ fn fenced_stored_blob_never_opens_writer_or_publishes() {
     // A complete illegal record cannot be ignored like the torn tail.
     journal.truncate(journal.len() - b"{\"type\":".len());
     let mut duplicate = close;
-    duplicate["seq"] = json!(seq + 1);
+    duplicate["seq"] = json!(seq + 2);
     journal.extend_from_slice(format!("{duplicate}\n").as_bytes());
     fs::write(&path, &journal).unwrap();
     let error = manager.stored_blob(&id, &reference).unwrap_err();

@@ -187,6 +187,7 @@ mod manager_state {
         pub(super) jira: super::jira::Service,
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
+        pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
         pub(crate) summaries: Mutex<summaries::KeptSummaries>,
@@ -261,6 +262,7 @@ impl Manager {
             config: Arc::new(config),
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
+            blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
             summaries: Mutex::new(summaries::KeptSummaries {
                 pending: true,

@@ -597,7 +597,7 @@ pub(crate) fn sync(file: &File) -> std::io::Result<Duration> {
     synced.map(|()| took)
 }
 
-fn open_bounded(path: &Path) -> Result<File> {
+pub(super) fn open_bounded(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     private_options(&mut options);
@@ -643,10 +643,17 @@ fn private_options(options: &mut OpenOptions) {
 /// so damage, torn tails and holes read as they do there.
 fn scan_text(
     mut file: &File,
-    mut each: impl FnMut(&str, Bytes) -> Result<()>,
+    each: impl FnMut(&str, Bytes) -> Result<()>,
 ) -> Result<(Vec<u64>, u64)> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    scan_captured(bytes, each)
+}
+
+pub(super) fn scan_captured(
+    bytes: Vec<u8>,
+    mut each: impl FnMut(&str, Bytes) -> Result<()>,
+) -> Result<(Vec<u64>, u64)> {
     let bytes = Bytes::from(bytes);
     let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();

@@ -1565,6 +1565,7 @@ dependencies = [
  "memchr",
  "mimalloc",
  "reqwest",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
