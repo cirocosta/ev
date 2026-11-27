@@ -24,6 +24,8 @@ const COMMANDS: &[&str] = &[
     "vm", "volumes",
 ];
 
+const DECIDE_HELP: &str = "decide answers a question, not --help";
+
 pub fn run(input: &[String]) -> Result<()> {
     // more words make a prompt, as in ev help me fix this: answering that
     // with exit 0 on stdout would pass for the agent's reply.
@@ -40,8 +42,20 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         // a question about the word, or a mistaken one: no reason for a paid turn.
         Some("help" | "version") if input.len() == 2 => return Err(Error::Help),
+        Some("-help") if alone => return Err(Error::Help),
         Some("worker") => return crate::worker::run(&input[1..]),
         Some("vm") => return crate::vm::run(&input[1..]),
+        Some(command)
+            if input.len() == 2
+                && COMMANDS.contains(&command)
+                && crate::args::help_flag(&input[1]) =>
+        {
+            return Err(if command == "decide" {
+                Error::Usage(DECIDE_HELP.into())
+            } else {
+                Error::Help
+            });
+        }
         _ => {}
     }
     let paths = Paths::find().map_err(|error| match input.first().map(String::as_str) {
@@ -82,7 +96,7 @@ pub fn run(input: &[String]) -> Result<()> {
         // its exit status 1 means no, so failures take another, and only
         // a yes exits 0, help included.
         "decide" => app.judge(rest).map_err(|error| match error {
-            Error::Help => Error::Usage("decide answers a question, not --help".into()),
+            Error::Help => Error::Usage(DECIDE_HELP.into()),
             Error::Usage(_) | Error::Child(_) | Error::Failed(_) => error,
             error => Error::Failed(error.to_string()),
         }),

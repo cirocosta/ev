@@ -166,7 +166,7 @@ fn a_standalone_help_flag_needs_no_home_directory() {
     );
     let decision = run(&["decide", "--help"]);
     assert_eq!(decision.status.code(), Some(2));
-    assert!(decision.stdout.is_empty());
+    assert_eq!(decision.stdout, b"");
     // prompt text or an option value can itself look like a help flag.
     for args in [
         &["ask", "--", "--help"][..],

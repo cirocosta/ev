@@ -16,6 +16,10 @@ const COMMON: &[&str] = &[
     "image",
 ];
 
+pub fn help_flag(word: &str) -> bool {
+    matches!(word, "--help" | "-h" | "-help")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Args {
     pub words: Vec<String>,
@@ -62,7 +66,7 @@ impl Args {
             // commands that take a prompt see help only with no words around
             // it: a -h among them is prompt text the shell split, and usage on
             // stdout would pass for the answer.
-            if matches!(word.as_str(), "--help" | "-h" | "-help")
+            if help_flag(word)
                 && (!prompt || parsed.words.is_empty() && input.as_slice().is_empty())
             {
                 return Err(Error::Help);
