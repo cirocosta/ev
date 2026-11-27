@@ -615,7 +615,7 @@ fn seed() -> Config {
         connection: "codex".into(),
         model: "gpt-6-luna".into(),
         effort: "low".into(),
-        enabled: true,
+        enabled: false,
         budget: 120,
         voice: String::new(),
     };
@@ -629,7 +629,7 @@ fn seed() -> Config {
         connection: "codex".into(),
         model: CODEX_REALTIME_MODEL.into(),
         voice: "maple".into(),
-        enabled: true,
+        enabled: false,
         ..Assignment::default()
     };
     config.defaults.dictation = Assignment {
@@ -963,7 +963,9 @@ mod tests {
         assert_eq!(config.defaults.work.model, "gpt-6.1-terra");
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-terra");
         assert_eq!(config.defaults.background.model, "gpt-6-luna");
+        assert!(!config.defaults.background.enabled);
         assert_eq!(config.defaults.realtime.model, "gpt-live-1.1-codex");
+        assert!(!config.defaults.realtime.enabled);
         assert_eq!(
             store.read().unwrap()["codex_realtime_model"],
             "gpt-live-1.1-codex"
@@ -980,6 +982,18 @@ mod tests {
         );
         assert_eq!(store.catalog().unwrap()["models"], json!(codex.models));
         assert!(!temp.path().join("providers.json").exists());
+    }
+    #[test]
+    fn saved_optional_roles_stay_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.background.enabled = true;
+        config.defaults.realtime.enabled = true;
+        store.save_defaults(&revision, config.defaults).unwrap();
+
+        assert!(store.resolve("background").is_ok());
+        assert!(store.resolve("realtime").is_ok());
     }
     #[test]
     fn saved_work_model_is_not_replaced_by_built_in_default() {
@@ -1386,6 +1400,11 @@ mod tests {
             temp.path().join("codex"),
             BTreeMap::from([("EV_ROUTINES".into(), "off".into())]),
         );
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.background.enabled = true;
+        config.defaults.decisions.enabled = true;
+        store.save_defaults(&revision, config.defaults).unwrap();
+
         let c = store.effective().unwrap();
         assert!(!c.defaults.background.enabled);
         assert!(!c.defaults.decisions.enabled);

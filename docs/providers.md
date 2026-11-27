@@ -79,14 +79,14 @@ model ID, such as claude-sonnet-5-5`.
 | Role | Used for | Built-in assignment |
 | --- | --- | --- |
 | `work` | The model that runs session turns. It must stay enabled. | `codex`, `gpt-6.1-terra`, effort `low` |
-| `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour |
+| `background` | Work the server runs outside session turns; see [The background role](#the-background-role) | `codex`, `gpt-6-luna`, effort `low`, budget 120 runs per hour, **disabled** |
 | `decisions` | Jev, the judge behind [ev decide](decide.md) | `typesafe`, `jev-1.14.0`, budget 20 per hour, **disabled** |
-| `realtime` | Voice conversation with a session | `codex`, `gpt-live-1.1-codex`, voice `maple` |
+| `realtime` | Voice conversation with a session | `codex`, `gpt-live-1.1-codex`, voice `maple`, **disabled** |
 | `dictation` | Speech transcription | `codex`, no model |
 
 The `work` assignment is the default for new sessions. The viewer shows
 these roles under **Settings > Defaults**, where `decisions` appears as
-**Decisions**.
+**Decisions**. To opt in, enable **Background** or **Realtime** there.
 
 ### The background role
 
