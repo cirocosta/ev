@@ -84,7 +84,10 @@ public extension EvClient {
         }
 
         public var repositoryURL: URL {
-            url.deletingLastPathComponent().deletingLastPathComponent()
+            let checkout = url.deletingLastPathComponent().deletingLastPathComponent()
+            let address = checkout.absoluteString
+            guard address.hasSuffix("/") else { return checkout }
+            return URL(string: String(address.dropLast())) ?? checkout
         }
     }
 

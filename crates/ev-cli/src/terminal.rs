@@ -248,10 +248,10 @@ struct Ui<'a> {
     output: io::Stdout,
     tty: bool,
     color: bool,
-    // held open so each paint measures the width without reopening it.
+    // held open so each paint measures the window without reopening it.
     window: Option<std::fs::File>,
     // without a terminal crossterm asks tput, a process per question.
-    fallback_columns: std::cell::OnceCell<u16>,
+    fallback_size: std::cell::OnceCell<(u16, u16)>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
     painted_prompt: PaintedPrompt,
     tools: compact::Tools,
@@ -443,7 +443,7 @@ impl<'a> Ui<'a> {
             } else {
                 std::fs::File::open("/dev/tty").ok()
             },
-            fallback_columns: std::cell::OnceCell::new(),
+            fallback_size: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             painted_prompt: PaintedPrompt::default(),
             tools: compact::Tools::new(compact),
@@ -532,7 +532,7 @@ impl<'a> Ui<'a> {
         let text = self.grouping.borrow_mut().append(block, self.color);
         let mut out = self.output.lock();
         if self.tty {
-            self.erase_composer(&mut out)?;
+            self.erase_composer(&mut out, usize::from(self.columns()))?;
             write!(out, "{}\r\n", text.replace('\n', "\r\n"))?;
         } else {
             writeln!(out, "{text}")?;

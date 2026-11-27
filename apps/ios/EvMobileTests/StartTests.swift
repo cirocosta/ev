@@ -124,6 +124,24 @@ func aResumedStartKeepsTheModelItWasSentWith() {
     #expect(RecentRepositories(recent.recording(pull)).entries == [main, next])
 }
 
+@Test func recentCheckoutsCoalesceTrailingSlashAliases() {
+    let original = RecentRepositories("""
+        https://github.com/o/r/#main
+        https://github.com/o/r#main
+        https://github.com/o/r/#next
+        https://git.example/o/r/#main
+        """)
+    let remembered = EvClient.Repository(url: "https://github.com/o/r/", branch: "main")
+    let next = EvClient.Repository(url: remembered.url, branch: "next")
+    let other = EvClient.Repository(url: "https://git.example/o/r/", branch: "main")
+    let typed = EvClient.Repository(url: "https://github.com/o/r", branch: "main")
+    #expect(original.entries == [remembered, next, other])
+    #expect(RecentRepositories.distinct(original.entries + [typed]) == [remembered, next, other])
+    #expect(RecentRepositories(original.recording(typed)).entries == [typed, next, other])
+    #expect(RecentRepositories.selecting(typed, in: [other, remembered, next]) == [other, typed, next])
+    #expect(RecentRepositories.selecting(typed, in: [other, next]) == [other, next, typed])
+}
+
 /// What goes on the wire names the provider, except the server's usual.
 @Test
 func aStartNamesTheProviderOfItsModel() {
