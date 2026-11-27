@@ -111,3 +111,11 @@ func malformedOrUnsupportedGitHubDisclosuresKeepTheOrdinaryMarkdown(_ source: St
         .disclosure(summary: "Standalone", source: "Body", initiallyExpanded: false),
     ])
 }
+
+@Test func githubDisclosuresReadAnAdjacentSummaryOnTheOpeningLine() {
+    let source = "<details open><summary>Benchmark **fixture**</summary>\n\nCode\n\n</details>\n\nAfter"
+    #expect(GitHubMarkdownBlock.cached(source) == [
+        .disclosure(summary: "Benchmark **fixture**", source: "\nCode\n", initiallyExpanded: true),
+        .markdown(.paragraph("After")),
+    ])
+}

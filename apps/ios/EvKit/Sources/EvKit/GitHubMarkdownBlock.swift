@@ -44,7 +44,7 @@ public enum GitHubMarkdownBlock: Equatable, Sendable {
         for (index, line) in lines.enumerated() {
             if let group = scanner.read(line, at: index) {
                 blocks += MarkdownBlock.parse(lines: lines[start ..< group.line], at: startOffset).map(Self.markdown)
-                blocks.append(disclosure(lines[(group.line + 1) ..< index], initiallyExpanded: group.expanded))
+                blocks.append(disclosure(lines[(group.line + 1) ..< index], group: group))
                 start = index + 1
                 startOffset = scanner.offset
             }
@@ -55,16 +55,23 @@ public enum GitHubMarkdownBlock: Equatable, Sendable {
         return blocks
     }
 
-    private static func disclosure(_ lines: ArraySlice<String>, initiallyExpanded: Bool) -> Self {
+    private static func disclosure(_ lines: ArraySlice<String>, group: Scanner.Group) -> Self {
+        if let label = group.summary {
+            return .disclosure(
+                summary: label.isEmpty ? nil : label,
+                source: lines.joined(separator: "\n"),
+                initiallyExpanded: group.expanded
+            )
+        }
         let first = lines.firstIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if let first, let label = summary(lines[first]) {
             return .disclosure(
                 summary: label.isEmpty ? nil : label,
                 source: lines[(first + 1)...].joined(separator: "\n"),
-                initiallyExpanded: initiallyExpanded
+                initiallyExpanded: group.expanded
             )
         }
-        return .disclosure(summary: nil, source: lines.joined(separator: "\n"), initiallyExpanded: initiallyExpanded)
+        return .disclosure(summary: nil, source: lines.joined(separator: "\n"), initiallyExpanded: group.expanded)
     }
 
     private static func summary(_ raw: String) -> String? {
@@ -79,6 +86,7 @@ public enum GitHubMarkdownBlock: Equatable, Sendable {
         struct Group {
             let line: Int
             let expanded: Bool
+            let summary: String?
         }
 
         private var fence: MarkdownFence?
@@ -115,12 +123,12 @@ public enum GitHubMarkdownBlock: Equatable, Sendable {
                 inComment = !tag.contains("-->")
             } else if let open = Self.opener(tag) {
                 if depth == 0 {
-                    pending = Group(line: index, expanded: open == .expanded)
+                    pending = Group(line: index, expanded: open.kind == .expanded, summary: open.summary)
                     supported = true
                 }
                 depth += 1
                 // Bound automatically opened nested sections on first layout.
-                supported = supported && open != .unsupported && depth <= 8
+                supported = supported && open.kind != .unsupported && depth <= 8
             } else if tag.lowercased() == "</details>", depth > 0 {
                 depth -= 1
                 if depth == 0 {
@@ -133,31 +141,38 @@ public enum GitHubMarkdownBlock: Equatable, Sendable {
 
         private enum Opening { case collapsed, expanded, unsupported }
 
-        private static func opener(_ raw: String) -> Opening? {
-            guard raw.first == "<", raw.last == ">" else { return nil }
-            let tag = raw.dropFirst().dropLast()
-            let parts = tag.lowercased().split(whereSeparator: \.isWhitespace)
-            guard parts.first == "details" else { return nil }
-            switch parts.dropFirst() {
-            case []: return .collapsed
-            case ["open"]: return .expanded
-            default:
-                // A complete inline group or other trailing markup is not an
-                // opener. A quoted attribute may itself contain angle brackets.
-                var quote: Character?
-                for character in tag {
-                    if let active = quote {
-                        if character == active {
-                            quote = nil
-                        }
-                    } else if character == "\"" || character == "'" {
-                        quote = character
-                    } else if character == "<" || character == ">" {
-                        return nil
-                    }
-                }
-                return quote == nil ? .unsupported : nil
+        private static func opener(_ raw: String) -> (kind: Opening, summary: String?)? {
+            let tag = raw.dropFirst()
+            let name = tag.prefix { !$0.isWhitespace && $0 != ">" }
+            guard name.lowercased() == "details", let end = endOfTag(tag) else { return nil }
+            let rest = tag[tag.index(after: end)...].trimmingCharacters(in: .whitespaces)
+            let label = rest.isEmpty ? nil : summary(rest)
+            guard rest.isEmpty || label != nil else { return nil }
+            let attributes = tag[name.endIndex ..< end].lowercased().split(whereSeparator: \.isWhitespace)
+            switch attributes {
+            case []: return (.collapsed, label)
+            case ["open"]: return (.expanded, label)
+            default: return (.unsupported, label)
             }
+        }
+
+        private static func endOfTag(_ tag: Substring) -> String.Index? {
+            var quote: Character?
+            for index in tag.indices {
+                let character = tag[index]
+                if let active = quote {
+                    if character == active {
+                        quote = nil
+                    }
+                } else if character == "\"" || character == "'" {
+                    quote = character
+                } else if character == "<" {
+                    return nil
+                } else if character == ">" {
+                    return index
+                }
+            }
+            return nil
         }
     }
 }

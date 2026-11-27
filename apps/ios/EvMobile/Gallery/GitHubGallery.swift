@@ -340,8 +340,7 @@
                     |---|---|
                     | #19 | Interrupted handoff |
 
-                    <details>
-                    <summary>Verification details</summary>
+                    <details><summary>Verification details</summary>
 
                     The retry preserves the receipt number.
 

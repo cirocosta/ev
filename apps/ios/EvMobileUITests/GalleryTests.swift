@@ -359,9 +359,11 @@ extension GalleryTests {
         XCTAssertTrue(disclosure.exists && disclosure.isHittable)
         let body = app.staticTexts["The retry preserves the receipt number."]
         XCTAssertFalse(body.exists)
+        keep("github-disclosure-closed-accessibility", of: app)
         disclosure.tap()
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         XCTAssertTrue(app.images["Checked"].exists)
+        keep("github-disclosure-open-accessibility", of: app)
         disclosure.tap()
         XCTAssertTrue(body.waitForNonExistence(timeout: 5))
     }
@@ -374,7 +376,8 @@ extension GalleryTests {
         let comment = app.otherElements["comment-38"]
         XCTAssertTrue(comment.waitForExistence(timeout: 5))
         XCTAssertTrue(comment.buttons["Staging notes"].exists)
-        XCTAssertTrue(comment.staticTexts["The staging run reached the retry screen."].exists)
+        XCTAssertTrue(comment.staticTexts["The staging run reached the retry screen."].waitForExistence(timeout: 5))
+        keep("github-disclosure-open-comment", of: app)
     }
 
     func testGitHubPullJumpReachesReviewsAndThread() {
