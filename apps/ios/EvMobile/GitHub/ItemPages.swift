@@ -502,7 +502,11 @@ struct ThreadRow: View {
         VStack(alignment: .leading, spacing: 6) {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
             layout {
-                Text(anchor).font(.caption.monospaced()).foregroundStyle(Theme.inkDim)
+                Text(anchor)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Theme.inkDim)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
                 if thread.outdated {
                     Text("Outdated").font(.caption2.weight(.semibold)).foregroundStyle(Theme.waiting)
                 }
