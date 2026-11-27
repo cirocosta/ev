@@ -124,9 +124,10 @@ struct NewSessionView: View {
         }
         .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
-            RepositorySheet(recent: repositories.filter { !chosen.contains($0) }) { repository in
+            let selected = Set(chosen.map(RecentRepositories.identity))
+            RepositorySheet(recent: repositories.filter { !selected.contains(RecentRepositories.identity($0)) }) { repository in
                 remember(repository)
-                place = .repositories(chosen + [repository])
+                place = .repositories(RecentRepositories.distinct(chosen + [repository]))
             }
         }
         .animation(.smooth, value: progress)
@@ -192,8 +193,8 @@ struct NewSessionView: View {
             repositoryTitle: place.repositoryTitle, computerName: computerName
         ) {
             Menu {
-                let inputs = repositories + chosen.filter { !repositories.contains($0) }
-                ForEach(inputs + [preset].compactMap(\.self).filter { !inputs.contains($0) }, id: \.self) { r in
+                let inputs = RecentRepositories.distinct(repositories + chosen + [preset].compactMap(\.self))
+                ForEach(inputs, id: \.self) { r in
                     Toggle(r.label, isOn: picked(r))
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
@@ -590,10 +591,12 @@ private extension NewSessionView {
 
     /// Whether `repository` is one of them: a session can start from several.
     func picked(_ repository: EvClient.Repository) -> Binding<Bool> {
-        Binding {
-            chosen.contains(repository)
+        let identity = RecentRepositories.identity(repository)
+        return Binding {
+            chosen.contains { RecentRepositories.identity($0) == identity }
         } set: { on in
-            let all = on ? chosen + [repository] : chosen.filter { $0 != repository }
+            let all = on ? RecentRepositories.distinct(chosen + [repository])
+                : chosen.filter { RecentRepositories.identity($0) != identity }
             withAnimation(.snappy) { place = all.isEmpty ? .ownFolder : .repositories(all) }
         }
     }
