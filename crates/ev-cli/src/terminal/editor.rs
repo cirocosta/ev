@@ -1158,6 +1158,21 @@ mod tests {
         assert_eq!(&*draft, "");
     }
     #[test]
+    fn vertical_motion_keeps_the_column_through_a_short_line() {
+        let mut draft = Draft::default();
+        draft.set("first\nx\nlast");
+        for (ch, before) in [
+            ('p', "first\nx"),
+            ('p', "firs"),
+            ('n', "first\nx"),
+            ('n', "first\nx\nlast"),
+        ] {
+            draft.edit(key(KeyCode::Char(ch), KeyModifiers::CONTROL));
+            assert_eq!(&draft[..draft.cursor], before);
+        }
+    }
+
+    #[test]
     fn line_keys_edit_one_pasted_line_at_a_time() {
         let mut draft = Draft::default();
         draft.insert("first\r\n界é\r\nlast");
