@@ -71,7 +71,8 @@ impl Listing {
         }
     }
 
-    pub(super) fn render(&self, columns: usize) -> String {
+    pub(super) fn render(&self, columns: u16) -> String {
+        let columns = usize::from(columns);
         if self.total == 0 {
             return "No sessions on this server.".into();
         }
@@ -152,7 +153,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn listing(sessions: &[SessionInfo], current: &str, all: bool, columns: usize) -> String {
+    fn listing(sessions: &[SessionInfo], current: &str, all: bool, columns: u16) -> String {
         Listing::new(sessions, current, all).render(columns)
     }
 

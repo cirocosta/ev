@@ -698,9 +698,7 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
-            Update::Sessions(listing) => {
-                self.print(&listing.render(usize::from(self.columns())))?
-            }
+            Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
                 if history != self.settings_history || notice.seq == 0 {
                     self.print(
