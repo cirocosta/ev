@@ -215,8 +215,9 @@ mod tests {
             epoch: old_epoch,
             inbox: old,
         });
-        assert!(said(&mut folder).is_empty());
-        assert!(said(&mut folder).is_empty());
+        let empty: [(String, String); 0] = [];
+        assert_eq!(said(&mut folder), empty, "first snapshot after reset");
+        assert_eq!(said(&mut folder), empty, "next snapshot during replay");
     }
 
     #[test]
