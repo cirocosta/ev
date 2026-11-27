@@ -267,6 +267,28 @@ struct PullChangesTests {
         PullChangesModel(page: { try await server.page($0) }, detail: { try await server.read() })
     }
 
+    @Test func sharedOpenKeepsTheFirstPageAndAStaleNextPageRevokesPlacement() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["b.swift"], head: "h2"))
+        let shared = PullDiscussion(fetch: { try detail(head: "h1") }, isOwner: { true })
+        let model = model(server)
+        model.shared = shared
+        await model.open()
+        #expect(model.loaded)
+        let placement = try #require(model.placementTicket)
+        let receipt = shared.receipt
+        await model.open()
+        #expect(model.placementTicket == placement)
+        #expect(shared.receipt == receipt)
+        await model.more()
+        #expect(model.stale)
+        #expect(model.placementTicket == nil)
+        #expect(model.files.map(\.path) == ["a.swift"])
+        #expect(model.threads["a.swift"]?.values.flatMap { $0 }.map(\.id) == [9])
+        #expect(shared.eligibleRevision == receipt)
+    }
+
     @Test func aLaterPageAtAnotherHeadIsNotAppended() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1", next: 2))
