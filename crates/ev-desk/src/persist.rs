@@ -2011,10 +2011,21 @@ mod tests {
             let busy = lock(&persist.shared.model);
             assert!(!persist.anchor(&key(1), None));
             drop(busy);
-            persist.flush().expect("flush");
+            let handle = persist.flush_handle();
+            let (old, saved) = handle.flush_generation();
+            saved.expect("old receipt");
+            anchored(&persist, &key(1), Some((9, 2.0)));
+            assert_ne!(
+                persist.generation(),
+                old,
+                "old receipt cannot cover the retried anchor"
+            );
+            let (new, saved) = handle.flush_generation();
+            saved.expect("new receipt");
+            assert_eq!(new, persist.generation());
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");
-        assert_eq!(restored.session(&key(1)).anchor, Some((5, 1.0)));
+        assert_eq!(restored.session(&key(1)).anchor, Some((9, 2.0)));
     }
 
     #[test]

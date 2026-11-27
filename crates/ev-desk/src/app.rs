@@ -1418,10 +1418,13 @@ impl Desk {
 
     /// Hands the records what changed: the tabs, the active feed's
     /// anchor. Nothing here waits or allocates unless something changed.
-    pub(crate) fn remember(&mut self) {
+    pub(crate) fn remember(&mut self) -> bool {
         let Some(persist) = &self.persist else {
-            return;
+            return true;
         };
+        if !self.remember_anchors(persist) {
+            return false;
+        }
         if self.tabs_dirty {
             persist.arrangement(self.saved_arrangement());
             persist.files(&self.open_files());
@@ -1432,6 +1435,10 @@ impl Desk {
             );
             self.tabs_dirty = false;
         }
+        true
+    }
+
+    fn remember_anchors(&self, persist: &Persist) -> bool {
         for tab in self
             .tabs
             .iter()
@@ -1441,8 +1448,11 @@ impl Desk {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),
             };
-            persist.anchor(&tab.key, anchor);
+            if !persist.anchor(&tab.key, anchor) {
+                return false;
+            }
         }
+        true
     }
 
     /// What a click on a sidebar row does.
@@ -1857,13 +1867,16 @@ impl Desk {
         }
     }
 
-    pub(crate) fn remember_for_quit(&mut self) {
-        self.remember();
+    pub(crate) fn remember_for_quit(&mut self) -> bool {
+        if !self.remember() {
+            return false;
+        }
         self.remember_draft();
         self.remember_layout();
         if let Some(persist) = &self.persist {
             persist.files(&self.open_files());
         }
+        true
     }
 
     fn poll_system_quit(&mut self, host: &mut dyn ev_host::Host) -> bool {
@@ -1872,20 +1885,29 @@ impl Desk {
             host.quit_waker().wake();
             return false;
         }
+        if let Some((_, deadline)) = self.system_quit {
+            if std::time::Instant::now() >= deadline || self.quit_blocked() {
+                self.refuse_quit(host);
+                self.notify("Quit cancelled. Your drafts are still open.".to_owned());
+                return true;
+            }
+            if !self.remember_for_quit() {
+                let wake = host.quit_waker();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    wake.wake();
+                });
+                return false;
+            }
+        }
         let completed = self.quit_save.as_ref().map(|(_, rx)| rx.try_recv());
         let completed = match completed {
             Some(Err(TryRecvError::Empty)) | None => None,
             Some(result) => self.quit_save.take().map(|(token, _)| (token, result)),
         };
-        let Some((token, deadline)) = self.system_quit else {
+        let Some((token, _)) = self.system_quit else {
             return false;
         };
-        if std::time::Instant::now() >= deadline || self.quit_blocked() {
-            self.refuse_quit(host);
-            self.notify("Quit cancelled. Your drafts are still open.".to_owned());
-            return true;
-        }
-        self.remember_for_quit();
         if let Some(persist) = &self.persist {
             if self.quit_save.is_some() {
                 return false;
