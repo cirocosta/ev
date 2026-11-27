@@ -200,6 +200,7 @@ struct Model {
     terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
+    generation: u64,
     stop: bool,
 }
 
@@ -211,7 +212,8 @@ struct Shared {
     /// takes it: only the writers wait on each other.
     turn: Mutex<()>,
     wake: Condvar,
-    workbench_write: Mutex<Result<Option<Receipt>, io::Error>>,
+    // The generation belongs to the snapshot, not the time its receipt resolves.
+    workbench_write: Mutex<Option<(u64, Result<Receipt, io::Error>)>>,
     drafts: Arc<Mutex<DraftState>>,
     #[cfg(all(target_os = "macos", feature = "native-measure"))]
     trace: Option<Arc<measure::Trace>>,
@@ -389,13 +391,14 @@ impl Persist {
                 })
                 .collect(),
             dirty: false,
+            generation: 0,
             stop: false,
         };
         let shared = Arc::new(Shared {
             model: Mutex::new(model),
             turn: Mutex::new(()),
             wake: Condvar::new(),
-            workbench_write: Mutex::new(Ok(None)),
+            workbench_write: Mutex::new(None),
             drafts,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             trace,
@@ -472,6 +475,9 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if !model.claimed.iter().any(|one| same_placement(one, &tab)) {
             model.claimed.push(tab);
+            if model.placement_changed {
+                self.touch(model);
+            }
         }
     }
 
@@ -594,6 +600,10 @@ impl Persist {
 
     fn touch(&self, mut model: MutexGuard<'_, Model>) {
         model.dirty = true;
+        model.generation = model
+            .generation
+            .checked_add(1)
+            .expect("workbench generation");
         drop(model);
         self.shared.wake.notify_one();
     }
@@ -602,35 +612,26 @@ impl Persist {
     /// An in-flight writer pass gets its turn through enqueue before
     /// flush takes a newer snapshot.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
-        #[cfg(test)]
-        if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
-            self.shared.gate.placed();
+        self.flush_handle().flush_generation().1
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        lock(&self.shared.model).generation
+    }
+
+    pub(crate) fn retire_saved(self) {
+        std::thread::spawn(move || {
+            let mut persist = self;
+            persist.stop_writer();
+        });
+    }
+
+    pub(crate) fn flush_handle(&self) -> FlushHandle {
+        FlushHandle {
+            shared: Arc::clone(&self.shared),
+            recorder: Arc::clone(&self.recorder),
+            records: self.records.clone(),
         }
-        let _turn = lock(&self.shared.turn);
-        write_now(
-            &self.shared,
-            &self.recorder,
-            self.failed(),
-            &self.records,
-            #[cfg(all(target_os = "macos", feature = "native-measure"))]
-            None,
-        );
-        #[cfg(test)]
-        self.shared.gate.placed();
-        let result = self.recorder.flush();
-        if let Some(cause) = workbench_failure(&self.shared) {
-            let mut error = result.err().unwrap_or(crate::record::FlushError {
-                failures: Vec::new(),
-                omitted_failures: 0,
-                timed_out: false,
-            });
-            error.include_workbench(crate::record::Failure {
-                path: self.records.workbench(),
-                error: cause,
-            });
-            return Err(error);
-        }
-        result
     }
 
     pub(crate) fn blocks_exit(&self, error: &crate::record::FlushError) -> bool {
@@ -644,6 +645,92 @@ impl Persist {
     }
 }
 
+/// Access to the serialized write/barrier without ownership of the writer thread.
+pub(crate) struct FlushHandle {
+    shared: Arc<Shared>,
+    recorder: Arc<Recorder>,
+    records: Records,
+}
+
+impl FlushHandle {
+    #[cfg(all(target_os = "macos", feature = "probe"))]
+    fn hold_quit_probe(&self) {
+        let Some(root) = std::env::var_os("EV_DESK_QUIT_PROBE") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        // Only a disposable workbench rooted under the explicit probe directory.
+        if !root.is_absolute() || !self.records.workbench().starts_with(root.join("state")) {
+            return;
+        }
+        let hold = root.join("hold-write");
+        if !hold.is_file() {
+            return;
+        }
+        eprintln!(
+            "Desk quit probe: write held; remove {} to release",
+            hold.display()
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while hold.is_file() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    pub(crate) fn flush_generation(&self) -> (u64, Result<(), crate::record::FlushError>) {
+        #[cfg(test)]
+        if let Err(TryLockError::WouldBlock) = self.shared.turn.try_lock() {
+            self.shared.gate.placed();
+        }
+        let _turn = lock(&self.shared.turn);
+        #[cfg(all(target_os = "macos", feature = "probe"))]
+        self.hold_quit_probe();
+        write_now(
+            &self.shared,
+            &self.recorder,
+            workbench_failure(&self.shared).is_some(),
+            &self.records,
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            None,
+        );
+        #[cfg(test)]
+        self.shared.gate.placed();
+        let mut result = self.recorder.flush();
+        let (generation, durable) = lock(&self.shared.workbench_write).as_ref().map_or(
+            (0, false),
+            |(generation, receipt)| {
+                (
+                    *generation,
+                    matches!(
+                        receipt.as_ref().ok().and_then(Receipt::result),
+                        Some(Ok(()))
+                    ),
+                )
+            },
+        );
+        if durable && let Err(error) = &mut result {
+            let path = self.records.workbench();
+            error.failures.retain(|failure| failure.path != path);
+            if error.failures.is_empty() && error.omitted_failures == 0 && !error.timed_out {
+                result = Ok(());
+            }
+        }
+        if let Some(cause) = workbench_failure(&self.shared) {
+            let mut error = result.err().unwrap_or(crate::record::FlushError {
+                failures: Vec::new(),
+                omitted_failures: 0,
+                timed_out: false,
+            });
+            error.include_workbench(crate::record::Failure {
+                path: self.records.workbench(),
+                error: cause,
+            });
+            return (generation, Err(error));
+        }
+        (generation, result)
+    }
+}
+
 fn workbench_failure(shared: &Shared) -> Option<io::Error> {
     fn copy_error(error: &io::Error) -> io::Error {
         error.raw_os_error().map_or_else(
@@ -652,18 +739,18 @@ fn workbench_failure(shared: &Shared) -> Option<io::Error> {
         )
     }
     match &*lock(&shared.workbench_write) {
-        Err(error) => Some(copy_error(error)),
-        Ok(Some(receipt)) => receipt
+        Some((_, Err(error))) => Some(copy_error(error)),
+        Some((_, Ok(receipt))) => receipt
             .result()
             .and_then(Result::err)
             .as_deref()
             .map(copy_error),
-        Ok(None) => None,
+        None => None,
     }
 }
 
-impl Drop for Persist {
-    fn drop(&mut self) {
+impl Persist {
+    fn stop_writer(&mut self) {
         {
             let mut model = lock(&self.shared.model);
             model.stop = true;
@@ -672,8 +759,16 @@ impl Drop for Persist {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        // the writer's last pass may have been cut short by `stop`
-        let _ = self.flush();
+    }
+}
+
+impl Drop for Persist {
+    fn drop(&mut self) {
+        if !lock(&self.shared.model).stop {
+            self.stop_writer();
+            // the writer's last pass may have been cut short by `stop`
+            let _ = self.flush();
+        }
     }
 }
 
@@ -721,7 +816,7 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (layout, mut file, updates, seen, folds) = {
+    let (generation, layout, mut file, updates, seen, folds) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
@@ -755,7 +850,7 @@ fn write_now(
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (layout, file, updates, seen, folds)
+        (model.generation, layout, file, updates, seen, folds)
     };
     #[cfg(test)]
     shared.gate.pass();
@@ -777,7 +872,7 @@ fn write_now(
         timing.enqueued = measurement_now();
         trace.record(timing);
     }
-    *lock(&shared.workbench_write) = outcome.map(Some).map_err(io::Error::other);
+    *lock(&shared.workbench_write) = Some((generation, outcome.map_err(io::Error::other)));
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
     }
@@ -2260,6 +2355,28 @@ mod tests {
             waited >= Duration::from_millis(700) && waited < Duration::from_millis(1500),
             "written after {waited:?}"
         );
+    }
+
+    #[test]
+    fn a_noop_flush_reuses_the_workbench_generation() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.draft(&key(1), "first draft");
+        let handle = persist.flush_handle();
+        let (first, result) = handle.flush_generation();
+        result.expect("first flush");
+        assert!(first > 0);
+        persist.draft(&key(1), "first draft");
+        let (unchanged, result) = handle.flush_generation();
+        result.expect("no-op flush");
+        assert_eq!(unchanged, first);
+        persist.draft(&key(1), "latest draft");
+        let (latest, result) = std::thread::spawn(move || handle.flush_generation())
+            .join()
+            .expect("flush worker");
+        result.expect("latest flush");
+        assert!(latest > unchanged);
     }
 
     #[test]

@@ -636,7 +636,8 @@ impl Desk {
             if let Some(window) = cx.native_window() {
                 window.hide();
             }
-        } else if !self.try_shutdown() {
+        } else if self.system_quit_busy() || !self.try_shutdown() {
+            // The system request already owns the save decision.
             cx.handled();
             cx.request_frame();
         }
@@ -681,6 +682,11 @@ impl Desk {
                 None => {}
             }
         }
+        self.finish_shutdown();
+        true
+    }
+
+    pub(crate) fn finish_shutdown(&mut self) {
         if let Some(dictation) = &mut self.dictation {
             dictation.stop();
         }
@@ -689,7 +695,6 @@ impl Desk {
         // the socket and the lock go with the owner
         self.owner = None;
         self.retire_file_previews();
-        true
     }
 
     // -- second launches -------------------------------------------------

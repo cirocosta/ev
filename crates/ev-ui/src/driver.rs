@@ -155,6 +155,11 @@ pub trait App {
         false
     }
 
+    /// Process a wake with access to the host, even with no visible window.
+    fn host_wake(&mut self, _host: &mut dyn Host) -> bool {
+        self.wake()
+    }
+
     /// Runs once, after the window exists and before the first frame, with
     /// the host in reach: install menus here (`cx.host().set_menus`),
     /// focus a node, or ask for a first frame.
@@ -1660,7 +1665,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn wake(&mut self, host: &mut dyn Host) {
         self.ensure_started(host);
-        if self.app.wake() {
+        if self.app.host_wake(host) {
             self.want(host, Cause::of("wake"));
         }
     }
