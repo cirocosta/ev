@@ -862,9 +862,10 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
     answer(&bus, 5, files());
     wait_for(&mut rig, &bus, 7);
     assert_patch_request(6, &second);
-    draw_reply(&mut rig, &bus, 6, patch("FromSecond"));
-    // A's old patch reuses B's file path and arrives after B's.
+    // A's old patch reuses B's file index and path. Deliver it while B's
+    // ticket is still outstanding; B's later reply must settle the jump/copy.
     draw_reply(&mut rig, &bus, 4, patch("FromFirst"));
+    draw_reply(&mut rig, &bus, 6, patch("FromSecond"));
     assert_commit(&rig, &second, &first);
     copy_first_word(&mut rig, "FromSecond");
 

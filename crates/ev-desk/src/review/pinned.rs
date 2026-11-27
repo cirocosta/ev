@@ -526,14 +526,10 @@ impl Reader {
             {
                 jump = review.diff.leading_file();
             }
-            let files = review.patch.files.as_deref().expect("declared patch");
-            review
-                .diff
-                .show_stack(files, &review.patch.patches, split, reset || changed_format);
+            review.adopt_stack(split, reset || changed_format, || {});
             if matches!(self.reading, Some(Reading::Patch(_))) {
                 self.reading = Some(Reading::Patch(review.diff.view.surface().anchor()));
             }
-            review.diff_dirty = false;
             review.drawn_split = split;
         }
         if let Some(index) = jump
