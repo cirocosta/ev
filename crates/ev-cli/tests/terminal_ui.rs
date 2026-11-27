@@ -909,11 +909,12 @@ try:
         assert controller() == 'observer-qa'
         assert_committed()
     start = len(raw)
-    os.write(master, b'ordinary observer prompt\r')
-    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '> ordinary observer prompt', 'ordinary prompt claims and keeps draft')
-    wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
+    # A leading space quotes even an exact local command, including /quit.
+    os.write(master, b' /quit\r')
+    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '>  /quit', 'escaped /quit claims and keeps literal draft')
+    wait_for(lambda: controller() != 'observer-qa', 'literal input takes controller ownership')
     os.write(master, b'\x03')
-    wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
+    wait_for(lambda: line().strip() == '>', 'clear unsent literal prompt')
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         start = len(raw)
         os.write(master, b'\x12second\r again')

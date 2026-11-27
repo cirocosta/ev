@@ -137,7 +137,7 @@ fn help_index() -> String {
             .join(" ");
         let _ = write!(text, "\n  {label:<8} {names}");
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Esc interrupts or denies approval.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.");
+    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Esc interrupts a running turn.\n  At approval, Esc denies the request.\n  In history search, Esc cancels.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.\nA leading space sends /quit as text.");
     text
 }
 
@@ -342,17 +342,23 @@ impl Ui<'_> {
             }
             return self.print("ev: waiting for session replay; draft kept");
         }
-        let words = text.split_whitespace().collect::<Vec<_>>();
+        // only a slash in the first column opens a command; preserve literal
+        // input even when an observer would otherwise run a local command.
+        let slash = text.starts_with('/');
+        let words = if slash {
+            text.split_whitespace().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
-        ) || text.starts_with('/')
-            && matches!(words.first(), Some(&"/status" | &"/help"));
+            ["/model" | "/provider" | "/effort" | "/quit" | "/exit"] | ["/status" | "/help", ..]
+        );
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
         // which takes every line but /fork. at a question, a leading space says
         // the line is its reply.
-        let replying = !observing && self.question.is_some() && !text.starts_with('/');
+        let replying = !observing && self.question.is_some() && !slash;
         let held = replying || !observing && self.approval.is_some();
         let reads = local_command || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"]);
         // these claim only where they go, which leaves the driver in control here.
@@ -375,7 +381,7 @@ impl Ui<'_> {
         if let Some(question) = self.question.clone() {
             return self.answer_line(&question, text);
         }
-        if text.starts_with('/') {
+        if slash {
             self.command(&text)
         } else {
             self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
@@ -802,6 +808,14 @@ mod tests {
         let index = help_index();
         for line in index.lines() {
             assert!(line.len() + 2 <= 40, "{line}");
+        }
+        for cue in [
+            "Esc interrupts",
+            "Esc denies",
+            "Esc cancels",
+            "leading space",
+        ] {
+            assert!(index.contains(cue), "{cue}");
         }
         for (syntax, description) in entries() {
             let command = name(syntax);

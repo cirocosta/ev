@@ -210,9 +210,18 @@ fn session_status_reports_the_selected_place_settings_and_ended_usage() {
 }
 
 #[test]
-fn a_leading_space_sends_status_as_ordinary_text() {
+fn a_leading_space_sends_slash_commands_as_ordinary_text() {
     let app = test_app();
-    for text in [" /status", " /status route is broken"] {
+    for text in [
+        " /status",
+        " /status route is broken",
+        " /quit",
+        " /help",
+        " /model",
+        " /resume",
+        " /fork example",
+        "\n/quit",
+    ] {
         let mut ui = test_ui(&app);
         ui.live = true;
         ui.draft.set(text);
@@ -235,7 +244,7 @@ fn an_observer_reads_locally_whatever_is_pending() {
         "/voice status",
         "/quit",
         "/exit",
-        " /model \t",
+        "/model \t",
     ] {
         for pending in ["nothing", "approval", "question"] {
             let mut ui = test_ui(&app);
@@ -676,7 +685,7 @@ fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
 #[test]
 fn observer_exit_commands_detach_locally() {
     let app = test_app();
-    for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {
+    for text in ["/quit", "/exit", "/quit \t", "/exit \t"] {
         let mut ui = test_ui(&app);
         ui.live = true;
         ui.controller = "other".into();
