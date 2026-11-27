@@ -127,6 +127,9 @@ ev resume                                       # reattach to the latest one her
 ev view                                         # open the viewer (macOS)
 ```
 
+Inside the terminal session, type `/edits` to see which files have recorded
+edits. Use `/edits --all` for the full list.
+
 **Sessions start in the `full-access` permission mode unless you pass
 `--permissions ask`, which makes ev ask before it runs commands or
 changes files, or `--permissions read-only`, which makes ev refuse them.

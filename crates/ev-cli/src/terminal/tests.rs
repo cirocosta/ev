@@ -1688,6 +1688,9 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
         ("/resume", false, ""),
         ("/files source", false, ""),
         (" /files source", true, ""),
+        ("/edits --all", false, ""),
+        ("/edits extra", false, "/edits extra"),
+        (" /edits", true, ""),
         ("/voice status", false, ""),
         ("/model next", false, "/model next"),
         ("/quit now", false, "/quit now"),
@@ -1757,7 +1760,7 @@ fn an_observer_can_read_the_recorded_input_queue() {
 }
 
 #[test]
-fn a_file_search_refused_by_the_normal_lane_keeps_its_draft_and_caret() {
+fn workspace_reads_refused_by_the_normal_lane_keep_the_draft_and_caret() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let app = test_app();
@@ -1776,16 +1779,17 @@ fn a_file_search_refused_by_the_normal_lane_keeps_its_draft_and_caret() {
         .is_ok()
     {}
 
-    let command = "/files  Straße  地图 ";
-    ui.draft.set(command);
-    for code in [KeyCode::Left, KeyCode::Enter] {
-        ui.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+    for command in ["/files  Straße  地图 ", "/edits --all ", "/edits --bad "] {
+        ui.draft.set(command);
+        for code in [KeyCode::Left, KeyCode::Enter] {
+            ui.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+        }
+        assert_eq!(&*ui.draft, command);
+        assert_eq!(ui.history, Vec::<String>::new());
+        ui.draft.insert("!");
+        assert_eq!(&*ui.draft, format!("{}! ", command.trim_end()));
     }
     release.send(()).unwrap();
-    assert_eq!(&*ui.draft, command);
-    assert_eq!(ui.history, Vec::<String>::new());
-    ui.draft.insert("!");
-    assert_eq!(&*ui.draft, "/files  Straße  地图! ");
 }
 
 #[test]
@@ -1811,12 +1815,14 @@ fn held_file_search(switch: bool) {
 
 #[test]
 fn an_observer_lists_edits_without_taking_control() {
-    let body = r#"{"files":[{"path":"/only/on/server/changed.rs","edits":2,"net":{},"added":3,"removed":1}]}"#;
+    let body = r#"{"files":[{"path":"/only/on/server/changed.rs","edits":2,"net":{"hunks":[{"lines":["+patch content"]}]},"added":3,"removed":1}]}"#;
     let text = held_workspace_read("/edits", "changes", body, false).unwrap();
-    assert!(text.contains("changed.rs"), "{text}");
-    assert!(text.contains("2 edits"), "{text}");
-    assert!(text.contains("+3"), "{text}");
-    assert!(text.contains("-1"), "{text}");
+    assert_eq!(text, "Recorded file edits\nchanged.rs  2 edits  +3 -1");
+}
+
+#[test]
+fn a_held_edits_listing_cannot_print_in_the_next_session() {
+    assert!(held_workspace_read("/edits --all", "changes", r#"{"files":[]}"#, true).is_none());
 }
 
 fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> Option<String> {
@@ -1848,6 +1854,8 @@ fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> 
         &listener,
         &format!("GET /v1/sessions/remote-session/{route}"),
     );
+    assert!(ui.draft.is_empty());
+    assert_eq!(ui.history.last().map(String::as_str), Some(command));
     let generation = ui.generation;
     if switch {
         let mut next = ui.session.clone();

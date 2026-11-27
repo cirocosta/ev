@@ -83,6 +83,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Work",
         &[
             (
+                "/edits [--all]",
+                "Lists files with recorded edits in this session. Shows up to eight files with edit counts and available net line changes. Use --all for the full list.",
+            ),
+            (
                 "/plan [on|off|implement]",
                 "Toggles plan mode. Use on or off to set it explicitly, or implement to start a presented plan.",
             ),
@@ -445,7 +449,7 @@ impl Ui<'_> {
         let reads = local_command
             || matches!(
                 words.as_slice(),
-                ["/resume"] | ["/files", ..] | ["/voice", "status"]
+                ["/resume"] | ["/files" | "/edits", ..] | ["/voice", "status"]
             )
             || matches!(words.as_slice(), ["/resume", flag, ..] if flag.starts_with("--"));
         // these claim only where they go, which leaves the driver in control here.
@@ -788,6 +792,7 @@ impl Ui<'_> {
                 Err(reason) => return self.print(&reason),
             },
             ["/files", _, ..] => return self.search_files(text),
+            ["/edits"] | ["/edits", "--all"] => return self.list_edits(text, words.len() == 2),
             ["/queue"] | ["/queue", "--all"] => {
                 let list =
                     super::queue::snapshot(self.state.queue(), words.len() == 2, self.columns());
@@ -875,9 +880,7 @@ impl Ui<'_> {
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
             }
-            _ => {
-                return self.print(&invalid_command(words.first().copied().unwrap_or("")));
-            }
+            _ => return self.print(&invalid_command(words.first().copied().unwrap_or(""))),
         }
         self.draft.clear();
         self.remember(text);

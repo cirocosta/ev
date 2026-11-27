@@ -1,7 +1,9 @@
-//! Workspace paths printed by /files.
+//! Workspace paths and recorded file edits in the terminal.
 use std::fmt::Write as _;
+use std::path::{Component, Path};
 
-use ev_client::WorkspaceFiles;
+use ev_client::{Client, WorkspaceFiles};
+use ev_protocol::FileChange;
 
 use super::{Failure, Lane, Ui, Update, editor};
 use crate::selection::search_phrase;
@@ -12,11 +14,27 @@ impl Ui<'_> {
     pub(super) fn search_files(&mut self, command: &str) -> crate::Result<()> {
         let phrase = command["/files".len()..].trim().to_owned();
         let pod = self.session.pod.is_some();
+        self.read_files(command, move |client, id| {
+            Ok(matches(&phrase, client.all_files(id)?, pod))
+        })
+    }
+
+    pub(super) fn list_edits(&mut self, command: &str, all: bool) -> crate::Result<()> {
+        let cwd = self.session.cwd.clone();
+        self.read_files(command, move |client, id| {
+            Ok(edits(&cwd, client.changes(id)?, all))
+        })
+    }
+
+    fn read_files(
+        &mut self,
+        command: &str,
+        read: impl FnOnce(&Client, &str) -> crate::Result<String> + Send + 'static,
+    ) -> crate::Result<()> {
         let report = self.reporter();
         if self
             .schedule(Lane::Normal, Failure::Report, move |client, id| {
-                let listing = client.all_files(&id)?;
-                report(Update::Print(matches(&phrase, listing, pod)));
+                report(Update::Print(read(&client, &id)?));
                 Ok(None)
             })
             .is_err()
@@ -27,6 +45,47 @@ impl Ui<'_> {
         self.remember(command);
         Ok(())
     }
+}
+
+fn edits(cwd: &str, mut files: Vec<FileChange>, all: bool) -> String {
+    files.retain(|file| file.edits > 0);
+    let count = files.len();
+    if count == 0 {
+        return "No recorded file edits in this session.".into();
+    }
+    let shown = if all { count } else { count.min(LIMIT) };
+    let mut text = String::from("Recorded file edits");
+    for file in files.into_iter().take(shown) {
+        let path = Path::new(&file.path)
+            .strip_prefix(cwd)
+            .ok()
+            .filter(|path| {
+                !path.as_os_str().is_empty()
+                    && !path.components().any(|part| part == Component::ParentDir)
+            })
+            .and_then(Path::to_str)
+            .unwrap_or(&file.path);
+        text.push('\n');
+        push_escaped(&mut text, path);
+        let noun = if file.edits == 1 { "edit" } else { "edits" };
+        let _ = write!(text, "  {} {noun}", file.edits);
+        if file.net.is_some() {
+            let _ = write!(text, "  +{} -{}", file.added, file.removed);
+        } else {
+            text.push_str("  net unavailable");
+        }
+        if !file.note.is_empty() {
+            text.push_str("\n  ");
+            push_escaped(&mut text, &file.note);
+        }
+    }
+    if shown < count {
+        let _ = write!(
+            text,
+            "\n{shown} of {count} files shown. Use /edits --all for the rest."
+        );
+    }
+    text
 }
 
 fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
@@ -56,17 +115,7 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
     }
     for path in paths {
         text.push('\n');
-        // preserve ordinary names for copying. Escape controls, directional
-        // marks and the backslash itself so distinct names stay distinct.
-        for ch in path.chars() {
-            if ch.is_control()
-                || matches!(ch, '\\' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
-                text.extend(ch.escape_debug());
-            } else {
-                text.push(ch);
-            }
-        }
+        push_escaped(&mut text, &path);
     }
     if count > LIMIT {
         let _ = write!(
@@ -77,9 +126,76 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
     text
 }
 
+// Preserve ordinary names for copying. Escape controls, directional
+// marks and the backslash itself so distinct names stay distinct.
+fn push_escaped(text: &mut String, value: &str) {
+    for ch in value.chars() {
+        if ch.is_control()
+            || matches!(ch, '\\' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            text.extend(ch.escape_debug());
+        } else {
+            text.push(ch);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_rows_show_net_changes_and_the_servers_notes() {
+        let files = serde_json::from_value(serde_json::json!([
+            {"path":"/work/café 雪.txt","edits":2,"added":3,"removed":1,"net":{},
+             "note":"It also changed outside this session."},
+            {"path":"/work/unchanged","edits":2,"net":{}},
+            {"path":"/work-sibling/bad\n\u{1b}","edits":1,"added":99,"removed":42,
+             "note":"Missing baseline.\nNext line."},
+            {"path":"/work/../outside","edits":1,"net":{}}
+        ]))
+        .unwrap();
+        assert_eq!(
+            edits("/work", files, false),
+            [
+                "Recorded file edits",
+                "café 雪.txt  2 edits  +3 -1",
+                "  It also changed outside this session.",
+                "unchanged  2 edits  +0 -0",
+                r"/work-sibling/bad\n\u{1b}  1 edit  net unavailable",
+                r"  Missing baseline.\nNext line.",
+                "/work/../outside  1 edit  +0 -0",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn edits_limits_recorded_files_in_server_order() {
+        let mut files = vec![FileChange::default()];
+        assert_eq!(
+            edits("/work", files.clone(), true),
+            "No recorded file edits in this session."
+        );
+        files.extend((1..=10).rev().map(|n| FileChange {
+            path: format!("/work/file {n:02}"),
+            edits: 1,
+            net: Some(ev_protocol::DiffFacts::default()),
+            ..FileChange::default()
+        }));
+        let first = edits("/work", files.clone(), false);
+        let all = edits("/work", files, true);
+        let rows: Vec<_> = all.lines().skip(1).collect();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0], "file 10  1 edit  +0 -0");
+        assert_eq!(rows[9], "file 01  1 edit  +0 -0");
+        assert_eq!(first.lines().skip(1).take(8).collect::<Vec<_>>(), rows[..8]);
+        assert_eq!(
+            first.lines().nth(9),
+            Some("8 of 10 files shown. Use /edits --all for the rest.")
+        );
+        assert_eq!(first.lines().count(), 10);
+    }
 
     #[test]
     fn the_first_eight_paths_keep_their_order_and_full_names() {
