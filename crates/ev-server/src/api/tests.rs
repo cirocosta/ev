@@ -6209,6 +6209,35 @@ async fn a_damaged_journal_fails_no_listing() {
 }
 
 #[tokio::test]
+async fn planning_receipt_names_the_owner_journal_even_without_an_append() {
+    let (root, app) = fixture(true);
+    let id = "cccccccccccccccccccccccccccccccc";
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":root.path()}).to_string(),
+    )
+    .await;
+    assert!(created.status().is_success());
+    let path = format!("/v1/sessions/{id}/commands");
+    let enabled = r#"{"type":"planning.set","enabled":true}"#;
+    let first = request(app.clone(), "POST", &path, enabled).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = value(first).await;
+    let events = request(app.clone(), "GET", &format!("/v1/sessions/{id}/events"), "").await;
+    assert_eq!(events.status(), StatusCode::OK);
+    assert_eq!(
+        first["lineage"].as_str().unwrap(),
+        events.headers()["x-ev-lineage"].to_str().unwrap()
+    );
+    assert_eq!(first["seq"], app.sessions.get(id).unwrap().last_seq());
+    let replay = request(app, "POST", &path, enabled).await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(value(replay).await, first);
+}
+
+#[tokio::test]
 async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits() {
     let (root, app) = fixture(true);
     let id = "cccccccccccccccccccccccccccccccc";
