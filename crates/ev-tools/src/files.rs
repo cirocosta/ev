@@ -597,22 +597,28 @@ fn facts(
     (edit, diff)
 }
 
-/// Added and removed line counts, with the bounded hunks that show them
-/// when `hunks` asks for them.
-fn line_diff(path: &Path, before: &str, after: &str, hunks: bool) -> (u64, u64, Option<DiffFacts>) {
+/// added and removed lines with the same distance budget as a full diff.
+pub fn edit_counts(before: &str, after: &str) -> (u64, u64) {
     let old: Vec<_> = before.split_inclusive('\n').collect();
     let new: Vec<_> = after.split_inclusive('\n').collect();
+    let (head, tail) = common(&old, &new);
+    let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    // every shortest script has the same counts, regardless of tie-breaking.
+    let (added, removed) = distance(a, b, |_| {}).map_or((b.len(), a.len()), |distance| {
+        let removed = (distance + a.len() - b.len()) / 2;
+        (distance - removed, removed)
+    });
+    (added as u64, removed as u64)
+}
+
+/// added and removed line counts, with patch hunks when requested.
+fn line_diff(path: &Path, before: &str, after: &str, hunks: bool) -> (u64, u64, Option<DiffFacts>) {
     if !hunks {
-        let (head, tail) = common(&old, &new);
-        let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
-        // every script of a distance has the same counts: they sum to it and
-        // differ by the change in length, whatever the tie-break.
-        let (added, removed) = distance(a, b, |_| {}).map_or((b.len(), a.len()), |distance| {
-            let removed = (distance + a.len() - b.len()) / 2;
-            (distance - removed, removed)
-        });
-        return (added as u64, removed as u64, None);
+        let (added, removed) = edit_counts(before, after);
+        return (added, removed, None);
     }
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = after.split_inclusive('\n').collect();
     let script = edit_script(&old, &new);
     let (added, removed) = script.iter().fold((0, 0), |(added, removed), op| {
         (

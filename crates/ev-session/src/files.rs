@@ -606,17 +606,18 @@ impl Session {
                     changes.push(value);
                     continue;
                 };
-                let edit = if hunks {
+                let (added, removed) = if hunks {
                     let facts =
                         ev_tools::files::edit_facts(Path::new(&path), before, &after, false);
                     value["net"] = json!(facts.diff);
-                    facts.edit.expect("edit facts")
+                    let edit = facts.edit.expect("edit facts");
+                    (edit.added, edit.removed)
                 } else {
                     value["net_available"] = json!(true);
-                    ev_tools::files::edit_summary(Path::new(&path), before, &after, false)
+                    ev_tools::files::edit_counts(before, &after)
                 };
-                value["added"] = json!(edit.added);
-                value["removed"] = json!(edit.removed);
+                value["added"] = json!(added);
+                value["removed"] = json!(removed);
                 let mut notes = Vec::new();
                 if !Path::new(&path).exists() {
                     notes.push("It is gone now.");
