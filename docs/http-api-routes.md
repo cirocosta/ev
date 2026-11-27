@@ -289,29 +289,8 @@ by source and rendition after checking access. Unknown messages or fences
 return `404` and undrawable visuals return `422`. A full preview queue
 returns `503` with code `visual_preview_busy`; the client may offer a retry.
 A dormant session also returns `503` with code
-`visual_preview_dormant`: clients should show source. This route never
-loads or recovers a dormant journal just to draw a preview.
-
-## GitHub Mermaid previews
-
-`POST /v1/mermaid-preview` (client access) renders raw, unfenced UTF-8
-Mermaid text of at most 16,384 bytes. Send `X-Ev-Client` and use standard
-server authentication. `Content-Type: text/plain; charset=utf-8` is recommended
-but not required. No session, GitHub credentials, or repository is needed.
-Servers advertise `github-mermaid-previews-v1` in `/v1/info`.
-
-Use `size=feed` (512 px longest side) or `size=detail` (1024 px), and
-`theme=dark` or `theme=light`. Omitted or empty options default to `feed`
-and `dark`. Success returns `200`, `Content-Type: image/png`, and
-`Cache-Control: no-store`. Rendering uses only ev's supported Mermaid
-syntax and makes no outbound requests.
-
-Beyond standard admission errors, the JSON error envelope returns `400 invalid`
-for invalid UTF-8, invalid options, or an unreadable body; `413 invalid` for
-oversize bodies; `408 invalid` on body-read timeout (30 seconds);
-`422 invalid_visual` for empty, malformed, unsupported, or undrawable diagrams;
-and `503 visual_preview_busy` when the shared preview queue is full. This route
-shares the journal preview worker and in-memory cache.
+`visual_preview_dormant`. Show source for a dormant journal.
+To render raw Mermaid, use [`POST /v1/mermaid-preview`](diagrams.md#github-mermaid-previews).
 
 ## Git review
 
