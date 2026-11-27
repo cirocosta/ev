@@ -34,6 +34,8 @@ pub struct TestApp {
     pub commands: Vec<Command>,
     pub wakes: u32,
     pub wake_result: bool,
+    pub drain_before_wake: bool,
+    pub on_wake: Option<Box<dyn FnMut()>>,
     pub builds: u32,
     pub on_start: Option<StartFn>,
     pub after_build: Option<StartFn>,
@@ -70,7 +72,14 @@ impl App for TestApp {
         self.events.push((target, event.clone()));
     }
 
+    fn drain_input_before_wake(&self) -> bool {
+        self.drain_before_wake
+    }
+
     fn wake(&mut self) -> bool {
+        if let Some(check) = &mut self.on_wake {
+            check();
+        }
         self.wakes += 1;
         self.wake_result
     }
@@ -143,6 +152,8 @@ pub fn driver_shaped(
         commands: Vec::new(),
         wakes: 0,
         wake_result: false,
+        drain_before_wake: false,
+        on_wake: None,
         builds: 0,
         on_start: None,
         after_build: None,

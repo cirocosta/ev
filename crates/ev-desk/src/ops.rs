@@ -587,7 +587,7 @@ impl Desk {
         if self.quit_blocked() {
             return;
         }
-        self.quit_requested = self.try_shutdown();
+        self.local_quit = true;
     }
 
     /// Whether unsaved file edits stop the window from ending: it shows
@@ -636,17 +636,18 @@ impl Desk {
             if let Some(window) = cx.native_window() {
                 window.hide();
             }
-        } else if self.system_quit_busy() || !self.try_shutdown() {
-            // The system request already owns the save decision.
+        } else {
             cx.handled();
-            cx.request_frame();
+            self.begin_quit(cx.host(), None);
         }
     }
 
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
-        self.try_shutdown();
+        if !self.quit_requested {
+            self.try_shutdown();
+        }
     }
 
     fn try_shutdown(&mut self) -> bool {

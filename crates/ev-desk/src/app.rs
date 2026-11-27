@@ -362,7 +362,10 @@ pub struct Desk {
     pub(crate) script: Option<Box<dyn Script>>,
     pub(crate) sink: Option<Sink>,
     pub(crate) quit_requested: bool,
-    pub(crate) system_quit: Option<(u64, std::time::Instant)>,
+    system_quit: Option<(u64, std::time::Instant)>,
+    native_quit: Option<u64>,
+    pub(crate) local_quit: bool,
+    quit_serial: u64,
     quit_save: Option<(
         u64,
         std::sync::mpsc::Receiver<(u64, Result<(), crate::record::FlushError>)>,
@@ -816,6 +819,9 @@ impl Desk {
             sink: None,
             quit_requested: false,
             system_quit: None,
+            native_quit: None,
+            local_quit: false,
+            quit_serial: 0,
             quit_save: None,
             activate: false,
             minimize: false,
@@ -1555,8 +1561,8 @@ impl Desk {
         if std::mem::take(&mut self.activate) {
             cx.host().activate();
         }
-        if self.quit_requested {
-            cx.host().quit();
+        if std::mem::take(&mut self.local_quit) {
+            self.begin_quit(cx.host(), None);
         }
         if std::mem::take(&mut self.minimize) {
             let id = cx.window();
@@ -1827,8 +1833,28 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl Desk {
-    pub(crate) fn system_quit_busy(&self) -> bool {
-        self.system_quit.is_some() || self.quit_save.is_some()
+    pub(crate) fn begin_quit(&mut self, host: &mut dyn ev_host::Host, native: Option<u64>) {
+        if native.is_some() {
+            self.native_quit = native;
+        }
+        if self.system_quit.is_none() {
+            self.quit_serial = self.quit_serial.checked_add(1).expect("quit serial");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            self.system_quit = Some((self.quit_serial, deadline));
+            let wake = host.quit_waker();
+            std::thread::spawn(move || {
+                std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+                wake.wake();
+            });
+        }
+        host.quit_waker().wake();
+    }
+
+    fn refuse_quit(&mut self, host: &mut dyn ev_host::Host) {
+        self.system_quit = None;
+        if let Some(token) = self.native_quit.take() {
+            host.resolve_quit(token, false);
+        }
     }
 
     fn poll_system_quit(&mut self, host: &mut dyn ev_host::Host) -> bool {
@@ -1846,8 +1872,7 @@ impl Desk {
             return false;
         };
         if std::time::Instant::now() >= deadline || self.quit_blocked() {
-            self.system_quit = None;
-            host.resolve_quit(token, false);
+            self.refuse_quit(host);
             self.notify("Quit cancelled. Your drafts are still open.".to_owned());
             return true;
         }
@@ -1866,15 +1891,13 @@ impl Desk {
                         let blocked = persist.blocks_exit(&error);
                         self.notify(format!("Could not save workspace state: {error}"));
                         if blocked {
-                            self.system_quit = None;
-                            host.resolve_quit(token, false);
+                            self.refuse_quit(host);
                             return true;
                         }
                     }
                 }
                 Some((id, Err(_))) if id == token => {
-                    self.system_quit = None;
-                    host.resolve_quit(token, false);
+                    self.refuse_quit(host);
                     self.notify(
                         "Workspace save worker stopped. Your drafts are still open.".to_owned(),
                     );
@@ -1904,12 +1927,21 @@ impl Desk {
             persist.retire_saved();
         }
         self.finish_shutdown();
-        host.resolve_quit(token, true);
+        self.quit_requested = true;
+        if let Some(token) = self.native_quit.take() {
+            host.resolve_quit(token, true);
+        } else {
+            host.quit();
+        }
         true
     }
 }
 
 impl App for Desk {
+    fn drain_input_before_wake(&self) -> bool {
+        self.system_quit.is_some()
+    }
+
     fn host_wake(&mut self, host: &mut dyn ev_host::Host) -> bool {
         let frame = self.wake();
         self.poll_system_quit(host) || frame
@@ -2301,24 +2333,8 @@ impl App for Desk {
             // told yes, which ends the process from inside AppKit
             Command::QuitRequested => {
                 if !self.quit_blocked() {
-                    if let Some(token) = cx.host().defer_quit() {
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(10);
-                        self.system_quit = Some((token, deadline));
-                        let wake = cx.host().quit_waker();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(
-                                deadline.saturating_duration_since(std::time::Instant::now()),
-                            );
-                            wake.wake();
-                        });
-                        self.poll_system_quit(cx.host());
-                    } else {
-                        self.quit();
-                        if self.quit_requested {
-                            cx.host().quit();
-                        }
-                    }
+                    let token = cx.host().defer_quit();
+                    self.begin_quit(cx.host(), token);
                 }
             }
             Command::Reopen => cx.host().activate(),
