@@ -19,7 +19,6 @@
                     number: 42, model: model
                 )
             }
-            .frame(height: 560)
         }
 
         nonisolated static let client = EvClient(endpoint: Endpoint(
@@ -29,7 +28,11 @@
 
         nonisolated static func files() throws -> GitHub.PullFiles {
             let long = ProcessInfo.processInfo.environment["EV_GALLERY_LONG_DIFF"] == "1"
-            let patch = if long {
+            let baseline = ProcessInfo.processInfo.environment["EV_GALLERY_DIFF_BASELINE"] == "1"
+            let patch = if baseline {
+                "@@ -41,101 +41,101 @@\n-use crate::headers;\n+use crate::parser;\n"
+                    + String(repeating: " // context\n", count: 100)
+            } else if long {
                 "@@ -0,0 +174,1 @@\n+const config=" + String(repeating: "abcdefghijklmnop", count: 1024) + ";"
             } else {
                 """
@@ -43,12 +46,21 @@
                      init(client: EvClient, route: JobRoute) {
                 """
             }
+            var items: [[String: Any]] = [[
+                "path": baseline ? "src/parse.rs" : "apps/ios/EvMobile/GitHub/CheckPages.swift",
+                "status": "modified", "additions": baseline || long ? 1 : 3,
+                "deletions": long ? 0 : 1, "patch": patch, "patch_state": "available",
+            ]]
+            if baseline {
+                items.append([
+                    "path": "src/\(String(repeating: "exceptionally-long-directory/", count: 6))renamed_parser.rs",
+                    "previous_path": "src/\(String(repeating: "previous-long-directory/", count: 6))old_parser.rs",
+                    "status": "renamed", "additions": 1, "deletions": 1, "patch": patch, "patch_state": "available",
+                ])
+            }
             let json: [String: Any] = [
-                "items": [[
-                    "path": "apps/ios/EvMobile/GitHub/CheckPages.swift", "status": "modified", "additions": 3,
-                    "deletions": 1, "patch": patch, "patch_state": "available",
-                ]],
-                "changed_files": 1, "additions": 3, "deletions": 1,
+                "items": items,
+                "changed_files": items.count, "additions": baseline ? 2 : long ? 1 : 3, "deletions": baseline ? 2 : long ? 0 : 1,
                 "head_sha": "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912",
                 "base_sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
             ]

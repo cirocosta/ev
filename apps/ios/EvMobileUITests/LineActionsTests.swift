@@ -8,13 +8,19 @@ import XCTest
 /// are as quiet as before: no buttons.
 @MainActor
 final class LineActionsTests: XCTestCase {
-    private func launch(longLine: Bool = false) -> XCUIApplication {
-        XCUIDevice.shared.orientation = .portrait
+    private func launch(
+        longLine: Bool = false, accessibility: Bool = false, baseline: Bool = false,
+        orientation: UIDeviceOrientation = .portrait
+    ) -> XCUIApplication {
+        XCUIDevice.shared.orientation = orientation
         XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": "changes"]
         if longLine {
             app.launchEnvironment["EV_GALLERY_LONG_DIFF"] = "1"
+        }
+        if baseline { app.launchEnvironment["EV_GALLERY_DIFF_BASELINE"] = "1" }
+        if accessibility || longLine {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
@@ -26,7 +32,15 @@ final class LineActionsTests: XCTestCase {
     }
 
     func testATapChoosesALineToCopyOrCommentOn() {
-        let app = launch()
+        checkShortLineActions(accessibility: false)
+    }
+
+    func testAccessibilityLineActionsKeepBothSides() {
+        checkShortLineActions(accessibility: true)
+    }
+
+    private func checkShortLineActions(accessibility: Bool) {
+        let app = launch(accessibility: accessibility)
         let choose = app.buttons["line-choose"]
         XCTAssertTrue(choose.waitForExistence(timeout: 15), "no Comment on a Line in the toolbar")
         XCTAssertEqual(choose.label, "Comment on a Line")
@@ -62,9 +76,19 @@ final class LineActionsTests: XCTestCase {
 
         // a removed line, by its old number, opens its comment.
         let removed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Removed line 174'")).firstMatch
+        if accessibility {
+            // The earlier tall row can sit under the pinned file header after copying the next row.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.63))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(removed.waitForExistence(timeout: 5))
+        keep("before-old-side-selection", of: app)
         removed.tap()
         XCTAssertEqual(status.label, "Line 174")
-        XCTAssertTrue(removed.isSelected && !added.isSelected, "two lines chosen at once")
+        XCTAssertEqual(status.value as? String, "Removed")
+        if removed.exists { XCTAssertTrue(removed.isSelected) }
+        if added.exists { XCTAssertFalse(added.isSelected, "two lines chosen at once") }
         XCTAssertTrue(app.buttons["Copy Line"].exists, "Copied stayed on another line")
         app.buttons["line-comment"].tap()
         XCTAssertTrue(
@@ -85,8 +109,17 @@ final class LineActionsTests: XCTestCase {
     }
 
     func testLongLineCommentHasABoundedExcerptAtLargestType() {
+        checkLongLine(.portrait)
+    }
+
+    func testLongLineCommentInLandscape() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        checkLongLine(.landscapeLeft)
+    }
+
+    private func checkLongLine(_ orientation: UIDeviceOrientation) {
         continueAfterFailure = false
-        let app = launch(longLine: true)
+        let app = launch(longLine: true, orientation: orientation)
         let choose = app.buttons["line-choose"]
         XCTAssertTrue(choose.waitForExistence(timeout: 15))
         choose.tap()
@@ -106,6 +139,48 @@ final class LineActionsTests: XCTestCase {
         XCTAssertTrue(code.hasPrefix("const config=") && code.hasSuffix("…"))
         XCTAssertLessThanOrEqual(code.utf8.count, 512)
         keep("inline-comment-large-type-long-line", of: app)
+    }
+
+    func testAccessibilityPinnedFileDetailsAcrossRotation() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        continueAfterFailure = false
+        let app = launch(accessibility: true, baseline: true)
+        XCTAssertTrue(row(app, "Added line 41").waitForExistence(timeout: 10))
+        keep("short-ax5-portrait", of: app)
+        app.buttons["line-choose"].tap()
+        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Added line 41")).firstMatch
+        line.tap()
+        XCTAssertTrue(line.isSelected)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(line.isSelected)
+        keepScreen("short-ax5-landscape-selected")
+
+        app.buttons["Jump to File"].tap()
+        app.buttons["renamed_parser.rs"].tap()
+        let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "renamed from src/")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        keepScreen("renamed-ax5-landscape-pinned")
+        let details = app.buttons.matching(NSPredicate(format: "label == %@", "File details for renamed_parser.rs")).firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.tap()
+        let current = app.staticTexts["diff-current-path"]
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertEqual(current.label,
+                       "src/" + String(repeating: "exceptionally-long-directory/", count: 6) + "renamed_parser.rs")
+        XCTAssertEqual(app.staticTexts["diff-previous-path"].label,
+                       "src/" + String(repeating: "previous-long-directory/", count: 6) + "old_parser.rs")
+        app.buttons["Close"].tap()
+        XCTAssertEqual(renamed.value as? String, "Shown")
+        app.buttons["Jump to File"].tap()
+        app.buttons["parse.rs"].tap()
+        XCTAssertTrue(line.isSelected)
+    }
+
+    private func keepScreen(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     /// The mode passes the system's accessibility audit: each line is a
