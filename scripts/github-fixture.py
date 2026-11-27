@@ -11,6 +11,8 @@ and its reply is never sent.
 
 With --hold-counts PATH, an open-counts request creates PATH.requested and
 waits for PATH before answering. Other requests proceed independently.
+With --dense-review PATH, the file and inline comment lists load dense
+review data only while PATH exists.
 
 Point an ev server at it with $EV_HOME/github.json:
 
@@ -100,20 +102,26 @@ def long_review_reply(heading):
 
 
 def dense_review():
-    INLINE.append({
+    comments = [{
         "id": 75, "in_reply_to_id": 71, "body": long_review_reply("Code-heavy latest reply."), "user": user("dev"),
-    })
+    }]
     for index in range(DENSE_REVIEW_LINES):
         root = 100 + index * 10
-        INLINE.append({
+        comments.append({
             "id": root, "path": "src/parse.rs", "line": 42 + index, "side": "RIGHT", "commit_id": HEAD,
             "body": f"Keep the `token_{index}` boundary.", "user": user("dev"),
         })
         for offset in range(1, 3):
-            INLINE.append({
+            comments.append({
                 "id": root + offset, "in_reply_to_id": root,
                 "body": f"Checked line {42 + index}, case `{offset}`.", "user": user("maria"),
             })
+    return comments
+
+
+def dense_review_active():
+    gate = state["dense_review"]
+    return gate is not None and gate.is_file()
 
 
 def job(job_id, attempt, conclusion, step):
@@ -216,13 +224,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, REVIEWS)
         if path == REPO + "/pulls/42/comments":
             with lock:
-                if state["dense_review"] and state["review_reads"] == 1:
-                    dense_review()
-                state["review_reads"] += 1
-                comments = list(INLINE)
+                dense = state["dense_comments"] if dense_review_active() else []
+                comments = INLINE + dense + state["inline_replies"]
             return self.reply(200, comments)
         if path == REPO + "/pulls/42/files":
-            dense = state["dense_review"]
+            dense = dense_review_active()
             count = 1 + (DENSE_REVIEW_LINES if dense else 0)
             patch = f"@@ -41 +41,{count} @@\n-use crate::headers;\n+use crate::parser;"
             if dense:
@@ -287,9 +293,11 @@ class Handler(BaseHTTPRequestHandler):
                     "id": state["next"], "in_reply_to_id": 71, "body": body["body"], "user": user("fixture-bot"),
                     "html_url": f"https://github.com/fixture/app/pull/42#discussion_r{state['next']}",
                 }
-                INLINE.append(comment)
-                if state["dense_review"] and state["review_reads"] >= 2:
-                    next(row for row in INLINE if row["id"] == 75)["body"] = long_review_reply("Refreshed code-heavy reply.")
+                state["inline_replies"].append(comment)
+                if dense_review_active():
+                    state["dense_comments"][0] = {
+                        **state["dense_comments"][0], "body": long_review_reply("Refreshed code-heavy reply."),
+                    }
             return self.reply(201, comment)
         if path == REPO + "/pulls":
             if not all(body.get(key) for key in ("head", "base", "title")):
@@ -400,13 +408,13 @@ def main():
     parser.add_argument("--reject-pull-labels-once", action="store_true",
                         help="refuse the first label write to a newly created pull request")
     parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
-    parser.add_argument("--dense-review", action="store_true", help="add many threads and a long review reply to PR 42")
+    parser.add_argument("--dense-review", type=Path, help="load dense PR 42 data when this file exists")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
     state["dense_review"] = args.dense_review
-    # the initial conversation read is short; load the dense data in Changes.
-    state["review_reads"] = 0
+    state["dense_comments"] = dense_review() if args.dense_review else []
+    state["inline_replies"] = []
     if args.dense_review:
         PULL["additions"] += DENSE_REVIEW_LINES
     state["hold_issue_labels"] = args.hold_issue_labels
