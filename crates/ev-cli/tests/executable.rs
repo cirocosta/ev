@@ -147,6 +147,48 @@ fn command_help_shows_only_the_requested_topic_offline() {
 }
 
 #[test]
+fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        String::from_utf8(checked(command(dir.path()).args(args).output().unwrap()).stdout).unwrap()
+    };
+    let overview = run(&["--help"]);
+    assert_eq!(overview, run(&["help"]));
+    assert_eq!(overview, run(&["-h"]));
+    let physical_rows: usize = overview
+        .lines()
+        .map(|line| line.len().div_ceil(80).max(1))
+        .sum();
+    assert!(
+        physical_rows <= 24,
+        "root help occupies {physical_rows} rows at 80 columns"
+    );
+    assert!(overview.contains("ev resume last"));
+    assert!(overview.contains("ev help flags"));
+    assert!(overview.contains("ev help --all"));
+    let reference = run(&["help", "--all"]);
+    assert_eq!(reference, include_str!("../src/usage.txt"));
+    let flags = run(&["help", "flags"]);
+    assert!(flags.starts_with("Session flags:"));
+    assert!(flags.contains("--input NAME="));
+    assert!(flags.contains("--permissions"));
+    assert!(!flags.contains("ev serve"));
+    for line in reference
+        .lines()
+        .filter_map(|line| line.strip_prefix("  ev "))
+    {
+        let name = line.split_whitespace().next().unwrap();
+        if !name.starts_with('[') {
+            assert!(
+                overview.split_whitespace().any(|word| word == name),
+                "{name} missing from overview"
+            );
+        }
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn closed_stdout_ends_output_quietly() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
