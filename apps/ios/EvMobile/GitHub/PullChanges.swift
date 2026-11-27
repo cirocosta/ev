@@ -13,7 +13,9 @@ struct PullChangesPage: View {
     let number: Int
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
-    @State private var viewportHeight: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 18
+    @State private var compactFileHeader = false
     @State private var inspectedFile: GitHub.PullFile?
     /// A new comment or a thread reply, being written.
     @State private var writing: CommentSheet?
@@ -79,7 +81,7 @@ struct PullChangesPage: View {
                             }
                         } header: {
                             DiffFileHeader(
-                                file: file, folded: folded.contains(file.id), viewportHeight: viewportHeight,
+                                file: file, folded: folded.contains(file.id), compact: compactFileHeader,
                                 showDetails: { inspectedFile = file }
                             ) {
                                 if folded.contains(file.id) {
@@ -108,10 +110,13 @@ struct PullChangesPage: View {
                     }
                 }
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
-            } action: { _, height in
-                viewportHeight = height
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                // budget two path lines, a counts line and padding only when
+                // the viewport can still show two full lines of code.
+                let height = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+                return typeSize.isAccessibilitySize && height < 5 * codeLineHeight + 24
+            } action: { _, compact in
+                compactFileHeader = compact
             }
             .background { Theme.background.ignoresSafeArea() }
             .overlay { placeholder }
@@ -328,12 +333,11 @@ struct PullChangesPage: View {
 struct DiffFileHeader: View {
     let file: GitHub.PullFile
     let folded: Bool
-    var viewportHeight: CGFloat? = nil
+    var compact = false
     let showDetails: () -> Void
     let toggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 18
 
     var body: some View {
         if typeSize.isAccessibilitySize {
@@ -395,10 +399,7 @@ struct DiffFileHeader: View {
     }
 
     private var accessibleHeader: some View {
-        // budget two path lines, a counts line and padding only when the
-        // scroll viewport can still show two full lines of code.
-        let compact = viewportHeight.map { $0 < 5 * codeLineHeight + 24 } ?? false
-        return VStack(alignment: .leading, spacing: Space.hair) {
+        VStack(alignment: .leading, spacing: Space.hair) {
             if compact || previousPath != nil {
                 pathPreview(lines: compact ? 1 : 2)
             } else {
