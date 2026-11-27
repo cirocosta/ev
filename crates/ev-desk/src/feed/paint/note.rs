@@ -52,6 +52,11 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         NoteKind::Fork => ("\u{2442}", st.small),
         NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
         NoteKind::Discard => ("\u{2715}", st.small),
+        NoteKind::VoiceDelegation(_) => {
+            let width = c.label(&n.text, st.small, x + LEVEL, 0.0);
+            c.hit(Rect::new(x + LEVEL, 0.0, width, HEAD), Hit::VoiceTurn);
+            return HEAD;
+        }
         NoteKind::Voice => ("\u{25CF}", st.small),
         NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };

@@ -220,6 +220,7 @@ pub fn build(
             seq,
             text,
             attachments,
+            input,
             ..
         } => {
             let id = RowId::of(Kind::User, *seq);
@@ -230,6 +231,21 @@ pub fn build(
             }
             // the images follow the message's text.
             detail::attachments(attachments, 0, out);
+            if cx.transcript.voice.contains_key(input) {
+                out.push(piece(
+                    u64::MAX,
+                    0,
+                    Fold::None,
+                    RowBody::Note(super::entries::note(
+                        super::NoteKind::VoiceDelegation(RowId::of(Kind::TurnStart, cx.key)),
+                        format!(
+                            "From Live Voice · Turn {}",
+                            cx.transcript.turn_number(cx.entry)
+                        ),
+                        "",
+                    )),
+                ));
+            }
             let mut built = Built::new(id, Class::Barrier, out, start);
             built.user = !built.pieces.is_empty();
             built

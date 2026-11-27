@@ -154,6 +154,15 @@ pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> N
     }
 }
 
+pub(crate) fn voice_line(role: &str, text: &str) -> NoteRow {
+    let speaker = match role {
+        "assistant" => "Live Voice",
+        "user" => "You · Voice",
+        _ => "Voice",
+    };
+    note(NoteKind::Voice, speaker, text)
+}
+
 pub(super) fn mode_label(transition: ev_protocol::ModeTransition) -> &'static str {
     use ev_protocol::ModeTransition::{
         GoalBlocked, GoalBudgetLimited, GoalCleared, GoalCompleted, GoalPaused, GoalReplaced,
@@ -261,6 +270,9 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
             }
         }
         Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
+        Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
+            voice_line(&voice.role, &voice.text)
+        }
         Note::Voice { voice, .. } => note(
             NoteKind::Voice,
             match voice.action.as_str() {

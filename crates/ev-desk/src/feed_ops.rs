@@ -141,6 +141,13 @@ impl Desk {
                     self.decide_at(tab_index, approved);
                 }
             }
+            Hit::VoiceTurn => {
+                if let RowBody::Note(note) = &*row.body
+                    && let ev_live::row::NoteKind::VoiceDelegation(turn) = note.kind
+                {
+                    tab.data.show_row(turn.0);
+                }
+            }
             Hit::Prompt => {
                 if matches!(&*row.body, RowBody::Turn(_)) {
                     let key = tab.key.clone();
