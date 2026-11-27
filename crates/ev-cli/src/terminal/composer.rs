@@ -1,5 +1,9 @@
 //! The composer: reading keys into the draft and painting it under the transcript.
 use std::io::{self, Write};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crossterm::{
@@ -56,6 +60,50 @@ impl Pacer {
         self.painted = Some(now);
         self.due = None;
         true
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Prompt {
+    #[default]
+    Message,
+    Observing,
+    Search,
+    Waiting,
+    Approval(String),
+    Answer {
+        id: String,
+        part: usize,
+    },
+}
+
+impl Prompt {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Message | Self::Observing => "> ",
+            Self::Search => "find> ",
+            Self::Waiting => "waiting> ",
+            Self::Approval(_) => "approve [y/N]> ",
+            Self::Answer { .. } => "answer [blank skips]> ",
+        }
+    }
+}
+
+/// The destination the terminal last flushed. Redrawing it keeps the same token.
+#[derive(Default)]
+pub(super) struct PaintedPrompt {
+    session: u64,
+    prompt: Prompt,
+    controller: String,
+    interrupt_turn: Option<String>,
+    send_since: u64,
+    escape_since: u64,
+    pub(super) token: Arc<AtomicU64>,
+}
+
+impl PaintedPrompt {
+    fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
+        self.session == session && self.controller == controller && self.prompt == *prompt
     }
 }
 
@@ -171,27 +219,115 @@ impl Ui<'_> {
         preview
     }
 
-    pub(super) fn redraw(&self) -> Result<()> {
+    pub(super) fn attention_waiting(&self) -> bool {
+        (self.approval.is_some() || self.question.is_some())
+            && (!self.live || self.transition || self.reconnect != super::Reconnect::None)
+    }
+
+    fn prompt_destination(&self) -> Prompt {
+        if self.search.is_some() {
+            return Prompt::Search;
+        }
+        if self.controller != self.client.id() {
+            return Prompt::Observing;
+        }
+        if self.attention_waiting() {
+            return Prompt::Waiting;
+        }
+        if let Some(approval) = &self.approval {
+            return Prompt::Approval(approval.id.clone());
+        }
+        if let Some(question) = &self.question {
+            return Prompt::Answer {
+                id: question.id.clone(),
+                part: self.replies.len(),
+            };
+        }
+        Prompt::Message
+    }
+
+    fn interrupt_target(&self) -> Option<&str> {
+        (self.live
+            && !self.transition
+            && self.reconnect == super::Reconnect::None
+            && self.controller == self.client.id()
+            && self.approval.is_none()
+            && self.search.is_none()
+            && !self.turn.is_empty())
+        .then_some(self.turn.as_str())
+    }
+
+    fn record_prompt(&mut self, prompt: Prompt) {
+        let changed = !self
+            .painted_prompt
+            .matches(self.generation, &self.controller, &prompt);
+        let turn = self.interrupt_target();
+        if !changed && self.painted_prompt.interrupt_turn.as_deref() == turn {
+            return;
+        }
+        self.painted_prompt.interrupt_turn = turn.map(str::to_owned);
+        self.painted_prompt.escape_since += 1;
+        if changed {
+            self.painted_prompt.send_since = self.painted_prompt.escape_since;
+            self.painted_prompt.session = self.generation;
+            self.painted_prompt.controller.clone_from(&self.controller);
+            self.painted_prompt.prompt = prompt;
+        }
+        self.painted_prompt
+            .token
+            .store(self.painted_prompt.escape_since, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(super) fn paint_prompt(&mut self) -> u64 {
+        self.record_prompt(self.prompt_destination());
+        self.painted_prompt.token.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn key_read(&mut self, key: KeyEvent, token: u64) -> Result<()> {
+        // search handles its own local selection and cancellation. modified Enter
+        // inserts a newline in whichever text is being edited.
+        let action = match key.code {
+            KeyCode::Enter => !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT),
+            KeyCode::Tab | KeyCode::Esc => true,
+            _ => false,
+        };
+        if action && self.search.is_none() {
+            let painted = &self.painted_prompt;
+            if !painted.matches(
+                self.generation,
+                &self.controller,
+                &self.prompt_destination(),
+            ) {
+                return Ok(());
+            }
+            if key.code == KeyCode::Esc {
+                let turn = self.interrupt_target();
+                if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
+                    return Ok(());
+                }
+            } else if token < painted.send_since {
+                return Ok(());
+            }
+        }
+        self.key(key)
+    }
+
+    pub(super) fn redraw(&mut self) -> Result<()> {
         if !self.tty {
             return Ok(());
         }
         let mut out = self.output.lock();
-        let prompt = if self.search.is_some() {
-            "find> "
-        } else if self.approval.is_some() {
-            "approve [y/N]> "
-        } else if self.question.is_some() {
-            "answer [blank skips]> "
-        } else {
-            "> "
-        };
+        let prompt = self.prompt_destination();
         let columns = usize::from(self.columns());
         self.erase_composer(&mut out)?;
         let draft = self
             .search
             .as_ref()
             .map_or(&self.draft, |search| &search.query);
-        let layout = editor::Layout::new(draft, prompt, &self.status(columns), columns);
+        let layout = editor::Layout::new(draft, prompt.label(), &self.status(columns), columns);
         if !layout.status.is_empty() {
             write!(
                 out,
@@ -213,6 +349,7 @@ impl Ui<'_> {
         }
         self.composer.replace(Some(layout.footprint(columns)));
         out.flush()?;
+        self.record_prompt(prompt);
         Ok(())
     }
 
@@ -281,6 +418,9 @@ impl Ui<'_> {
             let _ = self.print(super::OBSERVING);
             return;
         }
+        if !self.live || self.transition || self.reconnect != super::Reconnect::None {
+            return;
+        }
         if let Some(approval) = &self.approval {
             let decision = Decision {
                 approval: approval.id.clone(),
@@ -290,8 +430,8 @@ impl Ui<'_> {
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.decide(&id, &decision))
             });
-        } else if !self.turn.is_empty() || self.state.can_stop() {
-            let turn = self.turn.clone();
+        } else if let Some(turn) = self.interrupt_target() {
+            let turn = turn.to_owned();
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.interrupt(&id, &turn))
             });

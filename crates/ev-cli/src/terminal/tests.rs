@@ -520,6 +520,279 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
 }
 
 #[test]
+fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("next task");
+    let token = ui.paint_prompt();
+    let (sender, queue) = mpsc::sync_channel(2);
+    for code in [KeyCode::Enter, KeyCode::Tab] {
+        sender
+            .send(Envelope {
+                generation: ANY_GENERATION,
+                update: Update::Terminal(TerminalEvent::Key(code.into()), token),
+            })
+            .unwrap();
+    }
+    let question = serde_json::from_value(serde_json::json!({
+        "type":"question","time":"2026-11-13T00:00:00Z",
+        "question":{"id":"q","questions":[{"question":"Which directory?"}]}
+    }))
+    .unwrap();
+    ui.batch(
+        Envelope {
+            generation: ui.generation,
+            update: Update::Follow(Signal::Event(Box::new(question))),
+        },
+        &queue,
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "next task");
+    assert_eq!(ui.replies, Vec::<Reply>::new());
+}
+
+#[test]
+fn each_question_part_accepts_only_keys_read_after_it_was_shown() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let earlier = ui.paint_prompt();
+    ui.question = Some(Question {
+        id: "q".into(),
+        questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
+        ..Question::default()
+    });
+    let fresh = ui.paint_prompt();
+    ui.draft.set("first answer");
+    ui.key_read(KeyCode::Enter.into(), earlier).unwrap();
+    assert_eq!(&*ui.draft, "first answer");
+    assert_eq!(ui.replies.len(), 0);
+    // A second paint of the same destination is just a new frame.
+    assert_eq!(ui.paint_prompt(), fresh);
+    ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+    assert_eq!(ui.replies.len(), 1);
+    ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+    assert_eq!(
+        ui.replies.len(),
+        1,
+        "the second question has not appeared yet"
+    );
+    let second = ui.paint_prompt();
+    ui.key_read(KeyCode::Tab.into(), fresh).unwrap();
+    assert_eq!(
+        ui.replies.len(),
+        1,
+        "an older read can arrive after repaint"
+    );
+    ui.key_read(KeyCode::Tab.into(), second).unwrap();
+    assert_eq!(ui.replies.len(), 2);
+}
+
+#[test]
+fn withdrawing_or_replacing_a_request_keeps_its_queued_action_local() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "first".into(),
+        ..Approval::default()
+    });
+    let original = ui.paint_prompt();
+    ui.draft.set("y");
+    ui.approval.as_mut().unwrap().id = "replacement".into();
+    ui.key_read(KeyCode::Enter.into(), original).unwrap();
+    assert_eq!(&*ui.draft, "y");
+    let replacement = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), original).unwrap();
+    assert_eq!(&*ui.draft, "y");
+    ui.approval = None;
+    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 0);
+    let ordinary = ui.paint_prompt();
+    ui.key_read(KeyCode::Tab.into(), replacement).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 0);
+    ui.key_read(KeyCode::Tab.into(), ordinary).unwrap();
+    assert_eq!(ui.unconfirmed[0].1, "y");
+}
+
+#[test]
+fn only_the_new_presentation_accepts_an_answer_after_a_change_of_target() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for change in ["replacement", "withdrawal", "handoff"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.question = Some(Question {
+            id: "original".into(),
+            questions: vec![ev_protocol::Query::default()],
+            ..Question::default()
+        });
+        if change == "handoff" {
+            ui.controller = "another client".into();
+        }
+        ui.draft.set("next task");
+        ui.key(KeyCode::Left.into()).unwrap();
+        let before = ui.draft.display(60);
+        let held = ui.paint_prompt();
+        match change {
+            "replacement" => ui.question.as_mut().unwrap().id = "replacement".into(),
+            "withdrawal" => ui.question = None,
+            _ => ui.controller = ui.client.id().into(),
+        }
+        ui.key_read(KeyCode::Enter.into(), held).unwrap();
+        let fresh = ui.paint_prompt();
+        assert_ne!(held, fresh);
+        ui.key_read(KeyCode::Tab.into(), held).unwrap();
+        assert_eq!(
+            ui.draft.display(60),
+            before,
+            "{change} must retain the cursor"
+        );
+        assert_eq!(&*ui.draft, "next task");
+        assert_eq!(ui.replies.len() + ui.unconfirmed.len(), 0, "{change}");
+        ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+        if change == "withdrawal" {
+            assert_eq!(ui.unconfirmed.len(), 1);
+            assert_eq!(ui.unconfirmed[0].1, "next task");
+        } else {
+            assert_eq!(ui.replies.len(), 1);
+            assert_eq!(ui.replies[0].text, "next task");
+        }
+    }
+}
+
+#[test]
+fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.approval = Some(Approval {
+        id: "pending".into(),
+        ..Approval::default()
+    });
+    let search = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    assert!(ui.search.is_none());
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    let exposed = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    // the urgent lane runs in order. this marker would follow any attempted denial.
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    let next = || {
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update
+    };
+    assert!(matches!(
+        next(),
+        Update::Finished(Completion {
+            result: Ok(None),
+            ..
+        })
+    ));
+    ui.key_read(KeyCode::Esc.into(), exposed).unwrap();
+    // only the fresh Escape tries the deliberately absent test server.
+    assert!(matches!(
+        next(),
+        Update::Finished(Completion { result: Err(_), .. })
+    ));
+}
+
+#[test]
+fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
+    use crossterm::event::KeyCode;
+    use serde_json::json;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let stamp = "2026-11-13T00:00:00Z";
+    for event in [
+        json!({"seq":1, "time":stamp, "type":"session", "session":{"id":"abc","cwd":"/tmp"}}),
+        json!({"seq":2, "time":stamp, "type":"delegation", "delegation":{
+            "action":"start", "call":"spawn", "child":ev_protocol::child_id("abc", "spawn"),
+            "task":"run checks", "permissions":"ask", "status":"starting"}}),
+    ] {
+        ui.state
+            .apply(&serde_json::from_value(event).unwrap())
+            .unwrap();
+    }
+    assert!(ui.turn.is_empty() && ui.state.can_stop());
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let idle = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), idle).unwrap();
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    assert!(
+        matches!(
+            finished
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update,
+            Update::Finished(Completion {
+                result: Ok(None),
+                ..
+            })
+        ),
+        "idle Escape sent an interrupt without a foreground turn"
+    );
+}
+
+#[test]
+fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for previous in ["turn-a", ""] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = previous.into();
+        let old = ui.paint_prompt();
+        ui.turn = "turn-b".into();
+        ui.key_read(KeyCode::Esc.into(), old).unwrap();
+        let current = ui.paint_prompt();
+        ui.key_read(KeyCode::Esc.into(), old).unwrap();
+        ui.action(Lane::Urgent, |_, _| Ok(None));
+        let next = || {
+            finished
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update
+        };
+        assert!(
+            matches!(
+                next(),
+                Update::Finished(Completion {
+                    result: Ok(None),
+                    ..
+                })
+            ),
+            "stale Esc interrupted turn-b"
+        );
+        ui.key_read(KeyCode::Esc.into(), current).unwrap();
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion { result: Err(_), .. })
+        ));
+
+        // Enter and Tab still target the same message composer across turns.
+        ui.draft.set("next task");
+        ui.key_read(KeyCode::Tab.into(), old).unwrap();
+        assert_eq!(ui.unconfirmed[0].1, "next task");
+    }
+}
+
+#[test]
 fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
@@ -534,6 +807,7 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     ui.paste("command");
+    let token = ui.paint_prompt();
     let (sender, queue) = mpsc::sync_channel(4);
     for input in [
         key(KeyCode::Enter, KeyModifiers::NONE),
@@ -544,7 +818,7 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
         sender
             .send(Envelope {
                 generation: ANY_GENERATION,
-                update: Update::Terminal(input),
+                update: Update::Terminal(input, token),
             })
             .unwrap();
     }
@@ -1742,7 +2016,7 @@ fn the_terminal_reader_stops_while_the_queue_is_full() {
             update: Update::Closed,
         })
         .unwrap();
-    let reader = Reader::start(sender);
+    let reader = Reader::start(sender, Arc::default());
     std::thread::sleep(READ_POLL);
     let started = std::time::Instant::now();
     drop(reader);
