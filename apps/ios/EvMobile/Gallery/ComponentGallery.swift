@@ -11,6 +11,8 @@
             id: "gallery", info: nil, submit: { _ in }
         )
 
+        @State private var diffThreads: PullChangesModel.ThreadIndex = [:]
+
         static var isOn: Bool {
             ProcessInfo.processInfo.environment["EV_GALLERY"] != nil
         }
@@ -277,10 +279,16 @@
                     DiffFileHeader(file: Fixture.file, folded: false) {}
                     DiffFileBody(
                         file: Fixture.file, rows: Diff.rows(Fixture.patch),
-                        threads: PullChangesModel.index([Fixture.thread])[Fixture.file.path] ?? [:]
+                        threads: diffThreads[Fixture.file.path] ?? [:]
                     )
                 }
                 .padding(.horizontal, -(Space.block + 4))
+                .task {
+                    let prepared = await PullChangesModel.index([Fixture.thread])
+                    if !Task.isCancelled {
+                        diffThreads = prepared
+                    }
+                }
             }
             state("Folded, renamed") {
                 DiffFileHeader(file: Fixture.renamed, folded: true) {}
