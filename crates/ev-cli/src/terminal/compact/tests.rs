@@ -257,7 +257,7 @@ fn compact_test_failures_name_the_case_before_runner_output() {
         );
         assert!(row.contains(reason), "{row}");
         assert!(!row.contains("Compiling shop"), "{row}");
-        assert!(row.contains("tests failed"), "{row}");
+        assert!(row.contains("3 tests, 1 failed"), "{row}");
     }
 }
 
@@ -775,7 +775,7 @@ fn shell_attention_remains_visible_with_informational_status() {
         100,
     );
     assert!(
-        row.starts_with('!') && row.contains("tests failed"),
+        row.starts_with('!') && row.contains("3 tests, 1 failed"),
         "{row}"
     );
 }

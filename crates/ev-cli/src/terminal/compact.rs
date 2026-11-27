@@ -49,12 +49,15 @@ pub(super) struct Outcome<'a> {
 }
 
 impl Outcome<'_> {
+    fn failed_tests(&self) -> Option<&ev_protocol::TestFacts> {
+        self.facts?
+            .tests
+            .as_ref()
+            .filter(|tests| !self.skipped && !self.interrupted && tests.totals.failed > 0)
+    }
+
     fn failed_test(&self) -> Option<String> {
-        let tests = self.facts?.tests.as_ref()?;
-        if self.skipped || self.interrupted || tests.totals.failed == 0 {
-            return None;
-        }
-        tests
+        self.failed_tests()?
             .files
             .iter()
             .flat_map(|file| &file.cases)
@@ -159,7 +162,8 @@ impl Tools {
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
         let mut summary = Summary::new(&result, detail);
-        if name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some()) {
+        let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
+        if shell {
             summary.shell(&result, action);
         }
         if let Some(facts) = result.facts {
@@ -173,7 +177,8 @@ impl Tools {
         if summary.suppressed {
             return String::new();
         }
-        if result.failed && summary.reason.is_empty() {
+        if result.failed && summary.reason.is_empty() && (!shell || result.failed_tests().is_none())
+        {
             summary.reason = first_line(result.text);
         }
         if !summary.reason.is_empty() {
@@ -299,13 +304,15 @@ impl Summary {
         {
             self.duration = Some(shell.duration_ms);
         }
-        if self.reason.is_empty() && (result.failed || !stopped && exit.is_some_and(|e| e != 0)) {
-            self.reason = first_line(
-                value
-                    .as_ref()
-                    .and_then(|value| value["output"].as_str())
-                    .unwrap_or(result.text),
-            );
+        if self.reason.is_empty()
+            && (result.failed
+                || !stopped && exit.is_some_and(|e| e != 0)
+                || result.failed_tests().is_some())
+        {
+            let output = value.as_ref().map_or(result.text, |value| {
+                value["output"].as_str().unwrap_or_default()
+            });
+            self.reason = first_line(output);
         }
         self.suppressed = action == "poll"
             && running
@@ -330,12 +337,12 @@ impl Summary {
             if totals.skipped > 0 {
                 let _ = write!(counts, ", {} skipped", totals.skipped);
             }
-            append(&mut counts, &self.detail);
-            self.detail = counts;
-            if tests.totals.failed > 0 && !result.skipped && !result.interrupted {
-                append(&mut self.status, "tests failed");
+            if result.failed_tests().is_some() {
+                append(&mut self.status, &counts);
                 self.attention = true;
-                self.suppressed = false;
+            } else {
+                append(&mut counts, &self.detail);
+                self.detail = counts;
             }
         }
         if let Some(edit) = &facts.edit {
@@ -489,6 +496,13 @@ fn fit(text: &str, cells: usize) -> String {
     }
     // long path hints retain their filename rather than only their directory.
     let first = text.split_whitespace().next().unwrap_or_default();
+    if first.width() > cells
+        && let Some((_, test)) = first.rsplit_once("::")
+        && !test.is_empty()
+        && test.width() + 3 <= cells
+    {
+        return format!("…::{test}");
+    }
     if let Some((_, filename)) = first.rsplit_once('/') {
         let tail = &text[first.len() - filename.len()..];
         if tail.width() + 2 <= cells {
@@ -507,6 +521,32 @@ fn fit(text: &str, cells: usize) -> String {
     }
     shown.push('…');
     shown
+}
+
+// keep each status field together on narrow terminals when it fits a line.
+fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
+    let mut line = prefix.to_owned();
+    let mut used = line.width();
+    let mut open = false;
+    for field in status.split(" | ") {
+        let separator = if open { " | " } else { " [" };
+        let cells = field.width();
+        if used + separator.len() + cells + 1 > limit {
+            if open {
+                line.push(']');
+            }
+            line.push_str("\n[");
+            used = 1;
+        } else {
+            line.push_str(separator);
+            used += separator.len();
+        }
+        line.push_str(field);
+        used += cells;
+        open = true;
+    }
+    line.push(']');
+    line
 }
 
 fn row(
@@ -540,6 +580,13 @@ fn row(
         format!(" [{status}]")
     };
     let limit = width.saturating_sub(1);
+    // give the first diagnostic the space occupied by empty alignment columns.
+    let first = detail.split(" | ").next().unwrap_or_default();
+    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first.width() > limit {
+        prefix.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        prefix
+    };
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
     let continuation = if available == 0 && exceptional && !detail.is_empty() {
         format!("\n{}", fit(detail, limit.max(2)))
@@ -551,6 +598,11 @@ fn row(
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
     let line = if !heading.is_empty() && bare {
         heading.trim_end().to_owned()
+    } else if exceptional && !status.is_empty() && prefix.width() + suffix.width() > limit {
+        format!(
+            "{heading}{}{continuation}",
+            narrow_status(&prefix, status, limit)
+        )
     } else {
         format!(
             "{heading}{prefix}{}{detail}{suffix}{continuation}",
