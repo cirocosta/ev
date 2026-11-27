@@ -4,6 +4,7 @@ mod compact;
 mod composer;
 mod editor;
 mod feed;
+mod files;
 mod history;
 mod queue;
 mod replay;
