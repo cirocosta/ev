@@ -209,6 +209,10 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
 | Ctrl-Y | Inserts the last cut at the cursor. The draft and history search share one cut buffer in this running client. |
 
+When a draft is wider than the terminal, the idle prompt shows where more
+text is hidden. `«` means left, `»` means right, and `↔` means both.
+Moving the caret reveals the rest of the draft.
+
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.
 

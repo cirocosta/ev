@@ -33,24 +33,6 @@ struct DraftView {
     after_hidden: bool,
 }
 
-impl DraftView {
-    fn hint(&self, cells: usize) -> &str {
-        let (label, short) = match (self.before_hidden, self.after_hidden) {
-            (true, true) => ("< more draft >", "<>"),
-            (true, false) => ("< more draft", "<"),
-            (false, true) => ("more draft >", ">"),
-            (false, false) => return "",
-        };
-        if label.len() <= cells {
-            label
-        } else if short.len() <= cells {
-            short
-        } else {
-            ""
-        }
-    }
-}
-
 impl Draft {
     pub(super) fn at_end(&self) -> bool {
         self.cursor == self.text.len()
@@ -528,7 +510,7 @@ impl Layout {
             "> "
         };
         // the draft is what is being edited, so it keeps at least half the line.
-        let prompt = fit(
+        let mut prompt = fit(
             if prompt.len() <= WINDOW_SIDE_BYTES && prompt.width() * 2 <= budget {
                 prompt
             } else {
@@ -543,19 +525,20 @@ impl Layout {
         } else {
             String::new()
         };
-        let hint = if idle_message {
-            view.hint(budget.saturating_sub(2))
-        } else {
-            ""
-        };
+        if idle_message && prompt == "> " {
+            // Keep the hint on the cursor row when a short pane shrinks into scrollback.
+            let marker = match (view.before_hidden, view.after_hidden) {
+                (true, true) => "↔ ",
+                (true, false) => "« ",
+                (false, true) => "» ",
+                (false, false) => "> ",
+            };
+            marker.clone_into(&mut prompt);
+        }
         Self {
-            leading_gap: hint.is_empty() && rows > 1 + u16::from(!status.is_empty()),
+            leading_gap: rows > 1 + u16::from(!status.is_empty()),
             status_gap: rows >= 4 && !status.is_empty(),
-            status: if hint.is_empty() {
-                status
-            } else {
-                format!("  {hint}")
-            },
+            status,
             prompt,
             draft: view.text,
             after: view.after,
@@ -806,32 +789,26 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_clipped_draft_shows_its_hidden_sides_in_the_existing_gap() {
+    fn an_idle_clipped_draft_shows_its_hidden_sides_in_the_prompt() {
         let mut draft = Draft::default();
         draft.set(&"0123456789".repeat(12));
-        for (cursor, label) in [
-            (0, "more draft >"),
-            (60, "< more draft >"),
-            (120, "< more draft"),
-        ] {
+        for (cursor, label) in [(0, "» "), (60, "↔ "), (120, "« ")] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 40, 8);
-            assert_eq!(layout.status.trim(), label);
+            let layout = Layout::new(&draft, "> ", "", 40, 2);
+            assert_eq!(layout.prompt, label);
+            assert_eq!(layout.prompt.width(), 2);
+            assert_eq!(layout.status, "");
             assert_eq!(layout.footprint(40).rows_around_cursor(40), (1, 0));
-            assert_eq!(layout.draft, draft.display(38).0);
-            for (prompt, status) in [
-                ("> ", "[thinking]"),
-                ("answer [blank skips]> ", ""),
-                ("find> ", ""),
-            ] {
-                assert!(
-                    !Layout::new(&draft, prompt, status, 40, 8)
-                        .status
-                        .contains("more draft")
-                );
+            assert_eq!((layout.draft, layout.after), draft.display(38));
+            assert_eq!(Layout::new(&draft, "> ", "[thinking]", 40, 2).prompt, "> ");
+            for prompt in ["answer [blank skips]> ", "find> ", "loading> "] {
+                assert!(!matches!(
+                    Layout::new(&draft, prompt, "", 40, 2).prompt.as_str(),
+                    "↔ " | "« " | "» "
+                ));
             }
-            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).status, "");
-            assert_eq!(Layout::new(&draft, "> ", "", 160, 8).status, "");
+            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).prompt, "> ");
+            assert_eq!(Layout::new(&draft, "> ", "", 160, 2).prompt, "> ");
         }
     }
 
