@@ -160,6 +160,7 @@ pub struct Service {
     /// no redirects of its own.
     downloads: reqwest::Client,
     preview_cache: attachments::previews::PreviewCache,
+    preview_key: ring::hmac::Key,
     logins: Mutex<HashMap<String, (String, Instant)>>,
     /// The GitHub CLI's last answer, a token or why there is none, and
     /// when it was read. Held while the CLI is asked, so that concurrent
@@ -201,6 +202,11 @@ impl Service {
             client: build(false),
             downloads: build(false),
             preview_cache: attachments::previews::PreviewCache::default(),
+            preview_key: ring::hmac::Key::generate(
+                ring::hmac::HMAC_SHA256,
+                &ring::rand::SystemRandom::new(),
+            )
+            .expect("generate preview key"),
             logins: Mutex::default(),
             gh_token: tokio::sync::Mutex::default(),
             gh_programs: GH_PROGRAMS.iter().map(PathBuf::from).collect(),
@@ -268,7 +274,7 @@ impl Service {
     /// GitHub CLI's login, which `settings()` allows only for GitHub.com.
     async fn credentialed(&self, mut settings: Settings) -> Result<Settings> {
         if settings.token.is_empty() {
-            settings.token = self.gh_token().await?;
+            settings.token = self.gh_token(false).await?;
         }
         Ok(settings)
     }
@@ -276,7 +282,7 @@ impl Service {
     /// The GitHub CLI's token for github.com, as `gh auth token` prints it.
     /// One ask at a time, off the runtime's workers and within a deadline;
     /// a token is reused for minutes, a failure for seconds.
-    async fn gh_token(&self) -> Result<String> {
+    async fn gh_token(&self, fresh: bool) -> Result<String> {
         let mut cached = self.gh_token.lock().await;
         if let Some((answer, read)) = cached.as_ref() {
             let ttl = if answer.is_ok() {
@@ -284,7 +290,13 @@ impl Service {
             } else {
                 GH_FAILURE_TTL
             };
-            if read.elapsed() < ttl {
+            if read.elapsed()
+                < if fresh {
+                    ttl.min(Duration::from_secs(1))
+                } else {
+                    ttl
+                }
+            {
                 return answer.clone().map_err(SessionError::unavailable);
             }
         }
@@ -400,6 +412,19 @@ impl Service {
         name: &str,
         settings: Settings,
     ) -> Result<Access> {
+        self.access_with_refresh(owner, name, settings, false).await
+    }
+
+    async fn access_with_refresh(
+        &self,
+        owner: &str,
+        name: &str,
+        mut settings: Settings,
+        fresh: bool,
+    ) -> Result<Access> {
+        if !valid_segment(owner) || !valid_segment(name) {
+            return Err(SessionError::invalid("a repository is owner/name"));
+        }
         let listed = settings
             .repositories
             .iter()
@@ -411,7 +436,9 @@ impl Service {
             ));
         }
         // the repository is authorized before any credential is looked for.
-        let settings = self.credentialed(settings).await?;
+        if settings.token.is_empty() {
+            settings.token = self.gh_token(fresh).await?;
+        }
         let credential = credential(&settings);
         let login = self.login(&settings, &credential).await?;
         Ok(Access {
@@ -634,6 +661,18 @@ impl Service {
         )
     }
 
+    fn preview_generation(&self, access: &Access) -> String {
+        hex(ring::hmac::sign(
+            &self.preview_key,
+            format!(
+                "{}:{:?}:{}",
+                access.credential, access.settings.generation, access.login
+            )
+            .as_bytes(),
+        )
+        .as_ref())
+    }
+
     async fn viewer(&self, access: &Access) -> Result<Value> {
         let answer = self.get(access, "", &[], "the repository").await?;
         let permissions = &answer.body["permissions"];
@@ -746,15 +785,25 @@ impl Service {
         self.issue_detail(&access, number).await
     }
 
+    pub async fn refresh_issue(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
+        let access = self
+            .access_with_refresh(owner, name, self.settings()?, true)
+            .await?;
+        self.issue_detail(&access, number).await
+    }
+
     async fn issue_detail(&self, access: &Access, number: u64) -> Result<Value> {
-        let ((mut item, comments, complete), viewer) =
-            tokio::try_join!(self.issue_content(access, number), self.viewer(access),)?;
+        let ((mut item, comments, complete), viewer) = tokio::try_join!(
+            self.issue_content(access, number, true),
+            self.viewer(access),
+        )?;
         item["actions"] = actions(&viewer, &item, false);
         Ok(json!({
             "repository": access.repository(),
             "viewer": viewer,
             "item": item,
             "comments": comments,
+            "preview_generation": self.preview_generation(access),
             "complete": complete,
         }))
     }
@@ -763,6 +812,7 @@ impl Service {
         &self,
         access: &Access,
         number: u64,
+        previews: bool,
     ) -> Result<(Value, Vec<Value>, bool)> {
         let path = format!("/issues/{number}");
         let issue = self.get(access, &path, &[], "the issue").await?;
@@ -783,8 +833,20 @@ impl Service {
             .await?;
         let mut item = summary(&issue.body, Kind::Issue);
         item["body"] = json!(strip_marker(text(&issue.body, "body")));
+        if previews {
+            item["preview_revision"] = json!(preview_revision(&issue.body));
+        }
         item["locked"] = json!(issue.body["locked"].as_bool().unwrap_or(false));
-        let comments = comments.iter().map(|c| comment(c, &access.login)).collect();
+        let comments = comments
+            .iter()
+            .map(|c| {
+                if previews {
+                    preview_comment(c, &access.login)
+                } else {
+                    comment(c, &access.login)
+                }
+            })
+            .collect();
         Ok((item, comments, complete))
     }
 
@@ -807,6 +869,17 @@ impl Service {
     /// A pull request with its conversation, reviews and inline threads.
     pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self.access(owner, name).await?;
+        self.pull_detail(access, number).await
+    }
+
+    pub async fn refresh_pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
+        let access = self
+            .access_with_refresh(owner, name, self.settings()?, true)
+            .await?;
+        self.pull_detail(access, number).await
+    }
+
+    async fn pull_detail(&self, access: Access, number: u64) -> Result<Value> {
         let path = format!("/pulls/{number}");
         let (pull, viewer) = tokio::try_join!(
             self.get(&access, &path, &[], "the pull request"),
@@ -833,6 +906,7 @@ impl Service {
         .await?;
         let mut item = summary(&pull.body, Kind::Pull);
         item["body"] = json!(strip_marker(text(&pull.body, "body")));
+        item["preview_revision"] = json!(preview_revision(&pull.body));
         item["locked"] = json!(pull.body["locked"].as_bool().unwrap_or(false));
         item["head"] = branch(&pull.body["head"]);
         item["base"] = branch(&pull.body["base"]);
@@ -843,11 +917,12 @@ impl Service {
             "repository": access.repository(),
             "viewer": viewer,
             "item": item,
-            "comments": comments.0.iter().map(|c| comment(c, &access.login)).collect::<Vec<_>>(),
+            "comments": comments.0.iter().map(|c| preview_comment(c, &access.login)).collect::<Vec<_>>(),
             "head_sha": head,
             "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
+            "preview_generation": self.preview_generation(&access),
             "complete": comments.1 && reviews.1 && inline.1,
         }))
     }
@@ -962,6 +1037,19 @@ pub(crate) fn user(value: &Value) -> Value {
     json!({"login": value["login"], "type": value["type"]})
 }
 
+fn preview_revision(value: &Value) -> Option<String> {
+    value["body"]
+        .as_str()
+        .filter(|body| body.len() <= 256 << 10)
+        .map(|body| format!("{:x}", Sha256::digest(body)))
+}
+
+fn preview_comment(value: &Value, login: &str) -> Value {
+    let mut row = comment(value, login);
+    row["preview_revision"] = json!(preview_revision(value));
+    row
+}
+
 fn comment(value: &Value, login: &str) -> Value {
     json!({
         "id": value["id"],
@@ -980,6 +1068,7 @@ fn review(value: &Value) -> Value {
         "author": user(&value["user"]),
         "state": value["state"],
         "body": text(value, "body"),
+        "preview_revision": preview_revision(value),
         "commit_id": value["commit_id"],
         "submitted_at": value["submitted_at"],
         "html_url": value["html_url"],

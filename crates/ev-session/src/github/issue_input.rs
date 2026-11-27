@@ -22,7 +22,7 @@ impl Service {
         }
         let access = self.access_configured(&owner, &name, settings).await?;
         let url = url.to_string();
-        let (mut item, comments, complete) = self.issue_content(&access, number).await?;
+        let (mut item, comments, complete) = self.issue_content(&access, number, false).await?;
         if item["number"].as_u64() != Some(number) {
             return Err(SessionError::unavailable(
                 "GitHub returned a different issue",
