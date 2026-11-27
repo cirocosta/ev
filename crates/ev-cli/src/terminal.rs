@@ -234,6 +234,8 @@ struct Ui<'a> {
     unconfirmed: Vec<(String, String)>,
     implementation_pending: bool,
     transition: bool,
+    deciding: Option<String>,
+    decision_attempt: u64,
     retry_decision: Option<RetryDraft>,
     retry_reply: Option<RetryDraft>,
     replay: replay::Replay,
@@ -413,6 +415,8 @@ impl<'a> Ui<'a> {
             unconfirmed: Vec::new(),
             implementation_pending: false,
             transition: false,
+            deciding: None,
+            decision_attempt: 0,
             retry_decision: None,
             retry_reply: None,
             replay: replay::Replay::default(),
@@ -619,16 +623,20 @@ impl<'a> Ui<'a> {
                 }
                 self.retry_input = Some(*input);
             }
-            Failure::Decision(retry)
-                if self
+            Failure::Decision { target, draft } => {
+                let admitted = self.deciding.take_if(|id| *id == target).is_some();
+                let pending = self
                     .approval
                     .as_ref()
-                    .is_some_and(|pending| pending.id == retry.target) =>
-            {
-                if self.draft.is_empty() {
-                    self.recover_draft(&retry.draft);
+                    .is_some_and(|request| request.id == target);
+                if let Some(draft) = draft
+                    && (pending || admitted && !self.live)
+                {
+                    if pending && self.draft.is_empty() {
+                        self.recover_draft(&draft);
+                    }
+                    self.retry_decision = Some(RetryDraft { target, draft });
                 }
-                self.retry_decision = Some(retry);
             }
             Failure::Reply(retry)
                 if self
@@ -826,6 +834,7 @@ impl<'a> Ui<'a> {
         self.transition = false;
         self.search = None;
         self.reconnect = Reconnect::None;
+        self.deciding = None;
         self.retry_decision = None;
         self.retry_reply = None;
         self.generation += 1;
@@ -889,6 +898,7 @@ impl<'a> Ui<'a> {
             }),
             // a withdrawn approval clears too: its y or n would go out as a prompt.
             "decision" => event.decision.as_ref().and_then(|decision| {
+                self.deciding.take_if(|id| *id == decision.approval);
                 Some(
                     self.retry_decision
                         .take_if(|retry| retry.target == decision.approval)?
@@ -960,6 +970,16 @@ impl<'a> Ui<'a> {
             self.print_block(&line)?;
         }
         if first {
+            let pending = self.approval.as_ref().map(|approval| &approval.id);
+            self.deciding.take_if(|id| Some(&*id) != pending);
+            self.retry_decision
+                .take_if(|retry| Some(&retry.target) != pending);
+            if self.draft.is_empty()
+                && let Some(retry) = &self.retry_decision
+            {
+                let text = retry.draft.clone();
+                self.recover_draft(&text);
+            }
             if let Some(approval) = &self.approval {
                 self.print(&approval_line(approval))?;
             }
@@ -994,6 +1014,7 @@ impl<'a> Ui<'a> {
             TYPE_APPROVAL => {
                 if let Some(approval) = event.approval {
                     if self.live {
+                        self.deciding.take_if(|id| *id != approval.id);
                         self.print(&approval_line(&approval))?;
                     }
                     self.approval = Some(*approval);
@@ -1096,6 +1117,9 @@ impl<'a> Ui<'a> {
 
     fn turn_ended(&mut self, ended: Option<ev_protocol::TurnEnd>) -> Result<()> {
         self.turn.clear();
+        if self.live {
+            self.deciding = None;
+        }
         self.approval = None;
         self.question = None;
         if let Some(end) = ended.filter(|end| end.status != "done") {

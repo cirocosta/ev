@@ -12,7 +12,6 @@ use crossterm::{
     execute, queue,
     terminal::{disable_raw_mode, enable_raw_mode},
 };
-use ev_protocol::Decision;
 
 use super::requests::{Lane, no_session};
 use super::{Ui, display_text, editor, feed};
@@ -70,7 +69,8 @@ enum Prompt {
     Observing,
     Search,
     Waiting,
-    Approval(String),
+    Approval(String, u64),
+    Deciding(String),
     Answer {
         id: String,
         part: usize,
@@ -83,7 +83,8 @@ impl Prompt {
             Self::Message | Self::Observing => "> ",
             Self::Search => "find> ",
             Self::Waiting => "waiting> ",
-            Self::Approval(_) => "approve [y/N]> ",
+            Self::Approval(_, _) => "approve [y/N]> ",
+            Self::Deciding(_) => "deciding> ",
             Self::Answer { .. } => "answer [blank skips]> ",
         }
     }
@@ -235,7 +236,10 @@ impl Ui<'_> {
             return Prompt::Waiting;
         }
         if let Some(approval) = &self.approval {
-            return Prompt::Approval(approval.id.clone());
+            if self.deciding.as_ref() == Some(&approval.id) {
+                return Prompt::Deciding(approval.id.clone());
+            }
+            return Prompt::Approval(approval.id.clone(), self.decision_attempt);
         }
         if let Some(question) = &self.question {
             return Prompt::Answer {
@@ -383,7 +387,7 @@ impl Ui<'_> {
                 execute!(io::stdout(), EnableBracketedPaste)?;
             }
             KeyCode::Char('l') if ctrl => {}
-            KeyCode::Esc => self.interrupt(),
+            KeyCode::Esc => self.interrupt()?,
             KeyCode::Up if self.recalled > 0 => self.recall(self.recalled - 1),
             KeyCode::Down if self.recalled < self.history.len() => self.recall(self.recalled + 1),
             KeyCode::Enter
@@ -413,29 +417,22 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn interrupt(&self) {
+    fn interrupt(&mut self) -> Result<()> {
         if self.controller != self.client.id() {
-            let _ = self.print(super::OBSERVING);
-            return;
+            return self.print(super::OBSERVING);
         }
         if !self.live || self.transition || self.reconnect != super::Reconnect::None {
-            return;
+            return Ok(());
         }
         if let Some(approval) = &self.approval {
-            let decision = Decision {
-                approval: approval.id.clone(),
-                approved: false,
-                ..Decision::default()
-            };
-            self.action(Lane::Urgent, move |client, id| {
-                no_session(client.decide(&id, &decision))
-            });
+            self.send_decision(approval.id.clone(), false, None)?;
         } else if let Some(turn) = self.interrupt_target() {
             let turn = turn.to_owned();
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.interrupt(&id, &turn))
             });
         }
+        Ok(())
     }
 
     /// Moves to history line `target`, keeping what this line holds for a

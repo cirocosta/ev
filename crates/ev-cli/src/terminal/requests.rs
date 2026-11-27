@@ -21,7 +21,10 @@ pub(super) enum Failure {
     Report,
     Implementation,
     Transition,
-    Decision(RetryDraft),
+    Decision {
+        target: String,
+        draft: Option<String>,
+    },
     Input(Box<Input>),
     Reply(RetryDraft),
     /// A fork attempt; set when the server refused the fork itself, so

@@ -393,22 +393,45 @@ impl Ui<'_> {
 
     /// Takes `text` as the decision on the pending approval.
     fn decide_line(&mut self, approval: String, text: String) -> Result<()> {
+        if self.deciding.as_ref() == Some(&approval) {
+            return Ok(());
+        }
         let Some(approved) = replies::approval(&text) else {
             return self.print("ev: answer approval with y or n; your draft is kept");
         };
+        self.send_decision(approval, approved, Some(text))
+    }
+
+    pub(super) fn send_decision(
+        &mut self,
+        approval: String,
+        approved: bool,
+        draft: Option<String>,
+    ) -> Result<()> {
+        if self.deciding.as_ref() == Some(&approval) {
+            return Ok(());
+        }
+        let typed = draft.is_some();
         let decision = Decision {
-            approval,
+            approval: approval.clone(),
             approved,
             ..Decision::default()
         };
-        let failure = Failure::Decision(RetryDraft {
-            target: decision.approval.clone(),
-            draft: text,
-        });
+        let failure = Failure::Decision {
+            target: approval.clone(),
+            draft,
+        };
         match self.schedule(Lane::Urgent, failure, move |client, id| {
             no_session(client.decide(&id, &decision))
         }) {
-            Ok(()) => self.draft.clear(),
+            Ok(()) => {
+                self.deciding = Some(approval);
+                // a quick refusal can return to this approval before the next paint.
+                self.decision_attempt += 1;
+                if typed {
+                    self.draft.clear();
+                }
+            }
             Err(failure) => self.queue_full("control queue is full; decision kept", failure)?,
         }
         Ok(())

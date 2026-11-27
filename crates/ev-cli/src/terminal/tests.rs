@@ -753,6 +753,98 @@ fn repeated_approval_keys_schedule_one_decision_until_confirmation() {
 }
 
 #[test]
+fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "first".into(),
+        ..Approval::default()
+    });
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let original = ui.paint_prompt();
+    ui.draft.set("y");
+    ui.key_read(KeyCode::Enter.into(), original).unwrap();
+    let response = finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.receive(response).unwrap();
+    assert_eq!(&*ui.draft, "y");
+    ui.key_read(KeyCode::Esc.into(), original).unwrap();
+    let retry = ui.paint_prompt();
+    assert_ne!(original, retry);
+    ui.key_read(KeyCode::Tab.into(), original).unwrap();
+    assert!(ui.deciding.is_none());
+    ui.key_read(KeyCode::Enter.into(), retry).unwrap();
+    assert_eq!(ui.deciding.as_deref(), Some("first"));
+}
+
+#[test]
+fn an_escape_denial_preserves_the_cursor_and_never_restores_decision_text() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "first".into(),
+        ..Approval::default()
+    });
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.draft.set("unfinished notes");
+    ui.key(KeyCode::Left.into()).unwrap();
+    let before = ui.draft.display(80);
+    let visible = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), visible).unwrap();
+    assert_eq!(ui.deciding.as_deref(), Some("first"));
+    assert_eq!(ui.draft.display(80), before);
+    ui.receive(finished.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert!(ui.deciding.is_none() && ui.retry_decision.is_none());
+    assert_eq!(ui.draft.display(80), before);
+}
+
+#[test]
+fn replay_reconciles_an_outstanding_decision_only_after_reaching_live() {
+    let app = test_app();
+    let approval = |id: &str| {
+        Some(Approval {
+            id: id.into(),
+            ..Approval::default()
+        })
+    };
+    for outcome in ["same", "settled", "failed", "replaced"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.approval = approval("new");
+        ui.deciding = Some("new".into());
+        ui.forget_history();
+        ui.approval = approval("historical");
+        ui.turn_ended(None).unwrap();
+        assert_eq!(ui.deciding.as_deref(), Some("new"));
+        if outcome == "failed" {
+            ui.failed(
+                &Error::Message("request failed during replay".into()),
+                Failure::Decision {
+                    target: "new".into(),
+                    draft: Some("yes".into()),
+                },
+            )
+            .unwrap();
+            assert!(ui.draft.is_empty());
+        }
+        ui.approval = match outcome {
+            "settled" => None,
+            "replaced" => approval("next"),
+            _ => approval("new"),
+        };
+        ui.go_live(None).unwrap();
+        assert_eq!(ui.deciding.as_deref(), (outcome == "same").then_some("new"));
+        assert_eq!(&*ui.draft, if outcome == "failed" { "yes" } else { "" });
+    }
+}
+
+#[test]
 fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
     use crossterm::event::KeyCode;
     use serde_json::json;
@@ -1317,10 +1409,10 @@ fn matching_decision_after_failure_clears_only_unchanged_recovered_decision_text
         });
         ui.failed(
             &Error::Message("response lost".into()),
-            Failure::Decision(RetryDraft {
+            Failure::Decision {
                 target: "approval".into(),
-                draft: "y".into(),
-            }),
+                draft: Some("y".into()),
+            },
         )
         .unwrap();
         if edited {
@@ -1435,10 +1527,10 @@ fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
     });
     ui.failed(
         &Error::Message("Connection refused".into()),
-        Failure::Decision(RetryDraft {
+        Failure::Decision {
             target: "approval".into(),
-            draft: "y".into(),
-        }),
+            draft: Some("y".into()),
+        },
     )
     .unwrap();
     let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":false,"reason":"the turn ended before a decision"}})).unwrap();
@@ -1454,22 +1546,24 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
         id: "new".into(),
         ..Approval::default()
     });
+    ui.deciding = Some("new".into());
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision(RetryDraft {
+        Failure::Decision {
             target: "old".into(),
-            draft: "y".into(),
-        }),
+            draft: Some("y".into()),
+        },
     )
     .unwrap();
     assert_eq!(&*ui.draft, "");
     assert_eq!(ui.approval.as_ref().unwrap().id, "new");
+    assert_eq!(ui.deciding.as_deref(), Some("new"));
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision(RetryDraft {
+        Failure::Decision {
             target: "new".into(),
-            draft: "n".into(),
-        }),
+            draft: Some("n".into()),
+        },
     )
     .unwrap();
     assert_eq!(&*ui.draft, "n");

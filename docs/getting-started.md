@@ -171,6 +171,8 @@ directory.
    you. The line above it reads `TOOL requests approval: EFFECT`. Type
    `y` or `yes` and press Enter to allow it. `n`, `no`, an empty line, or
    Esc denies it. Any other text is refused and kept as your draft.
+   While `deciding> ` is displayed, ev waits for confirmation. Repeated
+   Enter, Tab or Esc leaves the pending decision and any new draft alone.
 6. When the prompt changes to `answer [blank skips]> `, the model asked
    you a question. Type an option number, several numbers separated by
    commas when the question allows it, or an answer in your own words. An
