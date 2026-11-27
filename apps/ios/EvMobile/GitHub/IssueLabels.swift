@@ -36,8 +36,8 @@ extension ItemPage {
             guard current.item.number == number, current.viewer.canEditLabels, let names = current.item.labels else {
                 throw GitHubLabelError("Current labels could not be verified.")
             }
-            if let submission {
-                guard drafts.all[labelTarget]?.submission?.operation.id == submission.operation.id else {
+            if let submission, let kept = drafts.all[labelTarget]?.submission {
+                guard kept.operation.id == submission.operation.id else {
                     throw GitHubLabelError("The label changes were updated. Reopen Labels to check them.")
                 }
                 drafts.remove(labelTarget)
