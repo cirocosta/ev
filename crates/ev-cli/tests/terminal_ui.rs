@@ -488,6 +488,9 @@ def control():
     os.write(master, b'mine\r')
     wait(lambda: session(id)['controller'] != 'observer-qa', 'Enter on a draft takes control')
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
+    # the server can commit the claim before the client paints its new controller.
+    wait(lambda: re.search(r'\r\n  \[(?!observing)[^\]\r\n]+\]\r\n\r\n> mine', text(mark)),
+         'editable draft shown under the claimed controller')
     os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
 
@@ -915,7 +918,9 @@ def wait_for(predicate, label):
     raise AssertionError(label + '\nline=' + repr(line()) + '\nraw=' + repr(bytes(raw)))
 try:
     # The initial prompt is submitted only after replay is ready.
-    wait_for(lambda: requested.is_set() and 'fixture-visible' in raw.decode(errors='replace'), 'streamed status')
+    wait_for(lambda: requested.is_set() and y >= 2 and x == 2 and line() == '> '
+             and 'fixture-visible' in ''.join(rows[y-2])
+             and ''.join(rows[y-2]).endswith('OVERWRITE]'), 'complete streamed status and prompt')
     plain = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw)).decode(errors='replace')
     assert 'sample.txt' in plain and 'missing.txt' in plain, plain
     assert ('TOOL-PAYLOAD-MARKER' not in plain) == (presentation == 'compact'), plain
@@ -934,7 +939,8 @@ try:
     x %= 60
     rows = [part for row in rows for part in reflow(row, 60)]
     def assert_committed():
-        assert [''.join(row) for row in rows[:len(committed)]] == committed, 'committed rows changed'
+        actual = [''.join(row) for row in rows[:len(committed)]]
+        assert actual == committed, ('committed rows changed', committed, actual)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     os.kill(process.pid, signal.SIGWINCH)
     os.write(master, b'draft-marker')
