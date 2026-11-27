@@ -93,22 +93,22 @@ fn start(rig: &mut Rig, key: &SessionKey, path: &Path, route: &DirectoryRoute, w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_voice_admission_survives_tab_close_and_expires_after_viewer_quit() {
-    tokio::time::timeout(Duration::from_secs(40), lifecycle())
+    tokio::time::timeout(Duration::from_secs(40), Box::pin(lifecycle()))
         .await
         .expect("voice quit lifecycle");
 }
 
 async fn lifecycle() {
-    let root = Scratch::new();
-    let mut server = Server::start(&root, false).await;
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
     let client = server.client("create");
     let work = server.work();
     let id = blocking(move || create(&client, &work, 998)).await;
     let key = SessionKey::new("fixture", &id);
     let base = format!("/v1/sessions/{id}/voice/rooms");
-    let proxy = root.path("voice.sock");
+    let proxy = scratch.path("voice.sock");
     let listener = UnixListener::bind(&proxy).unwrap();
-    let wav = root.path("unattached.wav");
+    let wav = scratch.path("unattached.wav");
     let (route, _keep) = DirectoryRoute::staged();
     let mut first = Rig::new(calm(), 0);
     first.desk().open_session(&key);
