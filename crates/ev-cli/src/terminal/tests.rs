@@ -1505,14 +1505,20 @@ fn an_observer_lists_all_sessions_without_switching() {
     ui.live = true;
     ui.controller = "other".into();
     ui.args.set_remote("vm:".into());
-    ui.draft.set("/resume --all");
-    ui.send_line("/resume --all".into(), "queue").unwrap();
-    assert!(
-        !ui.transition,
-        "listing sessions must keep the current session"
-    );
-    assert_eq!(ui.controller, "other");
-    assert_eq!(ui.history, vec!["/resume --all"]);
+    for command in [
+        "/resume --all",
+        "/resume --search blue roads",
+        "/resume --all --search roads",
+    ] {
+        ui.draft.set(command);
+        ui.send_line(command.into(), "queue").unwrap();
+        assert!(
+            !ui.transition,
+            "listing sessions must keep the current session"
+        );
+        assert_eq!(ui.controller, "other");
+        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+    }
 }
 
 #[test]
