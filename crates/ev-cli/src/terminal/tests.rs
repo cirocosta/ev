@@ -32,11 +32,14 @@ fn test_app() -> App {
     }
 }
 fn accepted_input(ui: &mut Ui<'_>, text: &str) {
+    accepted_input_with_id(ui, "stable", text);
+}
+fn accepted_input_with_id(ui: &mut Ui<'_>, id: &str, text: &str) {
     let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
     if ui.state.last_seq == 0 {
         ui.apply_history(&first).unwrap();
     }
-    let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
+    let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":id,"mode":"queue","text":text}})).unwrap();
     ui.apply_history(&input).unwrap();
 }
 fn recorded_turn_endings(ui: &mut Ui<'_>, endings: &[(&str, &str)]) {
@@ -1798,10 +1801,13 @@ fn an_identical_message_from_another_client_stays_out_of_the_draft() {
     ui.send_line("same words".into(), "queue").unwrap();
     assert_ne!(ui.unconfirmed[0].0, "stable");
     accepted_input(&mut ui, "same words");
-    ui.event(event(serde_json::json!({
-        "seq":3, "time":"2026-10-23T00:00:00Z", "type":"discard",
-        "discard":{"input":"stable", "reason":"the server restarted before this input ran"}
-    })))
+    ui.event(
+        serde_json::from_value(serde_json::json!({
+            "seq":3, "time":"2026-10-23T00:00:00Z", "type":"discard",
+            "discard":{"input":"stable", "reason":"the server restarted before this input ran"}
+        }))
+        .unwrap(),
+    )
     .unwrap();
     assert!(ui.draft.is_empty(), "recovered another client's input");
 }
@@ -1821,15 +1827,19 @@ fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     ] {
         let mut ui = test_ui(&app);
         ui.live = live;
-        if sent {
-            ui.remember("words");
-        }
+        let id = if sent {
+            ui.submit("words", "queue").unwrap();
+            ui.unconfirmed[0].0.clone()
+        } else {
+            "other".into()
+        };
         if !controlling {
             ui.controller = "other".into();
         }
-        accepted_input(&mut ui, "words");
+        accepted_input_with_id(&mut ui, &id, "words");
         ui.draft.set(held);
-        ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":"stable","reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
+        ui.event(serde_json::from_value(serde_json::json!({"seq":3,"time":"2026-10-23T00:00:00Z","type":"discard","discard":{"input":id,"reason":"the server restarted before this input ran"}})).unwrap()).unwrap();
+        assert!(ui.queued_here.is_empty());
         assert_eq!(&*ui.draft, expected, "{live} {sent} {controlling} {held}");
         if !live {
             assert_eq!(

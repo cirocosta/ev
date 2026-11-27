@@ -16,7 +16,7 @@ use composer::{Pacer, Paint, PaintedPrompt};
 use editor::Draft;
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, Requests, RetryDraft};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -236,6 +236,8 @@ struct Ui<'a> {
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
     unconfirmed: Vec<(String, String)>,
+    /// Recorded input from this terminal, until delivery or discard.
+    queued_here: HashSet<String>,
     implementation_pending: bool,
     transition: bool,
     deciding: Option<String>,
@@ -420,6 +422,7 @@ impl<'a> Ui<'a> {
             state: ev_protocol::State::default(),
             retry_input: None,
             unconfirmed: Vec::new(),
+            queued_here: HashSet::new(),
             implementation_pending: false,
             transition: false,
             deciding: None,
@@ -880,6 +883,7 @@ impl<'a> Ui<'a> {
         // the next session never records the last one's lines.
         let note = self.unconfirmed_note();
         self.unconfirmed.clear();
+        self.queued_here.clear();
         if !note.is_empty() {
             let _ = self.print(note.trim_start());
         }
@@ -919,6 +923,9 @@ impl<'a> Ui<'a> {
         // an acknowledged retry is done; its text leaves an unchanged draft.
         let acknowledged = match event.kind.as_str() {
             "input" => event.input.as_ref().and_then(|input| {
+                if let Some(index) = self.unconfirmed.iter().position(|(id, _)| id == &input.id) {
+                    self.queued_here.insert(self.unconfirmed.remove(index).0);
+                }
                 if input.implementation.is_some() {
                     self.implementation_pending = false;
                 }
@@ -959,6 +966,13 @@ impl<'a> Ui<'a> {
             self.recover_draft("");
         }
         self.streamed.apply(event);
+        if let Some(message) = &event.message {
+            self.queued_here.remove(&message.input);
+        }
+        let sent_here = event
+            .discard
+            .as_ref()
+            .is_some_and(|discard| self.queued_here.remove(&discard.input));
         match (&event.discard, discarded) {
             // its turn retires a compaction request as it starts compacting;
             // any other reason means it never ran.
@@ -977,7 +991,9 @@ impl<'a> Ui<'a> {
                     &format!("ev: discarded {text:?}: {}", discard.reason),
                 ))?;
             }
-            (Some(discard), Some((text, false))) => self.input_discarded(&text, &discard.reason)?,
+            (Some(discard), Some((text, false))) => {
+                self.input_discarded(&text, &discard.reason, sent_here)?;
+            }
             _ => {}
         }
         if event.kind == ev_protocol::TYPE_COMPACT {
@@ -1006,6 +1022,8 @@ impl<'a> Ui<'a> {
             self.print_block(&line)?;
         }
         if first {
+            // a reset can replace the journal that recorded a pending input.
+            self.queued_here.retain(|id| self.state.seen(id));
             let pending = self.approval.as_ref().map(|approval| &approval.id);
             self.deciding.take_if(|id| Some(&*id) != pending);
             self.retry_decision
@@ -1105,12 +1123,8 @@ impl<'a> Ui<'a> {
 
     /// Says what will not run. Replay finds discards from long ago, and only
     /// the controller's own line is its to send again.
-    fn input_discarded(&mut self, text: &str, reason: &str) -> Result<()> {
-        if self.live
-            && self.draft.is_empty()
-            && self.controller == self.client.id()
-            && self.history.iter().any(|sent| sent == text)
-        {
+    fn input_discarded(&mut self, text: &str, reason: &str, sent_here: bool) -> Result<()> {
+        if self.live && self.draft.is_empty() && self.controller == self.client.id() && sent_here {
             self.recover_draft(text);
         }
         let text = replay::clip(text, 16 << 10);
