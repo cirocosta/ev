@@ -89,13 +89,16 @@ the local server has active work; finish it or use ev restart --force
 Only one server can own a state directory. A second `ev serve` on the
 same directory fails with `another ev server owns this state directory`.
 
-After you install a new build, the next command that uses the local
-server replaces a server of another build, but only when no session has
-active work. Otherwise the old server keeps running until you run
+After you install a new build, commands such as `ev resume ID` replace a
+local server of a different build only when no session has active work.
+Otherwise the old server keeps running until you run
 `ev restart`. Opening a viewer window with `ev view` never replaces the
 server, and neither does a build made from a checkout with uncommitted
 changes. A server that speaks another API version is not replaced either;
 the command fails and tells you to run `ev stop`.
+
+To watch during an upgrade, use `ev resume --observe ID`. It connects to
+the running server and leaves its build in place.
 
 A terminal client that is attached when the server stops prints
 `ev: disconnected: ...` and reconnects when a server answers again.
