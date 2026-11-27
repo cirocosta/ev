@@ -350,6 +350,11 @@ impl Ui<'_> {
     }
 
     pub(super) fn session_status(&self) -> String {
+        let freshness = match self.reconnect {
+            Reconnect::Disconnected => "ev: last known status (disconnected); draft kept\n",
+            Reconnect::Replaying => "ev: last known status (replaying); draft kept\n",
+            Reconnect::None => "",
+        };
         let settings = &self.state.session.settings;
         let usage = &self.state.usage;
         let mut place = super::place(&self.session);
@@ -358,7 +363,7 @@ impl Ui<'_> {
             place.push_str(pod.workspace(&self.session.cwd));
         }
         format!(
-            "Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
+            "{freshness}Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
             single_line(&self.session.id),
             displayed(self.args.get("remote"), "local"),
             single_line(&place),
@@ -569,18 +574,10 @@ impl Ui<'_> {
         match words.as_slice() {
             ["/help"] => self.print(&help())?,
             ["/status"] => {
-                let snapshot = self.session_status();
-                let phase = match self.reconnect {
-                    Reconnect::Disconnected => "disconnected",
-                    Reconnect::Replaying => "replaying",
-                    Reconnect::None => "",
-                };
-                if !phase.is_empty() {
-                    return self.print(&format!(
-                        "ev: last known status ({phase}); draft kept\n{snapshot}"
-                    ));
+                self.print(&self.session_status())?;
+                if self.reconnect != Reconnect::None {
+                    return Ok(());
                 }
-                self.print(&snapshot)?;
             }
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
