@@ -39,8 +39,14 @@ impl Draft {
         self.cursor = self.text.len();
     }
     pub fn insert(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.text.insert_str(self.cursor, &text);
+        if text.contains('\r') {
+            self.insert_exact(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        } else {
+            self.insert_exact(text);
+        }
+    }
+    fn insert_exact(&mut self, text: &str) {
+        self.text.insert_str(self.cursor, text);
         self.cursor = self.at_or_after(self.cursor + text.len());
     }
     fn boundary(&self, at: usize) -> GraphemeCursor {
@@ -116,7 +122,26 @@ impl Draft {
         self.cursor = self.at_or_after(start);
     }
 
-    pub fn edit(&mut self, key: KeyEvent) -> bool {
+    fn cut(&mut self, start: usize, end: usize) -> Option<String> {
+        if start == end {
+            return None;
+        }
+        let removed = self.text[start..end].to_owned();
+        self.erase(start, end);
+        Some(removed)
+    }
+
+    pub(super) fn edit_with_cut(&mut self, key: KeyEvent, last_cut: &mut String) {
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('y') {
+            if !last_cut.is_empty() {
+                self.insert_exact(last_cut);
+            }
+        } else if let Some(removed) = self.edit(key) {
+            *last_cut = removed;
+        }
+    }
+
+    fn edit(&mut self, key: KeyEvent) -> Option<String> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
@@ -138,18 +163,18 @@ impl Draft {
             KeyCode::End | KeyCode::Char('e') if ctrl || key.code == KeyCode::End => {
                 self.cursor = self.line_end();
             }
-            KeyCode::Backspace if alt => self.erase(self.word_left(), self.cursor),
+            KeyCode::Backspace if alt => return self.cut(self.word_left(), self.cursor),
             KeyCode::Backspace | KeyCode::Char('h') if ctrl || key.code == KeyCode::Backspace => {
                 self.erase(self.backspace_start(), self.cursor);
             }
             KeyCode::Delete | KeyCode::Char('d') if ctrl || key.code == KeyCode::Delete => {
                 self.erase(self.cursor, self.next());
             }
-            KeyCode::Char('d') if alt => self.erase(self.cursor, self.word_right()),
-            KeyCode::Char('w') if ctrl => self.erase(self.word_left(), self.cursor),
+            KeyCode::Char('d') if alt => return self.cut(self.cursor, self.word_right()),
+            KeyCode::Char('w') if ctrl => return self.cut(self.word_left(), self.cursor),
             KeyCode::Char('u') if ctrl => {
                 let start = self.line_start();
-                self.erase(
+                return self.cut(
                     if start == self.cursor {
                         self.previous()
                     } else {
@@ -160,7 +185,7 @@ impl Draft {
             }
             KeyCode::Char('k') if ctrl => {
                 let end = self.line_end();
-                self.erase(
+                return self.cut(
                     self.cursor,
                     if end == self.cursor { self.next() } else { end },
                 );
@@ -170,9 +195,9 @@ impl Draft {
                 self.insert("\n");
             }
             KeyCode::Char(character) if !ctrl && !alt => self.insert(&character.to_string()),
-            _ => return false,
+            _ => {}
         }
-        true
+        None
     }
 
     pub fn display(&self, width: usize) -> (String, usize) {
@@ -1124,6 +1149,37 @@ mod tests {
         draft.set("012345橋漢字");
         draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(draft.display(8), ("5橋漢字".to_owned(), 2));
+    }
+
+    #[test]
+    fn line_and_word_cuts_restore_the_exact_removed_bytes() {
+        let mut draft = Draft::default();
+        let mut cut = String::new();
+        let ctrl = |ch| key(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        let alt = |code| key(code, KeyModifiers::ALT);
+        for (text, cursor, chord, removed) in [
+            ("one\r\ntwo", 5, ctrl('u'), "\r\n"),
+            ("one\ntwo", 3, ctrl('k'), "\n"),
+            ("one two", 7, ctrl('w'), "two"),
+            ("old new", 3, alt(KeyCode::Char('d')), " new"),
+            ("old  新", 8, alt(KeyCode::Backspace), "新"),
+        ] {
+            draft.set(text);
+            draft.cursor = cursor;
+            draft.edit_with_cut(chord, &mut cut);
+            assert_eq!(cut, removed);
+            draft.edit_with_cut(ctrl('y'), &mut cut);
+            assert_eq!(&*draft, text);
+        }
+        draft.clear();
+        for code in [KeyCode::Backspace, KeyCode::Delete] {
+            draft.edit_with_cut(key(code, KeyModifiers::NONE), &mut cut);
+        }
+        draft.edit_with_cut(ctrl('u'), &mut cut);
+        assert_eq!(cut, "新");
+        draft.edit_with_cut(ctrl('y'), &mut cut);
+        draft.edit_with_cut(ctrl('y'), &mut cut);
+        assert_eq!(&*draft, "新新");
     }
 
     #[test]

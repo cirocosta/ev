@@ -1223,6 +1223,29 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
 }
 
 #[test]
+fn search_edits_share_the_cut_but_a_blocked_search_keeps_it_private() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("yes please");
+    ui.paste("yes");
+    ui.key(ctrl('u')).unwrap();
+    ui.key(ctrl('r')).unwrap();
+    ui.key(ctrl('y')).unwrap();
+    assert!(ui.status(80).contains("yes please"));
+    ui.approval = Some(Approval::default());
+    ui.key(ctrl('u')).unwrap();
+    ui.key(ctrl('y')).unwrap();
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "yes");
+    ui.key(KeyCode::Esc.into()).unwrap();
+    ui.key(ctrl('y')).unwrap();
+    assert_eq!(&*ui.draft, "yes");
+    assert!(ui.deciding.is_none());
+}
+
+#[test]
 fn the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);

@@ -202,8 +202,9 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-Z | Suspends the client, as in a shell. |
 | Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
 | Ctrl-Home, Ctrl-End | Moves to the start or end of the whole draft. |
-| Ctrl-W | Deletes the word before the cursor. |
-| Ctrl-U, Ctrl-K | Deletes to the start or end of the current line. At that boundary, deletes the adjacent newline to join the lines. |
+| Ctrl-W or Alt-Backspace, Alt-D | Cuts the word before or after the cursor. |
+| Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
+| Ctrl-Y | Inserts the last cut at the cursor. The draft and history search share one cut buffer in this running client. |
 
 When no turn runs, Enter and Tab do the same thing: they start a turn. A
 message can hold at most 1 MB of text.

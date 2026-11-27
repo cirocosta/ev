@@ -117,7 +117,7 @@ impl Ui<'_> {
             }
             _ => {
                 let before = search.query.len();
-                search.query.edit(key);
+                search.query.edit_with_cut(key, &mut self.last_cut);
                 if search.query.len() != before {
                     search.latest(self);
                 }
