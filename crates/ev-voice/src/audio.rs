@@ -141,3 +141,5 @@ mod tests {
     }
 }
 pub mod device;
+mod microphone;
+pub use microphone::{MicrophoneLease, room_owns_microphone};
