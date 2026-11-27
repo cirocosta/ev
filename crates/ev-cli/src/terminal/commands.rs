@@ -4,7 +4,7 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
-use super::{Envelope, ForkAttempt, SettingsNotice, Ui, Update, replies};
+use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
 use crate::selection::single_line;
 use crate::{Error, Result};
 
@@ -239,6 +239,16 @@ impl Ui<'_> {
                 .print("ev: changing sessions; your draft is kept until the target is confirmed");
         }
         if !self.live {
+            if text.trim_end() == "/status" {
+                let phase = if self.reconnect == Reconnect::Disconnected {
+                    "disconnected"
+                } else {
+                    "replaying"
+                };
+                return self.print(&format!(
+                    "ev: {phase}; full session status pending; draft kept"
+                ));
+            }
             return self.print("ev: waiting for session replay; draft kept");
         }
         let words = text.split_whitespace().collect::<Vec<_>>();
@@ -558,7 +568,20 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] => self.print(&help())?,
-            ["/status"] => self.print(&self.session_status())?,
+            ["/status"] => {
+                let snapshot = self.session_status();
+                let phase = match self.reconnect {
+                    Reconnect::Disconnected => "disconnected",
+                    Reconnect::Replaying => "replaying",
+                    Reconnect::None => "",
+                };
+                if !phase.is_empty() {
+                    return self.print(&format!(
+                        "ev: last known status ({phase}); draft kept\n{snapshot}"
+                    ));
+                }
+                self.print(&snapshot)?;
+            }
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();

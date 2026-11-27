@@ -94,7 +94,7 @@ impl Ui<'_> {
     /// The line above the prompt: streamed text, or what the session is doing.
     pub(super) fn status(&self, columns: usize) -> String {
         // what was running is unknown: recovery ends a turn the server lost.
-        if self.disconnected {
+        if self.reconnect == super::Reconnect::Disconnected {
             return "[disconnected] ".into();
         }
         let observing = self.controller != self.client.id();

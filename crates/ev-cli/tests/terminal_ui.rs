@@ -244,6 +244,11 @@ fn only_enter_on_a_draft_takes_control() {
 }
 
 #[test]
+fn status_stays_local_and_labels_a_disconnected_or_replaying_snapshot() {
+    client_notice_case("status_freshness");
+}
+
+#[test]
 fn a_lost_server_is_one_line_per_outage_and_is_left_for_others_to_restart() {
     client_notice_case("outage");
 }
@@ -454,6 +459,76 @@ def control():
     wait(lambda: 'send the draft' in text(mark), 'taking control said')
     os.write(master, b'\x03/quit\r')
     ended(process, 'quit')
+
+def status_freshness():
+    import socketserver
+    process = client()
+    wait(lambda: 'ev session' in text() and session(session_id())['status'] == 'idle', 'new session')
+    sid = session_id()
+    path = '/v1/sessions/'+sid
+    request('POST', path+'/commands', {'type':'control.claim'})
+    wait(lambda: '[observing]' in text(), 'observer owns the running client')
+    assert session(sid)['controller'] == 'observer-qa'
+    server.kill()
+    server.wait()
+    wait(lambda: '[disconnected]' in text(), 'lost the follow')
+    # Hold the normal follow reconnect before the headers, then before the live
+    # frame. Record every request to distinguish it from a /status round trip.
+    headers, live, finish = (threading.Event() for _ in range(3))
+    requests = []
+    class Follow(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_GET(self):
+            requests.append((self.command, self.path))
+            if self.command != 'GET' or not self.path.startswith(path+'/events?after='):
+                self.send_error(404)
+                return
+            if not headers.wait(15):
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/x-ndjson')
+            self.end_headers()
+            self.wfile.write(json.dumps({'type':'ping'}).encode()+b'\n')
+            if live.wait(15):
+                frame = {'type':'live', 'time':'2026-11-13T00:00:00Z', 'live':{'text':'caught-up-marker'}}
+                self.wfile.write(json.dumps(frame).encode()+b'\n')
+                finish.wait(15)
+        do_POST = do_GET
+    sock = root+'/state/ev.sock'
+    if os.path.exists(sock):
+        os.unlink(sock)
+    with socketserver.ThreadingUnixStreamServer(sock, Follow) as peer:
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        try:
+            wait(lambda: len(requests) == 1, 'normal follow reconnect')
+            for phase, keys in [('disconnected', b'/status\r'), ('replaying', b'\r')]:
+                mark = len(raw)
+                if phase == 'replaying':
+                    headers.set()
+                    wait(lambda: 'ev: reconnected' in text(mark), 'follow headers')
+                os.write(master, keys)
+                label = 'last known status ('+phase+'); draft kept'
+                wait(lambda: label in text(mark) and '> /status' in text(mark).partition(label)[2], phase+' kept draft')
+                assert 'Session  '+sid in text(mark), text(mark)
+            mark = len(raw)
+            live.set()
+            wait(lambda: '[observing; caught-up-marker]' in text(mark), 'live observer again')
+            mark = len(raw)
+            os.write(master, b'\r')
+            wait(lambda: 'Reported tokens (ended turns)' in text(mark), 'current snapshot')
+            assert 'last known' not in text(mark), text(mark)
+            os.write(master, b'/quit\r')
+            ended(process, 'quit after current status cleared the draft')
+            assert len(requests) == 1 and requests[0][0] == 'GET', requests
+        finally:
+            headers.set()
+            live.set()
+            finish.set()
+            peer.shutdown()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 def outage():
     start = len(raw)

@@ -316,7 +316,7 @@ fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
     let mut ui = test_ui(&app);
     ui.turn = "turn".into();
     assert!(ui.departure().contains("keeps running"));
-    ui.disconnected = true;
+    ui.reconnect = Reconnect::Disconnected;
     let departure = ui.departure();
     assert!(departure.contains("unreachable"), "{departure}");
     assert!(!departure.contains("keeps running"), "{departure}");
@@ -384,7 +384,7 @@ fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
     assert_eq!(ui.status(80), "[waiting for model] ");
-    ui.disconnected = true;
+    ui.reconnect = Reconnect::Disconnected;
     assert_eq!(ui.status(80), "[disconnected] ");
 }
 

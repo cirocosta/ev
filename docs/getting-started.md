@@ -212,7 +212,7 @@ with a space to send it as text instead.
 | Command | Effect |
 | --- | --- |
 | `/help` | Lists keys and commands. |
-| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
+| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. During a disconnect or reconnect, the snapshot is labeled as last known and the command stays in the draft for another check. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |

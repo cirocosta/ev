@@ -176,6 +176,14 @@ impl Drop for Reader {
 const OBSERVING: &str =
     "ev: another client controls this session; Enter on a draft takes control and keeps the draft";
 
+/// An interrupted follow is current again only after its next live frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reconnect {
+    None,
+    Disconnected,
+    Replaying,
+}
+
 #[allow(clippy::struct_excessive_bools)] // independent display, lifecycle, and watcher state.
 struct Ui<'a> {
     app: &'a App,
@@ -204,7 +212,7 @@ struct Ui<'a> {
     live: bool,
     done: bool,
     closed: bool,
-    disconnected: bool,
+    reconnect: Reconnect,
     voice_disconnected: bool,
     generation: u64,
     stream: stream::Stream,
@@ -383,7 +391,7 @@ impl<'a> Ui<'a> {
             live: false,
             done: false,
             closed: false,
-            disconnected: false,
+            reconnect: Reconnect::None,
             voice_disconnected: false,
             generation: 0,
             stream,
@@ -433,7 +441,7 @@ impl<'a> Ui<'a> {
             } else {
                 format!("ev: your unsent draft:\n{}", unsent.join("\n\n"))
             }
-        } else if self.disconnected {
+        } else if self.reconnect == Reconnect::Disconnected {
             // what was running is unknown: recovery ends a turn the server lost.
             format!(
                 "ev: detached; the server is unreachable; try {resume} to return{}",
@@ -667,7 +675,8 @@ impl<'a> Ui<'a> {
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _)) => return Ok(Paint::Now),
-            Update::Follow(Signal::Connected) if std::mem::take(&mut self.disconnected) => {
+            Update::Follow(Signal::Connected) if self.reconnect == Reconnect::Disconnected => {
+                self.reconnect = Reconnect::Replaying;
                 self.print("ev: reconnected")?;
             }
             Update::Terminal(_) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
@@ -735,7 +744,8 @@ impl<'a> Ui<'a> {
                 self.acknowledge_settings()?;
             }
             Update::Follow(Signal::Lost(error)) => {
-                if !std::mem::replace(&mut self.disconnected, true) {
+                if self.reconnect != Reconnect::Disconnected {
+                    self.reconnect = Reconnect::Disconnected;
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
                         "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
@@ -802,6 +812,7 @@ impl<'a> Ui<'a> {
             self.fork_attempt = None;
         }
         self.transition = false;
+        self.reconnect = Reconnect::None;
         self.retry_decision = None;
         self.retry_reply = None;
         self.generation += 1;
@@ -920,6 +931,7 @@ impl<'a> Ui<'a> {
     }
 
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
+        self.reconnect = Reconnect::None;
         if let Some(live) = live {
             // a restarted server names no controller and takes anyone's action,
             // so an observer stays one, and does not act for whoever held control.
