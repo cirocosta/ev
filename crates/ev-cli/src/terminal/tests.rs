@@ -1,3 +1,4 @@
+mod queue_edit;
 mod resume_search;
 
 use super::composer::stream_preview;
@@ -1757,52 +1758,6 @@ fn an_observer_can_read_the_recorded_input_queue() {
         assert_eq!(ui.history.last().map(String::as_str), Some(command));
         assert_eq!(ui.controller, "other");
     }
-}
-
-#[test]
-fn editing_a_queued_message_waits_for_the_exact_journal_discard() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    ui.live = true;
-    let (reports, updates) = mpsc::sync_channel(4);
-    ui.requests = Requests::new(reports, ui.current_generation.clone());
-    let (client, worker) = one_command("200 OK", "{}", None);
-    ui.client = client;
-    let target = "a".repeat(32);
-    ui.queued_here.insert(target.clone());
-    accepted_input_with_id(&mut ui, &target, "/quit");
-    // another terminal queued the same words after our target.
-    ui.event(
-        serde_json::from_value(serde_json::json!({
-            "seq":3,"time":"2026-10-23T00:00:00Z","type":"input",
-            "input":{"id":"foreign","text":"/quit","mode":"queue"}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    ui.draft.set("/queue edit");
-    ui.send_line("/queue edit".into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, "");
-    let sent = worker.join().unwrap();
-    assert_eq!(
-        sent,
-        serde_json::json!({"type":"input.discard","input":target})
-    );
-    ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
-        .unwrap();
-    assert_eq!(&*ui.draft, "", "the HTTP receipt cannot recover a message");
-    assert_eq!(ui.state.queue().len(), 2);
-    ui.event(
-        serde_json::from_value(serde_json::json!({
-            "seq":4,"time":"2026-10-23T00:00:00Z","type":"discard",
-            "discard":{"input":target,"reason":"discarded by user"}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(&*ui.draft, "//quit");
-    assert_eq!(ui.state.queue().len(), 1);
-    assert_eq!(ui.state.queue()[0].id, "foreign");
 }
 
 #[test]
