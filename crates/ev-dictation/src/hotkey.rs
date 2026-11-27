@@ -65,6 +65,10 @@ pub struct HoldDetector {
 
 impl HoldDetector {
     pub fn on_key(&mut self, event: KeyEvent) -> Decision {
+        self.on_key_when(event, || !ev_voice::audio::room_owns_microphone())
+    }
+
+    fn on_key_when(&mut self, event: KeyEvent, can_start: impl FnOnce() -> bool) -> Decision {
         match event {
             KeyEvent::Down {
                 keycode: sys::KEY_SPACE,
@@ -74,7 +78,7 @@ impl HoldDetector {
                 keycode: sys::KEY_SPACE,
                 is_repeat: false,
                 flags,
-            } if left_option_only(flags) => {
+            } if left_option_only(flags) && can_start() => {
                 self.holding = true;
                 self.space_swallowed = true;
                 Decision::swallow(Gesture::Start)
@@ -479,6 +483,22 @@ pub(crate) mod tests {
             detector.on_key(down(sys::KEY_SPACE, LEFT)),
             Decision::swallow(Gesture::Start)
         );
+    }
+
+    #[test]
+    fn a_voice_room_leaves_the_hotkey_to_the_frontmost_app() {
+        let mut detector = HoldDetector::default();
+        for event in [
+            down(sys::KEY_SPACE, LEFT),
+            repeat(sys::KEY_SPACE, LEFT),
+            up(sys::KEY_SPACE),
+        ] {
+            assert_eq!(detector.on_key_when(event, || false), Decision::PASS);
+        }
+        started(&mut detector);
+        // a call that wins a race after the swallowed press must leave its
+        // matching release swallowed. the worker arbitrates the actual lease.
+        assert!(detector.on_key_when(up(sys::KEY_SPACE), || false).swallow);
     }
 
     #[test]
