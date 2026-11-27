@@ -36,7 +36,7 @@ public extension GitHub {
         public var server: String
         public var repository: String
         /// `comment`, `reply`, `line-comment`, `edit-item`, `edit-comment`,
-        /// `new-issue`, `new-pull`.
+        /// `new-issue`, `new-pull`, `review`.
         public var purpose: String
         public var kind: Kind?
         public var number: Int?
@@ -44,18 +44,20 @@ public extension GitHub {
         /// A comment on a line of the diff: where it goes. Each line keeps
         /// its own draft.
         public var anchor: Anchor?
+        public var account: String?
 
         public init(
             server: URL, repository: Repository, purpose: String, kind: Kind? = nil, number: Int? = nil,
-            commentId: Int? = nil, anchor: Anchor? = nil
+            commentId: Int? = nil, anchor: Anchor? = nil, account: String? = nil
         ) {
             self.server = server.absoluteString
-            self.repository = repository.fullName
+            self.repository = purpose == "review" ? repository.fullName.lowercased() : repository.fullName
             self.purpose = purpose
             self.kind = kind
             self.number = number
             self.commentId = commentId
             self.anchor = anchor
+            self.account = account
         }
     }
 
@@ -105,6 +107,8 @@ public extension GitHub {
         public var pullBase: String?
         public var pullIsDraft: Bool?
         public var pullLabels: [String]?
+        public var reviewHead: String?
+        public var reviewEvent: String?
         /// A verified pull request whose requested labels did not all land.
         public var createdPull: Receipt?
         public var pullLabelNotice: String?
@@ -244,6 +248,18 @@ public extension GitHub {
             }
             switch status.phase {
             case "applied":
+                if submission.operation.kind == "review.create" {
+                    let states = ["COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"]
+                    guard let receipt = status.receipt, let id = receipt.id, id > 0,
+                          receipt.number == target.number, receipt.repository?.lowercased() == target.repository,
+                          let user = receipt.userId, user > 0,
+                          let commit = submission.operation.commitId, receipt.commitId == commit,
+                          let expected = states[submission.operation.event ?? ""], receipt.state == expected
+                    else {
+                        self.submission?.outcome = .unknown("The owner did not return a verified review receipt.")
+                        return false
+                    }
+                }
                 if submission.operation.kind == "pull.create", submission.operation.labels?.isEmpty == false {
                     guard let receipt = status.receipt, let number = receipt.number, number > 0 else { return false }
                     if labelSteps.isEmpty || labelSteps.contains(where: { $0.phase != "applied" }) {
@@ -279,6 +295,10 @@ public extension GitHub {
         /// an earlier write changes nothing.
         public mutating func failed(_ error: Error, operation id: String) {
             guard let submission, submission.operation.id == id else { return }
+            if submission.operation.kind == "review.create" {
+                self.submission?.outcome = .unknown("Could not verify the outcome. Check status on the original owner.")
+                return
+            }
             // only the answer to the send itself can refuse it. Once the
             // outcome is unknown, a 403 or 404 is about the lookup, and the
             // write keeps its id and its warning.
