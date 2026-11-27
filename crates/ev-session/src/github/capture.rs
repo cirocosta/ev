@@ -9,7 +9,7 @@ use super::{Access, Service, comment, review, strip_marker, text, user};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Pages read from each kind of discussion; a longer one fails the capture
 /// rather than record part of it.
@@ -115,7 +115,7 @@ impl Service {
         let conversation: Vec<Value> = comments.iter().map(|c| comment(c, "")).collect();
         let reviews = json!({
             "reviews": reviews.iter().map(review).collect::<Vec<_>>(),
-            "threads": threads(&inline, "", resolution.as_deref().unwrap_or_default()),
+            "threads": threads(&inline, "", resolution.as_deref().unwrap_or_default(), false),
         });
         let pretty = |value: &Value| serde_json::to_vec_pretty(value).unwrap_or_default();
         Ok(Captured {
@@ -176,50 +176,128 @@ impl Service {
     /// Whether each review thread is resolved and outdated, by the id of
     /// its first comment. REST does not say; GraphQL does. None when it
     /// could not be read: the threads then say their resolution is unknown.
-    pub(super) async fn resolution(
-        &self,
-        access: &Access,
-        number: u64,
-    ) -> Option<Vec<(u64, bool, bool)>> {
+    pub(super) async fn resolution(&self, access: &Access, number: u64) -> Option<Vec<Resolution>> {
         let path = super::graphql_path(&access.settings);
-        let query = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
+        let modern = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id viewerCanResolve viewerCanUnresolve isResolved isOutdated comments(first:1){nodes{fullDatabaseId}}}}}}}";
+        let legacy = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
+        let mut query = modern;
         let mut found = Vec::new();
-        let mut after = Value::Null;
+        let mut after = None::<String>;
+        let mut cursors = std::collections::HashSet::new();
         for _ in 0..10 {
             let body = json!({"query": query, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
             let answer = self
                 .request(&access.settings, Method::POST, path, &[], Some(&body))
                 .await
                 .ok()?;
+            if query == modern
+                && undefined_field(&answer.body, "PullRequestReviewComment", "fullDatabaseId")
+            {
+                query = legacy;
+                found.clear();
+                after = None;
+                cursors.clear();
+                continue;
+            }
             if !answer.status.is_success() || answer.body.get("errors").is_some() {
                 return None;
             }
             let threads = &answer.body["data"]["repository"]["pullRequest"]["reviewThreads"];
             for node in threads["nodes"].as_array()? {
-                let first = node["comments"]["nodes"][0]["databaseId"].as_u64()?;
-                found.push((
-                    first,
-                    node["isResolved"].as_bool().unwrap_or(false),
-                    node["isOutdated"].as_bool().unwrap_or(false),
-                ));
+                let first = &node["comments"]["nodes"][0];
+                let root = if query == legacy {
+                    first["databaseId"].as_u64()?
+                } else {
+                    full_database_id(&first["fullDatabaseId"])?
+                };
+                found.push(Resolution {
+                    root,
+                    resolved: node["isResolved"].as_bool()?,
+                    outdated: node["isOutdated"].as_bool().unwrap_or(false),
+                    target: (query == modern).then(|| resolution_target(node)).flatten(),
+                });
             }
-            if threads["pageInfo"]["hasNextPage"] != true {
+            let page = &threads["pageInfo"];
+            if !page["hasNextPage"].as_bool()? {
                 return Some(found);
             }
-            after = threads["pageInfo"]["endCursor"].clone();
+            let cursor = page["endCursor"].as_str()?;
+            if cursor.trim().is_empty()
+                || cursor.chars().any(char::is_control)
+                || !cursors.insert(cursor.to_owned())
+            {
+                return None;
+            }
+            after = Some(cursor.to_owned());
         }
         None
     }
 }
 
+pub(super) struct Resolution {
+    root: u64,
+    resolved: bool,
+    outdated: bool,
+    target: Option<Value>,
+}
+
+pub(super) fn full_database_id(value: &Value) -> Option<u64> {
+    let id = match value.as_str() {
+        Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u64>().ok()?
+        }
+        _ => value.as_u64()?,
+    };
+    (id > 0 && id <= i64::MAX as u64).then_some(id)
+}
+
+pub(super) fn valid_thread_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control)
+}
+
+fn resolution_target(node: &Value) -> Option<Value> {
+    let id = node["id"].as_str().filter(|id| valid_thread_id(id))?;
+    Some(
+        json!({"thread_id": id, "viewer_can_resolve": node["viewerCanResolve"] == true, "viewer_can_unresolve": node["viewerCanUnresolve"] == true}),
+    )
+}
+
+pub(super) fn undefined_field(body: &Value, parent: &str, field: &str) -> bool {
+    body["data"].is_null()
+        && body["errors"].as_array().is_some_and(|errors| {
+            errors.len() == 1
+                && errors[0]["extensions"]["code"] == "undefinedField"
+                && errors[0]["extensions"]["typeName"] == parent
+                && errors[0]["extensions"]["fieldName"] == field
+        })
+}
+
 /// Inline review comments as threads: a first comment and its replies,
 /// with the file, side and lines it is anchored to, the commit it was
 /// written on, and whether the anchor is outdated or the thread resolved.
-pub(crate) fn threads(
+pub(super) fn threads(
     inline: &[Value],
     login: &str,
-    resolution: &[(u64, bool, bool)],
+    resolution: &[Resolution],
+    live: bool,
 ) -> Vec<Value> {
+    let mut by_root = HashMap::with_capacity(resolution.len());
+    let mut by_thread_id = HashMap::new();
+    for row in resolution {
+        // keep the first state for display, but never offer an ambiguous target.
+        by_root
+            .entry(row.root)
+            .and_modify(|(_, unique)| *unique = false)
+            .or_insert((row, true));
+        if live
+            && let Some(id) = row
+                .target
+                .as_ref()
+                .and_then(|target| target["thread_id"].as_str())
+        {
+            *by_thread_id.entry(id).or_insert(0usize) += 1;
+        }
+    }
     let mut threads: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
     for row in inline {
         let id = row["id"].as_u64().unwrap_or_default();
@@ -234,10 +312,11 @@ pub(crate) fn threads(
                 .iter()
                 .find(|row| row["id"].as_u64() == Some(root))
                 .or(rows.first())?;
-            let known = resolution.iter().find(|(id, _, _)| *id == root);
+            let known = by_root.get(&root);
+            let state = known.map(|(row, _)| *row);
             // REST leaves out the line of an anchor the head no longer has.
-            let outdated = known.map_or(first["line"].is_null(), |(_, _, outdated)| *outdated);
-            Some(json!({
+            let outdated = state.map_or(first["line"].is_null(), |row| row.outdated);
+            let mut thread = json!({
                 "id": root,
                 "path": first["path"],
                 "side": first["side"],
@@ -247,14 +326,25 @@ pub(crate) fn threads(
                 "commit_id": first["commit_id"],
                 "original_commit_id": first["original_commit_id"],
                 "outdated": outdated,
-                "resolved": known.map(|(_, resolved, _)| *resolved),
+                "resolved": state.map(|row| row.resolved),
                 "html_url": first["html_url"],
                 "comments": rows.iter().map(|row| {
                     let mut c = comment(row, login);
                     c["diff_hunk"] = row["diff_hunk"].clone();
                     c
                 }).collect::<Vec<_>>(),
-            }))
+            });
+            if live
+                && let Some((row, true)) = known
+                && first["id"].as_u64() == Some(root)
+                && first["in_reply_to_id"].is_null()
+                && let Some(target) = row.target.as_ref()
+                && let Some(id) = target["thread_id"].as_str()
+                && by_thread_id.get(id) == Some(&1)
+            {
+                thread["resolution_target"] = target.clone();
+            }
+            Some(thread)
         })
         .collect()
 }
@@ -262,6 +352,82 @@ pub(crate) fn threads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_threads() -> (Vec<Value>, Vec<Resolution>) {
+        let inline = (1..=1000)
+            .map(|id| json!({"id":id,"path":"src.rs","line":3}))
+            .chain([json!({"id":1001,"in_reply_to_id":1})])
+            .collect();
+        let row = |root, id: String, resolved| Resolution {
+            root,
+            resolved,
+            outdated: resolved,
+            target: resolution_target(
+                &json!({"id":id,"viewerCanResolve":true,"viewerCanUnresolve":true}),
+            ),
+        };
+        let mut resolution: Vec<_> = (1..=1000)
+            .map(|root| row(root, format!("thread-{root}"), true))
+            .collect();
+        resolution.push(row(1, "extra-root".into(), false));
+        resolution.push(row(1002, "thread-2".into(), false));
+        (inline, resolution)
+    }
+
+    #[test]
+    fn large_join_never_exports_ambiguous_targets() {
+        let (inline, resolution) = synthetic_threads();
+        let live = threads(&inline, "owner", &resolution, true);
+        let captured = threads(&inline, "owner", &resolution, false);
+        assert_eq!(live.len(), 1000);
+        assert_eq!(live[0]["id"], 1);
+        assert_eq!(live[0]["comments"][1]["id"], 1001);
+        for (index, (mut thread, captured)) in live.into_iter().zip(captured).enumerate() {
+            let target = thread.as_object_mut().unwrap().remove("resolution_target");
+            if index < 2 {
+                assert!(target.is_none(), "ambiguous root {}", index + 1);
+            } else {
+                assert_eq!(target.unwrap()["viewer_can_unresolve"], true);
+            }
+            assert_eq!(thread["resolved"], true);
+            assert_eq!(thread["outdated"], true);
+            assert_eq!(thread, captured);
+        }
+    }
+
+    #[test]
+    fn full_database_id_is_exact_and_positive() {
+        for text in [
+            "3123456789",
+            "\"3123456789\"",
+            "9223372036854775807",
+            "\"9223372036854775807\"",
+        ] {
+            let value = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                full_database_id(&value),
+                Some(text.trim_matches('"').parse().unwrap())
+            );
+        }
+        for text in [
+            "0",
+            "-1",
+            "1.0",
+            "1e0",
+            "\"+1\"",
+            "\" 1\"",
+            "\"\"",
+            "null",
+            "9223372036854775808",
+            "\"9223372036854775808\"",
+        ] {
+            assert_eq!(
+                full_database_id(&serde_json::from_str(text).unwrap()),
+                None,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn pull_addresses_must_use_the_configured_host() {
@@ -292,7 +458,17 @@ mod tests {
             json!({"id": 2, "in_reply_to_id": 1, "body": "reply"}),
             json!({"id": 3, "path": "b.rs", "line": 9, "body": "new"}),
         ];
-        let threads = threads(&inline, "", &[(3, true, false)]);
+        let threads = threads(
+            &inline,
+            "",
+            &[Resolution {
+                root: 3,
+                resolved: true,
+                outdated: false,
+                target: None,
+            }],
+            false,
+        );
         assert_eq!(threads.len(), 2);
         assert_eq!(threads[0]["outdated"], true);
         assert_eq!(threads[0]["resolved"], Value::Null);

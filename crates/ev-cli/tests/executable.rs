@@ -147,6 +147,61 @@ fn command_help_shows_only_the_requested_topic_offline() {
 }
 
 #[test]
+fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        String::from_utf8(checked(command(dir.path()).args(args).output().unwrap()).stdout).unwrap()
+    };
+    let overview = run(&["--help"]);
+    assert_eq!(overview, run(&["help"]));
+    assert_eq!(overview, run(&["-h"]));
+    let physical_rows: usize = overview
+        .lines()
+        .map(|line| line.len().div_ceil(80).max(1))
+        .sum();
+    assert!(
+        physical_rows <= 23,
+        "root help occupies {physical_rows} rows at 80 columns"
+    );
+    assert!(overview.contains("ev resume last"));
+    assert!(overview.contains("ev help flags"));
+    assert!(overview.contains("ev help --all"));
+    let reference = run(&["help", "--all"]);
+    assert_eq!(reference, include_str!("../src/usage.txt"));
+    let flags = run(&["help", "flags"]);
+    assert_eq!(
+        flags,
+        &reference[reference.find("Session flags:").unwrap()..]
+    );
+    assert!(flags.contains("--input NAME="));
+    assert!(flags.contains("--permissions"));
+    assert!(!flags.contains("ev serve"));
+    let groups = overview
+        .split_once("\nCommands:\n")
+        .unwrap()
+        .1
+        .split_once("\n\n")
+        .unwrap()
+        .0;
+    let mut indexed: Vec<_> = groups
+        .lines()
+        .flat_map(|row| row.split_whitespace().skip(1))
+        .collect();
+    indexed.sort_unstable();
+    let mut public: Vec<_> = reference
+        .lines()
+        .filter_map(|row| row.strip_prefix("  ev ")?.split_whitespace().next())
+        .filter(|name| !name.starts_with('['))
+        // help has a footer of its own in the full reference.
+        .chain(["help"])
+        .collect();
+    public.sort_unstable();
+    public.dedup();
+    assert_eq!(indexed, public);
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn closed_stdout_ends_output_quietly() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
@@ -154,6 +209,8 @@ fn closed_stdout_ends_output_quietly() {
         &["version"],
         &["stop", "--help"],
         &["help", "show"],
+        &["help", "flags"],
+        &["help", "--all"],
     ] {
         // a reader that is gone before ev writes makes every write fail.
         let (reader, writer) = std::io::pipe().unwrap();
@@ -548,6 +605,7 @@ fn prompt_text_is_never_answered_with_help() {
     // these are prompts, so they reach for the server this state refuses.
     for args in [
         &["help", "me", "fix", "this"][..],
+        &["help", "flags", "for", "this", "command"],
         &["version", "of", "node"],
         &["ask", "--", "-h"],
         &["remove"],
