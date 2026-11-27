@@ -668,6 +668,12 @@ impl Manager {
             if cancelled() {
                 return Err(SessionError::unavailable("volume composition cancelled"));
             }
+            #[cfg(test)]
+            tests::BEFORE_PUBLISH.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook(&staged.data());
+                }
+            });
             if pod.is_none() {
                 ownership = staged
                     .publish_session(id, text(description, "incarnation"))
