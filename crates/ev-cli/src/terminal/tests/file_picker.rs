@@ -132,17 +132,53 @@ fn late_workspace_success_or_error_cannot_change_a_reopened_picker() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (mut ui, listener, replies) = fixture(&app, dir.path());
-        ui.draft.set("parked");
-        let req = query(&mut ui, &listener);
+        ui.args.set_remote("vm:".into());
+        ui.draft.set("left  right");
+        key(&mut ui, KeyCode::Home);
+        for _ in 0..5 {
+            key(&mut ui, KeyCode::Right);
+        }
+        let first = query(&mut ui, &listener);
         key(&mut ui, KeyCode::Esc);
+        ui.paste("new ");
+        let parked = ui.draft.display(60);
         open(&mut ui);
-        ui.paste("second query");
-        let second = ui.paint_prompt();
-        respond(req, status, body);
+        ui.paste("second");
+        key(&mut ui, KeyCode::Enter);
+        let loading = ui.paint_prompt();
+        assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "searching…");
+        // B is admitted, but the normal worker is still reading A's response.
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        respond(first, status, body);
+        let late = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(late.update, Update::FileMatches(_, _)));
+        ui.receive(late).unwrap();
+        assert_eq!(ui.paint_prompt(), loading);
+        assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "searching…");
+        assert_eq!(ui.draft.display(60), parked);
+
+        let second = crate::test_http::accept(&listener, "GET /v1/sessions/abc/files/all");
+        let path = format!("{}second café 雪.txt", "長い/".repeat(84));
+        respond(
+            second,
+            "200 OK",
+            &serde_json::json!({"files":[path],"truncated":false}).to_string(),
+        );
         ui.receive(drained(&ui, &listener, &replies)).unwrap();
-        assert_eq!(ui.paint_prompt(), second);
-        assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "second query");
-        assert_eq!(&*ui.draft, "parked");
+        let row = ui.file_picker.as_ref().unwrap().layout(36, 1);
+        assert!(row.draft.ends_with("second café 雪.txt"));
+        assert!(row.draft.len() < path.len());
+        key(&mut ui, KeyCode::Enter);
+        ui.paste("!");
+        assert_eq!(&*ui.draft, format!("left new {path}! right"));
+        assert_eq!(ui.controller, "other");
+        ui.reporter()(Update::Print("done".into()));
+        assert!(
+            matches!(drained(&ui, &listener, &replies).update, Update::Print(text) if text == "done")
+        );
     }
 }
 
@@ -249,4 +285,45 @@ fn a_one_row_pod_picker_keeps_the_position_and_partial_listing_visible() {
     assert_eq!(picker.layout(14, 1).prompt, "1/8+> ");
     assert_eq!(picker.layout(3, 1).prompt, "1");
     assert_eq!(row.status, "");
+}
+
+#[test]
+fn a_narrow_picker_can_reveal_which_directory_a_matching_name_belongs_to() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, replies) = fixture(&app, dir.path());
+    ui.draft.set("my draft");
+    key(&mut ui, KeyCode::Left);
+    let parked = ui.draft.display(50);
+    let req = query(&mut ui, &listener);
+    let suffix = "components/basil/shared/very-long-directory/settings.json";
+    let paths = [format!("ios/{suffix}"), format!("web/{suffix}")];
+    respond(
+        req,
+        "200 OK",
+        &serde_json::json!({"files":paths,"truncated":false}).to_string(),
+    );
+    ui.receive(drained(&ui, &listener, &replies)).unwrap();
+    let view = |ui: &Ui<'_>| ui.file_picker.as_ref().unwrap().layout(36, 1).draft;
+    let tail = view(&ui);
+    assert!(tail.ends_with("settings.json"));
+    key(&mut ui, KeyCode::Down);
+    assert_eq!(view(&ui), tail);
+    let tail_token = ui.paint_prompt();
+    ui.key_read(KeyCode::Home.into(), tail_token).unwrap();
+    ui.key_read(KeyCode::Enter.into(), tail_token).unwrap();
+    assert!(view(&ui).starts_with("web/"));
+    assert_eq!(ui.draft.display(50), parked);
+    key(&mut ui, KeyCode::Up);
+    key(&mut ui, KeyCode::Home);
+    assert!(view(&ui).starts_with("ios/"));
+    key(&mut ui, KeyCode::Right);
+    key(&mut ui, KeyCode::Char('X'));
+    ui.paste("extra");
+    key(&mut ui, KeyCode::Left);
+    key(&mut ui, KeyCode::End);
+    assert_eq!(view(&ui), tail);
+    key(&mut ui, KeyCode::Home);
+    key(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, format!("my draf{}t", paths[0]));
 }

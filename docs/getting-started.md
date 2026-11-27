@@ -213,6 +213,9 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 The path picker shows up to eight matches. A `+` after the count means more
 paths matched. `partial` means the server returned an incomplete listing.
 For pod sessions, the picker searches the server copy of the workspace.
+Use Left, Right, Home, or End to inspect a long path. Enter inserts the
+whole path. Spaces and ordinary Unicode characters are inserted literally.
+Backslashes, control characters, and directional marks use printable escapes.
 
 When a draft is wider than the terminal, the idle prompt shows where more
 text is hidden. `«` means left, `»` means right, and `↔` means both.

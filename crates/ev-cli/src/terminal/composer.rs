@@ -119,9 +119,13 @@ impl PaintedPrompt {
         self.send_since
     }
 
+    pub(super) fn picker_view_changed(&mut self) {
+        self.escape_since = self.draft_changed();
+    }
+
     pub(super) fn picker_changed(&mut self) {
-        self.picker_since = self.draft_changed();
-        self.escape_since = self.picker_since;
+        self.picker_view_changed();
+        self.picker_since = self.send_since;
     }
 
     pub(super) fn picker_cancelled(&mut self) {
@@ -392,7 +396,15 @@ impl Ui<'_> {
             _ => false,
         };
         let picker_key = action
-            || matches!(key.code, KeyCode::Up | KeyCode::Down)
+            || matches!(
+                key.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::Left
+                    | KeyCode::Right
+            )
             || key.modifiers == KeyModifiers::CONTROL
                 && matches!(key.code, KeyCode::Char('t' | 'c'));
         if !self.painted_prompt.accepts_text(token)

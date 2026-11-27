@@ -30,7 +30,7 @@ impl Picker {
     pub(super) fn hint(&self) -> &'static str {
         match self.stage {
             Stage::Query => "Enter searches · Esc cancels",
-            Stage::Matches(..) => "↑/↓ select · Enter inserts · Esc cancels",
+            Stage::Matches(..) => "Enter inserts · ↑/↓ select · ←/→ inspect · Esc cancels",
             Stage::Loading(_) | Stage::Notice => "Esc returns to the draft",
         }
     }
@@ -130,6 +130,11 @@ impl Ui<'_> {
                 self.draft.insert(&picker.line);
                 self.painted_prompt.picker_changed();
                 return true;
+            }
+            (Stage::Matches(..), KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) => {
+                // further motion can arrive together; accepting waits for the visible excerpt.
+                picker.line.edit_with_cut(key, &mut self.last_cut);
+                self.painted_prompt.picker_view_changed();
             }
             (Stage::Matches(found, index), KeyCode::Up | KeyCode::Down) => {
                 let next = if key.code == KeyCode::Up {
