@@ -105,6 +105,46 @@ fn every_fixture_gives_the_same_rows_every_way() {
     }
 }
 
+#[test]
+fn voice_delegation_links_to_the_delivered_turn_and_preserves_its_words() {
+    let utterance = |text: &str| json!({"action":"utterance","room":"r","generation":1,"utterance_id":"u","role":"user","text":text});
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("voice", utterance("run tests")),
+        (
+            "input",
+            json!({"id":"in1","text":"voice context","mode":"steer","voice":{"request":"d1","human":"run tests","revision":1}}),
+        ),
+        ("turn.start", json!({"id":"t1"})),
+        (
+            "message",
+            json!({"role":"user","text":"voice context","input":"in1"}),
+        ),
+        ("turn.end", json!({"id":"t1","status":"done"})),
+        ("turn.start", json!({"id":"t2"})),
+        ("voice", utterance("run the tests")),
+    ]);
+    let snap = same_every_way("delivered voice input", &events);
+    let mut voice = Vec::new();
+    let mut links = Vec::new();
+    for row in &snap.rows {
+        if let RowBody::Note(note) = row.body.as_ref() {
+            match note.kind {
+                ev_live::row::NoteKind::Voice => voice.push((&*note.text, &*note.detail)),
+                ev_live::row::NoteKind::VoiceDelegation(turn) => links.push((&*note.text, turn)),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(voice, [("You · Voice", "run the tests")]);
+    let first_turn = snap
+        .rows
+        .iter()
+        .find(|r| matches!(r.body.as_ref(), RowBody::Turn(_)))
+        .unwrap();
+    assert_eq!(links, [("From Live Voice · Turn 1", first_turn.id)]);
+}
+
 fn subagent(call: &str) -> Value {
     json!({"role":"assistant","tool_calls":[{"id":call,"name":"subagent","arguments":{"task":"work"}}]})
 }
