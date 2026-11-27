@@ -15,7 +15,7 @@ struct VisualPreviewRow: View {
     let origin: Origin
     let language: String
     let source: String
-    var load: @Sendable (VisualPreviewIdentity, EvClient) async throws -> CGImage = { identity, client in
+    var load: @Sendable (VisualPreviewIdentity, EvClient) async throws -> PreviewPicture = { identity, client in
         try await PreviewImages.shared.image(identity, from: client)
     }
 
@@ -32,17 +32,17 @@ struct VisualPreviewRow: View {
         let current = result?.matching(feed)
         VStack(alignment: .leading, spacing: Space.close) {
             Group {
-                if let image = current?.image {
+                if let picture = current?.picture {
                     Button { showingPreview = true } label: {
                         // the picture's own ground, carried to the edges of
                         // its place: a wide diagram or a tall one then sits
                         // in a card, not as a patch on the page.
-                        Image(decorative: image, scale: 1)
+                        Image(decorative: picture.image, scale: 1)
                             .resizable()
                             .scaledToFit()
                             .padding(Space.close)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(current?.ground.map { Color(cgColor: $0) } ?? Theme.fill)
+                            .background(picture.ground.map { Color(cgColor: $0) } ?? Theme.fill)
                             .clipShape(.rect(cornerRadius: Radius.card))
                             .contentShape(.rect)
                     }
@@ -88,22 +88,22 @@ struct VisualPreviewRow: View {
         .onChange(of: visible || showingPreview) { _, displayingImage in
             // one long comment retains its block views while scrolling.
             // offscreen pixels belong to the bounded cache.
-            if case .mermaid = origin, !displayingImage, result?.image != nil {
+            if case .mermaid = origin, !displayingImage, result?.picture != nil {
                 result = nil
             }
         }
         .task(id: visible ? Request(identity: feed, attempt: attempt) : nil) {
             guard visible, current == nil else { return }
             do {
-                let image = try await load(feed, client)
+                let picture = try await load(feed, client)
                 try Task.checkCancellation()
                 if case .mermaid = origin, !visible {
                     return
                 }
-                result = VisualPreviewResult(identity: feed, image: image)
+                result = VisualPreviewResult(identity: feed, picture: picture)
             } catch {
                 guard !Task.isCancelled else { return }
-                result = VisualPreviewResult(identity: feed, image: nil, again: .after(error))
+                result = VisualPreviewResult(identity: feed, picture: nil, again: .after(error))
             }
         }
         .sheet(isPresented: $showingSource) {
@@ -111,9 +111,9 @@ struct VisualPreviewRow: View {
         }
         .onChange(of: feed) { showingPreview = false }
         .fullScreenCover(isPresented: $showingPreview) {
-            if let image = current?.image {
+            if let picture = current?.picture {
                 VisualPreviewDetail(
-                    client: client, identity: identity(.detail), thumbnail: image,
+                    client: client, identity: identity(.detail), thumbnail: picture.image,
                     language: language, source: source
                 )
             }
@@ -180,19 +180,15 @@ struct VisualPreviewIdentity: Hashable, Sendable {
     }
 }
 
-struct VisualPreviewResult: Sendable {
-    let identity: VisualPreviewIdentity
-    let image: CGImage?
-    /// The color the picture is drawn on, read once from its corner; nil
-    /// when the corner is clear.
+/// The image and the color behind it are prepared together before display.
+final class PreviewPicture: Sendable {
+    let image: CGImage
+    /// The color the picture is drawn on, read once from its corner.
     let ground: CGColor?
-    var again: Again?
 
-    init(identity: VisualPreviewIdentity, image: CGImage?, again: Again? = nil) {
-        self.identity = identity
+    init(_ image: CGImage) {
         self.image = image
-        ground = image.flatMap(Self.ground)
-        self.again = again
+        ground = Self.ground(of: image)
     }
 
     /// The corner pixel's color, when it is opaque.
@@ -209,6 +205,18 @@ struct VisualPreviewResult: Sendable {
         guard pixel[3] == 255 else { return nil }
         let parts = pixel.map { CGFloat($0) / 255 }
         return CGColor(colorSpace: space, components: parts)
+    }
+}
+
+struct VisualPreviewResult: Sendable {
+    let identity: VisualPreviewIdentity
+    let picture: PreviewPicture?
+    var again: Again?
+
+    init(identity: VisualPreviewIdentity, picture: PreviewPicture?, again: Again? = nil) {
+        self.identity = identity
+        self.picture = picture
+        self.again = again
     }
 
     /// Why a preview that did not come may still come when asked again.
@@ -250,7 +258,7 @@ private struct VisualPreviewDetail: View {
 
     var body: some View {
         NavigationStack {
-            ZoomPreview(image: detail?.matching(identity)?.image ?? thumbnail)
+            ZoomPreview(image: detail?.matching(identity)?.picture?.image ?? thumbnail)
                 .accessibilityLabel("\(language) preview")
                 .navigationTitle(language)
                 .navigationBarTitleDisplayMode(.inline)
@@ -265,9 +273,9 @@ private struct VisualPreviewDetail: View {
         }
         .task(id: identity) {
             // A failed or slow detail request does not replace the thumbnail.
-            let image = try? await PreviewImages.shared.image(identity, from: client)
-            if let image, !Task.isCancelled {
-                detail = VisualPreviewResult(identity: identity, image: image)
+            let picture = try? await PreviewImages.shared.image(identity, from: client)
+            if let picture, !Task.isCancelled {
+                detail = VisualPreviewResult(identity: identity, picture: picture)
             }
         }
         .sheet(isPresented: $showingSource) {
@@ -319,23 +327,22 @@ private struct ZoomPreview: UIViewRepresentable {
     }
 }
 
-/// ImageIO prepares pixels on this actor, never on the main actor. Cache
-/// keys name immutable recorded content on one authenticated connection.
+/// Cache prepared pixels for content owned by one authenticated connection.
 actor PreviewImages {
     static let shared = PreviewImages()
 
-    typealias MermaidLoader = @Sendable (VisualPreviewIdentity, EvClient) async throws -> CGImage
+    typealias MermaidLoader = @Sendable (VisualPreviewIdentity, EvClient) async throws -> PreviewPicture
 
     private struct Flight {
         let generation: UUID
         let work: Task<Void, Never>
-        var readers: [UUID: CheckedContinuation<CGImage, any Error>]
+        var readers: [UUID: CheckedContinuation<PreviewPicture, any Error>]
     }
 
     private let loadMermaid: MermaidLoader
     private var flights: [VisualPreviewIdentity: Flight] = [:]
-    private let cache: NSCache<Key, CGImage> = {
-        let cache = NSCache<Key, CGImage>()
+    private let cache: NSCache<Key, PreviewPicture> = {
+        let cache = NSCache<Key, PreviewPicture>()
         cache.totalCostLimit = 24 << 20
         cache.countLimit = 128
         return cache
@@ -345,22 +352,22 @@ actor PreviewImages {
         self.loadMermaid = loadMermaid
     }
 
-    func image(_ identity: VisualPreviewIdentity, from client: EvClient) async throws -> CGImage {
+    func image(_ identity: VisualPreviewIdentity, from client: EvClient) async throws -> PreviewPicture {
         try Task.checkCancellation()
         let key = Key(identity)
-        if let image = cache.object(forKey: key) {
-            return image
+        if let picture = cache.object(forKey: key) {
+            return picture
         }
         if case let .journal(locator) = identity.request {
             let png = try await client.visualPreview(locator)
             try Task.checkCancellation()
-            let image = try Self.decode(png)
-            remember(image, for: key)
-            return image
+            let picture = try Self.decode(png)
+            remember(picture, for: key)
+            return picture
         }
 
         let reader = UUID()
-        let image: CGImage = try await withTaskCancellationHandler {
+        let picture: PreviewPicture = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 subscribe(identity, client: client, reader: reader, continuation: continuation)
             }
@@ -368,12 +375,12 @@ actor PreviewImages {
             Task { await self.cancel(identity, reader: reader) }
         }
         try Task.checkCancellation()
-        return image
+        return picture
     }
 
     private func subscribe(
         _ identity: VisualPreviewIdentity, client: EvClient, reader: UUID,
-        continuation: CheckedContinuation<CGImage, any Error>
+        continuation: CheckedContinuation<PreviewPicture, any Error>
     ) {
         guard !Task.isCancelled else {
             continuation.resume(throwing: CancellationError())
@@ -386,8 +393,8 @@ actor PreviewImages {
         let generation = UUID()
         let work = Task<Void, Never> {
             do {
-                let image = try await loadMermaid(identity, client)
-                finish(identity, generation: generation, result: .success(image))
+                let picture = try await loadMermaid(identity, client)
+                finish(identity, generation: generation, result: .success(picture))
             } catch {
                 finish(identity, generation: generation, result: .failure(error))
             }
@@ -396,12 +403,12 @@ actor PreviewImages {
     }
 
     private func finish(
-        _ identity: VisualPreviewIdentity, generation: UUID, result: Result<CGImage, any Error>
+        _ identity: VisualPreviewIdentity, generation: UUID, result: Result<PreviewPicture, any Error>
     ) {
         guard flights[identity]?.generation == generation, let flight = flights.removeValue(forKey: identity)
         else { return }
-        if case let .success(image) = result {
-            remember(image, for: Key(identity))
+        if case let .success(picture) = result {
+            remember(picture, for: Key(identity))
         }
         for reader in flight.readers.values {
             reader.resume(with: result)
@@ -422,7 +429,7 @@ actor PreviewImages {
 
     @MainActor private static func renderMermaid(
         _ identity: VisualPreviewIdentity, _ client: EvClient
-    ) async throws -> CGImage {
+    ) async throws -> PreviewPicture {
         guard case let .mermaid(source, size, theme) = identity.request else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -433,28 +440,32 @@ actor PreviewImages {
     }
 
     @concurrent
-    private nonisolated static func decodeMermaid(_ png: PreviewPNG) async throws -> CGImage {
+    private nonisolated static func decodeMermaid(_ png: PreviewPNG) async throws -> PreviewPicture {
         try Task.checkCancellation()
         return try decode(png)
     }
 
-    private func remember(_ image: CGImage, for key: Key) {
-        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+    private func remember(_ picture: PreviewPicture, for key: Key) {
+        cache.setObject(picture, forKey: key, cost: picture.image.bytesPerRow * picture.image.height)
     }
 
     #if DEBUG
         func subscriberCount(for identity: VisualPreviewIdentity) -> Int {
             flights[identity]?.readers.count ?? 0
         }
+
+        func pendingWork(for identity: VisualPreviewIdentity) -> Task<Void, Never>? {
+            flights[identity]?.work
+        }
     #endif
 
-    private nonisolated static func decode(_ png: PreviewPNG) throws -> CGImage {
+    private nonisolated static func decode(_ png: PreviewPNG) throws -> PreviewPicture {
         guard let source = CGImageSourceCreateWithData(png.data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [
                   kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary), CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else { throw CocoaError(.fileReadCorruptFile) }
-        return image
+        return PreviewPicture(image)
     }
 
     private final class Key: NSObject {
