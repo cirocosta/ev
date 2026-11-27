@@ -3643,7 +3643,7 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
     let id = "0123456789abcdef0123456789abcdef";
     let (listener, info, sessions) = fixture_server(root, id);
     let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
-    rows[0]["title"] = json!("Résumé review\nprivate second line");
+    rows[0]["title"] = json!("Résumé review ΟΣΤ Straße\nprivate second line");
     let mut checkout = rows[0].clone();
     checkout["id"] = json!("matching-directory");
     checkout["title"] = json!("maintenance");
@@ -3687,6 +3687,9 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
     for (search, expected) in [
         (None, vec![id, "matching-directory", "other-work"]),
         (Some("RÉSUMÉ REVIEW"), vec![id, "matching-directory"]),
+        (Some("ΟΣ"), vec![id]),
+        (Some("ος"), vec![id]),
+        (Some("STRASSE"), vec![id]),
         (Some("some other title"), Vec::new()),
     ] {
         let mut args = vec!["sessions", "--status", "idle,question", "--top-level"];

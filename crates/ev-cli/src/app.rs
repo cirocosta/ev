@@ -434,7 +434,14 @@ impl App {
         }
         let args = Args::plain(input, &["remote", "status", "search"], &["top-level"])?;
         no_words(&args)?;
-        let search = args.get("search").trim().to_lowercase();
+        let search = args.get("search").trim();
+        let folded = unicase::UniCase::new(search).to_folded_case();
+        let matches = |text: &str| {
+            text.contains(search)
+                || unicase::UniCase::new(text)
+                    .to_folded_case()
+                    .contains(&folded)
+        };
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
@@ -492,10 +499,7 @@ impl App {
                 }
                 let title = single_line(session.display_title());
                 let directory = single_line(&session.cwd);
-                if !search.is_empty()
-                    && !title.to_lowercase().contains(&search)
-                    && !directory.to_lowercase().contains(&search)
-                {
+                if !matches(&title) && !matches(&directory) {
                     continue;
                 }
                 // a pod session runs on its machine's cluster context.
