@@ -645,6 +645,49 @@ impl Service {
         }))
     }
 
+    /// One bounded page of the repository's label catalog.
+    pub async fn labels(&self, owner: &str, name: &str, page: u32) -> Result<Value> {
+        if page == 0 {
+            return Err(SessionError::invalid("page must be positive"));
+        }
+        let access = self.access(owner, name).await?;
+        let answer = self
+            .get(
+                &access,
+                "/labels",
+                &[("per_page", "100".into()), ("page", page.to_string())],
+                "labels",
+            )
+            .await?;
+        let unreadable = || SessionError::unavailable("GitHub returned unreadable labels");
+        let rows = answer
+            .body
+            .as_array()
+            .filter(|rows| rows.len() <= 100)
+            .ok_or_else(unreadable)?;
+        let labels = rows
+            .iter()
+            .map(|row| {
+                let name = row["name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or_else(unreadable)?;
+                let color = row["color"]
+                    .as_str()
+                    .filter(|color| {
+                        color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(unreadable)?;
+                let description = &row["description"];
+                if !(description.is_null() || description.is_string()) {
+                    return Err(unreadable());
+                }
+                Ok(json!({"name":name,"color":color,"description":description}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"labels":labels,"next_page":answer.next_page().filter(|next| *next > page)}))
+    }
+
     /// One page of issues or pull requests. `page` is GitHub's page
     /// number, the cursor a client passes back.
     pub async fn list(

@@ -41,6 +41,22 @@ pub(crate) fn repository(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn labels(call: Call) -> Pending {
+    Box::pin(async move {
+        let page = match call.query.get("page") {
+            None => 1,
+            Some(raw) => u32::try_from(number(raw, "page")?)
+                .map_err(|_| ServerError::invalid("page is too large"))?,
+        };
+        Ok(json_response(
+            call.app
+                .github
+                .labels(call.param(0), call.param(1), page)
+                .await?,
+        ))
+    })
+}
+
 pub(crate) fn upload_image(call: Call) -> Pending {
     Box::pin(async move {
         let (owner, name) = (call.param(0).to_owned(), call.param(1).to_owned());
