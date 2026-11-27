@@ -342,10 +342,10 @@ struct PullChangesTests {
         #expect(target(base: "b1") != target(base: "b2"), "a base-only change does not")
     }
 
-    @Test func outdatedThreadsAreNotPlaced() throws {
+    @Test func outdatedThreadsAreNotPlaced() async throws {
         let json = #"[{"id":1,"path":"a","side":"RIGHT","line":2,"outdated":true,"comments":[]}]"#
         let threads = try decoder.decode([GitHub.Thread].self, from: Data(json.utf8))
-        #expect(PullChangesModel.index(threads).isEmpty)
+        #expect(await PullChangesModel.index(threads).isEmpty)
     }
 
     /// Threads placed for one pair do not survive a load of another: not
@@ -417,7 +417,7 @@ struct PullChangesTests {
                 if threads.count == 1 {
                     _ = try? await projection.read()
                 }
-                return PullChangesModel.index(threads)
+                return await PullChangesModel.index(threads)
             }
         )
         let load = Task { await model.load() }
