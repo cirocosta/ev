@@ -311,9 +311,19 @@ private struct ZoomPreview: UIViewRepresentable {
 
 /// ImageIO prepares pixels on this actor, never on the main actor. Cache
 /// keys name immutable recorded content on one authenticated connection.
-private actor PreviewImages {
+actor PreviewImages {
     static let shared = PreviewImages()
 
+    typealias MermaidLoader = @Sendable (VisualPreviewIdentity, EvClient) async throws -> CGImage
+
+    private struct Flight {
+        let generation: UUID
+        let work: Task<Void, Never>
+        var readers: [UUID: CheckedContinuation<CGImage, any Error>]
+    }
+
+    private let loadMermaid: MermaidLoader
+    private var flights: [VisualPreviewIdentity: Flight] = [:]
     private let cache: NSCache<Key, CGImage> = {
         let cache = NSCache<Key, CGImage>()
         cache.totalCostLimit = 24 << 20
@@ -321,24 +331,119 @@ private actor PreviewImages {
         return cache
     }()
 
+    init(loadMermaid: @escaping MermaidLoader = PreviewImages.renderMermaid) {
+        self.loadMermaid = loadMermaid
+    }
+
     func image(_ identity: VisualPreviewIdentity, from client: EvClient) async throws -> CGImage {
+        try Task.checkCancellation()
         let key = Key(identity)
         if let image = cache.object(forKey: key) {
             return image
         }
-        let png = switch identity.request {
-        case let .journal(locator):
-            try await client.visualPreview(locator)
-        case let .mermaid(source, size, theme):
-            try await client.mermaidPreview(source, size: size, theme: theme)
+        if case let .journal(locator) = identity.request {
+            let png = try await client.visualPreview(locator)
+            try Task.checkCancellation()
+            let image = try Self.decode(png)
+            remember(image, for: key)
+            return image
+        }
+
+        let reader = UUID()
+        let image: CGImage = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                subscribe(identity, client: client, reader: reader, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancel(identity, reader: reader) }
         }
         try Task.checkCancellation()
+        return image
+    }
+
+    private func subscribe(
+        _ identity: VisualPreviewIdentity, client: EvClient, reader: UUID,
+        continuation: CheckedContinuation<CGImage, any Error>
+    ) {
+        guard !Task.isCancelled else {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if flights[identity] != nil {
+            flights[identity]?.readers[reader] = continuation
+            return
+        }
+        let generation = UUID()
+        let work = Task<Void, Never> {
+            do {
+                let image = try await loadMermaid(identity, client)
+                finish(identity, generation: generation, result: .success(image))
+            } catch {
+                finish(identity, generation: generation, result: .failure(error))
+            }
+        }
+        flights[identity] = Flight(generation: generation, work: work, readers: [reader: continuation])
+    }
+
+    private func finish(
+        _ identity: VisualPreviewIdentity, generation: UUID, result: Result<CGImage, any Error>
+    ) {
+        guard flights[identity]?.generation == generation, let flight = flights.removeValue(forKey: identity)
+        else { return }
+        if case let .success(image) = result {
+            remember(image, for: Key(identity))
+        }
+        for reader in flight.readers.values {
+            reader.resume(with: result)
+        }
+    }
+
+    private func cancel(_ identity: VisualPreviewIdentity, reader: UUID) {
+        guard let waiting = flights[identity]?.readers.removeValue(forKey: reader) else { return }
+        if flights[identity]?.readers.isEmpty == true {
+            flights.removeValue(forKey: identity)?.work.cancel()
+        }
+        waiting.resume(throwing: CancellationError())
+    }
+
+    /// Render one discussion preview at a time. The newest visible request
+    /// gets the slot first, leaving the owner room for journal previews.
+    @MainActor private static let mermaidSlot = TurnQueue()
+
+    @MainActor private static func renderMermaid(
+        _ identity: VisualPreviewIdentity, _ client: EvClient
+    ) async throws -> CGImage {
+        guard case let .mermaid(source, size, theme) = identity.request else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard await mermaidSlot.turn() else { throw CancellationError() }
+        defer { mermaidSlot.pass() }
+        let png = try await client.mermaidPreview(source, size: size, theme: theme)
+        return try await decodeMermaid(png)
+    }
+
+    @concurrent
+    private nonisolated static func decodeMermaid(_ png: PreviewPNG) async throws -> CGImage {
+        try Task.checkCancellation()
+        return try decode(png)
+    }
+
+    private func remember(_ image: CGImage, for key: Key) {
+        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+    }
+
+    #if DEBUG
+        func subscriberCount(for identity: VisualPreviewIdentity) -> Int {
+            flights[identity]?.readers.count ?? 0
+        }
+    #endif
+
+    private nonisolated static func decode(_ png: PreviewPNG) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(png.data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [
                   kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary), CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else { throw CocoaError(.fileReadCorruptFile) }
-        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 
