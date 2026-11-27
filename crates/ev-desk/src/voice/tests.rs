@@ -320,8 +320,11 @@ fn ending_a_held_control_keeps_old_audio_and_receipts_out_of_the_replacement() {
         assert_eq!(current.phase, Phase::Muted);
         assert_eq!(current.key.as_ref(), Some(&b.key));
         b.end(&mut voice, &wake, &new).await;
-        let wave = std::fs::read(output).unwrap();
-        assert_eq!(ev_voice::audio::parse_wav(&wave).unwrap(), vec![0x42; pcm]);
+        let recording = std::fs::read(output).unwrap();
+        assert_eq!(
+            ev_voice::audio::parse_wav(&recording).unwrap(),
+            vec![0x42; pcm]
+        );
     });
 }
 
@@ -494,8 +497,8 @@ fn cut_in_drops_audio_until_its_receipt_and_rejects_the_interrupted_epoch() {
         media.send(media_packet(8, 5, 0x80)).await.unwrap();
         wait_for_pcm(&output, 3).await;
         target.end(&mut voice, &wake, &snapshot).await;
-        let wave = std::fs::read(output).unwrap();
-        let pcm = ev_voice::audio::parse_wav(&wave).unwrap();
+        let recording = std::fs::read(output).unwrap();
+        let pcm = ev_voice::audio::parse_wav(&recording).unwrap();
         let expected = [0x10, 0x60, 0x80]
             .map(|marker| vec![marker; ev_protocol::voice_room::PCM_BYTES])
             .concat();
