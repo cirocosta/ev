@@ -118,6 +118,7 @@ async fn answer_open<S: AsyncRead + AsyncWrite + Unpin>(open: Exchange<S>) -> Va
     snap
 }
 
+#[allow(clippy::result_large_err)] // tungstenite defines the handshake callback error.
 async fn answer_media(listener: &TcpListener, id: &str) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut ws = accept_hdr_async(socket, |req: &Request, response: Response| {
@@ -200,9 +201,11 @@ async fn selected_origin_exchanges_duplex_media_and_keyed_controls() {
         assert_eq!(muted.state, Status::Muted);
         room.release(Some(&muted)).await.unwrap();
     };
-    timeout(Duration::from_secs(5), async { tokio::join!(serve, run) })
-        .await
-        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(Box::pin(serve), Box::pin(run))
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -231,13 +234,13 @@ async fn admission_and_media_redirects_never_reach_the_other_origin() {
         let admitted = retry.open().await.unwrap();
         assert!(retry.media(&admitted).await.is_err());
     };
-    timeout(Duration::from_secs(5), async {
+    Box::pin(timeout(Duration::from_secs(5), async {
         tokio::select! {
             biased;
             _ = other.accept() => panic!("redirected voice credentials to another origin"),
-            () = async { tokio::join!(serve,run); } => {}
+            () = async { tokio::join!(Box::pin(serve), Box::pin(run)); } => {}
         }
-    })
+    }))
     .await
     .unwrap();
 }
@@ -268,7 +271,7 @@ async fn status_rejects_another_generation_and_release_requires_the_owning_attem
         tokio::select! {
             biased;
             _ = b.accept() => panic!("issued a release for a different attempt"),
-            () = async { tokio::join!(serve,run); } => {}
+            () = async { tokio::join!(Box::pin(serve), Box::pin(run)); } => {}
         }
     })
     .await
@@ -276,6 +279,7 @@ async fn status_rejects_another_generation_and_release_requires_the_owning_attem
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // tungstenite defines the handshake callback error.
 async fn private_socket_serves_both_admission_and_media_upgrade() {
     use tokio::net::UnixListener;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -311,7 +315,9 @@ async fn private_socket_serves_both_admission_and_media_upgrade() {
             "terminal close ends this attachment"
         );
     };
-    timeout(Duration::from_secs(5), async { tokio::join!(serve, run) })
-        .await
-        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(Box::pin(serve), Box::pin(run))
+    })
+    .await
+    .unwrap();
 }
