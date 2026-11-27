@@ -130,6 +130,23 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
 }
 
 #[test]
+fn command_help_shows_only_the_requested_topic_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| checked(command(dir.path()).args(args).output().unwrap()).stdout;
+    let help = run(&["help", "show"]);
+    assert_eq!(run(&["show", "--help"]), help);
+    assert_eq!(run(&["show", "last", "-h"]), help);
+    let text = String::from_utf8(help).unwrap();
+    assert!(text.contains("ev show [--remote"), "{text}");
+    assert!(text.contains("ev show --transcript --json last"), "{text}");
+    assert!(
+        !text.contains("ev vm") && !text.contains("Session flags:"),
+        "{text}"
+    );
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn closed_stdout_ends_output_quietly() {
     let dir = tempfile::tempdir().unwrap();
     for args in [&["help"][..], &["version"], &["stop", "--help"]] {
