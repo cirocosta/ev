@@ -10,14 +10,15 @@ extension GitHubMarkdown {
     }
 
     func photos<Content: View>(
-        _ body: String, source: GitHubImageSource, expanded: [String] = [], excerpt: AttributedString? = nil, @ViewBuilder content: () -> Content
+        _ body: String, source: GitHubImageSource, expanded: [String] = [], excerpt: AttributedString? = nil, enabled: Bool = true, @ViewBuilder content: () -> Content
     ) -> some View {
-        GitHubPhotos(source: body, expanded: expanded, excerpt: excerpt, target: source, context: self, content: content())
+        GitHubPhotos(source: body, expanded: expanded, excerpt: excerpt, enabled: enabled, target: source, context: self, content: content())
             .id(PhotosID(client: imagePreviews.map(ObjectIdentifier.init), page: page, target: source))
     }
 }
 
 struct GitHubPhotoRendering {
+    let enabled: Bool
     let target: GitHubImageSource
     let retryIDs: Set<String>
     let pictures: [String: PreviewPicture]
@@ -99,6 +100,7 @@ struct GitHubPhotos<Content: View>: View {
     let source: String
     let expanded: [String]
     let excerpt: AttributedString?
+    let enabled: Bool
     let target: GitHubImageSource
     let context: GitHubMarkdown
     let content: Content
@@ -120,19 +122,20 @@ struct GitHubPhotos<Content: View>: View {
     private struct Request: Equatable {
         let input: Input
         let retried: Bool
+        let enabled: Bool
     }
 
     var body: some View {
         let input = Input(source: source, expanded: expanded, excerpt: excerpt)
-        let current = preparedInput == input
+        let current = enabled && preparedInput == input
         let didRetry = retried == input
         content
             .environment(\.githubPhotoRendering, GitHubPhotoRendering(
-                target: target, retryIDs: current ? retryIDs : [], pictures: current ? pictures : [:],
+                enabled: enabled, target: target, retryIDs: current ? retryIDs : [], pictures: current ? pictures : [:],
                 retry: current && !didRetry ? retry : nil, retryAction: { retried = input }, open: { selected = $0 }
             ))
-        .task(id: Request(input: input, retried: didRetry)) {
-            guard let client = context.imagePreviews else { return }
+        .task(id: Request(input: input, retried: didRetry, enabled: enabled)) {
+            guard enabled, let client = context.imagePreviews else { return }
             let prepared: [String]
             if current {
                 prepared = selectors

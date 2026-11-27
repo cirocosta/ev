@@ -53,20 +53,51 @@ fn asset_id(id: &str) -> bool {
 
 fn references(body: &str) -> impl Iterator<Item = &str> {
     // Borrow the destination when possible; use an owned value for reference links.
-    let mut image_block = false;
+    #[derive(PartialEq)]
+    enum HtmlBlock {
+        Start,
+        Details,
+        Images,
+        Other,
+    }
+    let mut block = HtmlBlock::Other;
     Parser::new(body).filter_map(move |event| match event {
         Event::Start(Tag::HtmlBlock) => {
-            image_block = true;
+            block = HtmlBlock::Start;
             None
         }
         Event::Start(Tag::Image {
             dest_url: pulldown_cmark::CowStr::Borrowed(url),
             ..
         }) => url.strip_prefix(PREFIX).filter(|id| asset_id(id)),
-        Event::Html(pulldown_cmark::CowStr::Borrowed(tag)) if image_block => {
-            // The parser can emit a separate event for each line of a comment.
-            let asset = html_asset(tag);
-            image_block = asset.is_some();
+        Event::Html(pulldown_cmark::CowStr::Borrowed(tag)) => {
+            // HTML blocks emit one event per line, including inside comments.
+            let line = tag.trim_end_matches(['\r', '\n', ' ', '\t']);
+            let content = line.trim_start_matches(' ');
+            let own_line = line.len() - content.len() <= 3;
+            let asset = if own_line && matches!(block, HtmlBlock::Start | HtmlBlock::Images) {
+                html_asset(content)
+            } else {
+                None
+            };
+            block = if asset.is_some() {
+                HtmlBlock::Images
+            } else if own_line
+                && block == HtmlBlock::Start
+                && matches!(content, "<details>" | "<details open>")
+            {
+                HtmlBlock::Details
+            } else if own_line
+                && block == HtmlBlock::Details
+                && content
+                    .strip_prefix("<summary>")
+                    .and_then(|summary| summary.strip_suffix("</summary>"))
+                    .is_some_and(|summary| !summary.contains(['<', '>']))
+            {
+                HtmlBlock::Images
+            } else {
+                HtmlBlock::Other
+            };
             asset
         }
         Event::InlineHtml(pulldown_cmark::CowStr::Borrowed(tag)) => html_asset(tag),
@@ -552,6 +583,19 @@ mod tests {
         ] {
             assert!(asset_redirect(&url).is_none());
         }
+    }
+
+    #[test]
+    fn html_reference_immediately_after_details_summary() {
+        let body =
+            format!("<details>\n<summary>Photo</summary>\n<img src=\"{PREFIX}A\">\n</details>");
+        assert_eq!(references(&body).collect::<Vec<_>>(), ["A"]);
+        assert!(references(&format!("<!--\n{body}\n-->")).next().is_none());
+        assert!(
+            references(&format!("```html\n{body}\n```"))
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

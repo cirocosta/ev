@@ -21,6 +21,36 @@ public enum GitHubImageAsset {
         return result
     }
 
+    /// Preserve fence context even when the excerpt ends before its closing fence.
+    public static func diffExcerpt(_ source: String) -> AttributedString {
+        let excerpt = Excerpt.head(of: source, lines: 12, bytes: 1021) ?? source
+        var result = AttributedString()
+        var prose = ""
+        var fence: MarkdownFence?
+        let lines = excerpt.components(separatedBy: "\n")
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        func flush() {
+            result += recognizingHTML(in: (try? AttributedString(markdown: prose, options: options)) ?? AttributedString(prose))
+            prose = ""
+        }
+        for (index, raw) in lines.enumerated() {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            let ending = index + 1 == lines.count ? "" : "\n"
+            if let open = fence {
+                result += AttributedString(raw + ending)
+                if open.closes(with: line) { fence = nil }
+            } else if let open = MarkdownFence(line, offset: 0) {
+                flush()
+                result += AttributedString(raw + ending)
+                fence = open
+            } else {
+                prose += raw + ending
+            }
+        }
+        flush()
+        return result
+    }
+
     private static func htmlImage(_ tag: String) -> AttributedString? {
         guard tag.hasPrefix("<img"), tag.utf8.count <= 1024,
               let match = htmlTag.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) else { return nil }
