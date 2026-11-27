@@ -113,54 +113,81 @@ async fn duplex(
     media: &mut Media,
     frames: &mut mpsc::Receiver<device::Captured>,
 ) -> Result<(), Failure> {
-    let mut seq = 0;
-    let mut next = tokio::time::Instant::now();
-    loop {
-        tokio::select! {
-            frame = async {
-                tokio::time::sleep_until(next).await;
-                frames.recv().await
-            } => {
-                let frame = frame.ok_or_else(|| {
-                    lost(device.error().unwrap_or_else(|| "Voice microphone disconnected.".into()))
-                })?;
-                if !frame.is_fresh(std::time::Instant::now()) {
-                    continue;
-                }
-                let epoch = c.gates.lock().capture.filter(|_| {
-                    frame.generation == device.generation() && !c.stop.is_cancelled()
-                });
-                if let Some(epoch) = epoch {
-                    seq += 1;
-                    let now = tokio::time::Instant::now();
-                    next = (next + Duration::from_millis(20)).max(now + Duration::from_millis(15));
-                    c.update_level(&c.mic_level, &frame.pcm);
-                    let pcm = frame.pcm.as_slice().try_into().map_err(problem)?;
-                    media.capture(Packet { sequence: seq, epoch, pcm }).await.map_err(lost)?;
-                }
-            }
-            result = media.receive() => {
-                let Some(bytes) = result.map_err(lost)? else {
-                    return Ok(());
-                };
-                let p = Packet::decode(&bytes).expect("validated packet");
-                let mut g = c.gates.lock();
-                if p.epoch < g.epoch || p.sequence <= g.sequence {
-                    continue;
-                }
-                if p.epoch > g.epoch {
-                    device.interrupt();
-                    g.epoch = p.epoch;
-                }
-                g.sequence = p.sequence;
-                if !g.joined || g.cut || c.stop.is_cancelled() {
-                    continue;
-                }
-                device.play(p.pcm.to_vec()).map_err(lost)?;
-                drop(g);
-                c.update_level(&c.speaker_level, p.pcm);
-            }
+    let (mut reader, mut writer) = media.split();
+    let (latest, mut pending) = tokio::sync::watch::channel(None);
+    // Keep draining the hardware while a write is pending. A slow uplink may
+    // retain one frame in the socket and replace one unsent frame.
+    let collect = async {
+        while let Some(frame) = frames.recv().await {
+            latest.send_replace(Some(frame));
         }
+        Err(lost(
+            device
+                .error()
+                .unwrap_or_else(|| "Voice microphone disconnected.".into()),
+        ))
+    };
+    let send = async {
+        let mut seq = 0;
+        let mut next = tokio::time::Instant::now();
+        loop {
+            pending.changed().await.map_err(lost)?;
+            tokio::time::sleep_until(next).await;
+            {
+                let slot = writer.ready().await.map_err(lost)?;
+                let latest = pending.borrow_and_update();
+                let Some(frame) = latest.as_ref() else {
+                    continue;
+                };
+                let g = c.gates.lock();
+                let Some(epoch) = g.capture else { continue };
+                if c.stop.is_cancelled()
+                    || device.generation() != frame.generation
+                    || !frame.is_fresh(std::time::Instant::now())
+                {
+                    continue;
+                }
+                seq += 1;
+                let pcm = frame.pcm.as_slice().try_into().map_err(problem)?;
+                slot.start(&Packet {
+                    sequence: seq,
+                    epoch,
+                    pcm,
+                })
+                .map_err(lost)?;
+                drop(g);
+                c.update_level(&c.mic_level, pcm);
+            }
+            next = (next + Duration::from_millis(20))
+                .max(tokio::time::Instant::now() + Duration::from_millis(15));
+            writer.flush().await.map_err(lost)?;
+        }
+    };
+    let play = async {
+        while let Some(bytes) = reader.receive().await.map_err(lost)? {
+            let p = Packet::decode(&bytes).expect("validated packet");
+            let mut g = c.gates.lock();
+            if p.epoch < g.epoch || p.sequence <= g.sequence {
+                continue;
+            }
+            if p.epoch > g.epoch {
+                device.interrupt();
+                g.epoch = p.epoch;
+            }
+            g.sequence = p.sequence;
+            if !g.joined || g.cut || c.stop.is_cancelled() {
+                continue;
+            }
+            device.play(p.pcm.to_vec()).map_err(lost)?;
+            drop(g);
+            c.update_level(&c.speaker_level, p.pcm);
+        }
+        Ok(())
+    };
+    tokio::select! {
+        result = collect => result,
+        result = send => result,
+        result = play => result,
     }
 }
 fn adopt(c: &Call, s: &Snapshot, receipt: Option<(Control, u64)>) -> Option<Result<(), Failure>> {
@@ -226,3 +253,6 @@ pub(super) fn meter(pcm: &[u8]) -> f32 {
         .unwrap_or(0);
     (f32::from(peak) / 32768.0).sqrt()
 }
+
+#[cfg(test)]
+mod tests;
