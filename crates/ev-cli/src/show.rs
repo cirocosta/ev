@@ -729,6 +729,28 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_shell_call_reports_its_nonzero_process_exit() {
+        let history = history(&[
+            start("t1"),
+            message(&json!({"role":"assistant","tool_calls":[
+                {"id":"c1","name":"shell","arguments":{"action":"run","command":"exit 7"}}
+            ]})),
+            message(&json!({"role":"tool","tool_call_id":"c1","failed":false,
+                "text":r#"{"id":"sh1","running":false,"exit_code":7,"output":"fixture-error"}"#,
+                "facts":{"shell":{"id":"sh1","exit_code":7}}
+            })),
+            end("t1", "done", ""),
+        ]);
+        assert_eq!(history.text(), "tool shell: failed (exit 7)\n");
+        let transcript = turns(&history);
+        assert_eq!(transcript[0]["status"], "done");
+        assert_eq!(
+            transcript[0]["tools"],
+            json!([{"name":"shell","status":"failed","exit_code":7}])
+        );
+    }
+
+    #[test]
     fn a_direct_shell_run_does_not_replace_the_last_answer() {
         let history = history(&[
             input("i1", "first"),
