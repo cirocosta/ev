@@ -335,10 +335,10 @@ impl Persist {
             Arc<measure::Trace>,
         >,
     ) -> std::io::Result<(Self, Restored)> {
-        let workbench_lock = records.lock_workbench()?;
+        let (loaded, workbench_lock) = records.open_workbench()?;
         let recorder = Recorder::with_delay(delay)?;
         let layout = Layout::load(&records.layout()).clamped();
-        let (mut file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
+        let (mut file, set_aside) = match loaded {
             Loaded::Empty => (WorkbenchFile::default(), false),
             Loaded::Ready(file) => (*file, false),
             Loaded::Unusable(why) => {
@@ -1700,6 +1700,63 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn isolated_rejects_reverse_directory_aliases() {
+        for relative in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = Records::new(dir.path());
+            let isolated = legacy.clone().isolated();
+            let absolute = isolated.workbench_directory();
+            let target = if relative {
+                std::path::Path::new(absolute.file_name().unwrap())
+            } else {
+                &absolute
+            };
+            std::os::unix::fs::symlink(target, legacy.workbench_directory()).unwrap();
+            let error = Persist::open(isolated)
+                .err()
+                .expect("reverse alias must be refused");
+            assert!(error.to_string().contains("legacy workbench aliases"));
+            assert!(!legacy.workbench().exists());
+        }
+    }
+
+    #[test]
+    fn isolated_rejects_manifest_symlinks() {
+        for dangling in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = Records::new(dir.path()).isolated();
+            crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+            let target = dir.path().join("other.json");
+            let bytes = WorkbenchFile::default().encode().unwrap();
+            if !dangling {
+                std::fs::write(&target, &bytes).unwrap();
+            }
+            std::os::unix::fs::symlink(&target, records.workbench()).unwrap();
+            assert!(Persist::open(records.clone()).is_err());
+            assert_eq!(std::fs::read_link(records.workbench()).unwrap(), target);
+            if !dangling {
+                assert_eq!(std::fs::read(target).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_rejects_manifest_fifo_without_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        crate::record::atomic::private_directory(&records.workbench_directory()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(records.workbench())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = Persist::open(records).err().expect("FIFO must be refused");
+        assert!(error.to_string().contains("manifest is not a regular file"));
     }
 
     #[test]
