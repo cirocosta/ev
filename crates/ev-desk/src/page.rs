@@ -770,16 +770,14 @@ impl Desk {
     /// state belongs to the session.
     fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_height: f32) {
         let requests = std::sync::Arc::clone(&self.requests);
-        if self.tabs.get(index).is_none() {
+        let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
-        }
+        };
         self.plan_sync(index);
         self.settle_plans();
-        if let Some(tab) = self.tabs.get(index) {
-            ui.scope(Id::new("tab").with(tab.serial), |ui| {
-                self.fork_controls(ui, index);
-            });
-        }
+        ui.scope(Id::new("tab").with(serial), |ui| {
+            self.fork_controls(ui, index)
+        });
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -821,11 +819,7 @@ impl Desk {
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,
-            stand: snap
-                .facts
-                .goal
-                .as_ref()
-                .map(|goal| crate::slash::Stand::of(goal, snap.running)),
+            stand,
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
         };
         let state = self.voice.state();
@@ -834,7 +828,6 @@ impl Desk {
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
         composer.set_voice_choices(crate::voice_ops::choices(&state, &key));
-        let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             if let Some(text) = Notice::present(
