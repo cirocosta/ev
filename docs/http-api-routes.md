@@ -427,7 +427,7 @@ Without that file they answer `503`; for an unlisted repository, `403`.
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A segment of the job's log. Query: `offset`, `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes [review thread resolution](github.md#review-thread-resolution). |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
 

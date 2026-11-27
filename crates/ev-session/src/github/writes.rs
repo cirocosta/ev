@@ -47,6 +47,10 @@ pub struct OperationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -478,6 +482,37 @@ impl Service {
                             continue;
                         }
                     }
+                    if record.request.kind == "review_thread.set_resolution" {
+                        let request = &record.request;
+                        let target = match self.review_thread(&access, request).await {
+                            Ok(target) => target,
+                            Err(error) => return self.reject(record, &error).await,
+                        };
+                        let desired = request.resolved.unwrap();
+                        if target["isResolved"] == desired {
+                            record.receipt = thread_receipt(request, desired);
+                            record.phase = Phase::Applied;
+                            record.finished = now();
+                            self.save(&record).await?;
+                            return Ok(record);
+                        }
+                        let permission = if desired {
+                            "viewerCanResolve"
+                        } else {
+                            "viewerCanUnresolve"
+                        };
+                        if target[permission] != true {
+                            return self
+                                .reject(
+                                    record,
+                                    &SessionError::new(
+                                        ErrorCode::Forbidden,
+                                        "the GitHub viewer cannot change this thread's resolution",
+                                    ),
+                                )
+                                .await;
+                        }
+                    }
                     let checked = match self.conflict(&access, &record.request).await {
                         Ok(checked) => checked,
                         // GitHub refused the read: nothing was sent, and the
@@ -764,9 +799,94 @@ impl Service {
         Ok(differs.then(|| json!({"title": title, "body": body})))
     }
 
+    async fn review_thread(&self, access: &Access, request: &OperationRequest) -> Result<Value> {
+        let query = "query($id:ID!){node(id:$id){__typename ... on PullRequestReviewThread{id pullRequest{number} repository{nameWithOwner} comments(first:1){nodes{fullDatabaseId}} isResolved viewerCanResolve viewerCanUnresolve}}}";
+        let body = json!({"query":query,"variables":{"id":request.thread_id}});
+        let answer = self
+            .request(
+                &access.settings,
+                Method::POST,
+                super::graphql_path(&access.settings),
+                &[],
+                Some(&body),
+            )
+            .await
+            .map_err(|_| {
+                SessionError::unavailable(
+                    "could not verify the GitHub review thread; nothing was sent",
+                )
+            })?;
+        if !answer.status.is_success() || answer.body.get("errors").is_some() {
+            return Err(SessionError::unavailable(
+                "GitHub did not provide a verifiable review thread",
+            ));
+        }
+        let node = &answer.body["data"]["node"];
+        if node["__typename"] != "PullRequestReviewThread"
+            || node["id"].as_str() != request.thread_id.as_deref()
+            || node["pullRequest"]["number"].as_u64() != request.number
+            || !node["repository"]["nameWithOwner"]
+                .as_str()
+                .is_some_and(|repo| repo.eq_ignore_ascii_case(&access.repository()))
+            || super::capture::full_database_id(&node["comments"]["nodes"][0]["fullDatabaseId"])
+                != request.comment_id
+            || node["isResolved"].as_bool().is_none()
+        {
+            return Err(SessionError::invalid(
+                "the GitHub review thread does not match the repository, pull request and root comment",
+            ));
+        }
+        Ok(node.clone())
+    }
+
+    async fn dispatch_thread(&self, access: &Access, request: &OperationRequest) -> Outcome {
+        let desired = request.resolved.unwrap();
+        let (field, input) = if desired {
+            ("resolveReviewThread", "ResolveReviewThreadInput")
+        } else {
+            ("unresolveReviewThread", "UnresolveReviewThreadInput")
+        };
+        let query = format!(
+            "mutation($input:{input}!){{{field}(input:$input){{thread{{id isResolved}}}}}}"
+        );
+        let body = json!({"query":query,"variables":{"input":{"threadId":request.thread_id}}});
+        match self
+            .request(
+                &access.settings,
+                Method::POST,
+                super::graphql_path(&access.settings),
+                &[],
+                Some(&body),
+            )
+            .await
+        {
+            Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
+                "GitHub was not reachable; nothing was sent",
+            )),
+            Ok(answer) if super::capture::undefined_field(&answer.body, "Mutation", field) => {
+                Outcome::Rejected(SessionError::unavailable(
+                    "GitHub does not support this review-thread mutation",
+                ))
+            }
+            Ok(answer) if answer.status.is_success() && answer.body.get("errors").is_none() => {
+                let thread = &answer.body["data"][field]["thread"];
+                if thread["id"].as_str() == request.thread_id.as_deref()
+                    && thread["isResolved"] == desired
+                {
+                    return Outcome::Applied(thread_receipt(request, desired));
+                }
+                Outcome::Unknown("GitHub returned an unusable review-thread mutation result".into())
+            }
+            _ => Outcome::Unknown("GitHub did not confirm the review-thread mutation".into()),
+        }
+    }
+
     /// The one request of a write. It is never repeated here: a reply that
     /// does not arrive leaves the outcome unknown.
     async fn dispatch(&self, access: &Access, request: &OperationRequest) -> Outcome {
+        if request.kind == "review_thread.set_resolution" {
+            return self.dispatch_thread(access, request).await;
+        }
         let (method, path, body) = upstream(request);
         let answer = self
             .request(
@@ -807,6 +927,11 @@ impl Service {
         // another address may hold another copy, with its own markers.
         if access.credential != record.credential {
             return None;
+        }
+        if request.kind == "review_thread.set_resolution" {
+            let desired = request.resolved?;
+            let target = self.review_thread(&access, request).await.ok()?;
+            return (target["isResolved"] == desired).then(|| thread_receipt(request, desired));
         }
         let since = chrono::DateTime::parse_from_rfc3339(&record.claimed)
             .ok()
@@ -1107,6 +1232,10 @@ fn validate(request: &OperationRequest) -> Result<()> {
     Ok(())
 }
 
+fn thread_receipt(request: &OperationRequest, resolved: bool) -> Value {
+    json!({"number": request.number, "comment_id": request.comment_id, "thread_id": request.thread_id, "resolved": resolved})
+}
+
 fn validate_fields(r: &OperationRequest) -> Result<()> {
     // the fields each kind takes, and those it needs.
     let (takes, needs): (&[&str], &[&str]) = match r.kind.as_str() {
@@ -1130,6 +1259,10 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             &["number", "comment_id", "body"],
             &["number", "comment_id", "body"],
         ),
+        "review_thread.set_resolution" => {
+            let fields = &["number", "comment_id", "thread_id", "resolved"];
+            (fields, fields)
+        }
         _ => return Err(SessionError::invalid("unknown write kind")),
     };
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
@@ -1142,8 +1275,18 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         (
             "comment_id",
             r.comment_id.is_some(),
-            r.comment_id.is_some_and(|n| n > 0),
+            r.comment_id.is_some_and(|n| {
+                n > 0 && (r.kind != "review_thread.set_resolution" || n <= i64::MAX as u64)
+            }),
         ),
+        (
+            "thread_id",
+            r.thread_id.is_some(),
+            r.thread_id
+                .as_deref()
+                .is_some_and(super::capture::valid_thread_id),
+        ),
+        ("resolved", r.resolved.is_some(), r.resolved.is_some()),
         ("title", r.title.is_some(), filled(&r.title)),
         ("body", r.body.is_some(), filled(&r.body)),
         ("state", r.state.is_some(), r.state.is_some()),
