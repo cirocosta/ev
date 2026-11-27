@@ -903,7 +903,14 @@ try:
         assert 'program' in plain, plain
         assert '(call "read_file"' not in plain, plain
     # Snapshot only committed rows, excluding the live status and composer.
-    committed = [''.join(row) for row in rows[:max(0, y-3)]]
+    # The terminal reflows its existing rows when the pane narrows. The
+    # fixture has only ASCII cells in the live preview and prompt here.
+    def reflow(row, width):
+        return [row[i:i+width] for i in range(0, len(row), width)] or [[]]
+    committed = [''.join(part) for row in rows[:max(0, y-3)] for part in reflow(row, 60)]
+    y = sum(len(reflow(row, 60)) for row in rows[:y]) + x // 60
+    x %= 60
+    rows = [part for row in rows for part in reflow(row, 60)]
     def assert_committed():
         assert [''.join(row) for row in rows[:len(committed)]] == committed, 'committed rows changed'
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
@@ -913,7 +920,8 @@ try:
     assert line().strip() == '> draft-marker', repr(line())
     assert x == len(line()), ('cursor must follow input', x, line())
     assert 'fixture-visible' not in line(), 'streaming preview overlaps input'
-    assert y >= 3 and 'fixture-visible' in ''.join(rows[y-2]), 'preview must occupy its own row'
+    assert y >= 3 and ''.join(rows[y-2]).endswith('OVERWRITE]'), 'the newest stream text must occupy its own row'
+    assert len(rows[y-2]) < 60 and 'fixture-visible' not in ''.join(rows[y-2]), 'the preview must fit the resized pane'
     assert not ''.join(rows[y-1]).strip() and not ''.join(rows[y-3]).strip(), 'preview must have blank lines above and below'
     assert_committed()
     release.set()
