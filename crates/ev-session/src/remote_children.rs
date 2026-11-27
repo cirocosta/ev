@@ -191,6 +191,15 @@ pub trait RemoteChildren: Send + Sync {
     fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
         Err(peers_unavailable())
     }
+    fn request_stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        under_fence(fence, || check(cancel))?;
+        self.request_stop(handle, cancel)
+    }
     /// Interrupt the turn of the child's task, if it still runs; a later
     /// turn is left alone. Its end withdraws a stop request it did not
     /// read.
@@ -982,7 +991,17 @@ impl RemoteChildren for RemotePool {
         self.expect_task(handle, parent, input)
     }
     fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
-        let (client, observed) = self.observe_before(handle, cancel, None)?;
+        self.request_stop_fenced(handle, cancel, &unfenced)
+    }
+    fn request_stop_fenced(
+        &self,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+        fence: &ObservationFence<'_>,
+    ) -> Result<bool> {
+        let (client, observed, cell, revision) =
+            self.observe_fenced(handle, cancel, None, fence)?;
+        under_fence(fence, || check_revision(&cell, revision, cancel))?;
         let Some(turn) = observed["turn"].as_str() else {
             return Ok(false);
         };
@@ -997,7 +1016,10 @@ impl RemoteChildren for RemotePool {
             // refused because the turn ended meanwhile, and the request with
             // it; another client's control is refused alike, and remains.
             Err(error) if error.code == ErrorCode::Conflict => {
-                if self.observe_on(&client, handle, cancel)?["turn"].as_str() == Some(turn) {
+                let (_, fresh, cell, revision) =
+                    self.observe_fenced(handle, cancel, None, fence)?;
+                under_fence(fence, || check_revision(&cell, revision, cancel))?;
+                if fresh["turn"].as_str() == Some(turn) {
                     Err(error)
                 } else {
                     Ok(false)
@@ -1068,6 +1090,7 @@ impl RemotePool {
         fence: &ObservationFence<'_>,
         claim: &ObservationFence<'_>,
     ) -> Result<()> {
+        under_fence(claim, || check(cancel))?;
         if snapshot["controller"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty() && owner != handle.client)
@@ -1100,7 +1123,17 @@ impl RemotePool {
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if task_ended(&self.observe_fenced(handle, cancel, deadline, fence)?.1) {
+                let (_, fresh, cell, revision) =
+                    self.observe_fenced(handle, cancel, deadline, fence)?;
+                if under_fence(fence, || {
+                    check(cancel)?;
+                    if lock(&cell).revision != revision {
+                        return Err(SessionError::unavailable(
+                            "remote child observation was superseded",
+                        ));
+                    }
+                    Ok(task_ended(&fresh))
+                })? {
                     Ok(())
                 } else {
                     Err(error)
@@ -1117,6 +1150,16 @@ fn remaining(deadline: Option<std::time::Instant>) -> Result<Duration> {
         Some(deadline) if deadline > now => Ok((deadline - now).min(CALL_TIMEOUT)),
         Some(_) => Err(SessionError::unavailable("child stop deadline elapsed")),
     }
+}
+
+fn check_revision(cell: &ObservationCell, revision: u64, cancel: &AtomicBool) -> Result<()> {
+    check(cancel)?;
+    if lock(cell).revision != revision {
+        return Err(SessionError::unavailable(
+            "remote child observation was superseded",
+        ));
+    }
+    Ok(())
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -1662,6 +1705,51 @@ pub(crate) mod tests {
         for (head, _) in server.join().unwrap() {
             assert!(head.contains("events?after=0 "), "{head}");
         }
+    }
+
+    #[test]
+    fn stale_terminal_route_cannot_acknowledge_foreground_stop() {
+        let (handle, running) = running_child();
+        let mut ended = running.clone();
+        ended.push(event(
+            7,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done","usage":{}}),
+        ));
+        let (old, a) = serve(vec![(200, stream(ended))]);
+        let (new, b) = serve(vec![
+            (200, stream(running.clone())),
+            (200, stream(running)),
+            (200, "{}".into()),
+        ]);
+        let resolutions = std::sync::atomic::AtomicUsize::new(0);
+        let pool = Arc::new(RemotePool::new(
+            Arc::new(move |_| {
+                let url = if resolutions.fetch_add(1, Ordering::Relaxed) == 0 {
+                    &old
+                } else {
+                    &new
+                };
+                Ok(Client::from_url(url, "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        ));
+        let observer = pool.clone();
+        let watched = handle.clone();
+        BEFORE_STOP_CLAIM.set(Some(Box::new(move || {
+            assert_eq!(
+                observer.observe(&watched, &AtomicBool::new(false)).unwrap()["turn"],
+                "turn"
+            );
+        })));
+        pool.stop(&handle, &AtomicBool::new(false)).unwrap();
+        assert_eq!(a.join().unwrap().len(), 1);
+        let requests = b.join().unwrap();
+        assert_eq!(
+            requests[2].1,
+            json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+        );
     }
 
     /// A child whose task's turn runs: its handle and its records.

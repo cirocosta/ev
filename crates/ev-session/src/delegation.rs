@@ -27,6 +27,10 @@ const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 /// How often a remote child's progress is asked for.
 const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 #[cfg(test)]
+pub(crate) static OBSERVER_PARKED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<()>>>,
+> = std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
 pub(crate) type RecoveredStopGate = (
     std::sync::mpsc::Sender<()>,
     std::sync::mpsc::Receiver<()>,
@@ -622,7 +626,7 @@ impl Session {
         if now || record_error.is_some() {
             return interrupted("interrupted at once");
         }
-        let asked = self.ask_to_stop(&machine, child, cancel);
+        let asked = self.ask_to_stop(&machine, child, cancel, generation);
         let reported = match &asked {
             Ok(Some(turn)) => {
                 let local = machine.is_empty().then_some(turn.as_str());
@@ -660,11 +664,28 @@ impl Session {
         machine: &str,
         child: &str,
         cancel: &AtomicBool,
+        generation: u64,
     ) -> Result<Option<String>> {
         if !machine.is_empty() {
+            let fence = |action: &mut dyn FnMut()| {
+                let owner = lock(&self.inner);
+                if owner
+                    .remote_stop_generations
+                    .get(child)
+                    .copied()
+                    .unwrap_or_default()
+                    != generation
+                    || owner.unloaded
+                    || owner.state.closed
+                {
+                    return false;
+                }
+                action();
+                true
+            };
             return self
                 .remote_children()?
-                .request_stop(&remote_handle(machine, child), cancel)
+                .request_stop_fenced(&remote_handle(machine, child), cancel, &fence)
                 .map(|sent| sent.then(String::new));
         }
         let session = self.manager()?.get(child)?;
@@ -1472,6 +1493,17 @@ impl Session {
                 let generation = {
                     let Some(session) = weak.upgrade() else { return };
                     let owner = lock(&session.inner);
+                    if owner.broken.is_some() && !owner.ending() && !owner.unloaded {
+                        // retain the observing claim so repair cannot redispatch this child.
+                        #[cfg(test)]
+                        if let Some(parked) = lock(&OBSERVER_PARKED).remove(&id) {
+                            parked.send(()).unwrap();
+                        }
+                        drop(owner);
+                        drop(session);
+                        if cancel.wait(REMOTE_OBSERVE_EVERY) { return; }
+                        continue;
+                    }
                     let Some(generation) = current(&owner) else { return };
                     generation
                 };

@@ -1069,6 +1069,36 @@ fn durable_launch_overflow_refills_after_restart() {
 }
 
 #[test]
+fn parked_observer_survives_parent_repair_without_redispatch() {
+    let remote = TwoServers::new();
+    let child = id_of(&remote.child);
+    wait(|| status_of(&remote.parent, &child) == "running");
+    let launches = lock(&remote.machines.2).len();
+    assert_eq!(launches, 1);
+    let (notify, parked) = std::sync::mpsc::channel();
+    lock(&crate::delegation::OBSERVER_PARKED).insert(child.clone(), notify);
+    {
+        let mut owner = lock(&remote.parent.inner);
+        owner.journal.fail_next_sync();
+        assert!(remote.parent.append(&mut owner, "delegation", "delegation",
+            json!({"action":"update","child":child,"status":"running","text":"repair probe"}), AppendClass::Normal).is_err());
+    }
+    parked.recv_timeout(Duration::from_secs(5)).unwrap();
+    remote
+        .parent
+        .repair_storage(&mut lock(&remote.parent.inner))
+        .unwrap();
+    release(&remote.worker());
+    wait(|| delegation_terminal(&remote.parent, &child));
+    assert_eq!(
+        lock(&remote.machines.2).len() - launches,
+        0,
+        "repair must not reenter the create/submit transport"
+    );
+    remote.close();
+}
+
+#[test]
 fn repaired_remote_start_is_refilled_without_resubmission() {
     let (entered, entry) = std::sync::mpsc::channel();
     let fixture = Fixture::with(|config| {
