@@ -8,6 +8,25 @@ pub const FORMAT: &str = "pcm_s16le_24000_mono_20ms";
 pub const PCM_BYTES: usize = 960;
 pub const PACKET_BYTES: usize = 16 + PCM_BYTES;
 
+/// One utterance in a native room. The owning transcript scopes this key to
+/// one server and session.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LineKey {
+    pub room: String,
+    pub generation: u64,
+    pub id: String,
+}
+
+impl LineKey {
+    pub fn new(room: &str, generation: u64, id: &str) -> Option<Self> {
+        (!room.is_empty() && generation > 0 && !id.is_empty()).then(|| Self {
+            room: room.to_owned(),
+            generation,
+            id: id.to_owned(),
+        })
+    }
+}
+
 pub struct Packet<'a> {
     pub sequence: u64,
     pub epoch: u64,

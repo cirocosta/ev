@@ -36,6 +36,8 @@ pub struct Transcript {
     /// The last utterances the log recorded that no line heard from the
     /// voice claimed, which arrive first when the log is faster.
     recorded: Vec<(Time, Voice)>,
+    /// Journal locations of named native utterances, including corrected lines.
+    room_lines: HashMap<crate::voice_room::LineKey, (usize, Option<usize>)>,
     /// The subagent calls: the server delegates only those, so only
     /// they show delegations.
     spawns: Vec<Spawn>,
@@ -917,17 +919,44 @@ impl Transcript {
         });
     }
 
+    /// Whether the journal rendered by this fold contains this utterance.
+    pub fn has_voice_line(&self, key: &crate::voice_room::LineKey) -> bool {
+        self.room_lines.contains_key(key)
+    }
+
     fn voice_event(&mut self, time: Time, voice: &Voice) {
-        if voice.action == VOICE_UTTERANCE && self.pending > 0 && self.confirm(voice) {
+        let legacy = voice.room.is_none() && voice.generation.is_none();
+        if voice.action == VOICE_UTTERANCE
+            && let (Some(room), Some(generation), Some(id)) =
+                (&voice.room, voice.generation, &voice.utterance_id)
+            && let Some(key) = crate::voice_room::LineKey::new(room, generation, id)
+        {
+            if let Some(&(entry, item)) = self.room_lines.get(&key) {
+                if let Some(Note::Voice {
+                    voice: previous, ..
+                }) = self.note_at_mut(entry, item)
+                    && previous != voice
+                {
+                    previous.clone_from(voice);
+                    self.changes.mark(entry, item);
+                }
+                return;
+            }
+            let at = self.entries.len();
+            let item = self.open_turn().map(|turn| turn.items.len());
+            self.room_lines
+                .insert(key, (if item.is_some() { at - 1 } else { at }, item));
+        }
+        if legacy && voice.action == VOICE_UTTERANCE && self.pending > 0 && self.confirm(voice) {
             self.pending -= 1;
             return;
         }
         // a voice that ends and starts again with nothing between, as when
         // it moves or restarts, reads as one.
-        if voice.action == VOICE_START && self.drop_voice_end() {
+        if legacy && voice.action == VOICE_START && self.drop_voice_end() {
             return;
         }
-        if voice.action == VOICE_UTTERANCE {
+        if legacy && voice.action == VOICE_UTTERANCE {
             if self.recorded.len() == RECORDED_LINES {
                 self.recorded.remove(0);
             }
@@ -942,8 +971,7 @@ impl Transcript {
 
     /// Drops the last note when it is the end of a voice.
     fn drop_voice_end(&mut self) -> bool {
-        let ended =
-            |note: &Note| matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END);
+        let ended = |note: &Note| matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END && voice.room.is_none() && voice.generation.is_none());
         let last = self.entries.len().wrapping_sub(1);
         match self.entries.last_mut() {
             Some(Entry::Note(note)) if ended(note) => {
@@ -1396,16 +1424,20 @@ impl Transcript {
         }
     }
 
+    fn note_at_mut(&mut self, entry: usize, item: Option<usize>) -> Option<&mut Note> {
+        match (self.entries.get_mut(entry), item) {
+            (Some(Entry::Note(note)), None) => Some(note),
+            (Some(Entry::Turn(turn)), Some(i)) => match turn.items.get_mut(i) {
+                Some(Item::Note(note)) => Some(note),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn mail_delivery(&mut self, time: Time, m: &Message) {
         if let Some(&(entry, item)) = self.mail_notes.get(&m.mail) {
-            let note = match (self.entries.get_mut(entry), item) {
-                (Some(Entry::Note(note)), None) => Some(note),
-                (Some(Entry::Turn(turn)), Some(item)) => match turn.items.get_mut(item) {
-                    Some(Item::Note(note)) => Some(note),
-                    _ => None,
-                },
-                _ => None,
-            };
+            let note = self.note_at_mut(entry, item);
             if let Some(Note::PeerMail { delivered, .. }) = note {
                 *delivered = true;
                 self.changes.mark(entry, item);

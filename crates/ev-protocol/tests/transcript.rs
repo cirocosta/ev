@@ -1363,3 +1363,49 @@ fn a_compaction_request_that_never_ran_is_a_discard() {
         "{notes:?}"
     );
 }
+
+#[test]
+fn native_voice_replaces_a_corrected_line_in_its_original_turn() {
+    let mut transcript = Transcript::default();
+    let mut push = |seq: u64, payload: serde_json::Value| {
+        let mut value = payload;
+        value["seq"] = seq.into();
+        value["time"] = "2026-10-19T10:00:01Z".into();
+        transcript.push(&serde_json::from_value(value).unwrap());
+    };
+    let line = |generation, id, text| {
+        serde_json::json!({
+            "type": "voice", "voice": {"action":"utterance", "room":"r","generation":generation,
+                                        "utterance_id":id,"text":text,"role":"user"}
+        })
+    };
+    push(
+        1,
+        serde_json::json!({"type":"session","session":{"id":"s","cwd":"/w"}}),
+    );
+    push(
+        2,
+        serde_json::json!({"type":"turn.start","turn_start":{"id":"t"}}),
+    );
+    push(3, line(1, "u", "yes"));
+    push(4, line(1, "v", "yes"));
+    push(
+        5,
+        serde_json::json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+    );
+    push(6, line(2, "u", "yes"));
+    push(7, line(1, "u", "yeah"));
+    let turn = transcript.turns().next().unwrap();
+    let notes: Vec<_> = turn
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Note(Note::Voice { voice, .. }) => Some(voice.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, ["yeah", "yes"]);
+    assert!(
+        matches!(transcript.entries.last(), Some(Entry::Note(Note::Voice { voice, .. })) if voice.generation == Some(2) && voice.text == "yes")
+    );
+}
