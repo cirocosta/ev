@@ -139,9 +139,12 @@
             if change == "count" {
                 items[1].comments = 12
             }
+            let updated = items[change == nil ? 10 : 1].id
+            if change == "reorder" {
+                items.swapAt(1, 2)
+            }
             var reply = page(items, "live", ago: 0)
-            if part == .scrollMetadata {
-                let index = change == nil ? 10 : 1
+            if part == .scrollMetadata, let index = reply.items.firstIndex(where: { $0.id == updated }) {
                 reply.items[index].updatedAt = Date(timeIntervalSinceNow: -180).formatted(.iso8601)
                 reply.revision = "r2"
             }
