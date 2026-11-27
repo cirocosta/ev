@@ -12,9 +12,10 @@ private func record(_ seq: UInt64) -> String {
 @Test func unicodeLineSeparatorsInsideAnEventDoNotSplitItsRecord() async {
     let text = "next\u{85}line\u{2028}new\u{2029}paragraph"
     let input = #"{"seq":2,"type":"input","input":{"text":"\#(text)"}}"#
+    let body = Data("\(record(1))\r\n\r\n\(input)\n\(record(3))\r\n\(live)".utf8)
     let client = ServerStub.client { n, _ in
         guard n < 3 else { return ServerStub.Answer(status: 404) }
-        return .lines([record(1), input, record(3), live])
+        return ServerStub.Answer(body: body)
     }
     var seqs: [UInt64] = []
     var receivedText: String?
