@@ -4,12 +4,14 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, RetryDraft, no_session};
-use super::{Envelope, ForkAttempt, SettingsNotice, Ui, Update, replies};
+use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
+use crate::selection::single_line;
 use crate::{Error, Result};
 
 const USAGES: &[&str] = &[
     "/new",
     "/resume [ID]",
+    "/status",
     "/close",
     "/provider [NAME [MODEL]]",
     "/model [ID]",
@@ -63,6 +65,23 @@ fn invalid_command(name: &str) -> String {
         Some(usage) => format!("ev: usage: {usage}; draft kept"),
         None => "ev: unknown command; /help lists commands; a leading space sends it as text; draft kept".into(),
     }
+}
+
+fn displayed(value: &str, fallback: &str) -> String {
+    single_line(if value.is_empty() { fallback } else { value })
+}
+
+fn model(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.model, "unknown (not yet known)")
+}
+
+fn effort(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.effort, "provider default")
+}
+
+// an empty recorded provider denotes the legacy Codex provider.
+fn provider(settings: &ev_protocol::Settings) -> String {
+    displayed(&settings.provider, "codex")
 }
 
 /// Acknowledges a change of settings. A model the catalog leaves out only
@@ -220,13 +239,23 @@ impl Ui<'_> {
                 .print("ev: changing sessions; your draft is kept until the target is confirmed");
         }
         if !self.live {
+            if text.trim_end() == "/status" {
+                let phase = if self.reconnect == Reconnect::Disconnected {
+                    "disconnected"
+                } else {
+                    "replaying"
+                };
+                return self.print(&format!(
+                    "ev: {phase}; full session status pending; draft kept"
+                ));
+            }
             return self.print("ev: waiting for session replay; draft kept");
         }
         let words = text.split_whitespace().collect::<Vec<_>>();
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit"]
-        );
+        ) || text.starts_with('/') && words.first() == Some(&"/status");
         let observing = self.controller != self.client.id();
         // an observer answers no prompt. what only reads waits for an approval,
         // which takes every line but /fork. at a question, a leading space says
@@ -320,19 +349,44 @@ impl Ui<'_> {
         Ok(())
     }
 
+    pub(super) fn session_status(&self) -> String {
+        let freshness = match self.reconnect {
+            Reconnect::Disconnected => "ev: last known status (disconnected); draft kept\n",
+            Reconnect::Replaying => "ev: last known status (replaying); draft kept\n",
+            Reconnect::None => "",
+        };
+        let settings = &self.state.session.settings;
+        let usage = &self.state.usage;
+        let mut place = super::place(&self.session);
+        if let Some(pod) = &self.session.pod {
+            place.push_str("  ·  ");
+            place.push_str(pod.workspace(&self.session.cwd));
+        }
+        format!(
+            "{freshness}Session  {}  ·  {}\nPlace    {}\nModel    {} / {}  ·  effort {}\nAccess   {}\nReported tokens (ended turns)  {} input  ·  {} output",
+            single_line(&self.session.id),
+            displayed(self.args.get("remote"), "local"),
+            single_line(&place),
+            provider(settings),
+            model(settings),
+            effort(settings),
+            displayed(&settings.permissions, "not reported"),
+            usage.input_tokens,
+            usage.output_tokens,
+        )
+    }
+
     /// Shows or changes a setting. False when the line fits neither, so the
     /// draft keeps it.
     fn configure(&mut self, words: &[&str]) -> Result<bool> {
         let settings = &self.state.session.settings;
         let change = match words {
             [command @ ("/model" | "/effort" | "/provider")] => {
-                let (value, unset) = match *command {
-                    "/model" => (&settings.model, "unknown (not yet known)"),
-                    "/effort" => (&settings.effort, "provider default"),
-                    // an empty recorded provider is the legacy Codex provider.
-                    _ => (&settings.provider, "codex"),
+                let value = match *command {
+                    "/model" => model(settings),
+                    "/effort" => effort(settings),
+                    _ => provider(settings),
                 };
-                let value = if value.is_empty() { unset } else { value };
                 self.print(&format!("ev: {}: {value}", &command[1..]))?;
                 return Ok(true);
             }
@@ -519,6 +573,12 @@ impl Ui<'_> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
             ["/help"] => self.print(&help())?,
+            ["/status"] => {
+                self.print(&self.session_status())?;
+                if self.reconnect != Reconnect::None {
+                    return Ok(());
+                }
+            }
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
                 let report = self.reporter();

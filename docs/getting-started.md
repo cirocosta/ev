@@ -212,6 +212,7 @@ with a space to send it as text instead.
 | Command | Effect |
 | --- | --- |
 | `/help` | Lists keys and commands. |
+| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
@@ -222,6 +223,12 @@ with a space to send it as text instead.
 | `/goal OBJECTIVE\|pause\|resume\|clear` | Sets or changes the session's goal. |
 | `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
+
+If the connection drops, `/status` labels the snapshot as last known and
+keeps the command in the draft. Press Enter to check again. The snapshot
+is current once the event stream catches up. While loading the session
+for the first time, or rebuilding its history, the terminal reports that
+the full status is pending.
 
 ### When another client controls the session
 

@@ -178,11 +178,57 @@ fn live_turn_endings_do_not_enter_replay() {
 }
 
 #[test]
+fn session_status_reports_the_selected_place_settings_and_ended_usage() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let initial = ui.session_status();
+    assert_eq!(
+        initial,
+        "Session  abc  ·  local\nPlace    /tmp\nModel    codex / unknown (not yet known)  ·  effort provider default\nAccess   not reported\nReported tokens (ended turns)  0 input  ·  0 output"
+    );
+
+    ui.args.set_remote("dev".into());
+    ui.session.pod = Some(ev_protocol::SessionPod {
+        provider: "docker".into(),
+        name: "build".into(),
+        context: "engine".into(),
+        workspace: "/work/shop".into(),
+        ..Default::default()
+    });
+    ui.state.session.settings = ev_protocol::Settings {
+        provider: "fixture".into(),
+        model: "small\nAccess".into(),
+        effort: "high".into(),
+        permissions: "read-only".into(),
+    };
+    ui.state.usage.input_tokens = 4200;
+    ui.state.usage.output_tokens = 140;
+    assert_eq!(
+        ui.session_status(),
+        "Session  abc  ·  dev\nPlace    container build on engine  ·  /work/shop\nModel    fixture / small Access  ·  effort high\nAccess   read-only\nReported tokens (ended turns)  4200 input  ·  140 output"
+    );
+}
+
+#[test]
+fn a_leading_space_sends_status_as_ordinary_text() {
+    let app = test_app();
+    for text in [" /status", " /status route is broken"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(ui.unconfirmed.len(), 1);
+        assert_eq!(ui.unconfirmed[0].1, text);
+    }
+}
+
+#[test]
 fn an_observer_reads_locally_whatever_is_pending() {
     let app = test_app();
     for text in [
         "/model",
         "/provider",
+        "/status",
         "/effort",
         "/help",
         "/resume",
@@ -270,7 +316,7 @@ fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
     let mut ui = test_ui(&app);
     ui.turn = "turn".into();
     assert!(ui.departure().contains("keeps running"));
-    ui.disconnected = true;
+    ui.reconnect = Reconnect::Disconnected;
     let departure = ui.departure();
     assert!(departure.contains("unreachable"), "{departure}");
     assert!(!departure.contains("keeps running"), "{departure}");
@@ -338,7 +384,7 @@ fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     ui.turn = "turn".into();
     ui.activity = "waiting for model".into();
     assert_eq!(ui.status(80), "[waiting for model] ");
-    ui.disconnected = true;
+    ui.reconnect = Reconnect::Disconnected;
     assert_eq!(ui.status(80), "[disconnected] ");
 }
 
@@ -511,7 +557,15 @@ fn observer_exit_commands_detach_locally() {
 #[test]
 fn local_commands_preserve_replay_transition_and_attention_precedence() {
     let app = test_app();
-    for text in ["/model", "/provider", "/effort", "/help", "/quit", "/exit"] {
+    for text in [
+        "/model",
+        "/provider",
+        "/effort",
+        "/status",
+        "/help",
+        "/quit",
+        "/exit",
+    ] {
         for observing in [false, true] {
             for guard in ["replay", "transition", "approval"] {
                 // only the controller answers a prompt.
@@ -544,6 +598,9 @@ fn a_question_takes_paths_and_spaced_lines_runs_what_reads_and_keeps_other_comma
     // the line, whether it is the reply, and what the draft keeps.
     for (text, reply, kept) in [
         ("/model", false, ""),
+        ("/status", false, ""),
+        ("/status extra", false, "/status extra"),
+        (" /status", true, ""),
         ("/help", false, ""),
         ("/quit", false, ""),
         ("/exit", false, ""),
