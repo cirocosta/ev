@@ -1481,6 +1481,10 @@ fn trimmed_prompt(mut text: String) -> String {
     text.truncate(text.trim_end().len());
     let leading = text.len() - text.trim_start().len();
     text.drain(..leading);
+    // a heavily padded pipe should release its unused storage before the turn.
+    if text.len() < text.capacity() / 2 {
+        text.shrink_to_fit();
+    }
     text
 }
 
