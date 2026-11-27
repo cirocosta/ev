@@ -1235,10 +1235,13 @@ fn search_edits_share_the_cut_but_a_blocked_search_keeps_it_private() {
     ui.key(ctrl('r')).unwrap();
     ui.key(ctrl('y')).unwrap();
     assert!(ui.status(80).contains("yes please"));
+    ui.paste(" please");
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "yes please");
     ui.approval = Some(Approval::default());
     ui.key(ctrl('u')).unwrap();
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "yes please");
     ui.key(ctrl('y')).unwrap();
-    assert_eq!(&*ui.search.as_ref().unwrap().query, "yes");
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "yes please");
     ui.key(KeyCode::Esc.into()).unwrap();
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, "yes");
@@ -1266,7 +1269,7 @@ fn the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret() {
     ui.key(ctrl('y')).unwrap();
     assert_eq!(&*ui.draft, "cut 橋e\u{301}");
     assert_eq!(ui.history, ["left right"]);
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
 }
 
 #[test]
