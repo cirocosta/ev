@@ -2180,7 +2180,10 @@ fn an_identical_message_from_another_client_stays_out_of_the_draft() {
 fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
     use crossterm::event::KeyCode;
     let app = test_app();
-    for (text, key) in [("send again", KeyCode::Enter), ("/quit", KeyCode::Tab)] {
+    for (text, spelling, key) in [
+        ("send again", "send again", KeyCode::Enter),
+        ("/quit", "//quit", KeyCode::Tab),
+    ] {
         let mut ui = test_ui(&app);
         ui.live = true;
         let (reports, _finished) = mpsc::sync_channel(4);
@@ -2199,18 +2202,17 @@ fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
         )
         .unwrap();
         ui.key_read(key.into(), empty).unwrap();
-        assert_eq!(&*ui.draft, text, "key acted before repaint");
+        assert_eq!(&*ui.draft, spelling, "key acted before repaint");
         let restored = ui.paint_prompt();
         ui.key_read(key.into(), empty).unwrap();
-        assert_eq!(&*ui.draft, text, "old key acted after repaint");
+        assert_eq!(&*ui.draft, spelling, "old key acted after repaint");
         assert!(!ui.done && ui.unconfirmed.is_empty());
         ui.key_read(key.into(), restored).unwrap();
-        if text == "/quit" {
-            assert!(ui.done && ui.unconfirmed.is_empty());
-        } else {
-            assert_eq!(ui.unconfirmed.len(), 1);
-            assert_eq!(ui.unconfirmed[0].1, text);
-        }
+        assert!(!ui.done);
+        assert_eq!(ui.unconfirmed.len(), 1);
+        assert_ne!(ui.unconfirmed[0].0, id);
+        assert_eq!(ui.unconfirmed[0].1, text);
+        assert_eq!(ui.history.last().unwrap(), spelling);
     }
 }
 
