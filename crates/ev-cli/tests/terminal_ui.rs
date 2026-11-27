@@ -257,6 +257,11 @@ fn an_interrupt_names_the_shells_that_keep_running() {
 }
 
 #[test]
+fn a_direct_shell_result_is_committed_once_live_and_on_reattach() {
+    client_notice_case("human_shell");
+}
+
+#[test]
 fn only_enter_on_a_draft_takes_control() {
     client_notice_case("control");
 }
@@ -471,6 +476,48 @@ def interrupt():
     assert session(session_id(start)).get('shells') == 1, 'an interrupt leaves shells running'
     os.write(master, b'/quit\r')
     ended(process, 'quit')
+
+def human_shell():
+    global server
+    process = client()
+    gate = os.path.join(root, 'release-shell')
+    try:
+        wait(lambda: 'ev session' in text() and session(session_id())['status'] == 'idle', 'new session')
+        sid = session_id()
+        commands = '/v1/sessions/'+sid+'/commands'
+        request('POST', commands, {'type':'control.claim'})
+        wait(lambda: '[observing]' in text(), 'attached observer')
+        with open(os.path.join(root, 'shell-output'), 'w', encoding='utf-8') as f:
+            f.write('shell-last\n界\u202eabc\u202c\nthird\nfourth\nomitted-fifth\n')
+        command = 'printf \'shell-%s\\n\' first; while [ ! -f release-shell ]; do sleep .05; done; cat shell-output; exit 7'
+        request('POST', commands, {'type':'shell.run', 'id':'d'*32, 'command':command})
+        wait(lambda: '│ shell-first' in text(), 'initial running result')
+        assert '│ shell-last' not in text()
+        open(gate, 'a').close()
+        wait(lambda: '│ shell-last' in text() and session(sid)['status'] == 'idle', 'final poll')
+        server.kill()
+        server.wait()
+        wait(lambda: 'ev: disconnected' in text(), 'follow lost after the result')
+        server = serve()
+        wait(lambda: 'ev: reconnected' in text(), 'cursor reconnect')
+        request('POST', commands, {'type':'planning.set', 'enabled':True})
+        wait(lambda: 'ev: plan mode on' in text(), 'post-reconnect journal marker')
+        for fresh in (False, True):
+            start = len(raw) if fresh else 0
+            if fresh:
+                process = client('resume', sid)
+                wait(lambda: '│ shell-last' in text(start), 'fresh replay of final poll')
+            os.write(master, b'\x04')
+            ended(process, 'detach')
+            shown = text(start)
+            for marker in ('│ shell-first', '│ shell-last', '│ 界\\u{202e}abc\\u{202c}', '[exit 7 |', '… preview truncated'):
+                assert shown.count(marker) == 1, (marker, shown)
+            assert 'omitted-fifth' not in shown and 'ev: discarded' not in shown, shown
+    finally:
+        open(gate, 'a').close()
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
 
 def control():
     # a stray Enter must leave a running turn with the client driving it.
