@@ -1,0 +1,154 @@
+//! Search the same client-local inputs that Up and Down recall.
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::{Draft, Reconnect, Ui};
+
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) query: Draft,
+    // a small window around the match, so streamed redraws never rescan history.
+    hit: Option<(usize, Draft)>,
+}
+
+impl Search {
+    fn select(&mut self, ui: &Ui<'_>, indices: impl Iterator<Item = usize>) {
+        for index in indices {
+            let text = if index == ui.recalled {
+                &*ui.draft
+            } else {
+                ui.edits
+                    .get(&index)
+                    .map_or(ui.history[index].as_str(), |edit| edit)
+            };
+            if let Some(at) = text.find(&*self.query) {
+                self.hit = Some((index, Draft::excerpt(text, at)));
+                break;
+            }
+        }
+    }
+
+    fn latest(&mut self, ui: &Ui<'_>) {
+        self.hit = None;
+        if !self.query.is_empty() {
+            self.select(ui, (0..ui.history.len()).rev());
+        }
+    }
+
+    pub(super) fn status(&self, ui: &Ui<'_>, columns: usize) -> String {
+        if let Some(reason) = ui.search_blocked() {
+            return format!("{reason} · Esc returns to the prompt");
+        }
+        let owner = if ui.controller != ui.client.id() {
+            "observing · "
+        } else if !ui.turn.is_empty() {
+            "working · "
+        } else {
+            ""
+        };
+        if let Some((_, preview)) = &self.hit {
+            let budget = columns.saturating_sub(owner.chars().count() + 9);
+            let (text, _) = preview.display(budget);
+            return format!("{owner}match: {text}");
+        }
+        let hint = if ui.history.is_empty() {
+            "no previous inputs"
+        } else if self.query.is_empty() {
+            "type to search earlier inputs"
+        } else {
+            "no matching input"
+        };
+        format!("{owner}{hint}")
+    }
+}
+
+impl Ui<'_> {
+    fn search_blocked(&self) -> Option<&'static str> {
+        if self.approval.is_some() {
+            Some("approval pending")
+        } else if self.question.is_some() {
+            Some("answer pending")
+        } else if self.transition {
+            Some("changing sessions")
+        } else if self.reconnect == Reconnect::Disconnected {
+            Some("disconnected")
+        } else if !self.live || self.reconnect == Reconnect::Replaying {
+            Some("replaying session")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn search_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        let previous = ctrl && key.code == KeyCode::Char('r');
+        if ctrl && key.code == KeyCode::Char('z') {
+            return false;
+        }
+        let Some(mut search) = self.search.take() else {
+            if previous && self.search_blocked().is_none() {
+                self.search = Some(Search::default());
+            }
+            return previous;
+        };
+        if key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c') {
+            return true;
+        }
+        // a key intended for search must never answer an intervening approval.
+        if self.search_blocked().is_some() {
+            if key.code != KeyCode::Enter {
+                self.search = Some(search);
+            }
+            return true;
+        }
+        let index = search.hit.as_ref().map(|(index, _)| *index);
+        match key.code {
+            _ if previous || key.code == KeyCode::Up => {
+                search.select(self, (0..index.unwrap_or(self.history.len())).rev());
+            }
+            KeyCode::Down => {
+                if let Some(index) = index {
+                    search.select(self, index + 1..self.history.len());
+                }
+            }
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                if let Some(index) = index {
+                    self.recall(index);
+                    return true;
+                }
+            }
+            _ => {
+                let before = search.query.len();
+                search.query.edit(key);
+                if search.query.len() != before {
+                    search.latest(self);
+                }
+            }
+        }
+        self.search = Some(search);
+        true
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(mut search) = self.search.take() {
+            if self.search_blocked().is_none() {
+                search.query.insert(text);
+                search.latest(self);
+            }
+            self.search = Some(search);
+        } else {
+            self.draft.insert(text);
+        }
+    }
+
+    /// A server acknowledgement or failure can change a recalled draft while
+    /// it is a search result. Refresh the preview without taking keyboard focus.
+    pub(super) fn recover_draft(&mut self, text: &str) {
+        self.draft.set(text);
+        if self.recalled < self.history.len()
+            && let Some(mut search) = self.search.take()
+        {
+            search.latest(self);
+            self.search = Some(search);
+        }
+    }
+}
