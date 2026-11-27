@@ -120,11 +120,14 @@ impl Manager {
         else {
             return "mismatch";
         };
-        let Ok(root) = self.state_directory().map(|dir| dir.join("volumes")) else {
+        let Ok(parent) = self
+            .state_directory()
+            .and_then(|dir| fs::canonicalize(dir).map_err(Into::into))
+        else {
             return "mismatch";
         };
         // Read metadata without creating store directories or taking a writer lock.
-        if ev_store::volume::Volumes::inspect(&root, handle)
+        if ev_store::volume::Volumes::inspect(&parent.join("volumes"), handle)
             .ok()
             .flatten()
             .is_some_and(|volume| {
@@ -133,7 +136,7 @@ impl Manager {
                     .get("session")
                     .is_some_and(|label| label == id)
                     && !volume.labels.contains_key("origin")
-                    && volume.path == Path::new(text(info, "cwd"))
+                    && volume.path == Path::new(text(&state.session, "cwd"))
                     && volume.creation_witness() == Some(&expected)
             })
         {

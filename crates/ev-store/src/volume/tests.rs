@@ -64,6 +64,26 @@ fn creation_witness_is_local_and_does_not_survive_recreation() {
     let alias = dir.path().join("alias");
     symlink(dir.path(), &alias).unwrap();
     assert!(Volumes::inspect(&alias.join("volumes"), &spec.handle).is_err());
+    let resolved = stdfs::canonicalize(&alias).unwrap().join("volumes");
+    assert_eq!(
+        Volumes::inspect(&resolved, &spec.handle)
+            .unwrap()
+            .unwrap()
+            .creation_witness(),
+        Some(&witness)
+    );
+    let moved = dir.path().join("moved");
+    stdfs::rename(&resolved, &moved).unwrap();
+    symlink(&moved, &resolved).unwrap();
+    assert!(Volumes::inspect(&resolved, &spec.handle).is_err());
+    stdfs::remove_file(&resolved).unwrap();
+    stdfs::rename(&moved, &resolved).unwrap();
+    let component = resolved.join("live").join(&spec.handle);
+    stdfs::rename(&component, &moved).unwrap();
+    symlink(&moved, &component).unwrap();
+    assert!(Volumes::inspect(&resolved, &spec.handle).is_err());
+    stdfs::remove_file(&component).unwrap();
+    stdfs::rename(&moved, &component).unwrap();
     reopened.retire(&spec.handle).unwrap().remove().unwrap();
     assert!(reopened.create(&spec).unwrap().creation_witness().is_none());
 }
