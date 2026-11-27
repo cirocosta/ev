@@ -77,6 +77,7 @@ struct GitHubDestination: View {
                 start: start,
                 discussion: kind == .pull ? model.pullDiscussion(client: client, repository: repository, number: number) : nil
             )
+            .id(client.cacheScope)
         case let .checks(server, repository, pull):
             ChecksPage(client: client, server: server, repository: repository, pull: pull)
         case let .changes(server, repository, pull):
