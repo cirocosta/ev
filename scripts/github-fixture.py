@@ -27,11 +27,15 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HEAD = "4f1c2b7e9a0d3c5e6f708192a3b4c5d6e7f80912"
 BASE = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 REPO = "/repos/fixture/app"
+LABELS = {
+    "bug": {"name": "bug", "color": "a33232", "description": "An unexpected result"},
+    "documentation": {"name": "documentation", "color": "5070af", "description": "Improve the written guide"},
+}
 
 state = {"next": 9000, "comments": {7: [], 42: []}, "lag": 0.0, "slow": 0.0, "drop": False, "pulls": {}}
 lock = threading.Lock()
@@ -139,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"login": "fixture-bot"})
         if path == REPO:
             return self.reply(200, {"permissions": {"push": True, "pull": True}, "private": False, "default_branch": "main"})
+        if path == REPO + "/labels":
+            return self.reply(200, list(LABELS.values()))
         if path == REPO + "/issues":
             wanted = query.get("state", ["open"])[0]
             rows = [i for i in ISSUES if wanted == "all" or i["state"] == wanted]
@@ -212,6 +218,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        label_target = re.fullmatch(REPO + r"/issues/(\d+)/labels", path)
+        if label_target:
+            return self.add_labels(int(label_target.group(1)), body.get("labels", []))
         if path == REPO + "/pulls":
             if not all(body.get(key) for key in ("head", "base", "title")):
                 return self.reply(422, {"message": "A title, head and base are required"})
@@ -265,6 +274,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(201, {k: v for k, v in comment.items() if k != "_at"})
         return self.reply(404, {"message": "Not Found"})
 
+    def label_item(self, number):
+        for row in ISSUES + PULLS:
+            if row["number"] == number:
+                return row
+        return state["pulls"].get(number)
+
+    def add_labels(self, number, names):
+        if not names or any(name not in LABELS for name in names):
+            return self.reply(422, {"message": "Unknown label"})
+        with lock:
+            item = self.label_item(number)
+            if item is None:
+                return self.reply(404, {"message": "Not Found"})
+            if number in state["pulls"] and state["reject_pull_labels_once"]:
+                state["reject_pull_labels_once"] = False
+                return self.reply(403, {"message": "This pull request was created, but its labels were refused."})
+            existing = {row["name"]: row for row in item["labels"]}
+            existing.update((name, LABELS[name]) for name in names)
+            item["labels"] = list(existing.values())
+            current = item["labels"]
+        return self.reply(200, current)
+
+    def do_DELETE(self):
+        match = re.fullmatch(REPO + r"/issues/(\d+)/labels/([^/]+)", urlparse(self.path).path)
+        if match:
+            name = unquote(match.group(2))
+            with lock:
+                item = self.label_item(int(match.group(1)))
+                if item is not None:
+                    remaining = [row for row in item["labels"] if row["name"] != name]
+                    if len(remaining) != len(item["labels"]):
+                        item["labels"] = remaining
+                        return self.reply(200, remaining)
+        return self.reply(404, {"message": "Not Found"})
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -272,10 +316,13 @@ def main():
     parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
     parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
     parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
+    parser.add_argument("--reject-pull-labels-once", action="store_true",
+                        help="refuse the first label write to a newly created pull request")
     parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
+    state["reject_pull_labels_once"] = args.reject_pull_labels_once
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"fixture GitHub on http://127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
