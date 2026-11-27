@@ -1799,6 +1799,27 @@ fn a_held_file_search_cannot_print_in_the_next_session() {
 }
 
 fn held_file_search(switch: bool) {
+    let body = r#"{"files":["server/blue roads.rs","unrelated.rs"],"truncated":false}"#;
+    if let Some(text) = held_workspace_read("/files BLUE ROADS", "files/all", body, switch) {
+        assert!(
+            text.lines().any(|line| line == "server/blue roads.rs"),
+            "{text}"
+        );
+        assert!(!text.contains("unrelated.rs"), "{text}");
+    }
+}
+
+#[test]
+fn an_observer_lists_edits_without_taking_control() {
+    let body = r#"{"files":[{"path":"/only/on/server/changed.rs","edits":2,"net":{},"added":3,"removed":1}]}"#;
+    let text = held_workspace_read("/edits", "changes", body, false).unwrap();
+    assert!(text.contains("changed.rs"), "{text}");
+    assert!(text.contains("2 edits"), "{text}");
+    assert!(text.contains("+3"), "{text}");
+    assert!(text.contains("-1"), "{text}");
+}
+
+fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> Option<String> {
     use std::os::unix::net::UnixListener;
 
     let app = test_app();
@@ -1821,11 +1842,12 @@ fn held_file_search(switch: bool) {
     );
     ui.live = true;
     ui.controller = "other".into();
-    let command = "/files BLUE ROADS";
     ui.draft.set(command);
     ui.send_line(command.into(), "queue").unwrap();
-    let mut request =
-        crate::test_http::accept(&listener, "GET /v1/sessions/remote-session/files/all");
+    let mut request = crate::test_http::accept(
+        &listener,
+        &format!("GET /v1/sessions/remote-session/{route}"),
+    );
     let generation = ui.generation;
     if switch {
         let mut next = ui.session.clone();
@@ -1838,7 +1860,6 @@ fn held_file_search(switch: bool) {
             .unwrap();
     }
     ui.draft.set("a newer draft");
-    let body = r#"{"files":["server/blue roads.rs","unrelated.rs"],"truncated":false}"#;
     write!(
         request.get_mut(),
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1853,22 +1874,19 @@ fn held_file_search(switch: bool) {
                 assert_eq!(reply.generation, generation);
                 assert_eq!(ui.receive(reply).unwrap(), Paint::Unchanged);
                 assert_eq!(&*ui.draft, "a newer draft");
-                return;
+                return None;
             }
         }
     }
     let reply = drained(&ui, &listener, &results);
     let Update::Print(ref text) = reply.update else {
-        panic!("expected workspace paths")
+        panic!("expected listing")
     };
-    assert!(
-        text.lines().any(|line| line == "server/blue roads.rs"),
-        "{text}"
-    );
-    assert!(!text.contains("unrelated.rs"), "{text}");
+    let text = text.clone();
     ui.receive(reply).unwrap();
     assert_eq!(&*ui.draft, "a newer draft");
     assert_eq!(ui.controller, "other");
+    Some(text)
 }
 
 #[test]
