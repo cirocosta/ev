@@ -1287,6 +1287,168 @@ fn reply_to_remote(mut stream: TcpStream, status: &str, body: &str) {
 }
 
 #[test]
+fn live_stop_revokes_recovered_interrupt_before_send() {
+    use crate::delegation::{RECOVERED_STOP_GATE, derive};
+    use crate::remote_children::tests::{awaiting_events, stream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (online, remote) = loopback_remote(&listener, true);
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(remote.clone());
+    });
+    let id = new_id();
+    let parent = fixture.session("root", &id, None);
+    let child = admitted_remote_fixture(&parent, false);
+    parent
+        .append(
+            &mut lock(&parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"starting","stop":true}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let (entered, at_gate) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    lock(&RECOVERED_STOP_GATE).insert(child.clone(), (entered, released, done));
+    parent.capture_recovered_stops();
+    parent.resume_delegations();
+    let (socket, request) = next_remote_request(&listener);
+    assert!(request.contains("events?after=0"), "{request}");
+    let binding = json!({"session":id,"call":"worker","machine":"near"});
+    let mut events = awaiting_events(&child, &binding, &derive(&format!("{child}/task")));
+    for event in &mut events {
+        if event["input"]["text"] == "work" {
+            event["input"]["text"] = json!("wait");
+        }
+    }
+    reply_to_remote(socket, "200 OK", &stream(events));
+    at_gate.recv_timeout(Duration::from_secs(3)).unwrap();
+    // The live Stop invalidates owner authority without advancing the cell.
+    online.store(false, Ordering::Release);
+    assert_eq!(
+        parent
+            .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    release.send(()).unwrap();
+    assert!(!finished.recv_timeout(Duration::from_secs(4)).unwrap());
+    let outbound_after_replay = listener
+        .incoming()
+        .map_while(std::result::Result::ok)
+        .count();
+    assert_eq!(outbound_after_replay, 0);
+    fixture.manager.shutdown().unwrap();
+}
+
+#[test]
+fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
+    use crate::RemoteChildren;
+    use crate::remote_children::tests::{BEFORE_FOLD, awaiting_events, stream};
+    for hold_fold in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (_, remote) = loopback_remote(&listener, true);
+        let fixture = Fixture::with(|config| {
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(remote.clone());
+        });
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = admitted_remote_fixture(&parent, false);
+        let binding = json!({"session":id,"call":"worker","machine":"near"});
+        let input = ev_protocol::Input {
+            id: crate::delegation::derive(&format!("{child}/task")),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        let body = stream(awaiting_events(&child, &binding, &input.id));
+        let handle = crate::delegation::remote_handle("far", &child);
+        let (folding, fold_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let observe = scope.spawn(|| {
+                if hold_fold {
+                    BEFORE_FOLD.set(Some(Box::new(move || {
+                        folding.send(()).unwrap();
+                        released.recv_timeout(Duration::from_secs(5)).unwrap();
+                    })));
+                }
+                remote
+                    .observe_bound(
+                        &handle,
+                        &binding,
+                        &input,
+                        false,
+                        &AtomicBool::new(false),
+                        &|action| {
+                            action();
+                            true
+                        },
+                    )
+                    .is_none()
+            });
+            let (held, request) = next_remote_request(&listener);
+            assert!(request.contains("events?after=0"), "{request}");
+            let held = if hold_fold {
+                reply_to_remote(held, "200 OK", &body);
+                fold_started.recv_timeout(Duration::from_secs(3)).unwrap();
+                None
+            } else {
+                Some(held)
+            };
+            let (done, stopped) = std::sync::mpsc::channel();
+            let parent = &parent;
+            let child = &child;
+            scope.spawn(move || {
+                done.send(parent.stop_child(child, true, &AtomicBool::new(false), &Instant::now))
+                    .unwrap();
+            });
+            let (fresh, request) = next_remote_request(&listener);
+            assert!(request.contains("events?after=0"), "{request}");
+            reply_to_remote(fresh, "200 OK", &body);
+            let mut interrupt = None;
+            wait(|| match listener.accept() {
+                Ok((socket, _)) => {
+                    interrupt = Some(socket);
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+                Err(error) => panic!("accept: {error}"),
+            });
+            let mut interrupt = interrupt.unwrap();
+            let (_, command) = crate::remote_children::tests::request(&mut interrupt);
+            assert_eq!(
+                command,
+                json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+            );
+            reply_to_remote(interrupt, "200 OK", "{}");
+            assert!(
+                stopped
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .is_ok()
+            );
+            if let Some(held) = held {
+                reply_to_remote(held, "200 OK", &body);
+            }
+            if hold_fold {
+                release.send(()).unwrap();
+            }
+            assert!(
+                observe.join().unwrap(),
+                "superseded cold replay must return no evidence"
+            );
+        });
+    }
+}
+
+#[test]
 fn an_offline_stop_only_observes_when_the_target_returns() {
     for (immediate, restart) in [(false, false), (true, false), (false, true), (true, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
