@@ -61,6 +61,8 @@ impl History {
     }
 }
 
+type StackPatches = BTreeMap<usize, diff::PreparedPatch>;
+
 #[derive(Default)]
 // view mode, focus and picker visibility are independent
 #[allow(clippy::struct_excessive_bools)]
@@ -72,7 +74,8 @@ struct Patch {
     detail: bool,
     focus_file: bool,
     answer: Option<diff::PreparedPatch>,
-    patches: Arc<BTreeMap<usize, diff::PreparedPatch>>,
+    patches: StackPatches,
+    changed_group: Option<usize>,
     jump: Option<usize>,
     file_picker: bool,
     split: bool,
@@ -127,6 +130,48 @@ struct OpenCommit {
     split: bool,
 }
 
+struct ReviewRequest {
+    operation: Operation,
+    stack: Option<StackRoute>,
+}
+
+impl From<Operation> for ReviewRequest {
+    fn from(operation: Operation) -> Self {
+        Self {
+            operation,
+            stack: None,
+        }
+    }
+}
+
+struct StackRoute {
+    files: Arc<[File]>,
+    index: usize,
+}
+
+impl StackRoute {
+    fn matches(
+        &self,
+        current: &Patch,
+        trees: &Trees,
+        path: &str,
+        compare_path: impl FnOnce(),
+    ) -> bool {
+        current.trees.as_ref() == Some(trees)
+            && current
+                .files
+                .as_ref()
+                .is_some_and(|files| Arc::ptr_eq(files, &self.files))
+            && self.files.get(self.index).is_some_and(|file| {
+                if !previewable(file) {
+                    return false;
+                }
+                compare_path();
+                file.path == path
+            })
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)] // independent control, fetch and presentation state
 pub struct Review {
     pub(crate) label: String,
@@ -161,7 +206,7 @@ pub struct Review {
     reset_diff: bool,
     drawn_split: bool,
     ticket: u64,
-    pending: Option<(u64, Operation)>,
+    pending: Option<(u64, ReviewRequest)>,
     error: Option<String>,
     more: bool,
 }
@@ -182,8 +227,8 @@ impl Review {
     /// Ticket of the current Git review request.
     #[cfg(feature = "probe")]
     pub fn pending_patch_ticket(&self) -> Option<u64> {
-        self.pending.as_ref().and_then(|(ticket, operation)| {
-            matches!(operation, Operation::Patch { .. }).then_some(*ticket)
+        self.pending.as_ref().and_then(|(ticket, request)| {
+            matches!(request.operation, Operation::Patch { .. }).then_some(*ticket)
         })
     }
 
@@ -333,11 +378,12 @@ impl Review {
         if self.pending.is_some() {
             return None;
         }
-        let operation = self.review_operation(ui)?;
+        let request = self.review_operation(ui)?;
         self.sync_patch();
         self.ticket += 1;
         self.more = false;
-        self.pending = Some((self.ticket, operation.clone()));
+        let operation = request.operation.clone();
+        self.pending = Some((self.ticket, request));
         Some((
             self.ticket,
             Query {
@@ -347,7 +393,7 @@ impl Review {
         ))
     }
 
-    fn review_operation(&mut self, ui: &mut Ui) -> Option<Operation> {
+    fn review_operation(&mut self, ui: &mut Ui) -> Option<ReviewRequest> {
         if self.error.is_some() {
             return None;
         }
@@ -362,7 +408,7 @@ impl Review {
         }
         if let Some(commit) = &self.commit {
             if self.pinned.is_none() {
-                Some(Operation::Commit { id: commit.clone() })
+                Some(Operation::Commit { id: commit.clone() }.into())
             } else {
                 self.patch_request()
             }
@@ -382,13 +428,16 @@ impl Review {
                     if self.history.loaded && self.history.next.is_none() {
                         None
                     } else {
-                        Some(Operation::History {
-                            scope: HistoryScope::Tips {
-                                commits,
-                                search: self.search.text().trim().to_owned(),
-                            },
-                            offset: self.history.next.unwrap_or_default(),
-                        })
+                        Some(
+                            Operation::History {
+                                scope: HistoryScope::Tips {
+                                    commits,
+                                    search: self.search.text().trim().to_owned(),
+                                },
+                                offset: self.history.next.unwrap_or_default(),
+                            }
+                            .into(),
+                        )
                     }
                 }
                 Mode::Walk if !self.walk.loaded || self.more => {
@@ -396,32 +445,36 @@ impl Review {
                     if self.walk.loaded && self.walk.next.is_none() {
                         None
                     } else {
-                        Some(Operation::History {
-                            scope: HistoryScope::Range {
-                                base: trees.base?,
-                                head: trees.head,
-                            },
-                            offset: self.walk.next.unwrap_or_default(),
-                        })
+                        Some(
+                            Operation::History {
+                                scope: HistoryScope::Range {
+                                    base: trees.base?,
+                                    head: trees.head,
+                                },
+                                offset: self.walk.next.unwrap_or_default(),
+                            }
+                            .into(),
+                        )
                     }
                 }
                 _ => self.patch_request(),
             }
         } else {
-            Some(Operation::Discover)
+            Some(Operation::Discover.into())
         }
     }
 
-    fn patch_request(&self) -> Option<Operation> {
+    fn patch_request(&self) -> Option<ReviewRequest> {
         let trees = self.target()?;
         if self.patch.trees.as_ref() != Some(&trees) || self.patch.files.is_none() {
-            return Some(Operation::Files { trees });
+            return Some(Operation::Files { trees }.into());
         }
         if self.mode == Mode::History {
             return None;
         }
         let files = self.patch.files.as_ref()?;
-        let index = if self.stacked() {
+        let stacked = self.stacked();
+        let index = if stacked {
             let selected = self.patch.jump.unwrap_or(self.patch.selected);
             if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
                 selected
@@ -434,9 +487,15 @@ impl Review {
             return None;
         };
         let file = files.get(index)?;
-        (previewable(file) && !self.patch.patches.contains_key(&index)).then(|| Operation::Patch {
-            trees,
-            path: file.path.clone(),
+        (previewable(file) && !self.patch.patches.contains_key(&index)).then(|| ReviewRequest {
+            operation: Operation::Patch {
+                trees,
+                path: file.path.clone(),
+            },
+            stack: stacked.then(|| StackRoute {
+                files: Arc::clone(files),
+                index,
+            }),
         })
     }
 
@@ -444,8 +503,26 @@ impl Review {
         self.commit.is_some() || self.mode == Mode::Walk
     }
 
+    fn adopt_stack(&mut self, split: bool, reset: bool, visit: impl FnMut()) {
+        let files = self.patch.files.as_deref().expect("declared patch");
+        let changed = self.patch.changed_group.take();
+        self.diff
+            .show_stack_observed(files, &self.patch.patches, split, reset, changed, visit);
+        self.diff_dirty = false;
+    }
+
     fn answer(&mut self, ticket: u64, answer: Result<Received, RequestError>) -> bool {
-        let (operation, choosing) = if self.picker.pending == Some(ticket) {
+        self.answer_observed(ticket, answer, || {})
+    }
+
+    #[inline]
+    fn answer_observed(
+        &mut self,
+        ticket: u64,
+        answer: Result<Received, RequestError>,
+        compare_path: impl FnOnce(),
+    ) -> bool {
+        let (request, choosing) = if self.picker.pending == Some(ticket) {
             self.picker.pending = None;
             if self.picker.requested.take().is_none() {
                 self.picker.checkouts = Some(match answer {
@@ -459,12 +536,13 @@ impl Review {
                 });
                 return true;
             }
-            (Operation::Discover, true)
-        } else if let Some((_, operation)) = self.pending.take_if(|(active, _)| *active == ticket) {
-            (operation, false)
+            (Operation::Discover.into(), true)
+        } else if let Some((_, request)) = self.pending.take_if(|(active, _)| *active == ticket) {
+            (request, false)
         } else {
             return false;
         };
+        let ReviewRequest { operation, stack } = request;
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -521,19 +599,21 @@ impl Review {
                 });
                 self.patch.files = Some(files.into());
             }
-            (Received::Patch(patch), Operation::Patch { path, .. }) => {
-                if self.stacked() {
-                    if let Some(index) = self.patch.files.as_ref().and_then(|files| {
-                        files
-                            .iter()
-                            .position(|file| !file.unreadable_path && file.path == path)
-                    }) {
-                        Arc::make_mut(&mut self.patch.patches).insert(index, patch);
-                    }
-                } else {
+            (Received::Patch(patch), Operation::Patch { path, trees }) => {
+                if !self.stacked() {
                     self.patch.answer = Some(patch);
+                    self.diff_dirty = true;
+                } else if let Some(route) =
+                    stack.filter(|route| route.matches(&self.patch, &trees, &path, compare_path))
+                {
+                    self.patch.patches.insert(route.index, patch);
+                    // once more than one change is pending, the next draw
+                    // must reconcile the full map
+                    self.patch.changed_group = (!self.diff_dirty).then_some(route.index);
+                    self.diff_dirty = true;
                 }
-                self.diff_dirty = true;
+                // even a stale route consumed this ticket; request a frame
+                // so the current list can dispatch its own request
             }
             _ if choosing => {
                 self.picker.error =
@@ -861,8 +941,9 @@ impl Desk {
             return;
         };
         let discovering = matches!(answer, Ok(Received::Answer(Answer::Repository(_))))
-            && (review.pending == Some((ticket, Operation::Discover))
-                || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
+            && (review.pending.as_ref().is_some_and(|(active, request)| {
+                *active == ticket && request.operation == Operation::Discover
+            }) || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
         let previous_machine = Arc::clone(&review.machine);
         if !review.answer(ticket, answer) {
             return;

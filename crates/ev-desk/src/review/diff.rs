@@ -1,6 +1,8 @@
 //! One scroll surface keeps the two sides of a split diff aligned.
 
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+#[cfg(feature = "perf")]
+use std::collections::BTreeMap;
+use std::{ops::Range, sync::Arc};
 
 use ev_draw::{
     chunk::{Chunk, ChunkBuilder},
@@ -570,7 +572,7 @@ impl Diff {
     pub(super) fn build_stack(
         cx: &Context,
         files: &[File],
-        patches: &BTreeMap<usize, PreparedPatch>,
+        patches: &super::StackPatches,
         split: bool,
         width: f32,
         serial: u64,
@@ -742,12 +744,26 @@ impl Diff {
         anchor
     }
 
+    #[cfg(feature = "perf")]
     pub fn show_stack(
         &mut self,
         files: &[File],
-        patches: &BTreeMap<usize, PreparedPatch>,
+        patches: &super::StackPatches,
         split: bool,
         reset: bool,
+    ) {
+        self.show_stack_observed(files, patches, split, reset, None, || {});
+    }
+
+    #[inline]
+    pub(super) fn show_stack_observed(
+        &mut self,
+        files: &[File],
+        patches: &super::StackPatches,
+        split: bool,
+        reset: bool,
+        changed: Option<usize>,
+        visit: impl FnMut(),
     ) {
         self.comparison_source = None;
         if reset || self.groups.len() != files.len() {
@@ -759,9 +775,34 @@ impl Diff {
             return;
         }
 
+        if let Some(index) = changed {
+            self.splice_stack_groups(
+                files,
+                split,
+                patches.get(&index).map(|patch| (index, patch)),
+                visit,
+            );
+        } else {
+            self.splice_stack_groups(
+                files,
+                split,
+                patches.iter().map(|(&index, patch)| (index, patch)),
+                visit,
+            );
+        }
+    }
+
+    fn splice_stack_groups<'a>(
+        &mut self,
+        files: &[File],
+        split: bool,
+        groups: impl IntoIterator<Item = (usize, &'a PreparedPatch)>,
+        mut visit: impl FnMut(),
+    ) {
         let mut changes = Vec::new();
         let mut inserted = 0;
-        for (&index, patch) in patches {
+        for (index, patch) in groups {
+            visit();
             if self.patch_ready(index) {
                 continue;
             }
@@ -795,12 +836,7 @@ impl Diff {
         }
     }
 
-    fn stack_rows(
-        &mut self,
-        files: &[File],
-        patches: &BTreeMap<usize, PreparedPatch>,
-        split: bool,
-    ) -> Rows {
+    fn stack_rows(&mut self, files: &[File], patches: &super::StackPatches, split: bool) -> Rows {
         self.groups.clear();
         let mut rows = Vec::new();
         for (index, file) in files.iter().enumerate() {
