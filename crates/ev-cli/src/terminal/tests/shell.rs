@@ -563,3 +563,77 @@ fn a_replayed_shell_opening_settles_only_the_original_draft_after_losing_control
         quiet(&ui, &updates, &listener);
     }
 }
+
+#[test]
+fn a_full_worker_lane_preserves_the_shell_draft_and_caret() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    let (started, ready) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    ui.action(Lane::Normal, move |_, _| {
+        started.send(()).unwrap();
+        hold.recv_timeout(Duration::from_secs(3)).unwrap();
+        Ok(None)
+    });
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    let mut waiting = 0;
+    while ui
+        .schedule(Lane::Normal, Failure::Report, |_, _| Ok(None))
+        .is_ok()
+    {
+        waiting += 1;
+        assert!(waiting <= 128);
+    }
+    ui.draft.set("/shell pwd");
+    press(&mut ui, KeyCode::Left);
+    press(&mut ui, KeyCode::Enter);
+    assert!(ui.shell.is_none());
+    assert_eq!(&*ui.draft, "/shell pwd");
+    ui.paste("x");
+    assert_eq!(&*ui.draft, "/shell pwxd");
+    assert_eq!(ui.history, Vec::<String>::new());
+    release.send(()).unwrap();
+    for _ in 0..=waiting {
+        completed(&mut ui, &updates);
+    }
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    ui.approval = Some(Approval {
+        id: "approval".into(),
+        ..Default::default()
+    });
+    ui.draft.set("/shell pwd");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "/shell pwd");
+    ui.approval = None;
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default(); 2],
+        ..Default::default()
+    });
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "/shell pwd");
+    assert_eq!(ui.replies, Vec::<Reply>::new());
+    ui.draft.set(" /shell pwd");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(ui.replies[0].text, " /shell pwd");
+    quiet(&ui, &updates, &listener);
+    ui.question = None;
+    for (spelling, text) in [("//shell pwd", "/shell pwd"), ("!pwd", "!pwd")] {
+        ui.draft.set(spelling);
+        press(&mut ui, KeyCode::Enter);
+        let (post, body) = request(&listener);
+        assert_eq!(body["type"], "input.submit");
+        assert_eq!(body["text"], text);
+        accept(post);
+        completed(&mut ui, &updates);
+    }
+    quiet(&ui, &updates, &listener);
+}

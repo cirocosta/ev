@@ -44,18 +44,8 @@ impl Ui<'_> {
         if !self.live || self.transition || self.reconnect != Reconnect::None {
             return self.print("ev: waiting for the session connection; draft kept");
         }
-        if text.is_empty() && spelling == "/shell" {
-            if self
-                .shell
-                .as_ref()
-                .is_some_and(|attempt| attempt.uncertain && attempt.ticket.is_none())
-            {
-                self.retire_shell(false);
-                self.draft.clear();
-                return self
-                    .print("ev: forgot the local shell retry; the command may already have run");
-            }
-            return self.print("ev: usage: /shell COMMAND; press Enter to run it in this session");
+        if spelling == "/shell" {
+            return self.forget_shell_retry();
         }
         if !self.shell_control || self.controller != self.client.id() {
             return self.print(&format!(
@@ -148,6 +138,20 @@ impl Ui<'_> {
         attempt.ticket = Some(ticket);
         self.painted_prompt.shell_changed();
         Ok(())
+    }
+
+    fn forget_shell_retry(&mut self) -> Result<()> {
+        if self
+            .shell
+            .as_ref()
+            .is_some_and(|attempt| attempt.uncertain && attempt.ticket.is_none())
+        {
+            self.retire_shell(false);
+            self.draft.clear();
+            return self
+                .print("ev: forgot the local shell retry; the command may already have run");
+        }
+        self.print("ev: usage: /shell COMMAND; press Enter to run it in this session")
     }
 
     fn retire_shell(&mut self, accepted: bool) {
