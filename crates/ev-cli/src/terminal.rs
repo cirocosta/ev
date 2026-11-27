@@ -429,8 +429,16 @@ impl<'a> Ui<'a> {
                 std::env::var_os("NO_COLOR").is_some(),
                 std::env::var("TERM").ok().as_deref(),
             ),
-            // the controlling terminal answers even when stdout is redirected.
-            window: std::fs::File::open("/dev/tty").ok(),
+            // measure the terminal we print to, including a PTY with no controlling
+            // terminal. redirected output can still use the controlling terminal.
+            window: if tty {
+                std::os::fd::AsFd::as_fd(&io::stdout())
+                    .try_clone_to_owned()
+                    .ok()
+                    .map(std::fs::File::from)
+            } else {
+                std::fs::File::open("/dev/tty").ok()
+            },
             fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             painted_prompt: PaintedPrompt::default(),
