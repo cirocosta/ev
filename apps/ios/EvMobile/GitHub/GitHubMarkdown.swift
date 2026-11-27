@@ -5,10 +5,15 @@ import Foundation
 /// so repository references work with GitHub Enterprise as well.
 struct GitHubMarkdown: Sendable {
     let page: URL?
+    let previews: EvClient?
     private let repository: GitHub.Repository
 
-    init(address: String?, repository: GitHub.Repository, kind: GitHub.Kind, number: Int) {
+    init(
+        address: String?, repository: GitHub.Repository, kind: GitHub.Kind, number: Int,
+        previews: EvClient? = nil
+    ) {
         self.repository = repository
+        self.previews = previews
         let segment = kind == .issue ? "issues" : "pull"
         if let url = address.flatMap({ URL(string: $0) }), Self.isWebURL(url),
            url.pathComponents.map({ $0.lowercased() }) == [

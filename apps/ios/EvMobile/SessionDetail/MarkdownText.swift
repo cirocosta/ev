@@ -84,6 +84,12 @@ struct MarkdownText: View {
                 .overlay(alignment: .leading) {
                     Capsule().fill(Theme.faint).frame(width: 3)
                 }
+        case let .visual(language, code, _) where gitHub != nil && language == "mermaid":
+            if let client = gitHub?.previews, code.utf8.count <= 16 << 10 {
+                VisualPreviewRow(client: client, origin: .mermaid(Data(code.utf8)), language: "Mermaid", source: code)
+            } else {
+                MermaidSourceRow(source: code)
+            }
         case let .code(language, code), let .visual(language, code, _):
             CodeBlock(language: language, code: code)
         case .rule:

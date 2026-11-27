@@ -15,7 +15,7 @@
                 VStack(alignment: .leading) {
                     Text("Preview fixture anchor")
                     VisualPreviewRow(
-                        client: client, session: "fixture", sequence: 1, offset: 0,
+                        client: client, origin: .journal(session: "fixture", sequence: 1, offset: 0),
                         language: "svg", source: "<svg/>", load: { [stub] _, _ in
                             try await stub.image()
                         }
