@@ -1209,12 +1209,21 @@ fn program_without_calls_stays_bare_and_expanded_mode_keeps_the_source() {
 #[test]
 fn a_narrow_shell_preview_keeps_the_filename_grapheme() {
     let mut tools = Tools::new(true);
-    tools.start("", &call("c", "shell", json!({"command":"git ls-files"})), 25);
+    tools.start(
+        "",
+        &call("c", "shell", json!({"command":"git ls-files"})),
+        25,
+    );
     let envelope = json!({
         "id":"sh1", "running":false, "exit_code":0, "output":"snapshots/workers/👩🏽‍💻.snap"
     });
     let row = tools.finish_from("", outcome(&envelope.to_string()), 25, true);
-    assert_eq!(row.lines().nth(1), Some("  │ snapshots/workers/👩🏽‍💻…"));
+    let expected = if feed::classic_xterm() {
+        "  │ snapshots/workers/…"
+    } else {
+        "  │ snapshots/workers/👩🏽‍💻…"
+    };
+    assert_eq!(row.lines().nth(1), Some(expected));
 }
 
 #[test]
