@@ -62,6 +62,12 @@ pub(super) struct Claim {
 }
 
 impl State {
+    fn has_runnable_waiter(&self) -> bool {
+        self.entries
+            .values()
+            .any(|e| e.lane == Lane::Waiting && self.can_run(&e.route))
+    }
+
     fn can_run(&self, route: &str) -> bool {
         let running = self.entries.values().filter(|e| e.lane == Lane::Running);
         running.clone().count() < RUNNING
@@ -78,7 +84,8 @@ impl Launches {
         if state.entries.contains_key(&key) {
             return Err(Refusal::Duplicate);
         }
-        let lane = if state.can_run(route) {
+        let route = route.trim_end_matches('.').to_ascii_lowercase();
+        let lane = if state.can_run(&route) && !state.has_runnable_waiter() {
             Lane::Running
         } else if state
             .entries
@@ -91,13 +98,7 @@ impl Launches {
         } else {
             return Err(Refusal::Full);
         };
-        state.entries.insert(
-            key.clone(),
-            Entry {
-                route: route.into(),
-                lane,
-            },
-        );
+        state.entries.insert(key.clone(), Entry { route, lane });
         Ok(Claim {
             launches: self.clone(),
             key,
@@ -168,13 +169,14 @@ impl Launches {
         (!state.stopped).then_some(state.generation)
     }
 
-    pub(super) fn wait(&self, generation: u64, timeout: Duration) {
-        drop(
-            self.wake
-                .wait_timeout_while(lock(&self.state), timeout, |state| {
-                    !state.stopped && state.generation == generation
-                }),
-        );
+    pub(super) fn wait(&self, generation: u64, timeout: Option<Duration>) {
+        let pending = |state: &mut State| !state.stopped && state.generation == generation;
+        let state = lock(&self.state);
+        if let Some(timeout) = timeout {
+            drop(self.wake.wait_timeout_while(state, timeout, pending));
+        } else {
+            drop(self.wake.wait_while(state, pending));
+        }
     }
 }
 

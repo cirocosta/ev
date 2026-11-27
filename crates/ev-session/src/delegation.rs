@@ -83,7 +83,7 @@ impl Manager {
                     let mut failed = false;
                     let mut jobs = std::mem::take(&mut *lock(&launches.ready));
                     for session in sessions {
-                        session.refill_remote_launches(&launches, &mut jobs);
+                        failed |= session.refill_remote_launches(&launches, &mut jobs);
                     }
                     let mut waiting = Vec::new();
                     for job in jobs {
@@ -130,11 +130,7 @@ impl Manager {
                             *ready = waiting;
                         }
                     }
-                    let retry = Duration::from_millis(100);
-                    if failed {
-                        thread::sleep(retry);
-                    }
-                    launches.wait(generation, retry);
+                    launches.wait(generation, failed.then_some(Duration::from_millis(100)));
                 }
             })?;
         *started = true;
@@ -159,28 +155,34 @@ impl Session {
         self: &Arc<Self>,
         launches: &Arc<launch::Launches>,
         jobs: &mut Vec<launch::Job>,
-    ) {
-        if !self.remote_refill.load(Ordering::Acquire) {
-            return;
+    ) -> bool {
+        if !self.remote_refill.swap(false, Ordering::AcqRel) {
+            return false;
         }
         let Ok(owner) = self.inner.try_lock() else {
-            return;
+            self.remote_refill.store(true, Ordering::Release);
+            return true;
         };
         if owner.ending() || owner.unloaded || owner.broken.is_some() {
-            return;
+            return false;
         }
         for child in owner.state.view.delegations() {
             if child.machine.is_empty() || child.terminal() {
                 continue;
             }
-            let Ok(claim) = launches.claim(
+            let claim = match launches.claim(
                 launch::Key {
                     parent: text(&owner.state.session, "id").into(),
                     child: child.child.clone(),
                 },
                 &child.machine,
-            ) else {
-                continue;
+            ) {
+                Ok(claim) => claim,
+                Err(launch::Refusal::Full) => {
+                    self.remote_refill.store(true, Ordering::Release);
+                    continue;
+                }
+                Err(_) => continue,
             };
             let needle = format!("\"{}\"", child.child);
             let Some(mut record) = owner.journal.mentioning(&needle).find(|record| {
@@ -197,6 +199,7 @@ impl Session {
                 claim,
             });
         }
+        false
     }
 
     pub(crate) fn manager(&self) -> Result<Manager> {
@@ -733,9 +736,6 @@ impl Session {
     }
     pub(crate) fn wake_remote_launches(&self) {
         if let Ok(manager) = self.manager() {
-            if manager.config.remote_children.is_some() {
-                let _ = manager.start_remote_launches();
-            }
             manager.launches.dirty();
         }
     }
@@ -1207,6 +1207,7 @@ impl Session {
                         cancel.flag(),
                     );
                     if cancel.is_set()
+                        || !claim.active()
                         || !matches!(
                             session.advance_remote_pending(&id, launch.as_ref().err()),
                             Ok(true)
@@ -1221,6 +1222,9 @@ impl Session {
                 } else {
                     None
                 };
+                if cancel.is_set() || !claim.active() {
+                    return;
+                }
                 let reservation = session.reserve_subagent_intent(
                     ev_protocol::peer::PeerAddress {
                         session: id.clone(),

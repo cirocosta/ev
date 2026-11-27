@@ -234,6 +234,12 @@ mod manager_state {
         /// Repository origins `git` reported for session directories.
         pub(crate) origins: origins::Origins,
     }
+
+    impl Drop for ManagerState {
+        fn drop(&mut self) {
+            self.launches.stop();
+        }
+    }
 }
 impl Manager {
     pub fn jira(&self) -> &jira::Service {
@@ -275,6 +281,9 @@ impl Manager {
             passive: peers::Passive::default(),
             origins: origins::Origins::default(),
         }));
+        if manager.config.remote_children.is_some() {
+            manager.start_remote_launches()?;
+        }
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
         // opens of the store skip this so they never race live work.
@@ -667,6 +676,15 @@ impl Manager {
     /// Make a recovered session visible, then resume its children and
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
+        if lock(&session.inner)
+            .state
+            .view
+            .delegations()
+            .iter()
+            .any(|child| !child.machine.is_empty() && !child.terminal())
+        {
+            self.start_remote_launches()?;
+        }
         session.capture_recovered_stops();
         self.insert_loaded(id, session);
         lock(&self.environments).remove(id);
@@ -2831,7 +2849,7 @@ impl Session {
             }
         }
         owner.broken = None;
-        if kinds.iter().any(|kind| kind == "delegation") {
+        if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }
         if let Some(refusal) = &owner.opening_refusal {
