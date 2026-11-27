@@ -21,9 +21,18 @@ Example response, from the server's recorded contract test:
 {"seq": 1}
 ```
 
-`seq` is the length of the session's log when the server accepted the
-command. It does not mean that the work finished; follow the event
-stream for that.
+For ordinary commands, `seq` is the journal high-water mark sampled
+after handling. It can include unrelated records and does not identify
+a record written by the command, prove that it wrote anything, or say
+that its work finished.
+
+- `meta.change` returns the sequence of its metadata record, including
+  on an exact request replay. A guarded title edit can also return the
+  original `title_edit` receipt.
+- `project.move` returns `project` and the high-water mark sampled while
+  the manager holds the lock of the session it operates on. An exact
+  replay does not append an association and can return a later `seq`
+  than the original association record.
 
 ## Rules that every command shares
 
@@ -110,7 +119,9 @@ been copied back can be claimed so that a client can close it again.
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
 
-The server appends an `input` record and starts a turn if none runs.
+For a new message with text or attachments, the server appends an
+`input` record and starts a turn if none runs (unless the input requires
+an existing turn).
 During a running turn, a `steer` input reaches the model at its next
 step, and tool calls of that step that have not started are skipped. A
 `queue` input waits in the queue until the turn ends.
@@ -123,6 +134,26 @@ recorded. A `mode` other than `steer` or `queue` answers `400` with
 Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
+
+#### Recover a submitted input
+
+1. Before sending, keep the client-generated input `id` and exact
+   request, including attachment refs. Pin the session owner, session ID,
+   and [journal lineage](http-api.md#event-streams).
+2. After an ambiguous response, replay or follow the same journal from a
+   verified cursor that covers the submission, or replay from zero.
+   Match the durable `input` by `input.id`. Do not look up the input at
+   response `seq` or advance your replay cursor to it. If you retry, send
+   the frozen request to the same owner, session, and lineage. If the
+   lineage changed or identity is uncertain, do not automatically resubmit.
+3. The matching `input` proves admission, not delivery. Follow the linked
+   user message and its turn, or a matching `discard`. Delivery does not
+   prove completion; follow the turn to `turn.end`. A valid, intentionally
+   blank non-compaction input without attachments is a successful no-op:
+   on `200`, do not wait for an input record. Attachment-only messages
+   and explicit compaction are not blank no-ops.
+
+#### Input variants and turn preconditions
 
 A new input with `plan_revision` answers `409` if Plan mode is off, the
 session is busy or saving, or the presented revision or saved text has changed. An

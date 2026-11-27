@@ -287,8 +287,12 @@ public final class EvClient: Sendable {
         try await send(request("/v1/models"), as: Catalog.self)
     }
 
-    /// Runs one command; the answer is the log's length when the server
-    /// recorded it, not the end of the work it starts.
+    /// Runs one command. Normally `seq` is the journal high-water mark
+    /// sampled after handling, not a record ID, proof of a write, or turn
+    /// outcome. Correlate submitted inputs by ID instead.
+    /// `meta.change` returns its metadata record's sequence even on replay.
+    /// `project.move` samples under the manager's session lock and can
+    /// return a later sequence than the original association on replay.
     @discardableResult
     public func command(_ session: String, _ command: Command) async throws -> UInt64 {
         struct Receipt: Decodable { var seq: UInt64? }
