@@ -709,6 +709,45 @@ fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
 }
 
 #[test]
+fn idle_escape_with_a_running_child_never_sends_an_unconditional_interrupt() {
+    use crossterm::event::KeyCode;
+    use serde_json::json;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    let stamp = "2026-11-13T00:00:00Z";
+    for event in [
+        json!({"seq":1, "time":stamp, "type":"session", "session":{"id":"abc","cwd":"/tmp"}}),
+        json!({"seq":2, "time":stamp, "type":"delegation", "delegation":{
+            "action":"start", "call":"spawn", "child":ev_protocol::child_id("abc", "spawn"),
+            "task":"run checks", "permissions":"ask", "status":"starting"}}),
+    ] {
+        ui.state
+            .apply(&serde_json::from_value(event).unwrap())
+            .unwrap();
+    }
+    assert!(ui.turn.is_empty() && ui.state.can_stop());
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let idle = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), idle).unwrap();
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    assert!(
+        matches!(
+            finished
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update,
+            Update::Finished(Completion {
+                result: Ok(None),
+                ..
+            })
+        ),
+        "idle Escape sent an interrupt without a foreground turn"
+    );
+}
+
+#[test]
 fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
     use crossterm::event::KeyCode;
     let app = test_app();

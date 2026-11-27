@@ -96,7 +96,6 @@ pub(super) struct PaintedPrompt {
     prompt: Prompt,
     controller: String,
     interrupt_turn: Option<String>,
-    background_seq: u64,
     send_since: u64,
     escape_since: u64,
     pub(super) token: Arc<AtomicU64>,
@@ -247,38 +246,26 @@ impl Ui<'_> {
         Prompt::Message
     }
 
-    // without a foreground turn the server can stop background work in the
-    // session. a durable change can alter that set, even if the prompt stays >.
-    fn interrupt_target(&self) -> (Option<&str>, u64) {
-        if !self.live
-            || self.transition
-            || self.reconnect != super::Reconnect::None
-            || self.controller != self.client.id()
-            || self.approval.is_some()
-            || self.search.is_some()
-        {
-            return (None, 0);
-        }
-        if self.turn.is_empty() {
-            (Some(""), self.state.last_seq)
-        } else {
-            (Some(&self.turn), 0)
-        }
+    fn interrupt_target(&self) -> Option<&str> {
+        (self.live
+            && !self.transition
+            && self.reconnect == super::Reconnect::None
+            && self.controller == self.client.id()
+            && self.approval.is_none()
+            && self.search.is_none()
+            && !self.turn.is_empty())
+        .then_some(self.turn.as_str())
     }
 
     fn record_prompt(&mut self, prompt: Prompt) {
         let changed = !self
             .painted_prompt
             .matches(self.generation, &self.controller, &prompt);
-        let (turn, seq) = self.interrupt_target();
-        if !changed
-            && self.painted_prompt.interrupt_turn.as_deref() == turn
-            && self.painted_prompt.background_seq == seq
-        {
+        let turn = self.interrupt_target();
+        if !changed && self.painted_prompt.interrupt_turn.as_deref() == turn {
             return;
         }
         self.painted_prompt.interrupt_turn = turn.map(str::to_owned);
-        self.painted_prompt.background_seq = seq;
         self.painted_prompt.escape_since += 1;
         if changed {
             self.painted_prompt.send_since = self.painted_prompt.escape_since;
@@ -317,11 +304,8 @@ impl Ui<'_> {
                 return Ok(());
             }
             if key.code == KeyCode::Esc {
-                let (turn, seq) = self.interrupt_target();
-                if token < painted.escape_since
-                    || painted.interrupt_turn.as_deref() != turn
-                    || painted.background_seq != seq
-                {
+                let turn = self.interrupt_target();
+                if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
             } else if token < painted.send_since {
@@ -446,8 +430,8 @@ impl Ui<'_> {
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.decide(&id, &decision))
             });
-        } else if !self.turn.is_empty() || self.state.can_stop() {
-            let turn = self.turn.clone();
+        } else if let Some(turn) = self.interrupt_target() {
+            let turn = turn.to_owned();
             self.action(Lane::Urgent, move |client, id| {
                 no_session(client.interrupt(&id, &turn))
             });
