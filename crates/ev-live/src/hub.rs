@@ -998,6 +998,33 @@ impl Hub {
         }
     }
 
+    /// Publishes a native room's small caption window into this open follow.
+    /// Send an empty window on End so partial words leave immediately.
+    pub fn voice_captions(
+        &self,
+        session: &SessionKey,
+    ) -> impl Fn(&str, u64, &[ev_client::VoiceLine]) + Send + Sync + 'static + use<> {
+        let locals = self
+            .inner
+            .follows
+            .lock()
+            .by_key
+            .get(session)
+            .filter(|entry| entry.opened > 0)
+            .map(|entry| (entry.locals.clone(), entry.slot.load().reset_epoch));
+        let inbox = Arc::new(crate::session::captions::Inbox::default());
+        move |room, generation, lines| {
+            if let Some((locals, epoch)) = &locals
+                && inbox.offer(room, generation, lines)
+            {
+                let _ = locals.send(Local::Captions {
+                    epoch: *epoch,
+                    inbox: inbox.clone(),
+                });
+            }
+        }
+    }
+
     /// The outcomes of commands: how many of each session wait, and what
     /// became of each command by its id until it is acknowledged. Decide
     /// what became of a command from its own outcome, never from the last

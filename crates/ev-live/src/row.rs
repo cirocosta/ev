@@ -45,6 +45,7 @@ mod waits;
 pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive, turn_key};
 pub use dump::dump;
+pub(crate) use entries::voice_line;
 pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
@@ -184,6 +185,7 @@ pub(crate) enum Kind {
     Group,
     /// A part of an item: a text block, a detail row.
     Part,
+    Caption,
 }
 
 impl RowId {

@@ -68,6 +68,7 @@ use crate::timeline::control::{
 };
 use crate::tree::{Change, Tree};
 
+pub(crate) mod captions;
 mod inline;
 #[cfg(all(test, feature = "probe"))]
 mod replay_tests;
@@ -176,6 +177,10 @@ pub(crate) enum Local {
     /// A question about the session (see `query`): the follow runs it
     /// against its folder, between source chunks.
     Ask(Box<dyn FnOnce(&Folder) + Send>),
+    Captions {
+        epoch: u64,
+        inbox: Arc<captions::Inbox>,
+    },
     /// Show or hide the child under a `Child` row (see `inline`).
     Inline { call: RowId, open: bool },
     /// The call index got its first watcher (`true`) or lost its last.
@@ -400,6 +405,7 @@ pub struct Folder {
     id: Arc<str>,
     transcript: Transcript,
     streamed: Streamed,
+    captions: captions::Captions,
     rows: Tree<Row>,
     index: EntryIndex,
     status: Status,
@@ -494,6 +500,7 @@ impl Folder {
             id,
             transcript,
             streamed: Streamed::default(),
+            captions: captions::Captions::default(),
             rows: Tree::new(),
             index: EntryIndex::default(),
             status: Status::Connecting,
@@ -621,6 +628,7 @@ impl Folder {
 
     fn reset(&mut self) {
         self.transcript.clear();
+        self.captions = captions::Captions::default();
         self.touched.clear();
         self.streamed = Streamed::default();
         self.pending.stream = true;
@@ -795,6 +803,16 @@ impl Folder {
             Local::Unconfirmed(id) => self.unconfirmed(&id),
             Local::Removing(id) => self.removing(&id),
             Local::Kept(id) => self.kept(&id),
+            Local::Captions { epoch, inbox } => {
+                let Some((room, generation, lines)) = inbox.take() else {
+                    return;
+                };
+                if epoch == self.reset_epoch {
+                    self.pending.news |=
+                        self.captions
+                            .update(&self.transcript, &room, generation, &lines);
+                }
+            }
             Local::Ask(question) => question(self),
             Local::Inline { call, open } => self.inline_child(call, open),
             Local::WatchCalls(on) => self.watch_calls(on),
@@ -1114,7 +1132,16 @@ impl Folder {
         let rows_good = self.rows.take_changes(&mut self.changed);
         // the rows published: the parent's, with the open children's in
         // them, and the regions that turn the last into these.
-        let (rows, good) = self.combined(rows_good);
+        let (mut rows, good) = self.combined(rows_good);
+        let good = if self.captions.project(&self.transcript, &mut rows) {
+            self.changed.clear();
+            if let Some(previous) = &self.shown {
+                rows.diff(&previous.rows, Row::same, |c| self.changed.push(c));
+            }
+            self.shown.is_some()
+        } else {
+            good
+        };
         let full = !good;
         let changes = if self.changed.is_empty() {
             Arc::clone(&self.no_changes)
