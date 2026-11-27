@@ -177,7 +177,14 @@ impl Draft {
 
     pub fn display(&self, width: usize) -> (String, usize) {
         let budget = width.saturating_sub(1);
-        let (window, cursor) = render_window(&self.text, self.cursor, budget);
+        // a wide pane can fit a short draft with more than one window's
+        // grapheme count on either side of the caret.
+        let (window, cursor) = if budget > WINDOW_SIDE_SEQUENCES && self.len() <= WINDOW_SIDE_BYTES
+        {
+            (self.text.as_str(), self.cursor)
+        } else {
+            render_window(&self.text, self.cursor, budget)
+        };
         let text = escape(window);
         let units = width_units(&text);
         let cursor = escape(&window[..cursor]).len();
@@ -198,6 +205,11 @@ impl Draft {
         while end < units.len() && before + after + units[end].width <= budget {
             after += units[end].width;
             end += 1;
+        }
+        // near the end of a draft the suffix may need less than half the row.
+        while start > 0 && before + after + units[start - 1].width <= budget {
+            start -= 1;
+            before += units[start].width;
         }
         let start = units.get(start).map_or(text.len(), |unit| unit.start);
         let end = units.get(end).map_or(text.len(), |unit| unit.start);
@@ -1067,6 +1079,51 @@ mod tests {
         draft.insert("\n");
         draft.edit(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
         assert_eq!(&*draft, "first\n");
+    }
+
+    #[test]
+    fn a_draft_that_fits_stays_whole_as_the_caret_moves() {
+        let mut draft = Draft::default();
+        for text in [
+            "0123456789abcdef",
+            "abc橋de橋漢字",
+            "abcd\nmore",
+            "a👩‍🔧e\u{301}abc",
+        ] {
+            draft.set(text);
+            let visible = escape(text);
+            let width = visible.width() + 1;
+            for _ in 0..=text.graphemes(true).count() {
+                let (rendered, after) = draft.display(width);
+                assert_eq!(rendered, visible, "cursor {} in {text:?}", draft.cursor);
+                assert_eq!(after, escape(&text[draft.cursor..]).width());
+                draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_pane_shows_a_fitting_plain_draft_through_both_edges() {
+        for text in ["abcdefghij".repeat(15), "ab橋cd".repeat(30)] {
+            let mut draft = Draft::default();
+            draft.set(&text);
+            for cursor in [0, 1, text.len() - 1, text.len()] {
+                draft.cursor = cursor;
+                assert_eq!(draft.display(200), (text.clone(), text[cursor..].width()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_draft_fills_spare_cells_before_the_caret() {
+        let mut draft = Draft::default();
+        draft.set("0123456789abcdef");
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(draft.display(10), ("789abcdef".to_owned(), 2));
+        draft.set("012345橋漢字");
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(draft.display(8), ("5橋漢字".to_owned(), 2));
     }
 
     #[test]
