@@ -139,6 +139,10 @@ struct ItemPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
+        .task(id: shown.phase) {
+            guard shown.isCurrent, let detail else { return }
+            await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))
+        }
         .sheet(item: $writing) { target in
             WriteSheet(
                 client: client, repository: repository, target: target, base: base(for: target)
