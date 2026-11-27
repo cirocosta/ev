@@ -374,7 +374,6 @@ private extension NewSessionView {
             field.edit(input)
             editorText = field.text
         }
-        .submitLabel(.send)
         // the same inset as the chips, so their leading edges line up.
         .padding(.horizontal, Space.card)
     }
