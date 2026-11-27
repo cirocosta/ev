@@ -231,8 +231,11 @@ pub(crate) fn row(app: &App, id: &str) -> Result<Result<(Bytes, String), String>
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
     let now = chrono::Utc::now().fixed_offset();
     let entry = decorate(app, &info, repo, decisions, now, Instant::now())?;
-    let tag = format!("\"{:016x}\"", entry.hash);
-    Ok(Ok((Bytes::from(entry.bytes), tag)))
+    let status = app.sessions.volume_witness_status(&info);
+    let mut body: Value = serde_json::from_slice(&entry.bytes).expect("encoded session row");
+    body["volume_witness_status"] = json!(status);
+    let tag = format!("\"{:016x}-{status}\"", entry.hash);
+    Ok(Ok((Bytes::from(body.to_string()), tag)))
 }
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {

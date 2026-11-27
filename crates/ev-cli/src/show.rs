@@ -16,7 +16,11 @@ use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
 impl App {
     pub fn show(&self, input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &["remote"], &["answer", "transcript", "json"])?;
+        let args = Args::plain(
+            input,
+            &["remote"],
+            &["answer", "transcript", "json", "workspace"],
+        )?;
         let reference = match args.words.as_slice() {
             [reference] => reference,
             [] => {
@@ -38,6 +42,17 @@ impl App {
             ));
         }
         let (client, session, _) = self.locate(&args, reference)?;
+        if args.flag("workspace") {
+            if args.flag("answer") || args.flag("transcript") || args.flag("json") {
+                return Err(Error::Usage("--workspace is a separate view".into()));
+            }
+            let info = client.session(&session.id)?;
+            say!(
+                "volume witness: {}",
+                info.volume_witness_status.as_deref().unwrap_or("unknown")
+            );
+            return Ok(());
+        }
         let history = History::read(&client, &session.id)?;
         if args.flag("transcript") {
             history.print_turns(args.flag("json"))

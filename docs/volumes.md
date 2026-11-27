@@ -180,6 +180,18 @@ setgid, and sticky bits, and extended attributes. A pull fails if a
 symbolic link points outside the volume. An upload from a client and a
 workspace that comes back from a pod drop such links instead.
 
+## Inspect creation provenance
+
+`ev show SESSION --workspace` reports `witnessed` when the server's
+fresh Git creation record matches its local volume metadata, `unwitnessed`
+when no creation record was committed, and `mismatch` when it cannot confirm
+an expected record. Older servers report `unknown` through this CLI view.
+V1 accepts only supported standalone HTTPS Git checkouts. Trees with
+symlinks, hard-linked files, or more than 64 MiB of files, 16,384 entries,
+or 64 directory levels may remain unwitnessed.
+A witness does not mean the workspace is clean or safe to remove. Close,
+Archive, and Delete keep their existing behavior.
+
 ## Lifetime
 
 A session's volume outlives the session's work but not the session.
