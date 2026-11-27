@@ -179,6 +179,12 @@ impl Review {
         self.diff.view.surface().shown_rows()
     }
 
+    /// Patch extent declared and expected at entry to reader layout.
+    #[cfg(feature = "probe")]
+    pub fn patch_extents(&self) -> Option<(f64, f64)> {
+        self.reader.as_ref()?.patch_extents
+    }
+
     /// The patch clip after its sticky file header covered the top.
     #[cfg(feature = "probe")]
     pub fn patch_clip(&self) -> ev_draw::geom::Rect {

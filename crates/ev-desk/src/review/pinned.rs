@@ -45,6 +45,8 @@ enum Navigation {
 #[allow(clippy::struct_excessive_bools)]
 pub(super) struct Reader {
     root: Option<Id>,
+    #[cfg(feature = "probe")]
+    pub(super) patch_extents: Option<(f64, f64)>,
     pub(super) keys: Id,
     flow: LogicalFlow,
     message: body::Body,
@@ -71,6 +73,8 @@ impl Reader {
     pub(super) fn new(cx: &Context, keys: Id) -> Self {
         Self {
             root: None,
+            #[cfg(feature = "probe")]
+            patch_extents: None,
             keys,
             flow: LogicalFlow::new(&BLOCKS),
             message: body::Body::new(cx),
@@ -602,6 +606,12 @@ impl Reader {
     // resolve offsets and the sticky header in the same layout pass
     #[allow(clippy::too_many_lines)]
     pub(super) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>, diff: &mut diff::Diff) {
+        #[cfg(feature = "probe")]
+        {
+            self.patch_extents = cx
+                .block_extent(diff::VIEW)
+                .map(|declared| (declared, diff.view.surface().content_extent()));
+        }
         if self.show_message {
             cx.set_span_extent(body::VIEW, self.message.view.surface().content_extent());
         }
