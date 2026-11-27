@@ -1530,6 +1530,12 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
 #[test]
 fn streamed_preview_is_bounded_by_characters_and_last_line() {
     let preview = |text: &str| stream_preview(text, 80, false);
+    assert_eq!(preview(&format!("e{}", "\u{301}".repeat(72))), "");
+    assert_eq!(preview(&format!("e{}old", "\u{301}".repeat(72))), "[old] ");
+    let controls = format!("{}tail", "\0".repeat(72));
+    let status = stream_preview(&controls, 400, false);
+    let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400);
+    assert!(layout.status.ends_with("tail]"), "{}", layout.status);
     assert_eq!(preview("first\nsecond"), "[second] ");
     assert_eq!(preview("first\n"), "[first] ");
     assert_eq!(preview("first\nsecond\n  "), "[second] ");

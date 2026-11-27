@@ -300,10 +300,29 @@ impl Ui<'_> {
     }
 }
 
+/// Starts within the last 72 scalars at a known grapheme boundary. If a run
+/// needs older context (such as regional indicators), skip its uncertain prefix.
+fn recent_tail(text: &str) -> &str {
+    use unicode_segmentation::GraphemeCursor;
+    let mut chars = text.char_indices().rev();
+    let Some((cut, _)) = chars.nth(71) else {
+        return text;
+    };
+    let Some((context, _)) = chars.next() else {
+        return text;
+    };
+    let chunk = &text[context..];
+    for (offset, _) in text[cut..].char_indices() {
+        let at = cut + offset;
+        if GraphemeCursor::new(at, text.len(), true).is_boundary(chunk, context) == Ok(true) {
+            return &text[at..];
+        }
+    }
+    ""
+}
+
 pub(super) fn stream_preview(text: &str, columns: usize, observing: bool) -> String {
-    // only the recent tail is scanned, even if the response ends in megabytes of whitespace.
-    let start = text.char_indices().rev().nth(71).map_or(0, |(at, _)| at);
-    let tail = text[start..].trim_end();
+    let tail = recent_tail(text).trim_end();
     if tail.is_empty() {
         return String::new();
     }
@@ -311,6 +330,6 @@ pub(super) fn stream_preview(text: &str, columns: usize, observing: bool) -> Str
     let line = display_text(line).replace('\t', " ");
     let prefix = if observing { "[observing; " } else { "[" };
     // reserve the two-cell gutter, closing bracket and terminal's last column.
-    let visible = editor::fit_tail(&line, columns.saturating_sub(prefix.len() + 4));
+    let visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
     format!("{prefix}{visible}] ")
 }

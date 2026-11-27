@@ -331,7 +331,20 @@ fn fit(text: &str, budget: usize) -> String {
 }
 
 /// Fits the newest visible text in a bounded stream preview.
-pub(super) fn fit_tail(text: &str, budget: usize) -> &str {
+pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &str {
+    let budget = columns.saturating_sub(reserved);
+    // keep the closing bracket inside the layout's bounded prefix after escaping controls.
+    let sequences = (WINDOW_SIDE_SEQUENCES * 2).saturating_sub(reserved);
+    let start = if text.len() > sequences {
+        text.grapheme_indices(true)
+            .rev()
+            .take(sequences)
+            .last()
+            .map_or(text.len(), |(at, _)| at)
+    } else {
+        0
+    };
+    let text = &text[start..];
     if text.width() <= budget {
         return text;
     }
