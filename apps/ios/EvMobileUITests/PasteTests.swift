@@ -35,6 +35,28 @@ final class PasteTests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
     }
 
+    func testPastingLiteralSlashPathIntoEmptyComposerFromEditMenu() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_OPEN to run against a server")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        UIPasteboard.general.string = "/plan/notes"
+        composer.press(forDuration: 1)
+        let paste = app.menuItems["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "no Paste action in the empty composer")
+        paste.tap()
+        XCTAssertTrue(waitForValue(composer, "/plan/notes"), "literal slash path became \(composer.value ?? "nil")")
+        XCTAssertFalse(app.buttons["Set Goal"].exists)
+        XCTAssertTrue(app.buttons["Send"].exists)
+    }
+
     func testPastingAnImageAttachesItAndTextStillPastes() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
