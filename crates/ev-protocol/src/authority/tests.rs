@@ -2485,6 +2485,26 @@ fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
     );
     let receipt =
         json!({"archive":{"expected_turn":"","keep_workspace":{"version":1,"binding":binding}}});
+    for bad in [
+        "",
+        "not-hex",
+        &"g".repeat(32),
+        &"a".repeat(31),
+        &"a".repeat(33),
+        &"C".repeat(32),
+    ] {
+        let mut matched = s.clone();
+        matched.session["incarnation"] = json!(bad);
+        matched.creation_ownership.as_mut().unwrap()["incarnation"] = json!(bad);
+        let mut bad_receipt = receipt.clone();
+        bad_receipt["archive"]["keep_workspace"]["binding"]["incarnation"] = json!(bad);
+        assert!(
+            matched
+                .apply(&event(&matched, "close", "close", bad_receipt))
+                .is_err(),
+            "{bad:?}"
+        );
+    }
     let mut legacy = s.clone();
     apply(&mut legacy, "close", "close", json!({}));
     assert!(
