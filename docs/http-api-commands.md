@@ -135,25 +135,7 @@ Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
 
-#### Recover a submitted input
-
-1. Before sending, keep the client-generated input `id` and exact
-   request, including attachment refs. Pin the session owner, session ID,
-   and [journal lineage](http-api.md#event-streams).
-2. After an ambiguous response, replay or follow the same journal from a
-   verified cursor that covers the submission, or replay from zero.
-   Match the durable `input` by `input.id`. Do not look up the input at
-   response `seq` or advance your replay cursor to it. If you retry, send
-   the frozen request to the same owner, session, and lineage. If the
-   lineage changed or identity is uncertain, do not automatically resubmit.
-3. The matching `input` proves admission, not delivery. Follow the linked
-   user message and its turn, or a matching `discard`. Delivery does not
-   prove completion; follow the turn to `turn.end`. A valid, intentionally
-   blank non-compaction input without attachments is a successful no-op:
-   on `200`, do not wait for an input record. Attachment-only messages
-   and explicit compaction are not blank no-ops.
-
-#### Input variants and turn preconditions
+See [how to recover a submitted input](http-api.md#recover-a-submitted-input).
 
 A new input with `plan_revision` answers `409` if Plan mode is off, the
 session is busy or saving, or the presented revision or saved text has changed. An
