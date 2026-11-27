@@ -294,8 +294,9 @@ client later takes control, the ordinary terminal prints:
 ev: another client controls this session; Enter on a draft takes control and keeps the draft
 ```
 
-Press Enter with text in the draft to take control back, then Enter again
-to send it.
+Type a message and press Enter to take control back. Press Enter again to
+send the message. Read-only commands such as `/status` keep the current
+controller.
 
 ### Tool output
 
