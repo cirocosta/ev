@@ -19,6 +19,10 @@ impl std::ops::Deref for Draft {
 }
 
 impl Draft {
+    pub(super) fn at_end(&self) -> bool {
+        self.cursor == self.text.len()
+    }
+
     pub(super) fn excerpt(text: &str, at: usize) -> Self {
         let (window, cursor) = render_window(text, at, WINDOW_SIDE_BYTES);
         Self {

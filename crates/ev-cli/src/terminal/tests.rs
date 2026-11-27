@@ -385,6 +385,123 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
 }
 
 #[test]
+fn right_completes_a_unique_command_without_running_it() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    for literal in ["/c", " /clo", "/clo extra", "/clo\n"] {
+        ui.draft.set(literal);
+        let visible = ui.paint_prompt();
+        ui.key_read(KeyCode::Right.into(), visible).unwrap();
+        assert_eq!(&*ui.draft, literal);
+    }
+    ui.draft.set("/clo");
+    assert!(ui.status(40).contains("/close"));
+    let token = ui.paint_prompt();
+    ui.key_read(KeyCode::Right.into(), token).unwrap();
+    assert_eq!(&*ui.draft, "/close");
+    ui.key_read(KeyCode::Right.into(), token).unwrap();
+    assert!(!ui.transition && !ui.done);
+    assert!(ui.history.is_empty() && ui.unconfirmed.is_empty());
+}
+
+#[test]
+fn completion_keeps_word_motion_attention_and_history_edits_local() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("/resu");
+    ui.draft.set("work in progress");
+    ui.key(KeyCode::Left.into()).unwrap();
+    let unsent = ui.draft.display(40);
+    ui.key(KeyCode::Up.into()).unwrap();
+    ui.key(KeyCode::Left.into()).unwrap();
+    assert!(!ui.status(40).contains("Right"));
+    ui.key(KeyCode::Right.into()).unwrap();
+    for modifier in [
+        KeyModifiers::ALT,
+        KeyModifiers::CONTROL,
+        KeyModifiers::SHIFT,
+    ] {
+        ui.key(KeyEvent::new(KeyCode::Right, modifier)).unwrap();
+        assert_eq!(&*ui.draft, "/resu");
+    }
+    for state in [
+        "observing",
+        "replaying",
+        "approval",
+        "question",
+        "streaming",
+        "planning",
+    ] {
+        ui.controller = if state == "observing" {
+            "other"
+        } else {
+            ui.client.id()
+        }
+        .into();
+        ui.reconnect = if state == "replaying" {
+            Reconnect::Replaying
+        } else {
+            Reconnect::None
+        };
+        ui.approval = (state == "approval").then(Approval::default);
+        ui.question = (state == "question").then(Question::default);
+        ui.streamed.text = if state == "streaming" {
+            "stream text"
+        } else {
+            ""
+        }
+        .into();
+        ui.planning = state == "planning";
+        ui.key(KeyCode::Right.into()).unwrap();
+        assert_eq!(&*ui.draft, "/resu", "{state}");
+    }
+    ui.planning = false;
+    ui.key(KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "/resume");
+    assert_eq!(ui.history, ["/resu"]);
+    ui.key(KeyCode::Down.into()).unwrap();
+    assert_eq!(ui.draft.display(40), unsent);
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "/resume");
+}
+
+#[test]
+fn right_in_an_observers_private_search_or_a_new_approval_does_not_complete() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("/clo");
+    let ordinary = ui.paint_prompt();
+    assert!(ui.status(40).contains("Right"));
+    ui.approval = Some(Approval {
+        id: "new".into(),
+        ..Approval::default()
+    });
+    ui.key_read(KeyCode::Right.into(), ordinary).unwrap();
+    assert_eq!(&*ui.draft, "/clo");
+    assert!(ui.deciding.is_none() && !ui.transition);
+    ui.approval = None;
+    ui.controller = "other".into();
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("/resu");
+    let search = ui.paint_prompt();
+    ui.key_read(KeyCode::Left.into(), search).unwrap();
+    ui.key_read(KeyCode::Right.into(), search).unwrap();
+    ui.key_read(KeyCode::Right.into(), search).unwrap();
+    ui.key_read(KeyCode::Char('x').into(), search).unwrap();
+    assert_eq!(&*ui.search.as_ref().unwrap().query, "/resux");
+    ui.key_read(KeyCode::Esc.into(), search).unwrap();
+    assert_eq!(&*ui.draft, "/clo");
+    assert_eq!(ui.controller, "other");
+}
+
+#[test]
 fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -402,7 +519,7 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
         assert_eq!(ui.status(80), expected, "{draft}");
     }
     ui.draft.set("/mo");
-    assert_eq!(ui.status(80), "/model [ID]");
+    assert_eq!(ui.status(80), "Right: /model [ID]");
     ui.transition = true;
     assert_eq!(ui.status(80), "");
     ui.transition = false;

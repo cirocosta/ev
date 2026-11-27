@@ -218,7 +218,8 @@ starts.
 A line that starts with `/` is a command for the client, not text for the
 model. When the status row is free, typing a command prefix shows matching
 commands there. For example, typing `/mo` shows `/model [ID]`. Start the line
-with a space to send it as text instead.
+with a space to send it as text instead. At an idle prompt, Right at the end
+of a uniquely matching command name completes it. Enter runs the command.
 
 | Command | Effect |
 | --- | --- |
