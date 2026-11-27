@@ -14,7 +14,10 @@
 
         var body: some View {
             NavigationStack {
-                PullChangesPage(client: Self.client, repository: Self.repository, number: 42, model: model)
+                PullChangesPage(
+                    client: Self.client, server: Self.client.endpoint.baseURL, repository: Self.repository,
+                    number: 42, model: model
+                )
             }
             .frame(height: 560)
         }

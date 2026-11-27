@@ -8,11 +8,12 @@ import SwiftUI
 /// are parsed off the main actor, once per file.
 struct PullChangesPage: View {
     let client: EvClient
+    let server: URL
     let repository: GitHub.Repository
     let number: Int
     @State private var model: PullChangesModel
     @State private var folded: Set<String> = []
-    /// A comment on a line, being written.
+    /// A new comment or a thread reply, being written.
     @State private var writing: GitHub.DraftTarget?
     /// Choosing a line to act on with an ordinary tap or the keyboard,
     /// the way in that needs no long-press (#1543).
@@ -30,10 +31,11 @@ struct PullChangesPage: View {
     }
 
     init(
-        client: EvClient, repository: GitHub.Repository, number: Int,
+        client: EvClient, server: URL, repository: GitHub.Repository, number: Int,
         model: PullChangesModel? = nil
     ) {
         self.client = client
+        self.server = server
         self.repository = repository
         self.number = number
         _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number))
@@ -59,6 +61,7 @@ struct PullChangesPage: View {
                                 DiffFileBody(
                                     file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
+                                    reply: reply(to:),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
@@ -133,6 +136,13 @@ struct PullChangesPage: View {
                 Task { await model.reloadThreads() }
             }
         }
+    }
+
+    private func reply(to thread: GitHub.Thread) {
+        writing = GitHub.DraftTarget(
+            server: server, repository: repository, purpose: "reply", kind: .pull,
+            number: number, commentId: thread.id
+        )
     }
 
     private var summary: some View {
@@ -319,6 +329,7 @@ struct DiffFileBody: View {
     let threads: [PullChangesModel.Place: [GitHub.Thread]]
     /// Starts a comment on a line; nil where none can be written.
     var comment: ((Diff.Row) -> Void)?
+    var reply: ((GitHub.Thread) -> Void)?
     /// The id of the row chosen in this file, if one is.
     var chosen: Int?
     /// Chooses a line by tap; nil while lines are not being chosen.
@@ -340,7 +351,7 @@ struct DiffFileBody: View {
                     chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
                 )
                 ForEach(threads(at: row)) { thread in
-                    DiffThread(thread: thread)
+                    DiffThread(thread: thread, reply: reply.map { start in { start(thread) } })
                 }
             }
         } else {
@@ -486,6 +497,7 @@ struct DiffLineRow: View {
 /// A review thread under the line it is about: who said what, briefly.
 struct DiffThread: View {
     let thread: GitHub.Thread
+    var reply: (() -> Void)?
 
     static func inline(_ body: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -494,28 +506,38 @@ struct DiffThread: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.tight) {
-            ForEach(thread.comments.prefix(3)) { comment in
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(comment.author?.login ?? "someone")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.ink)
-                    // inline Markdown, as GitHub shows it: code spans,
-                    // emphasis and links, not their marks.
-                    Text(Self.inline(comment.body))
-                        .font(.footnote)
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(4)
-                }
+            ForEach(thread.comments.prefix(1)) { comment in
+                preview(comment)
             }
             if thread.comments.count > 3 {
-                Text("\(thread.comments.count - 3) more")
+                let count = thread.comments.count - 3
+                Text("\(count) earlier \(count == 1 ? "reply" : "replies")")
                     .font(.caption)
                     .foregroundStyle(Theme.inkDim)
             }
-            if thread.resolved == true {
-                Label("Resolved", systemImage: "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(Theme.inkDim)
+            ForEach(thread.comments.dropFirst().suffix(2)) { comment in
+                preview(comment)
+            }
+            if thread.resolved == true || reply != nil {
+                HStack {
+                    if thread.resolved == true {
+                        Label("Resolved", systemImage: "checkmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(Theme.inkDim)
+                    }
+                    Spacer()
+                    if let reply {
+                        Button(action: reply) {
+                            Text("Reply")
+                                .font(.footnote.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityIdentifier("reply-to-thread-\(thread.id)")
+                    }
+                }
             }
         }
         .padding(Space.block)
@@ -524,5 +546,17 @@ struct DiffThread: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
         .padding(.horizontal, Space.block)
         .padding(.vertical, Space.tight)
+    }
+
+    private func preview(_ comment: GitHub.Comment) -> some View {
+        VStack(alignment: .leading, spacing: Space.hair) {
+            Text(comment.author?.login ?? "someone")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+            Text(Self.inline(comment.body))
+                .font(.footnote)
+                .foregroundStyle(Theme.ink)
+                .lineLimit(4)
+        }
     }
 }
