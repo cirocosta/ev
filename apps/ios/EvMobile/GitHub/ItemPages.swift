@@ -18,10 +18,13 @@ struct ItemPage: View {
     /// earlier read is fenced off. Given only by a fixture.
     @State var shown = GitHub.Retained<GitHub.Detail>()
     @State private var writing: GitHub.DraftTarget?
+    @State var editingLabels: IssueLabels?
+    @State var loadingLabels = false
+    @State var labelNotice: ErrorText?
     @State private var merges = GitHub.MergeEvidence()
-    @Environment(\.githubCapabilities) private var capabilities
+    @Environment(\.githubCapabilities) var capabilities
 
-    private var detail: GitHub.Detail? {
+    var detail: GitHub.Detail? {
         shown.value
     }
 
@@ -145,6 +148,24 @@ struct ItemPage: View {
             guard shown.isCurrent, let detail else { return }
             await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))
         }
+        .sheet(item: $editingLabels) { initial in
+            GitHubLabelPicker(
+                selected: initial.names, confirmTitle: "Apply",
+                load: { try await client.githubLabels(repository, page: $0) },
+                confirm: { try await applyLabels($0, from: initial.names) }
+            )
+        }
+        .alert("Issue Labels", isPresented: Binding(
+            get: { labelNotice != nil }, set: {
+                if !$0 {
+                    labelNotice = nil
+                }
+            }
+        )) {
+            Button("OK") { labelNotice = nil }
+        } message: {
+            Text(labelNotice?.summary ?? "")
+        }
         .sheet(item: $writing) { target in
             WriteSheet(
                 client: client, repository: repository, target: target, base: base(for: target)
@@ -194,6 +215,7 @@ struct ItemPage: View {
                         }
                         .accessibilityIdentifier("plan-issue-fix")
                     }
+                    issueLabelAction(detail.viewer)
                     if current, detail.item.actions?.edit == true {
                         Button("Edit", systemImage: "pencil") { writing = target("edit-item") }
                     }
@@ -212,21 +234,6 @@ struct ItemPage: View {
                 .accessibilityIdentifier("item-actions")
             }
         }
-    }
-
-    private func issueLink(
-        _ detail: GitHub.Detail
-    ) -> (input: EvClient.GitHubIssueInput, repository: EvClient.Repository)? {
-        guard let input = EvClient.GitHubIssueInput(
-            number: number,
-            address: detail.item.htmlUrl,
-            repository: repository
-        )
-        else { return nil }
-        return (
-            input,
-            EvClient.Repository(url: input.repositoryURL.absoluteString, branch: detail.viewer.defaultBranch ?? "")
-        )
     }
 
     private func pullSection(_ detail: GitHub.Detail) -> some View {
@@ -261,7 +268,7 @@ struct ItemPage: View {
         .listRowBackground(Color.clear)
     }
 
-    private func target(_ purpose: String, commentId: Int? = nil) -> GitHub.DraftTarget {
+    func target(_ purpose: String, commentId: Int? = nil) -> GitHub.DraftTarget {
         GitHub.DraftTarget(
             server: server, repository: repository, purpose: purpose, kind: kind, number: number, commentId: commentId
         )
@@ -283,7 +290,7 @@ struct ItemPage: View {
         )
     }
 
-    private func load() async {
+    func load() async {
         let read = shown.begin()
         let result: Result<GitHub.Detail, Error>
         do {
@@ -335,6 +342,13 @@ private extension ItemPage {
                 HStack(spacing: Space.close) { headerMetadata(detail) }
                     .fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: Space.tight) { headerMetadata(detail) }
+            }
+            if let labels = detail.item.labels, !labels.isEmpty {
+                Text(labels.joined(separator: " · "))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.inkDim)
+                    .accessibilityLabel(Text("Labels, \(labels.joined(separator: ", "))"))
+                    .accessibilityIdentifier("github-item-labels")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

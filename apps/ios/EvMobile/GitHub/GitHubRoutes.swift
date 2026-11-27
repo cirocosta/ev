@@ -38,6 +38,7 @@ enum GitHubCapability: String {
     case imageUploads = "github-image-uploads-v1"
     case issueInputs = "github-issue-input-v1"
     case mermaidPreviews = "github-mermaid-previews-v1"
+    case labelSelection = "github-label-selection-v1"
 }
 
 extension EnvironmentValues {
@@ -286,6 +287,7 @@ struct RepositoryPage: View {
                     kind: item == .issue ? nil : .pull
                 ),
                 defaultBranch: defaultBranch,
+                mayEditLabels: (splitRepositoryRead ? metadata : details).value?.viewer?.canEditLabels == true,
                 completed: { status in
                     if let number = status.receipt?.number {
                         created = .item(server, repository, item.kind, number)
