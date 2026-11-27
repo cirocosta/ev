@@ -385,6 +385,22 @@ fn a_message_over_the_input_limit_stays_in_the_draft_unsent() {
 }
 
 #[test]
+fn right_completes_a_unique_command_without_running_it() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("/clo");
+    assert!(ui.status(40).contains("/close"));
+    let token = ui.paint_prompt();
+    ui.key_read(KeyCode::Right.into(), token).unwrap();
+    assert_eq!(&*ui.draft, "/close");
+    ui.key_read(KeyCode::Right.into(), token).unwrap();
+    assert!(!ui.transition && !ui.done);
+    assert!(ui.history.is_empty() && ui.unconfirmed.is_empty());
+}
+
+#[test]
 fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
     let app = test_app();
     let mut ui = test_ui(&app);
