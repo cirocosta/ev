@@ -14,7 +14,7 @@
             case gone = "github-gone", unsaved = "github-draft-unsaved", cleanup = "github-draft-cleanup"
             case saving = "github-draft-saving", typing = "github-draft-typing"
             case photos = "github-draft-photos"
-            case issueSelection = "github-issue-selection"
+            case issueSelection = "github-issue-selection", issueReading = "github-issue-reading"
         }
 
         let part: Part
@@ -97,6 +97,14 @@
                     if picturedDraft == nil {
                         picturedDraft = Self.photoDrafts()
                     }
+                }
+            case .issueReading:
+                frame("Read an issue and its conversation") {
+                    ItemPage(
+                        client: Self.client, server: Self.server, repository: Self.repository, kind: .issue,
+                        number: 24, start: { _, _, _, _ in },
+                        fetch: { Self.issue }, shown: Self.seeded(Self.issue)
+                    )
                 }
             case .issueSelection:
                 frame("A selection while the issue list refreshes") {
@@ -198,6 +206,37 @@
                     [
                         "id": 7, "author": ["login": "ana"], "editable": true,
                         "body": "The retry budget is per order, not per card.",
+                    ],
+                ],
+                "complete": true,
+            ])
+        }
+
+        private static var issue: GitHub.Detail {
+            decode([
+                "repository": "acme/checkout",
+                "viewer": ["login": "ana", "permission": "write"],
+                "item": [
+                    "id": 24, "number": 24, "kind": "issue", "state": "open",
+                    "title": "Keep the checkout responsive during a retry",
+                    "author": ["login": "ana"],
+                    "html_url": "https://github.com/acme/checkout/issues/24",
+                    "body": """
+                    Follow up on #17. See the [checkout guide](../blob/main/checkout.md) for the original flow.
+
+                    ## Before sending
+
+                    - [x] Keep the order ID visible.
+                    - [ ] Show the `Retry` action after a timeout.
+
+                    > The order stays on screen while the payment service reconnects.
+                    """,
+                ],
+                "comments": [
+                    [
+                        "id": 38, "author": ["login": "lee"], "editable": true,
+                        "created_at": "2026-11-23T15:10:00Z",
+                        "body": "Verified on staging. The test for **acme/payments#9** is ready for review.",
                     ],
                 ],
                 "complete": true,

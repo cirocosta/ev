@@ -29,29 +29,33 @@ struct ItemPage: View {
                 GitHubStaleStatus(checked: checked, reason: reason) { await load() }
             }
             if let detail {
+                let gitHub = markdown(for: detail.item)
                 Section {
                     header(detail)
                         .readingWidth()
-                        .workItemInsets(top: Space.block, bottom: Space.close)
+                        .workItemInsets(top: Space.block, bottom: Space.block)
                         .listRowSeparator(.hidden)
                     if kind == .issue {
-                        description(detail)
+                        description(detail, gitHub: gitHub)
                     }
                 }
                 .listRowBackground(Color.clear)
                 if kind == .pull {
                     pullSection(detail)
-                    Section { description(detail) }
+                    Section { description(detail, gitHub: gitHub) }
                         .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
                     Section("Reviews") {
                         ForEach(reviews) { review in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("\(review.author?.login ?? "someone") · \(review.state?.lowercased() ?? "")")
-                                    .font(.footnote.weight(.semibold))
+                            VStack(alignment: .leading, spacing: Space.close) {
+                                DiscussionHeader(
+                                    author: review.author?.login,
+                                    time: review.submittedAt,
+                                    status: review.state?.lowercased()
+                                )
                                 if let body = review.body, !body.isEmpty {
-                                    MarkdownText(source: body)
+                                    MarkdownText(source: body, gitHub: gitHub)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,7 +68,7 @@ struct ItemPage: View {
                 if let threads = detail.threads, !threads.isEmpty {
                     Section("Review threads") {
                         ForEach(threads) { thread in
-                            ThreadRow(thread: thread) {
+                            ThreadRow(thread: thread, gitHub: gitHub) {
                                 writing = target("reply", commentId: thread.id)
                             }
                             .readingWidth()
@@ -76,7 +80,7 @@ struct ItemPage: View {
                 Section(detail.comments.isEmpty ? "No comments yet" : "Conversation") {
                     ForEach(detail.comments) { comment in
                         // an edit starts from the text shown: only a current one.
-                        CommentRow(comment: comment, editable: shown.isCurrent) {
+                        CommentRow(comment: comment, gitHub: gitHub, editable: shown.isCurrent) {
                             writing = target("edit-comment", commentId: comment.id)
                         }
                         .readingWidth()
@@ -213,20 +217,33 @@ struct ItemPage: View {
             .foregroundStyle(Theme.inkDim)
     }
 
-    @ViewBuilder private func description(_ detail: GitHub.Detail) -> some View {
-        if let body = detail.item.body, !body.isEmpty {
+    @ViewBuilder private func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
+        if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
             ForEach(rows.indices, id: \.self) { index in
                 let row = rows[index]
-                MarkdownText.row(row.block)
+                MarkdownText.row(row.block, gitHub: gitHub)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("github-description-block-\(index)")
                     .readingWidth()
-                    .workItemInsets(top: index == 0 ? Space.close : row.gap ?? Space.block, bottom: 0)
+                    .workItemInsets(
+                        top: descriptionGap(row, first: index == 0),
+                        bottom: index == rows.count - 1 ? Space.block : 0
+                    )
                     .listRowSeparator(.hidden)
             }
         }
+    }
+
+    private func descriptionGap(_ row: FeedLine.MarkdownRow, first: Bool) -> CGFloat {
+        if first {
+            return 0
+        }
+        if case .heading = row.block {
+            return Space.card
+        }
+        return row.gap ?? Space.block
     }
 
     private func pullSection(_ detail: GitHub.Detail) -> some View {
@@ -276,6 +293,10 @@ struct ItemPage: View {
         }
     }
 
+    private func markdown(for item: GitHub.Item) -> GitHubMarkdown {
+        GitHubMarkdown(address: item.htmlUrl, repository: repository, kind: kind, number: number)
+    }
+
     private func load() async {
         let read = shown.begin()
         let result: Result<GitHub.Detail, Error>
@@ -289,7 +310,7 @@ struct ItemPage: View {
                 throw EvError(status: 0, code: "", message: "The server answered about another item")
             }
             if let body = fresh.item.body {
-                await MarkdownText.prepare([body])
+                await MarkdownText.prepare([body], gitHub: markdown(for: fresh.item))
                 guard !Task.isCancelled else { return }
             }
             merges.observe(fresh.item)
@@ -310,21 +331,27 @@ extension GitHub.DraftTarget: @retroactive Identifiable {
 
 struct CommentRow: View {
     let comment: GitHub.Comment
+    let gitHub: GitHubMarkdown
     var editable = true
     let edit: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(comment.author?.login ?? "someone").font(.footnote.weight(.semibold))
-                Spacer()
+        VStack(alignment: .leading, spacing: Space.close) {
+            HStack(alignment: .top) {
+                DiscussionHeader(author: comment.author?.login, time: comment.createdAt)
+                Spacer(minLength: Space.close)
                 if editable, comment.editable == true {
-                    Button("Edit", action: edit).font(.footnote).buttonStyle(.borderless)
+                    Button(action: edit) {
+                        Label("Edit", systemImage: "pencil")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
-            MarkdownText(source: comment.body)
+            MarkdownText(source: comment.body, gitHub: gitHub)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Space.tight)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("comment-\(comment.id)")
     }
@@ -332,6 +359,7 @@ struct CommentRow: View {
 
 struct ThreadRow: View {
     let thread: GitHub.Thread
+    let gitHub: GitHubMarkdown
     let reply: () -> Void
 
     var body: some View {
@@ -348,10 +376,11 @@ struct ThreadRow: View {
                 Button("Reply", action: reply).font(.footnote).buttonStyle(.borderless)
             }
             ForEach(thread.comments) { comment in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(comment.author?.login ?? "someone").font(.caption.weight(.semibold))
-                    MarkdownText(source: comment.body)
+                VStack(alignment: .leading, spacing: Space.close) {
+                    DiscussionHeader(author: comment.author?.login, time: comment.createdAt)
+                    MarkdownText(source: comment.body, gitHub: gitHub)
                 }
+                .padding(.top, Space.item)
             }
         }
         .padding(.vertical, 2)
@@ -361,5 +390,37 @@ struct ThreadRow: View {
     private var anchor: String {
         let line = thread.line ?? thread.originalLine
         return [thread.path, line.map { "line \($0)" }].compactMap(\.self).joined(separator: " · ")
+    }
+}
+
+private struct DiscussionHeader: View {
+    let author: String?
+    let time: String?
+    var status: String?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+                fields
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: Space.hair) {
+                fields
+            }
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var fields: some View {
+        Text(author ?? "someone")
+            .fontWeight(.semibold)
+        if let status, !status.isEmpty {
+            Text(status).foregroundStyle(Theme.inkDim)
+        }
+        if let date = time.flatMap(EvTime.parse) {
+            Text(date, format: .dateTime.month(.abbreviated).day().year().hour().minute())
+                .foregroundStyle(Theme.inkDim)
+        }
     }
 }
