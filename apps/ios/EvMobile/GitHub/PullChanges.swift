@@ -96,7 +96,9 @@ struct PullChangesPage: View {
                             .frame(maxWidth: .infinity)
                             .padding()
                             .task(id: ticket) {
-                                if let ticket { model.requestNextPage(ticket) }
+                                if let ticket {
+                                    model.requestNextPage(ticket)
+                                }
                             }
                     }
                 }

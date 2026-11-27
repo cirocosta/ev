@@ -224,7 +224,9 @@ final class PullChangesModel {
         // keep the footer that owns this task visible during its request.
         pagingSnapshot = committed
         defer {
-            if pagingSnapshot == committed { pagingSnapshot = nil }
+            if pagingSnapshot == committed {
+                pagingSnapshot = nil
+            }
         }
         do {
             let got = try await page(ticket.number)
@@ -255,7 +257,9 @@ final class PullChangesModel {
 
     func retryNextPage() {
         nextPageFailed = false
-        if let ticket = pageTicket { requestNextPage(ticket) }
+        if let ticket = pageTicket {
+            requestNextPage(ticket)
+        }
     }
 
     /// Where a review comment on `row` of `path` goes: an added or
