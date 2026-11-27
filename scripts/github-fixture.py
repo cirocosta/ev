@@ -216,6 +216,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, REVIEWS)
         if path == REPO + "/pulls/42/comments":
             with lock:
+                if state["dense_review"] and state["review_reads"] == 1:
+                    dense_review()
+                state["review_reads"] += 1
                 comments = list(INLINE)
             return self.reply(200, comments)
         if path == REPO + "/pulls/42/files":
@@ -285,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                     "html_url": f"https://github.com/fixture/app/pull/42#discussion_r{state['next']}",
                 }
                 INLINE.append(comment)
-                if state["dense_review"]:
+                if state["dense_review"] and state["review_reads"] >= 2:
                     next(row for row in INLINE if row["id"] == 75)["body"] = long_review_reply("Refreshed code-heavy reply.")
             return self.reply(201, comment)
         if path == REPO + "/pulls":
@@ -402,9 +405,10 @@ def main():
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
     state["dense_review"] = args.dense_review
+    # the initial conversation read is short; load the dense data in Changes.
+    state["review_reads"] = 0
     if args.dense_review:
         PULL["additions"] += DENSE_REVIEW_LINES
-        dense_review()
     state["hold_issue_labels"] = args.hold_issue_labels
     state["hold_label_page"] = args.hold_label_page
     state["label_pages"] = max(1, args.label_pages)
