@@ -190,6 +190,18 @@ impl Args {
         self.present.contains(name)
     }
 
+    pub fn last_count(&self) -> Result<Option<usize>> {
+        if !self.has("last") {
+            return Ok(None);
+        }
+        let digits = self.get("last").trim_start_matches('0');
+        if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+            return Err(Error::Usage("--last requires a positive integer".into()));
+        }
+        // an oversized count includes every eligible row.
+        Ok(Some(digits.parse().unwrap_or(usize::MAX)))
+    }
+
     pub fn flag(&self, name: &str) -> bool {
         self.booleans.contains(name)
     }

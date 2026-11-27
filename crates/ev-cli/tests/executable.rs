@@ -3731,11 +3731,19 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
     let path = root.join("peer.sock");
     let peer = UnixListener::bind(&path).unwrap();
     let machines = json!([{"name":"ssh:peer","unix":path}]).to_string();
-    let newer =
-        json!([{"id":"newer","cwd":"/","status":"idle","updated":"2026-11-13T00:00:00.001Z"}])
-            .to_string();
+    let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+    let mut local_rows: Vec<Value> = serde_json::from_str(&older).unwrap();
+    let tie = "2026-11-13T00:00:00.001Z";
+    local_rows.extend([row("z", tie), row("a", tie)]);
+    let older = serde_json::to_string(&local_rows).unwrap();
+    let newer = json!([
+        row("a", "2026-11-12T23:00:00.001-01:00"),
+        row("newer", "2026-11-13T00:00:00.002Z")
+    ])
+    .to_string();
     let serve = |listener: UnixListener, info: String, machines: String, sessions: String| {
         std::thread::spawn(move || {
+            let mut listings = 0;
             for socket in listener.incoming() {
                 let mut reader = BufReader::new(socket.unwrap());
                 let mut request = String::new();
@@ -3759,18 +3767,36 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
                 )
                 .unwrap();
                 if target == "/v1/sessions" {
-                    break;
+                    listings += 1;
+                    if listings == 3 {
+                        break;
+                    }
                 }
             }
         })
     };
     let local = serve(local, info.clone(), machines, older);
     let peer = serve(peer, info, "[]".into(), newer);
-    let output = checked(run(root, &["sessions", "--last", "1"]));
-    let text = String::from_utf8(output.stdout).unwrap();
-    let rows: Vec<_> = text.lines().skip(1).collect();
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].starts_with("newer\tssh:peer\t"), "{text}");
+    let wanted = [
+        ("newer", "ssh:peer"),
+        ("a", "local"),
+        ("z", "local"),
+        ("a", "ssh:peer"),
+        ("older", "local"),
+    ];
+    for (limit, count) in [("1", 1), ("0003", 3), ("184467440737095516160", 5)] {
+        let output = checked(run(root, &["sessions", "--last", limit]));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let rows: Vec<_> = text
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let mut fields = line.split('\t');
+                (fields.next().unwrap(), fields.next().unwrap())
+            })
+            .collect();
+        assert_eq!(rows, wanted[..count]);
+    }
     local.join().unwrap();
     peer.join().unwrap();
 }

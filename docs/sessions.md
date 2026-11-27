@@ -125,8 +125,7 @@ removed when you delete the session.
 
 ## List sessions
 
-`ev sessions` prints one line per session, tab-separated, under this
-header:
+`ev sessions` prints one tab-separated row per session under this header:
 
 ```text
 ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE	PERMISSIONS
@@ -144,6 +143,7 @@ the columns before it keep their positions.
 
 | Flag | Effect |
 | --- | --- |
+| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |
