@@ -599,6 +599,20 @@ fn slash_hints_follow_the_draft_only_at_an_idle_prompt() {
 }
 
 #[test]
+fn replay_progress_never_presents_a_historical_queue_as_current() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    accepted_input(&mut ui, "a previous input");
+    assert_eq!(ui.status(80), "[replaying · event 2] ");
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.status(80), "[1 queued] ");
+    ui.reconnect = Reconnect::Disconnected;
+    assert_eq!(ui.status(80), "[disconnected] ");
+    ui.reconnect = Reconnect::Replaying;
+    assert_eq!(ui.status(80), "[replaying · event 2] ");
+}
+
+#[test]
 fn a_lost_server_leaves_no_claim_of_live_work_in_the_status() {
     let app = test_app();
     let mut ui = test_ui(&app);
