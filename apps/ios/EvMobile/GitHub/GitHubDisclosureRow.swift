@@ -43,8 +43,8 @@ struct GitHubDisclosureRow: View {
             // Keep nested disclosure views mounted until the new source is ready.
             if let prepared, prepared.page == request.page {
                 Group {
-                    if prepared == request, let photos {
-                        gitHub.photos(prepared.source, source: photos.target) {
+                    if let photos {
+                        gitHub.photos(prepared.source, source: photos.target, enabled: photos.enabled && prepared == request) {
                             MarkdownText(source: prepared.source, gitHub: gitHub)
                         }
                     } else {

@@ -392,6 +392,7 @@
                     refreshRequest: disclosureRefresh,
                     shown: Self.seeded(Self.disclosureIssue(revision: 0, description: description))
                 )
+                .environment(\.githubCapabilities, [.imagePreviews])
             }
         }
 

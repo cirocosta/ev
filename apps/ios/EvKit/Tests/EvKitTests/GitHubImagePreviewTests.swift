@@ -35,7 +35,7 @@ import Testing
 }
 
 @Test func githubClosedDisclosureProducesNoPreviewSelectors() throws {
-    let source = "<details>\n<summary>Hidden</summary>\n\n![Photo](https://github.com/user-attachments/assets/A)\n\n</details>"
+    let source = "<details>\n<summary>Hidden</summary>\n<img src=\"https://github.com/user-attachments/assets/A\">\n</details>"
     let blocks = GitHubMarkdownBlock.cached(source)
     let parts = try GitHubImagePart.visibleProse(in: blocks).flatMap {
         GitHubImagePart.split(try AttributedString(markdown: $0))
@@ -46,9 +46,19 @@ import Testing
         return
     }
     let opened = try GitHubImagePart.visibleProse(in: GitHubMarkdownBlock.cached(child)).flatMap {
-        GitHubImagePart.split(try AttributedString(markdown: $0))
+        let text = try AttributedString(markdown: $0, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        return GitHubImagePart.split(GitHubImageAsset.recognizingHTML(in: text))
     }
     #expect(GitHubImagePart.selectors(in: opened + opened) == ["A"], "Child: \(child); parts: \(opened)")
+}
+
+@Test func githubPreviewTruncatedFenceStaysInert() {
+    let root = "https://github.com/user-attachments/assets/"
+    let body = (["![Shown](\(root)A)", "```html", "<img src=\"\(root)B\">", "![Inert](\(root)C)"]
+        + Array(repeating: "context", count: 14) + ["```"]).joined(separator: "\n")
+    let excerpt = GitHubImageAsset.diffExcerpt(body)
+    #expect(GitHubImagePart.selectors(in: GitHubImagePart.split(excerpt)) == ["A"])
+    #expect(String(excerpt.characters).contains("<img src="))
 }
 
 @Test func githubPreviewSelectorsUseTheAttributedDiffExcerpt() throws {
