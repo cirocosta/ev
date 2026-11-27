@@ -286,9 +286,10 @@ to send it.
 
 ### Tool output
 
-The terminal client shows tool calls in a compact form. Pass
-`--compact=false` to see expanded tool output. Set the `NO_COLOR`
-environment variable, to any value, to turn colors off.
+The terminal client shows tool calls in a compact form. For shell commands a
+person starts directly in the session, it previews up to four lines of output
+from each run or poll. Pass `--compact=false` to see expanded tool output.
+Set the `NO_COLOR` environment variable, to any value, to turn colors off.
 
 ## One-shot and scripted use
 

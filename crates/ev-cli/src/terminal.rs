@@ -974,7 +974,12 @@ impl<'a> Ui<'a> {
         let discarded = discard
             .and_then(|discard| {
                 let mut queue = self.state.queue().iter();
-                queue.find(|input| input.id == discard.input)
+                queue
+                    .find(|input| input.id == discard.input)
+                    .filter(|input| {
+                        input.from != ev_protocol::INPUT_FROM_HUMAN_SHELL
+                            || discard.reason != ev_protocol::HUMAN_SHELL_CONSUMED
+                    })
             })
             .map(|input| (input.text.clone(), input.compact));
         if event.persisted() {
@@ -1358,7 +1363,7 @@ impl<'a> Ui<'a> {
             let (kind, mut rendered) = if message.role == "tool" {
                 (
                     feed::Kind::Detail,
-                    self.tools.finish(
+                    self.tools.finish_from(
                         "",
                         compact::Outcome {
                             id: &message.tool_call_id,
@@ -1370,6 +1375,7 @@ impl<'a> Ui<'a> {
                             run: message.run.as_ref(),
                         },
                         width,
+                        message.human_shell,
                     ),
                 )
             } else {

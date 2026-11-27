@@ -3980,3 +3980,35 @@ fn a_recorded_direct_shell_command_shows_its_stdout_once_in_the_compact_feed() {
     assert!(feed.contains(command), "{feed}");
     assert!(!feed.contains("discarded"), "{feed}");
 }
+
+#[test]
+fn an_unstarted_human_shell_and_an_ordinary_discard_remain_visible() {
+    use serde_json::json;
+    let app = test_app();
+    for (from, reason) in [
+        (
+            ev_protocol::INPUT_FROM_HUMAN_SHELL,
+            ev_protocol::HUMAN_SHELL_UNSTARTED,
+        ),
+        ("", ev_protocol::HUMAN_SHELL_CONSUMED),
+    ] {
+        let mut ui = test_ui(&app);
+        for (seq, mut event) in [
+            json!({"type":"session","session":{"id":"abc","cwd":"/work"}}),
+            json!({"type":"input","input":{"id":"i","text":"example","mode":"queue","from":from}}),
+            json!({"type":"discard","discard":{"input":"i","reason":reason}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            event["seq"] = json!(seq + 1);
+            event["time"] = json!("2026-10-23T00:00:00Z");
+            ui.event(serde_json::from_value(event).unwrap()).unwrap();
+        }
+        let shown = ui.replay.take_text("abc").join("\n");
+        assert!(
+            shown.contains(&format!("ev: discarded \"example\": {reason}")),
+            "{shown}"
+        );
+    }
+}
