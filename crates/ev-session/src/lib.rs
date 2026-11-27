@@ -1901,6 +1901,7 @@ impl Session {
             return Err(SessionError::invalid("a client identity is required"));
         }
         let mut owner = lock(&self.inner);
+        refuse_disabled_reclaim(&owner.state)?;
         if owner.cascading {
             return Err(SessionError::conflict("a child stop is in progress"));
         }
@@ -2552,6 +2553,7 @@ impl Session {
     }
     /// Refuse a write to a broken or unloaded session, and mark it active.
     fn admit_append(&self, owner: &mut Inner) -> Result<()> {
+        refuse_disabled_reclaim(&owner.state)?;
         check_loaded(owner)?;
         lock(&self.subscribers).active = std::time::Instant::now();
         Ok(())
@@ -3193,10 +3195,24 @@ fn open_journal(path: &Path, on_trim: impl FnOnce()) -> Result<(Journal, Authori
     let mut state = AuthoritativeState::default();
     let journal = Journal::open_with_lines(
         path,
-        |text, line| state.apply_text(text, line).map_err(SessionError::from),
+        |text, line| {
+            state.apply_text(text, line)?;
+            // Runs under the writer lock, before tail repair or sync.
+            refuse_disabled_reclaim(&state)
+        },
         on_trim,
     )?;
     Ok((journal, state))
+}
+
+fn refuse_disabled_reclaim(state: &AuthoritativeState) -> Result<()> {
+    if state.archive_reclaim.is_some() {
+        return Err(SessionError {
+            reason: Some("archive_reclaim_disabled"),
+            ..SessionError::conflict("archive reclamation is disabled")
+        });
+    }
+    Ok(())
 }
 
 /// What a shared summary was made from: a loaded session at a version

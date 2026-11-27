@@ -976,6 +976,10 @@ try:
         # Ctrl-A, Left and Ctrl-U clear the middle line for its replacement.
         os.write(master, b'\x01\x1b[D\x15keep new')
         wait_for(lambda: line().strip() == r'> first\nkeep new\nlast', 'edit the middle of a paste')
+        os.write(master, b'\x15')
+        wait_for(lambda: line().strip() == r'> first\n\nlast', 'cut the middle line')
+        os.write(master, b'\x19!')
+        wait_for(lambda: line().strip() == r'> first\nkeep new!\nlast', 'insert the cut at the caret')
         assert_committed()
         os.write(master, b'\x03')
         wait_for(lambda: line().strip() == '>', 'clear edited paste')

@@ -319,7 +319,9 @@ impl Manager {
             // a fence may have removed the journal while this waited.
             if !self.path(id).is_file() {
                 SessionError::not_found()
-            } else if error.code == ErrorCode::Conflict {
+            } else if error.code == ErrorCode::Conflict
+                && error.reason != Some("archive_reclaim_disabled")
+            {
                 SessionError::unavailable(format!(
                     "the recipient journal is busy; retry with the same key: {error}"
                 ))
@@ -372,6 +374,7 @@ impl Manager {
 impl Session {
     pub(crate) fn receive_mail(&self, mail: &Mail) -> Result<MailReceipt> {
         let mut owner = lock(&self.inner);
+        crate::refuse_disabled_reclaim(&owner.state)?;
         if let Some(receipt) = duplicate(&owner.state, mail)? {
             return Ok(receipt);
         }
