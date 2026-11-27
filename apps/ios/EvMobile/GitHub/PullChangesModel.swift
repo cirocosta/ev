@@ -55,6 +55,7 @@ final class PullChangesModel {
     private(set) var threads: ThreadIndex = [:]
     private(set) var first: GitHub.PullFiles?
     private(set) var next: Int?
+    private(set) var nextPageFailed = false
     private(set) var loaded = false
     private(set) var error: ErrorText?
     /// The pull request moved on while it was read: pages of different
@@ -79,7 +80,8 @@ final class PullChangesModel {
     private(set) var refreshing = false
     /// Which first page the files on screen came from: a page asked for
     /// under another lands nowhere, whatever request it rode on (#1498).
-    @ObservationIgnored private var snapshot = 0
+    private var snapshot = 0
+    @ObservationIgnored private var pagingSnapshot: Int?
     /// Discussion reads in the order they were sent, from a load or after
     /// a comment, and the newest whose answer is on screen: two reads at
     /// the same pair cannot be told apart by their answers, so an older
@@ -168,6 +170,7 @@ final class PullChangesModel {
             loaded = true
             files = got.items
             next = got.next
+            nextPageFailed = false
             rows = [:]
             stale = false
             error = nil
@@ -198,32 +201,61 @@ final class PullChangesModel {
         }
     }
 
+    struct PageTicket: Equatable {
+        let snapshot: Int
+        let number: Int
+    }
+
+    var pageTicket: PageTicket? {
+        guard let next, !stale, !refreshing, !nextPageFailed else { return nil }
+        return PageTicket(snapshot: snapshot, number: next)
+    }
+
+    func requestNextPage(_ ticket: PageTicket) {
+        // the footer can disappear briefly during a refresh or scroll.
+        Task { await more(ticket) }
+    }
+
     /// The next page, if it was read at the first page's pair.
-    func more() async {
-        guard let number = next, let pinned = first, !stale, !refreshing else { return }
-        let committed = snapshot
-        next = nil
+    func more(_ expected: PageTicket? = nil) async {
+        guard let ticket = pageTicket, expected == nil || expected == ticket,
+              let pinned = first, pagingSnapshot != ticket.snapshot else { return }
+        let committed = ticket.snapshot
+        // keep the footer that owns this task visible during its request.
+        pagingSnapshot = committed
+        defer {
+            if pagingSnapshot == committed { pagingSnapshot = nil }
+        }
         do {
-            let got = try await page(number)
+            let got = try await page(ticket.number)
+            try Task.checkCancellation()
             // checked before any work: a page of a retired first page is
             // neither appended nor parsed.
             guard committed == snapshot else { return }
             guard got.headSha == pinned.headSha, got.baseSha == pinned.baseSha else {
+                next = nil
                 stale = true
                 return
             }
             let known = Set(files.map(\.id))
             let fresh = got.items.filter { !known.contains($0.id) }
+            await parse(fresh) { [weak self] in self?.snapshot == committed && !Task.isCancelled }
+            guard committed == snapshot, !Task.isCancelled else { return }
             files += fresh
             next = got.next
-            await parse(fresh) { [weak self] in self?.snapshot == committed }
         } catch let error as EvError where error.status == 409 {
-            guard committed == snapshot else { return }
+            guard committed == snapshot, !Task.isCancelled else { return }
+            next = nil
             stale = true
         } catch {
-            guard committed == snapshot else { return }
-            next = number
+            guard committed == snapshot, !Task.isCancelled, ErrorText(error) != nil else { return }
+            nextPageFailed = true
         }
+    }
+
+    func retryNextPage() {
+        nextPageFailed = false
+        if let ticket = pageTicket { requestNextPage(ticket) }
     }
 
     /// Where a review comment on `row` of `path` goes: an added or
