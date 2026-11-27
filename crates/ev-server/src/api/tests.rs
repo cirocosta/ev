@@ -4410,6 +4410,67 @@ async fn pod_file_http_reads_only_confined_snapshots() {
 }
 
 #[tokio::test]
+async fn a_remote_reader_can_select_one_recorded_file_patch() {
+    let (root, app) = fixture(true);
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let session = format!("/v1/sessions/{id}");
+    let response = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":root.path()}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    claim(&app, id).await;
+    let name = "-space & +résumé#.rs";
+    for (path, content) in [(name, "chosen edit\n"), ("unrelated", "another edit\n")] {
+        std::fs::write(root.path().join(path), "before\n").unwrap();
+        let query: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+        let mut file = value(
+            request(
+                app.clone(),
+                "GET",
+                &format!("{session}/file?path={query}"),
+                "",
+            )
+            .await,
+        )
+        .await;
+        file["content"] = json!(content);
+        let response = request(
+            app.clone(),
+            "PUT",
+            &format!("{session}/file"),
+            &file.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let all = value(request(app.clone(), "GET", &format!("{session}/changes"), "").await).await;
+    let rows = all["files"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let selected = &rows[0];
+    assert_eq!(
+        selected["net"]["hunks"][0]["lines"],
+        json!(["-before", "+chosen edit"])
+    );
+    let query: String =
+        url::form_urlencoded::byte_serialize(selected["path"].as_str().unwrap().as_bytes())
+            .collect();
+    let mut remote = app;
+    remote.trusted = false;
+    let response = remote_request(
+        remote,
+        "GET",
+        &format!("{session}/changes/file?path={query}"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(value(response).await, json!({"files":[selected]}));
+}
+
+#[tokio::test]
 async fn native_editor_round_trip_rejects_stale_save() {
     let (root, app) = fixture(true);
     std::fs::write(root.path().join("note.txt"), "before\n").unwrap();
