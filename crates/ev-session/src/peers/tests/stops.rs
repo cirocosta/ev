@@ -795,10 +795,14 @@ fn a_failed_remote_stop_record_still_interrupts_the_running_task() {
 }
 
 fn admitted_remote_fixture(parent: &Session, ready: bool) -> String {
-    let child = ev_protocol::child_id(&id_of(parent), "worker");
+    admitted_remote_fixture_named(parent, ready, "worker")
+}
+
+fn admitted_remote_fixture_named(parent: &Session, ready: bool, call: &str) -> String {
+    let child = ev_protocol::child_id(&id_of(parent), call);
     {
         let mut owner = lock(&parent.inner);
-        let mut intent = json!({"action":"start","child":child,"call":"worker","task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
+        let mut intent = json!({"action":"start","child":child,"call":call,"task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
         if ready {
             intent["remote_launch"] = json!("pending");
         }
@@ -830,7 +834,7 @@ fn admitted_remote_fixture(parent: &Session, ready: bool) -> String {
                     session: child.clone(),
                     machine: "far".into()
                 },
-                "worker",
+                call,
                 &AtomicBool::new(false)
             )
             .unwrap()
@@ -1346,6 +1350,186 @@ fn live_stop_revokes_recovered_interrupt_before_send() {
 }
 
 #[test]
+fn stop_of_sibling_does_not_revoke_held_foreground_stop() {
+    use crate::remote_children::tests::{awaiting_events, stream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (entered, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let gate_slot = Arc::new(Mutex::new(None));
+    let resolver_gate = gate_slot.clone();
+    let remote = Arc::new(crate::RemotePool::new(
+        Arc::new(move |_| {
+            let gate: Option<std::sync::mpsc::Receiver<()>> = lock(&resolver_gate).take();
+            if let Some(gate) = gate {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
+        }),
+        Arc::new(|_| Ok(json!([]))),
+    ));
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(remote.clone());
+    });
+    let id = new_id();
+    let parent = fixture.session("root", &id, None);
+    let a = admitted_remote_fixture(&parent, false);
+    let b = admitted_remote_fixture_named(&parent, false, "sibling");
+    // Reservation may probe an earlier child; discard those timed-out setup sockets.
+    while let Ok((socket, _)) = listener.accept() {
+        drop(socket);
+    }
+    *lock(&gate_slot) = Some(released);
+    let serve_stop = |child: &str, call: &str| {
+        let binding = json!({"session":id,"call":call,"machine":"near"});
+        let mut events = awaiting_events(
+            child,
+            &binding,
+            &crate::delegation::derive(&format!("{child}/task")),
+        );
+        for event in &mut events {
+            if event["input"]["text"] == "work" {
+                event["input"]["text"] = json!("wait");
+            }
+        }
+        let (socket, request) = next_remote_request(&listener);
+        assert!(
+            request.contains(&format!("{child}/events?after=0")),
+            "{request}"
+        );
+        reply_to_remote(socket, "200 OK", &stream(events));
+        let (socket, request) = next_remote_request(&listener);
+        assert!(
+            request.starts_with(&format!("POST /v1/sessions/{child}/commands ")),
+            "{request}"
+        );
+        reply_to_remote(socket, "200 OK", "{}");
+    };
+    std::thread::scope(|scope| {
+        let stop =
+            |child: &str| parent.stop_child(child, true, &AtomicBool::new(false), &Instant::now);
+        let a_ref = &a;
+        let a_stop = scope.spawn(move || stop(a_ref));
+        held.recv_timeout(Duration::from_secs(2)).unwrap();
+        let b_ref = &b;
+        let b_stop = scope.spawn(move || stop(b_ref));
+        serve_stop(&b, "sibling");
+        assert!(b_stop.join().unwrap().is_ok());
+        release.send(()).unwrap();
+        serve_stop(&a, "worker");
+        assert!(a_stop.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn foreground_stop_retries_after_fresh_observer_wins_claim() {
+    use crate::RemoteChildren;
+    use crate::remote_children::tests::{BEFORE_STOP_CLAIM, awaiting_events, stream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (_, remote) = loopback_remote(&listener, true);
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(remote.clone());
+    });
+    let id = new_id();
+    let parent = fixture.session("root", &id, None);
+    let child = admitted_remote_fixture(&parent, false);
+    let binding = json!({"session":id,"call":"worker","machine":"near"});
+    let mut events = awaiting_events(
+        &child,
+        &binding,
+        &crate::delegation::derive(&format!("{child}/task")),
+    );
+    for event in &mut events {
+        if event["input"]["text"] == "work" {
+            event["input"]["text"] = json!("wait");
+        }
+    }
+    let body = stream(events);
+    std::thread::scope(|scope| {
+        let handle = crate::delegation::remote_handle("far", &child);
+        let observer = remote.clone();
+        let stop = scope.spawn(|| {
+            BEFORE_STOP_CLAIM.set(Some(Box::new(move || {
+                assert_eq!(
+                    observer.observe(&handle, &AtomicBool::new(false)).unwrap()["turn"],
+                    "turn"
+                );
+            })));
+            parent.stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+        });
+        for _ in 0..3 {
+            let (socket, request) = next_remote_request(&listener);
+            assert!(request.contains("/events?after="), "{request}");
+            reply_to_remote(socket, "200 OK", &body);
+        }
+        let (socket, request) = next_remote_request(&listener);
+        assert!(request.starts_with("POST "), "{request}");
+        reply_to_remote(socket, "200 OK", "{}");
+        assert!(stop.join().unwrap().is_ok());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+}
+
+#[test]
+fn cold_stop_rejects_wrong_durable_task_or_parent() {
+    use crate::remote_children::tests::{awaiting_events, stream};
+    for now in [false, true] {
+        for wrong_parent in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let (_, remote) = loopback_remote(&listener, true);
+            let fixture = Fixture::with(|config| {
+                config.machine = Some(Arc::new(|| "near".into()));
+                config.remote_children = Some(remote.clone());
+            });
+            let id = new_id();
+            let parent = fixture.session("root", &id, None);
+            let child = admitted_remote_fixture(&parent, false);
+            let binding = json!({"session":id,"call":if wrong_parent { "wrong" } else { "worker" },"machine":"near"});
+            let mut events = awaiting_events(
+                &child,
+                &binding,
+                &crate::delegation::derive(&format!("{child}/task")),
+            );
+            if wrong_parent {
+                for event in &mut events {
+                    if event["input"]["text"] == "work" {
+                        event["input"]["text"] = json!("wait");
+                    }
+                }
+            }
+            let body = stream(events);
+            std::thread::scope(|scope| {
+                let stop = scope.spawn(|| {
+                    parent.stop_child(&child, now, &AtomicBool::new(false), &Instant::now)
+                });
+                for _ in 0..if now { 1 } else { 2 } {
+                    let (socket, request) = next_remote_request(&listener);
+                    assert!(
+                        request.contains("events?after=0"),
+                        "unexpected mutation: {request}"
+                    );
+                    reply_to_remote(socket, "200 OK", &body);
+                }
+                assert_eq!(stop.join().unwrap().unwrap_err().code, ErrorCode::Conflict);
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            });
+        }
+    }
+}
+
+#[test]
 fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
     use crate::RemoteChildren;
     use crate::remote_children::tests::{BEFORE_FOLD, awaiting_events, stream};
@@ -1363,11 +1547,17 @@ fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
         let binding = json!({"session":id,"call":"worker","machine":"near"});
         let input = ev_protocol::Input {
             id: crate::delegation::derive(&format!("{child}/task")),
-            text: "work".into(),
+            text: "wait".into(),
             mode: "queue".into(),
             ..Default::default()
         };
-        let body = stream(awaiting_events(&child, &binding, &input.id));
+        let mut events = awaiting_events(&child, &binding, &input.id);
+        for event in &mut events {
+            if event["input"]["text"] == "work" {
+                event["input"]["text"] = json!("wait");
+            }
+        }
+        let body = stream(events);
         let handle = crate::delegation::remote_handle("far", &child);
         let (folding, fold_started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();

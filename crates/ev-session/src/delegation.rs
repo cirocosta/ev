@@ -531,6 +531,34 @@ impl Session {
                 return Ok(delegation_result(child, TURN_INTERRUPTED, message));
             }
             let machine = delegation.machine.clone();
+            if !machine.is_empty() {
+                let needle = format!("\"{child}\"");
+                let intent = owner
+                    .journal
+                    .mentioning(&needle)
+                    .find_map(|record| {
+                        let d = &record["delegation"];
+                        (text(&record, "type") == "delegation"
+                            && text(d, "action") == "start"
+                            && text(d, "child") == child)
+                            .then(|| d.clone())
+                    })
+                    .ok_or_else(|| {
+                        SessionError::unavailable("remote child has no durable start intent")
+                    })?;
+                let binding = json!({"session":owner.state.session["id"],"call":intent["call"],"machine":intent["source_machine"]});
+                let input = Input {
+                    id: derive(&format!("{child}/task")),
+                    text: text(&intent, "task").into(),
+                    mode: "queue".into(),
+                    ..Default::default()
+                };
+                self.remote_children()?.bind_stop_task(
+                    &remote_handle(&machine, child),
+                    &binding,
+                    &input,
+                )?;
+            }
             let record = if machine.is_empty() {
                 !now
             } else {
@@ -550,13 +578,25 @@ impl Session {
                 None
             };
             if !machine.is_empty() {
-                owner.remote_stop_generation = owner
-                    .remote_stop_generation
+                let generation = owner
+                    .remote_stop_generations
+                    .entry(child.to_owned())
+                    .or_default();
+                *generation = generation
                     .checked_add(1)
                     .expect("remote Stop generation exhausted");
                 lock(&self.recovered_remote_stops).remove(child);
             }
-            (place, machine, error, owner.remote_stop_generation)
+            (
+                place,
+                machine,
+                error,
+                owner
+                    .remote_stop_generations
+                    .get(child)
+                    .copied()
+                    .unwrap_or_default(),
+            )
         };
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
@@ -656,7 +696,12 @@ impl Session {
             let handle = remote_handle(machine, child);
             let fence = |action: &mut dyn FnMut()| {
                 let owner = lock(&self.inner);
-                if owner.remote_stop_generation != generation
+                if owner
+                    .remote_stop_generations
+                    .get(child)
+                    .copied()
+                    .unwrap_or_default()
+                    != generation
                     || owner.unloaded
                     || owner.state.closed
                 {
@@ -1421,7 +1466,7 @@ impl Session {
             while !cancel.is_set() {
                 let current = |owner: &Inner| {
                     (!owner.ending() && !owner.unloaded && owner.broken.is_none())
-                        .then(|| owner.state.view.delegations().iter().find(|d| d.child == id && !d.terminal()).map(|d| (d.stop_requested, owner.remote_stop_generation)))
+                        .then(|| owner.state.view.delegations().iter().find(|d| d.child == id && !d.terminal()).map(|d| (d.stop_requested, owner.remote_stop_generations.get(&id).copied().unwrap_or_default())))
                         .flatten()
                 };
                 let generation = {

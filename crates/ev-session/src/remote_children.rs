@@ -180,6 +180,14 @@ pub trait RemoteChildren: Send + Sync {
     /// of its task. False, with nothing sent, when that turn does not
     /// run: the request would start one. Unavailable where the transport
     /// cannot send it; the caller interrupts instead.
+    fn bind_stop_task(
+        &self,
+        _handle: &RemoteHandle,
+        _parent: &Value,
+        _input: &Input,
+    ) -> Result<()> {
+        Ok(())
+    }
     fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
         Err(peers_unavailable())
     }
@@ -970,10 +978,11 @@ impl RemoteChildren for RemotePool {
             .map_err(|error| remote_error(&error))?;
         check(cancel)
     }
+    fn bind_stop_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
+        self.expect_task(handle, parent, input)
+    }
     fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
-        let client = self.client(handle, cancel)?;
-        // an observation names the task's turn only while it runs.
-        let observed = self.observe_on(&client, handle, cancel)?;
+        let (client, observed) = self.observe_before(handle, cancel, None)?;
         let Some(turn) = observed["turn"].as_str() else {
             return Ok(false);
         };
@@ -1015,19 +1024,36 @@ impl RemoteChildren for RemotePool {
         deadline: Option<std::time::Instant>,
         fence: &ObservationFence<'_>,
     ) -> Result<()> {
-        let (client, snapshot, cell, revision) =
-            self.observe_fenced(handle, cancel, deadline, fence)?;
-        let claim = |action: &mut dyn FnMut()| {
-            let mut current = false;
-            fence(&mut || {
-                let state = lock(&cell);
-                if state.revision == revision {
-                    current = true;
-                    action();
+        let deadline = Some(deadline.unwrap_or_else(|| std::time::Instant::now() + CALL_TIMEOUT));
+        for attempt in 0..2 {
+            let (client, snapshot, cell, revision) =
+                self.observe_fenced(handle, cancel, deadline, fence)?;
+            #[cfg(test)]
+            tests::BEFORE_STOP_CLAIM.with(|hook| {
+                if let Some(hook) = hook.take() {
+                    hook();
                 }
-            }) && current
-        };
-        self.stop_observed(&client, handle, &snapshot, cancel, deadline, fence, &claim)
+            });
+            let superseded = std::cell::Cell::new(false);
+            let claim = |action: &mut dyn FnMut()| {
+                let mut current = false;
+                fence(&mut || {
+                    let state = lock(&cell);
+                    if state.revision == revision {
+                        current = true;
+                        action();
+                    } else {
+                        superseded.set(true);
+                    }
+                }) && current
+            };
+            let result =
+                self.stop_observed(&client, handle, &snapshot, cancel, deadline, fence, &claim);
+            if !superseded.get() || attempt == 1 {
+                return result;
+            }
+        }
+        unreachable!()
     }
 }
 
@@ -1132,6 +1158,7 @@ fn remote_error(error: &ev_client::Error) -> SessionError {
 #[cfg(test)]
 pub(crate) mod tests {
     thread_local! {
+        pub(crate) static BEFORE_STOP_CLAIM: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
         pub(crate) static BEFORE_FOLD: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     }
     use super::*;
