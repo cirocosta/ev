@@ -381,6 +381,15 @@ pub(crate) fn changes(call: &Call) -> Reply {
     Ok(json_response(changes))
 }
 
+pub(crate) fn file_change(call: &Call) -> Reply {
+    let session = session(call)?;
+    let path = call.query("path");
+    if path.is_empty() {
+        return Err(ServerError::invalid("recorded file path is required"));
+    }
+    Ok(json_response(session.file_change(path)))
+}
+
 pub(crate) fn read_file(call: &Call) -> Reply {
     let session = session(call)?;
     Ok(json_response(crate::files::read_session(

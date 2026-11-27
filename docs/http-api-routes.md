@@ -140,6 +140,7 @@ never echoes a credential.
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
 | `GET /v1/sessions/{id}/changes` | client | Files the session changed, in first-edit order, as `{"files": [...]}`. The default includes a `net` diff when available. With `?view=summary`, rows omit `net` and include `net_available`. When true, `added` and `removed` give the net line counts, including zero for a reverted edit. Older servers may return the full rows. |
+| `GET /v1/sessions/{id}/changes/file?path=PATH` | client | Looks up an absolute recorded path or one relative to the session’s working directory. Returns one full change row in `{"files":[...]}`, or `{"files":[]}` for an unrecorded path. Equivalent recorded spellings such as `dir/file` and `dir/./file` fold into one row in journal order. An empty or missing path returns 400. |
 | `POST /v1/sessions/{id}/coordination` | client | Subagent coordination between a parent session and its children; used by servers, not meant for scripts. Body at most 64 KiB. |
 
 ### Archiving a session

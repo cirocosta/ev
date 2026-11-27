@@ -30,6 +30,92 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    session.claim("editor").unwrap();
+    let cwd = root.to_str().unwrap();
+    for n in 0..34 {
+        let dir = format!("dir {n}");
+        fs::create_dir(root.join(&dir)).unwrap();
+        let relative = format!("{dir}/same name.rs");
+        fs::write(root.join(&relative), "before\n").unwrap();
+        let mut file = crate::files::read_file(cwd, &relative).unwrap();
+        file["content"] = json!(format!("selected {n}\n"));
+        session.save_file("editor", file).unwrap();
+    }
+    // Exercise the extra per-record confinement probe used by pod snapshots.
+    lock(&session.inner).state.session["pod"] = json!({"provider":"fixture"});
+    let measure = |read: &dyn Fn() -> Value| {
+        crate::files::CHANGE_WORK.set(Some(Vec::new()));
+        let response = read();
+        let steps = crate::files::CHANGE_WORK.take().unwrap();
+        let counts = ["confine", "exists", "read", "hunks"]
+            .map(|step| steps.iter().filter(|(kind, _)| *kind == step).count());
+        (response, steps, counts)
+    };
+    let (all, _, counts) = measure(&|| session.changes().unwrap());
+    assert_eq!(all["files"].as_array().unwrap().len(), 34);
+    assert_eq!(counts, [34, 68, 34, 34]);
+    let relative = "dir 12/same name.rs";
+    let absolute = root.join(relative);
+    let (single, steps, counts) = measure(&|| session.file_change(relative));
+    assert_eq!(single["files"], json!([all["files"][12]]));
+    assert_eq!(counts, [1, 2, 1, 1]);
+    assert!(
+        steps
+            .iter()
+            .all(|(_, path)| Some(path.as_str()) == absolute.to_str())
+    );
+    let (missing, _, counts) = measure(&|| session.file_change("unrecorded/same name.rs"));
+    assert_eq!(missing, json!({"files":[]}));
+    assert_eq!(counts, [0; 4]);
+    // Older records may give the same file a different spelling.
+    let alias = root.join("dir 12/./same name.rs");
+    let edit = ev_tools::files::edit_summary(&alias, "selected 12\n", "latest\n", false);
+    fs::write(&absolute, "latest\n").unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"legacy"})),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"legacy-edit","name":"edit_file","arguments":{}}]}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"legacy-edit","text":"ok","facts":{"edit":edit}}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"legacy","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    let row = &session.file_change(relative)["files"][0];
+    assert_eq!(row["edits"], 2);
+    assert_eq!(
+        row["net"]["hunks"][0]["lines"],
+        json!(["-before", "+latest"])
+    );
+    assert_eq!(row["note"], "");
+    lock(&session.inner)
+        .state
+        .session
+        .as_object_mut()
+        .unwrap()
+        .remove("pod");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn kinds(events: &[Value], kind: &str) -> usize {
     events.iter().filter(|e| text(e, "type") == kind).count()
 }

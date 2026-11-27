@@ -4410,6 +4410,95 @@ async fn pod_file_http_reads_only_confined_snapshots() {
 }
 
 #[tokio::test]
+async fn a_remote_reader_can_select_one_recorded_file_patch() {
+    let (root, app) = fixture(true);
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let session = format!("/v1/sessions/{id}");
+    let response = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":root.path()}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    claim(&app, id).await;
+    let name = "dir space/-résumé & +#.rs";
+    std::fs::create_dir(root.path().join("dir space")).unwrap();
+    std::fs::create_dir(root.path().join("dir other")).unwrap();
+    for (path, content) in [
+        (name, "chosen edit\n"),
+        ("dir other/-résumé & +#.rs", "another edit\n"),
+    ] {
+        std::fs::write(root.path().join(path), "before\n").unwrap();
+        let query: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+        let mut file = value(
+            request(
+                app.clone(),
+                "GET",
+                &format!("{session}/file?path={query}"),
+                "",
+            )
+            .await,
+        )
+        .await;
+        file["content"] = json!(content);
+        let response = request(
+            app.clone(),
+            "PUT",
+            &format!("{session}/file"),
+            &file.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let all = value(request(app.clone(), "GET", &format!("{session}/changes"), "").await).await;
+    let rows = all["files"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let selected = &rows[0];
+    assert_eq!(
+        selected["net"]["hunks"][0]["lines"],
+        json!(["-before", "+chosen edit"])
+    );
+    let query: String =
+        url::form_urlencoded::byte_serialize(selected["path"].as_str().unwrap().as_bytes())
+            .collect();
+    let mut remote = app;
+    remote.trusted = false;
+    let response = remote_request(
+        remote.clone(),
+        "GET",
+        &format!("{session}/changes/file?path={query}"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(value(response).await, json!({"files":[selected]}));
+
+    let relative: String =
+        url::form_urlencoded::byte_serialize("./dir space//-résumé & +#.rs".as_bytes()).collect();
+    let response = remote_request(
+        remote.clone(),
+        "GET",
+        &format!("{session}/changes/file?path={relative}"),
+    )
+    .await;
+    assert_eq!(value(response).await, json!({"files":[selected]}));
+
+    std::fs::write(root.path().join("unrecorded"), "present").unwrap();
+    let unknown = root.path().join("unrecorded");
+    let path: String =
+        url::form_urlencoded::byte_serialize(unknown.as_os_str().as_encoded_bytes()).collect();
+    let endpoint = format!("{session}/changes/file");
+    let absent = remote_request(remote.clone(), "GET", &format!("{endpoint}?path={path}")).await;
+    assert_eq!(absent.status(), StatusCode::OK);
+    assert_eq!(value(absent).await, json!({"files":[]}));
+    for suffix in ["", "?path="] {
+        let invalid = remote_request(remote.clone(), "GET", &format!("{endpoint}{suffix}")).await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn native_editor_round_trip_rejects_stale_save() {
     let (root, app) = fixture(true);
     std::fs::write(root.path().join("note.txt"), "before\n").unwrap();

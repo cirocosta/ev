@@ -520,15 +520,37 @@ impl Session {
     }
 
     pub fn changes(&self) -> Result<Value> {
-        Ok(self.read_changes(true))
+        Ok(self.read_changes(true, None))
     }
 
     /// The same file rows and net counts, without constructing patch hunks.
     pub fn changes_summary(&self) -> Result<Value> {
-        Ok(self.read_changes(false))
+        Ok(self.read_changes(false, None))
     }
 
-    fn read_changes(&self, hunks: bool) -> Value {
+    /// The recorded net patch for an absolute path or one relative to this session.
+    pub fn file_change(&self, path: &str) -> Value {
+        let path = {
+            let owner = lock(&self.inner);
+            Path::new(text(&owner.state.session, "cwd")).join(path)
+        };
+        self.read_changes(true, Some(&path))
+    }
+
+    fn read_changes(&self, hunks: bool, selected: Option<&Path>) -> Value {
+        // The test counter observes actual per-path operations, including ones
+        // performed during confinement before a file enters the edit fold.
+        macro_rules! change_path {
+            ($step:literal, $path:expr) => {{
+                #[cfg(test)]
+                CHANGE_WORK.with_borrow_mut(|work| {
+                    if let Some(work) = work {
+                        work.push(($step, ($path).to_string()));
+                    }
+                });
+                Path::new($path)
+            }};
+        }
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");
         // a pod reports its own edits; never read a server file it names.
@@ -558,13 +580,21 @@ impl Session {
             };
             let path = text(edit, "path");
             if path.is_empty()
+                || selected.is_some_and(|wanted| Path::new(path) != wanted)
                 || confined
                     .as_ref()
-                    .is_some_and(|root| !resolves_within(root, Path::new(path)))
+                    .is_some_and(|root| !resolves_within(root, change_path!("confine", path)))
             {
                 continue;
             }
-            if let Some(entry) = edits.get_mut(path) {
+            // Equivalent recorded spellings (e.g. dir/./file) identify the
+            // same selected file. Fold them in journal order under its first name.
+            let key = if selected.is_some() {
+                order.first().map_or(path, String::as_str)
+            } else {
+                path
+            };
+            if let Some(entry) = edits.get_mut(key) {
                 entry.1 += 1;
                 entry.2 += usize::from(human);
                 entry.4 &= text(edit, "before_hash") == entry.3;
@@ -596,10 +626,10 @@ impl Session {
             {
                 value["note"] = json!("Its first version was not kept, so only its steps show.");
             } else {
-                let gone = !Path::new(&path).exists();
+                let gone = !change_path!("exists", &path).exists();
                 let after = if gone {
                     String::new()
-                } else if let Ok(text) = ev_tools::files::read_text(Path::new(&path)) {
+                } else if let Ok(text) = ev_tools::files::read_text(change_path!("read", &path)) {
                     text
                 } else {
                     value["note"] = json!("It is not a text file now.");
@@ -607,8 +637,12 @@ impl Session {
                     continue;
                 };
                 let (added, removed) = if hunks {
-                    let facts =
-                        ev_tools::files::edit_facts(Path::new(&path), before, &after, false);
+                    let facts = ev_tools::files::edit_facts(
+                        change_path!("hunks", &path),
+                        before,
+                        &after,
+                        false,
+                    );
                     value["net"] = json!(facts.diff);
                     let edit = facts.edit.expect("edit facts");
                     (edit.added, edit.removed)
@@ -619,7 +653,7 @@ impl Session {
                 value["added"] = json!(added);
                 value["removed"] = json!(removed);
                 let mut notes = Vec::new();
-                if !Path::new(&path).exists() {
+                if !change_path!("exists", &path).exists() {
                     notes.push("It is gone now.");
                 }
                 if !chained {
@@ -635,6 +669,12 @@ impl Session {
         json!({"files":changes})
     }
 }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHANGE_WORK: std::cell::RefCell<Option<Vec<(&'static str, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn short_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))[..16].into()
 }
