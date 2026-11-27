@@ -177,7 +177,14 @@ impl Draft {
 
     pub fn display(&self, width: usize) -> (String, usize) {
         let budget = width.saturating_sub(1);
-        let (window, cursor) = render_window(&self.text, self.cursor, budget);
+        // a wide pane can fit a short draft with more than one window's
+        // grapheme count on either side of the caret.
+        let (window, cursor) = if budget > WINDOW_SIDE_SEQUENCES && self.len() <= WINDOW_SIDE_BYTES
+        {
+            (self.text.as_str(), self.cursor)
+        } else {
+            render_window(&self.text, self.cursor, budget)
+        };
         let text = escape(window);
         let units = width_units(&text);
         let cursor = escape(&window[..cursor]).len();
@@ -1091,6 +1098,18 @@ mod tests {
                 assert_eq!(rendered, visible, "cursor {} in {text:?}", draft.cursor);
                 assert_eq!(after, escape(&text[draft.cursor..]).width());
                 draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_pane_shows_a_fitting_plain_draft_through_both_edges() {
+        for text in ["abcdefghij".repeat(15), "ab橋cd".repeat(30)] {
+            let mut draft = Draft::default();
+            draft.set(&text);
+            for cursor in [0, 1, text.len() - 1, text.len()] {
+                draft.cursor = cursor;
+                assert_eq!(draft.display(200), (text.clone(), text[cursor..].width()));
             }
         }
     }
