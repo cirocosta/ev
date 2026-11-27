@@ -55,6 +55,38 @@ fn the_first_launch_can_return_while_profile_cleanup_is_held() {
 
 #[test]
 fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
+    let mut fixture = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "login_path::tests::cleanup::stopped_helper_fixture",
+            "--ignored",
+        ])
+        .env("EV_TEST_STOPPED_HELPER", "1")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = fixture.try_wait().unwrap() {
+            assert!(status.success(), "stopped helper fixture {status}");
+            return;
+        }
+        if Instant::now() >= deadline {
+            // the unreaped fixture owns this group, including its stopped helper.
+            rustix::process::kill_process_group(Pid::from_child(&fixture), Signal::KILL).unwrap();
+            fixture.wait().unwrap();
+            panic!("stopped helper fixture exceeded its deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "runs in a private process group under a watchdog"]
+fn stopped_helper_fixture() {
+    if std::env::var_os("EV_TEST_STOPPED_HELPER").is_none() {
+        return;
+    }
     use rustix::process::{WaitOptions, kill_process, waitpid};
     let (done, held) = io::pipe().unwrap();
     let helper = Command::new("/bin/sleep")
