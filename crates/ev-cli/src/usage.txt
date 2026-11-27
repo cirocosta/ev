@@ -1,0 +1,46 @@
+ev: a coding agent whose sessions live on a server
+
+Usage:
+  ev [flags] [PROMPT]
+  ev ask [--json] [flags] PROMPT  --json: one JSON object on stdout, with session, turn, status, answer, usage
+  ev ask --id ID|PREFIX|last [flags] PROMPT  Continues that idle session, taking control of it
+  ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
+  ev resume [flags] [ID|last]
+  ev show [--remote NAME] [--answer|--transcript] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a summary of every turn without taking control.
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level]
+  ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
+  ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
+  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]
+  ev machines
+  ev compute [--remote NAME] [--refresh] [--json]
+  ev top [--remote NAME] [--interval SECONDS] [--once]  Busy sessions' time by regime and worst sync, and the server's sync and request tails
+  ev vm doctor
+  ev vm up --state DIR [--cache DIR]
+  ev vm run --state DIR --config FILE
+  ev vm status|shutdown|stop|recover --state DIR
+  ev view [open ID | review [DIRECTORY] | DIR [--resume ID]]
+  ev view --linux-preview [--demo | --socket ABSOLUTE_PATH]  Experimental Linux X11 viewer
+  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID|last
+  ev pod [--remote NAME] ID
+  ev serve [--listen ADDR] [--tailscale=false] [--tailscale-announce=false] [--mdns=false]
+  ev stop
+  ev restart [--force]
+  ev remote add NAME --url URL --token-stdin [--default]
+  ev remote list | remove NAME
+  ev pair [--remote NAME | --address HOST:PORT] [--allow-redirected-qr]  Print a phone pairing QR code; opt in for non-terminal stdout
+  ev dictate [--stdio]
+  ev version | --version | -v
+
+Run ev help COMMAND for command-specific usage.
+
+Session flags:
+  --remote NAME  --cwd DIR  --provider NAME  --model ID
+  --effort LEVEL  --permissions full-access|ask|read-only
+  --compact=false  Expanded tool output in interactive sessions (default: compact)
+  --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH
+  --input NAME=github-pr:URL  A pull request's discussion and a checkout of its head
+  --input NAME=github-issue:URL  One issue captured by the configured GitHub server
+  --input NAME=jira:https://SITE/browse/KEY  One ticket captured by the configured server
+  Inputs occupy named subdirectories; NAME cannot be . for a new session.
+  --pod POOL  --on POOL|KEY=VALUE[,KEY=VALUE]  --image IMAGE  --id ID
+  --  Ends the flags; what follows is prompt text

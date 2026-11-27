@@ -149,7 +149,12 @@ fn command_help_shows_only_the_requested_topic_offline() {
 #[test]
 fn closed_stdout_ends_output_quietly() {
     let dir = tempfile::tempdir().unwrap();
-    for args in [&["help"][..], &["version"], &["stop", "--help"]] {
+    for args in [
+        &["help"][..],
+        &["version"],
+        &["stop", "--help"],
+        &["help", "show"],
+    ] {
         // a reader that is gone before ev writes makes every write fail.
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
