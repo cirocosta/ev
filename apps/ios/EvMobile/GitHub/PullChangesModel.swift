@@ -115,8 +115,13 @@ final class PullChangesModel {
     private var placedGeneration: Int?
 
     var placementTicket: Int? {
+        guard placedReceipt == shared?.eligibleRevision else { return nil }
+        return structuralPlacementTicket
+    }
+
+    var structuralPlacementTicket: Int? {
         guard !stale, !refreshing, threadsHidden == nil, placedGeneration == generation,
-              let placedReceipt, placedReceipt == shared?.eligibleRevision else { return nil }
+              let placedReceipt, placedReceipt == shared?.receipt else { return nil }
         return shown
     }
 
