@@ -76,6 +76,12 @@ final class GalleryTests: XCTestCase {
         }
     }
 
+    func testDiffGalleryShowsItsInlineReview() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("diff")
+        XCTAssertTrue(app.staticTexts["Should this default to the error line instead?"].waitForExistence(timeout: 5))
+    }
+
     func testRemovingTheSecondDraftPhotoKeepsTheFirstAndTheText() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-draft-photos")

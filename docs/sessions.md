@@ -203,6 +203,22 @@ conversation compaction; it does not resolve provider-selected `auto` effort.
 Resuming does not stop a running turn. Press Esc in the client to
 interrupt it.
 
+## Ask about piped text
+
+Without prompt arguments, `ev ask` reads its prompt from redirected stdin
+and trims whitespace at both ends.
+Use `--stdin` to include both a question and a pipe or file in one message.
+
+```sh
+git diff --stat | ev ask --stdin "Summarize this diff"
+ev ask --json --id last --stdin "Explain this failure" < test.log
+```
+
+ev separates the instruction and the input with a blank line. It preserves
+the input's indentation and internal newlines and trims trailing whitespace.
+The flag requires nonblank UTF-8 input. The combined message must fit within
+1 MiB. With prompt arguments alone, ev continues to ignore redirected stdin.
+
 ## Continue a session from a script
 
 `ev ask --id ID|PREFIX|last PROMPT` sends one more prompt to an existing
