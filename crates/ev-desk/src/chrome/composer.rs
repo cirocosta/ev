@@ -337,6 +337,7 @@ pub struct Composer {
     saved: u64,
     /// The node of the field in the last frame that declared it.
     pub field_id: Option<Id>,
+    voice_choices: slash::VoiceChoices,
     /// The slash commands on offer.
     slash: Slash,
     /// A line the box shows for what a command said (not an error).
@@ -912,6 +913,13 @@ impl Composer {
         (provider, model, or(&self.staged.effort, &self.now.1))
     }
 
+    pub(crate) fn set_voice_choices(&mut self, choices: slash::VoiceChoices) {
+        if self.voice_choices != choices {
+            self.voice_choices = choices;
+            self.slash.dirty = true;
+        }
+    }
+
     /// Makes the chips for the box's text, when the text, the lists or the
     /// goal changed since they were made.
     fn refresh_slash(&mut self, stand: Option<Stand>) {
@@ -940,6 +948,7 @@ impl Composer {
             model: &model,
             effort: &effort,
             goal: stand,
+            voice: self.voice_choices,
         };
         self.slash.items = slash::suggest(self.field.text(), &choices);
         if typed {

@@ -1,10 +1,8 @@
 //! The slash commands of the message box (`docs/ev-view/commands.md`,
 //! "Slash commands"): the catalog with the old viewer's wording, and
 //! what `/` and the text after it suggest, as a cheap filter over a
-//! short list. It is the old `commands.rs`, minus what this viewer has
-//! no data for (whether the server supports goals, the voice's state):
-//! `/goal` is always offered and a server that cannot is heard from
-//! when it refuses, and `/voice` offers only to start.
+//! short list. `/goal` is always offered and a server that cannot is heard from
+//! when it refuses.
 //!
 //! This module only decides what the box offers and what a pick means
 //! ([`Pick`]); `slash_ops` carries a pick out.
@@ -244,6 +242,16 @@ fn suggest_models<'a>(
         .collect()
 }
 
+/// The room operations that apply to this composer.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum VoiceChoices {
+    #[default]
+    Start,
+    End,
+    Live,
+    Muted,
+}
+
 /// What a command's choices are, and which is in use.
 pub struct Choices<'a> {
     pub catalog: Option<&'a Models>,
@@ -253,6 +261,7 @@ pub struct Choices<'a> {
     pub effort: &'a str,
     /// Where the session's goal stands, if it has one.
     pub goal: Option<Stand>,
+    pub voice: VoiceChoices,
 }
 
 impl Choices<'_> {
@@ -302,7 +311,7 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return Some(plan_suggestions(arg.trim()));
     }
     if *command == Command::Voice {
-        return Some(voice_suggestions(arg.trim()));
+        return Some(voice_suggestions(arg.trim(), choices.voice));
     }
     if !command.takes_choice() {
         return None;
@@ -461,22 +470,24 @@ fn fork_suggestion(arg: &str) -> Suggestion {
     )
 }
 
-/// What `/voice` offers: starting it (the voice has no state here).
-fn voice_suggestions(arg: &str) -> Vec<Suggestion> {
-    ranked(
-        [("on", "Start talking to this session")].iter(),
-        arg,
-        |(name, _)| name,
-    )
-    .into_iter()
-    .map(|(name, detail)| {
-        Suggestion::new(
-            format!("/voice {name}"),
-            *detail,
-            Pick::With(Command::Voice, (*name).to_string()),
-        )
-    })
-    .collect()
+fn voice_suggestions(arg: &str, choices: VoiceChoices) -> Vec<Suggestion> {
+    const END: (&str, &str) = ("off", "End Live Voice");
+    let options: &[(&str, &str)] = match choices {
+        VoiceChoices::Start => &[("on", "Start talking to this session")],
+        VoiceChoices::End => &[END],
+        VoiceChoices::Live => &[("mute", "Mute your microphone"), END],
+        VoiceChoices::Muted => &[("unmute", "Unmute your microphone"), END],
+    };
+    ranked(options.iter(), arg, |(name, _)| name)
+        .into_iter()
+        .map(|(name, detail)| {
+            Suggestion::new(
+                format!("/voice {name}"),
+                *detail,
+                Pick::With(Command::Voice, (*name).to_string()),
+            )
+        })
+        .collect()
 }
 
 fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
@@ -552,6 +563,7 @@ mod tests {
             model: "gpt-5",
             effort: "low",
             goal,
+            voice: VoiceChoices::Start,
         };
         suggest(text, &choices).map(|s| s.into_iter().map(|s| s.label).collect())
     }
@@ -579,6 +591,7 @@ mod tests {
             efforts: &[],
             effort: "",
             goal: None,
+            voice: VoiceChoices::Start,
         };
         let heading = suggest("/model", &choices).unwrap();
         assert!(
@@ -634,6 +647,7 @@ mod tests {
             model: "o3",
             effort: "",
             goal: None,
+            voice: VoiceChoices::Start,
         };
         let items = suggest("/model ", &choices).unwrap();
         assert_eq!(items.len(), 2);
@@ -644,6 +658,23 @@ mod tests {
             suggest("/model o", &choices).unwrap()[0].pick,
             Pick::With(Command::Model, "o3".into())
         );
+    }
+
+    #[test]
+    fn voice_controls_follow_the_attached_room() {
+        use VoiceChoices::{End, Live, Muted, Start};
+        for (state, expected) in [
+            (Start, vec!["/voice on"]),
+            (End, vec!["/voice off"]),
+            (Live, vec!["/voice mute", "/voice off"]),
+            (Muted, vec!["/voice unmute", "/voice off"]),
+        ] {
+            let items = voice_suggestions("", state);
+            assert_eq!(
+                items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]
