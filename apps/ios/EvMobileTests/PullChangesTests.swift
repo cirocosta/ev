@@ -311,6 +311,86 @@ struct PullChangesTests {
         #expect(model.threadsHidden == nil)
     }
 
+    @Test func aHeldPageKeepsItsLoadingRowAlive() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["b.swift"], head: "h1"))
+        let model = model(server)
+        await model.load()
+        server.hold(2)
+        let loading = Task { await model.more() }
+        #expect(await eventually { server.waits(2) })
+        #expect(model.next == 2)
+        #expect(model.files.map(\.path) == ["a.swift"])
+        server.release(2)
+        await loading.value
+        #expect(model.files.map(\.path) == ["a.swift", "b.swift"])
+        #expect(model.next == nil)
+    }
+
+    @Test func aFailedRefreshLeavesTheOriginalPageRequestInFlight() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["b.swift"], head: "h1"))
+        let model = model(server)
+        await model.load()
+        server.hold(2)
+        let loading = Task { await model.more() }
+        #expect(await eventually { server.waits(2) })
+
+        server.refuse(1, status: 502)
+        await model.load()
+        #expect(!model.refreshing && model.next == 2)
+        await model.more(try #require(model.pageTicket))
+        server.release(2)
+        await loading.value
+        #expect(model.files.map(\.path) == ["a.swift", "b.swift"])
+        #expect(model.next == nil)
+    }
+
+    @Test func anOldFooterCannotStartPagingFromARepinnedFirstPage() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        try server.answer(2, files(["c.swift"], head: "h1"))
+        let model = model(server)
+        await model.load()
+        let old = try #require(model.pageTicket)
+
+        try server.answer(1, files(["b.swift"], head: "h1", next: 2))
+        await model.load()
+        let current = try #require(model.pageTicket)
+        #expect(old != current)
+        await model.more(old)
+        #expect(model.files.map(\.path) == ["b.swift"])
+
+        await model.more(current)
+        #expect(model.files.map(\.path) == ["b.swift", "c.swift"])
+        #expect(model.next == nil)
+    }
+
+    @Test func aFailedPageWaitsForRetryAndKeepsTheLoadedFiles() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h1", next: 2))
+        server.refuse(2, status: 503)
+        let model = model(server)
+        await model.load()
+        await model.more()
+        #expect(model.nextPageFailed && model.next == 2)
+        #expect(model.files.map(\.path) == ["a.swift"])
+
+        try server.answer(2, files(["b.swift"], head: "h1", next: 3))
+        await model.more()
+        #expect(model.files.map(\.path) == ["a.swift"])
+
+        model.retryNextPage()
+        #expect(await eventually { !model.nextPageFailed && model.next == 3 })
+        #expect(model.files.map(\.path) == ["a.swift", "b.swift"])
+        try server.answer(3, files(["c.swift"], head: "h1"))
+        await model.more()
+        #expect(model.files.map(\.path) == ["a.swift", "b.swift", "c.swift"])
+        #expect(model.next == nil)
+    }
+
     @Test func aLaterPageAtAnotherHeadIsNotAppended() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1", next: 2))

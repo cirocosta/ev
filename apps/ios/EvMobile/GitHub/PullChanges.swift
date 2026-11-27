@@ -58,7 +58,7 @@ struct PullChangesPage: View {
                         summary
                     }
                     switch model.threadsHidden {
-                    case .moved: notice("The discussion changed since the files were read.", action: "Reload")
+                    case .moved: notice("The discussion changed since the files were read.", action: ("Reload", reload))
                     case .unchecked: notice(
                             "Threads are on the conversation page: this server cannot place them on lines."
                         )
@@ -87,12 +87,17 @@ struct PullChangesPage: View {
                         }
                     }
                     if model.stale {
-                        notice("The pull request changed while it was read.", action: "Reload from the Top")
+                        notice("The pull request changed while it was read.", action: ("Reload from the Top", reload))
+                    } else if model.nextPageFailed {
+                        notice("Couldn't load more files.", action: ("Try Again", model.retryNextPage))
                     } else if model.next != nil {
+                        let ticket = model.pageTicket
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding()
-                            .task(id: "\(model.next ?? 0)/\(model.refreshing)") { await model.more() }
+                            .task(id: ticket) {
+                                if let ticket { model.requestNextPage(ticket) }
+                            }
                     }
                 }
             }
@@ -178,7 +183,7 @@ struct PullChangesPage: View {
 
     /// A line that says the page and the pull request no longer agree, and
     /// the way back to a consistent read.
-    private func notice(_ text: String, action: String? = nil) -> some View {
+    private func notice(_ text: String, action: (title: String, perform: () -> Void)? = nil) -> some View {
         HStack(spacing: Space.close) {
             Image(systemName: action == nil ? "text.bubble" : "arrow.triangle.2.circlepath")
                 .foregroundStyle(Theme.inkDim)
@@ -187,12 +192,16 @@ struct PullChangesPage: View {
                 .foregroundStyle(Theme.inkDim)
             Spacer(minLength: Space.close)
             if let action {
-                Button(action) { Task { await model.load() } }
+                Button(action.title, action: action.perform)
                     .font(.footnote.weight(.semibold))
             }
         }
         .padding(.horizontal, Space.block + 4)
         .padding(.vertical, Space.block)
+    }
+
+    private func reload() {
+        Task { await model.load() }
     }
 
     @ViewBuilder private var placeholder: some View {
