@@ -1304,9 +1304,28 @@ fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
         ));
 
         // Enter and Tab still target the same message composer across turns.
-        ui.draft.set("next task");
+        ui.paste("next task");
         ui.key_read(KeyCode::Tab.into(), old).unwrap();
         assert_eq!(ui.unconfirmed[0].1, "next task");
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion {
+                failure: Failure::Input(_),
+                ..
+            })
+        ));
+
+        // restoring a draft on the same turn only changes what Enter and Tab do.
+        ui.recover_draft("try again");
+        assert_ne!(ui.paint_prompt(), current);
+        ui.key_read(KeyCode::Esc.into(), current).unwrap();
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion {
+                result: Err(_),
+                failure: Failure::Report
+            })
+        ));
     }
 }
 
@@ -2158,6 +2177,44 @@ fn an_identical_message_from_another_client_stays_out_of_the_draft() {
 }
 
 #[test]
+fn a_discarded_draft_accepts_only_keys_read_after_its_repaint() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for (text, key) in [("send again", KeyCode::Enter), ("/quit", KeyCode::Tab)] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        let (reports, _finished) = mpsc::sync_channel(4);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        // An initial prompt is submitted literally, even when it starts with '/'.
+        ui.queue_message(text, "queue").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        accepted_input_with_id(&mut ui, &id, text);
+        let empty = ui.paint_prompt();
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "seq":3,"time":"2026-10-23T00:00:00Z","type":"discard",
+                "discard":{"input":id,"reason":"withdrawn"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        ui.key_read(key.into(), empty).unwrap();
+        assert_eq!(&*ui.draft, text, "key acted before repaint");
+        let restored = ui.paint_prompt();
+        ui.key_read(key.into(), empty).unwrap();
+        assert_eq!(&*ui.draft, text, "old key acted after repaint");
+        assert!(!ui.done && ui.unconfirmed.is_empty());
+        ui.key_read(key.into(), restored).unwrap();
+        if text == "/quit" {
+            assert!(ui.done && ui.unconfirmed.is_empty());
+        } else {
+            assert_eq!(ui.unconfirmed.len(), 1);
+            assert_eq!(ui.unconfirmed[0].1, text);
+        }
+    }
+}
+
+#[test]
 fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     let app = test_app();
     // live, sent here, controlling, what the draft held, what it holds after.
@@ -2430,18 +2487,30 @@ fn a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft() 
 fn the_recovered_reply_follows_its_history_row() {
     use crossterm::event::KeyCode;
     let app = test_app();
-    let mut ui = test_ui(&app);
-    let failed = submit_question(&mut ui, "last reply");
-    ui.receive(failed).unwrap();
-    ui.key(KeyCode::Up.into()).unwrap();
-    assert_eq!(&*ui.draft, "last reply");
-    recorded_answer(
-        &mut ui,
-        serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
-    );
-    assert_eq!(&*ui.draft, "last reply");
-    ui.key(KeyCode::Down.into()).unwrap();
-    assert!(ui.draft.is_empty());
+    for parked in [false, true] {
+        let mut ui = test_ui(&app);
+        let failed = submit_question(&mut ui, "last reply");
+        ui.receive(failed).unwrap();
+        if parked {
+            ui.key(KeyCode::Up.into()).unwrap();
+        }
+        assert_eq!(&*ui.draft, "last reply");
+        // an observer keeps the same prompt when the question is settled.
+        ui.controller = "other".into();
+        let shown = ui.paint_prompt();
+        recorded_answer(
+            &mut ui,
+            serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+        );
+        if parked {
+            assert_eq!(ui.paint_prompt(), shown);
+            assert_eq!(&*ui.draft, "last reply");
+            ui.key(KeyCode::Down.into()).unwrap();
+        } else {
+            assert_ne!(ui.paint_prompt(), shown);
+        }
+        assert!(ui.draft.is_empty());
+    }
 }
 
 #[test]

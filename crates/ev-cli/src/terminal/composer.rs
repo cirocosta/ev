@@ -95,7 +95,7 @@ impl Prompt {
     }
 }
 
-/// The destination the terminal last flushed. Redrawing it keeps the same token.
+/// The last flushed prompt and the oldest read allowed for each action.
 #[derive(Default)]
 pub(super) struct PaintedPrompt {
     session: u64,
@@ -108,6 +108,11 @@ pub(super) struct PaintedPrompt {
 }
 
 impl PaintedPrompt {
+    pub(super) fn draft_changed(&mut self) {
+        // only the UI publishes tokens. reserve its next paint for the restored text.
+        self.send_since = self.token.load(Ordering::Relaxed) + 1;
+    }
+
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
         self.session == session
             && self.prompt == *prompt
@@ -313,20 +318,23 @@ impl Ui<'_> {
             .painted_prompt
             .matches(self.generation, &self.controller, &prompt);
         let turn = self.interrupt_target();
-        if !changed && self.painted_prompt.interrupt_turn.as_deref() == turn {
+        let interrupt_changed = self.painted_prompt.interrupt_turn.as_deref() != turn;
+        let published = self.painted_prompt.token.load(Ordering::Relaxed);
+        if !changed && !interrupt_changed && self.painted_prompt.send_since <= published {
             return;
         }
-        self.painted_prompt.interrupt_turn = turn.map(str::to_owned);
-        self.painted_prompt.escape_since += 1;
+        let next = published + 1;
+        if changed || interrupt_changed {
+            self.painted_prompt.interrupt_turn = turn.map(str::to_owned);
+            self.painted_prompt.escape_since = next;
+        }
         if changed {
-            self.painted_prompt.send_since = self.painted_prompt.escape_since;
+            self.painted_prompt.send_since = next;
             self.painted_prompt.session = self.generation;
             self.painted_prompt.controller.clone_from(&self.controller);
             self.painted_prompt.prompt = prompt;
         }
-        self.painted_prompt
-            .token
-            .store(self.painted_prompt.escape_since, Ordering::Release);
+        self.painted_prompt.token.store(next, Ordering::Release);
     }
 
     #[cfg(test)]
