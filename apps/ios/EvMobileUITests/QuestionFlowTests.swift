@@ -112,6 +112,28 @@ final class QuestionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5), "the answer was not taken")
     }
 
+    func testDecliningAQuestionRequiresConfirmation() {
+        let app = launch()
+        app.buttons.containing(.staticText, identifier: "Answer").firstMatch.tap()
+        let decline = app.buttons["decline-answer"].firstMatch
+        XCTAssertTrue(decline.waitForExistence(timeout: 5))
+        let blue = app.buttons["Blue"].firstMatch
+        blue.tap()
+
+        decline.tap()
+        let confirm = app.alerts["Decline this question?"]
+        guard confirm.waitForExistence(timeout: 3) else {
+            return XCTFail("Decline needs a confirmation before it answers the question")
+        }
+        confirm.buttons["Cancel"].tap()
+        XCTAssertTrue(blue.isSelected)
+        XCTAssertTrue(app.buttons["send-answer"].firstMatch.isEnabled)
+
+        decline.tap()
+        confirm.buttons["Decline"].tap()
+        XCTAssertTrue(app.staticTexts["no question"].waitForExistence(timeout: 5))
+    }
+
     /// A question settled elsewhere while its sheet is open says so in
     /// place, with nothing left to send, and Done closes it; the draft
     /// went with the question.
