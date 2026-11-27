@@ -14,6 +14,45 @@ use std::{
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Ask for microphone access in the viewer process before creating the room.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub async fn request_microphone() -> Result<(), Error> {
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+
+    let denied = "allow ev in System Settings > Privacy & Security > Microphone";
+    // SAFETY: AVFoundation provides this immutable framework constant.
+    let audio = unsafe { AVMediaTypeAudio }.ok_or("audio capture is unavailable")?;
+    // SAFETY: audio is a supported media type.
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) } {
+        AVAuthorizationStatus::Authorized => return Ok(()),
+        AVAuthorizationStatus::NotDetermined => {}
+        _ => return Err(denied.into()),
+    }
+    let (send, answer) = tokio::sync::oneshot::channel();
+    {
+        let send = Mutex::new(Some(send));
+        let callback = block2::RcBlock::new(move |granted: objc2::runtime::Bool| {
+            if let Some(send) = send.lock().expect("microphone permission").take() {
+                let _ = send.send(granted.as_bool());
+            }
+        });
+        // SAFETY: AVFoundation copies the block, then calls it once.
+        unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &callback) };
+    }
+    if answer.await? {
+        Ok(())
+    } else {
+        Err(denied.into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn request_microphone() -> Result<(), Error> {
+    Err("Live Voice needs a macOS microphone".into())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub input: Option<PathBuf>,
@@ -91,10 +130,23 @@ impl Device {
         Self::open_cancellable(config, &CancellationToken::new())
     }
     pub fn open_cancellable(config: Config, cancel: &CancellationToken) -> Result<Self, Error> {
+        Self::open_device(config, cancel, false)
+    }
+
+    /// Open a duplex room with capture gated in both the device and its reader.
+    /// The caller unmutes only after the room and its capture epoch are ready.
+    pub fn open_room(config: Config, cancel: &CancellationToken) -> Result<Self, Error> {
+        Self::open_device(config, cancel, true)
+    }
+
+    fn open_device(config: Config, cancel: &CancellationToken, room: bool) -> Result<Self, Error> {
+        if cancel.is_cancelled() {
+            return Err("voice audio startup cancelled".into());
+        }
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
             ready: AtomicBool::new(false),
-            muted: AtomicBool::new(false),
+            muted: AtomicBool::new(room),
             generation: AtomicU64::new(0),
             playback_epoch: AtomicU64::new(0),
             queue: Mutex::new(VecDeque::new()),
@@ -132,18 +184,21 @@ impl Device {
             std::fs::write(&script, include_str!("../../assets/duplex.swift"))?;
             let mut process = ProcessCommand::new("/usr/bin/swift")
                 .arg(script)
+                .args(room.then_some("--room"))
                 .process_group(0)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?;
             let mut input = process.stdin.take().ok_or("voice input pipe unavailable")?;
-            let mut output = process
+            let output = process
                 .stdout
                 .take()
                 .ok_or("voice capture pipe unavailable")?;
             let owner = shared.clone();
-            device.workers.push(thread::spawn(move||{loop{let mut bytes=[0;FRAME_BYTES+8];if output.read_exact(&mut bytes).is_err(){if !owner.closed.load(Ordering::Acquire){owner.fail("voice microphone failed; check permission in System Settings and try again");}return;}owner.ready.store(true,Ordering::Release);let generation=u64::from_le_bytes(bytes[..8].try_into().expect("generation width"));if generation==owner.generation.load(Ordering::Acquire)&&!owner.muted.load(Ordering::Acquire){let _=capture_tx.try_send(Captured{pcm:bytes[8..].to_vec(),generation});}}}));
+            device.workers.push(thread::spawn(move || {
+                read_capture(output, &owner, &capture_tx, room);
+            }));
             let owner = shared.clone();
             device.workers.push(thread::spawn(move || {
                 loop {
@@ -211,6 +266,7 @@ impl Device {
             let mut offset = 0;
             while !owner.closed.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(20));
+                let generation = owner.generation.load(Ordering::Acquire);
                 let mut frame = vec![0; FRAME_BYTES];
                 let end = (offset + FRAME_BYTES).min(pcm.len());
                 if offset < pcm.len() {
@@ -220,7 +276,6 @@ impl Device {
                 if owner.muted.load(Ordering::Acquire) {
                     continue;
                 }
-                let generation = owner.generation.load(Ordering::Acquire);
                 let _ = capture_tx.try_send(Captured {
                     pcm: frame,
                     generation,
@@ -384,6 +439,38 @@ fn file_output(shared: &Shared, mut file: Option<std::fs::File>) -> Result<(), E
     Ok(())
 }
 #[cfg(target_os = "macos")]
+fn read_capture(
+    mut output: impl Read,
+    owner: &Shared,
+    capture_tx: &mpsc::Sender<Captured>,
+    room: bool,
+) {
+    if room {
+        let mut ready = [0];
+        if output.read_exact(&mut ready).is_err() || ready != [1] {
+            owner.fail("Live Voice could not start its microphone and speakers");
+            return;
+        }
+        owner.ready.store(true, Ordering::Release);
+    }
+    let mut bytes = [0; FRAME_BYTES + 8];
+    while output.read_exact(&mut bytes).is_ok() {
+        owner.ready.store(true, Ordering::Release);
+        let generation = u64::from_le_bytes(bytes[..8].try_into().expect("generation width"));
+        if generation == owner.generation.load(Ordering::Acquire)
+            && !owner.muted.load(Ordering::Acquire)
+        {
+            let _ = capture_tx.try_send(Captured {
+                pcm: bytes[8..].to_vec(),
+                generation,
+            });
+        }
+    }
+    if !owner.closed.load(Ordering::Acquire) {
+        owner.fail("voice lost its microphone or speakers; check devices and microphone permission in System Settings");
+    }
+}
+#[cfg(target_os = "macos")]
 fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![kind];
     bytes.extend_from_slice(
@@ -478,6 +565,29 @@ mod readiness_tests {
             parse_wav(&std::fs::read(output).unwrap()).unwrap(),
             vec![1; FRAME_BYTES]
         );
+    }
+    #[tokio::test]
+    async fn room_capture_opens_only_in_the_unmuted_generation() {
+        let config = Config {
+            discard_output: true,
+            ..Config::default()
+        };
+        let mut device = Device::open_room(config, &CancellationToken::new()).unwrap();
+        let mut captured = device.take_capture().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), captured.recv())
+                .await
+                .is_err()
+        );
+        device.set_muted(false);
+        let frame = tokio::time::timeout(Duration::from_secs(1), captured.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.generation, 1);
+        device.set_muted(true);
+        assert_ne!(frame.generation, device.generation());
+        device.close().unwrap();
     }
     #[test]
     fn readiness_never_hides_failure_cancellation_or_startup_timeout() {

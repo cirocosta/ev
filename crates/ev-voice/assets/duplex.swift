@@ -10,9 +10,14 @@ final class AudioState {
     let output=FileHandle.standardOutput
     let captureQueue=DispatchQueue(label:"ev.voice.capture")
     func fail(_ text:String)->Never {FileHandle.standardError.write(Data(text.utf8));exit(1)}
-    func captured(_ bytes:Data){
+    func captureGeneration() -> UInt64? {
         gate.lock()
-        if muted {partial.removeAll(keepingCapacity:true);gate.unlock();return}
+        defer { gate.unlock() }
+        return muted ? nil : generation
+    }
+    func captured(_ bytes:Data, generation capturedGeneration: UInt64){
+        gate.lock()
+        if muted || generation != capturedGeneration {gate.unlock();return}
         partial.append(bytes)
         while partial.count>=960 {
             var epoch=generation.littleEndian
@@ -49,18 +54,48 @@ final class AudioState {
 }
 func exact(_ count:Int)->Data?{var bytes=Data();while bytes.count<count{let part=FileHandle.standardInput.readData(ofLength:count-bytes.count);if part.isEmpty{return nil};bytes.append(part)};return bytes}
 guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {FileHandle.standardError.write(Data("microphone permission is required in System Settings".utf8));exit(1)}
-let state=AudioState();let engine=AVAudioEngine();let input=engine.inputNode;let source=input.outputFormat(forBus:0)
+let room = CommandLine.arguments.contains("--room")
+let state = AudioState()
+state.muted = room
+let engine = AVAudioEngine()
+let input = engine.inputNode
+if room {
+    do { try input.setVoiceProcessingEnabled(true) }
+    catch { state.fail("voice processing is unavailable for these audio devices") }
+}
+let source = input.outputFormat(forBus: 0)
+guard source.sampleRate > 0, source.channelCount > 0 else { state.fail("no microphone available") }
 guard let pcm=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:24000,channels:1,interleaved:true),let converter=AVAudioConverter(from:source,to:pcm),let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:24000,channels:1,interleaved:false) else{exit(2)}
 let output=AVAudioSourceNode(format:format){_,_,count,buffers in state.render(UnsafeMutableAudioBufferListPointer(buffers),Int(count));return noErr}
 engine.attach(output);engine.connect(output,to:engine.mainMixerNode,format:format)
+var convertedGeneration: UInt64?
+var scratch: AVAudioPCMBuffer?
 input.installTap(onBus:0,bufferSize:1024,format:source){buffer,_ in
-    guard let converted=AVAudioPCMBuffer(pcmFormat:pcm,frameCapacity:AVAudioFrameCount(ceil(Double(buffer.frameLength)*24000/source.sampleRate)+8))else{return}
+    guard let generation = state.captureGeneration() else { return }
+    if convertedGeneration != generation {
+        converter.reset()
+        convertedGeneration = generation
+        // the first hardware buffer can straddle the unmute command.
+        if room { return }
+    }
+    let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 24000 / source.sampleRate) + 8)
+    if capacity > scratch?.frameCapacity ?? 0 {
+        scratch = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity)
+    }
+    guard let converted = scratch else { return }
     var supplied=false;var error:NSError?
     let status=converter.convert(to:converted,error:&error){_,status in if supplied{status.pointee = .noDataNow;return nil};supplied=true;status.pointee = .haveData;return buffer}
     if error != nil || status == .error{state.fail("voice microphone conversion failed")}
-    if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2))}
+    if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2), generation: generation)}
 }
 do{try engine.start()}catch{state.fail("voice audio devices failed; check System Settings")}
+if room {
+    // a new hardware route needs another explicit room join.
+    _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+        state.fail("Live Voice audio route changed")
+    }
+    FileHandle.standardOutput.write(Data([1]))
+}
 DispatchQueue.global().async{
     while let header=exact(5){let count=header[1...4].enumerated().reduce(0){$0|Int($1.element)<<($1.offset*8)};guard count<=960,let payload=exact(count)else{exit(1)};do{try state.accept(header[0],payload)}catch{exit(1)}}
     engine.stop();exit(0)
