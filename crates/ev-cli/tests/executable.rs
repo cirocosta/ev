@@ -3643,13 +3643,21 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
     let id = "0123456789abcdef0123456789abcdef";
     let (listener, info, sessions) = fixture_server(root, id);
     let mut rows: Vec<Value> = serde_json::from_str(&sessions).unwrap();
+    rows[0]["title"] = json!("Résumé review\nprivate second line");
+    let mut checkout = rows[0].clone();
+    checkout["id"] = json!("matching-directory");
+    checkout["title"] = json!("maintenance");
+    checkout["cwd"] = json!("/repos/résumé review");
+    let mut unrelated = rows[0].clone();
+    unrelated["id"] = json!("other-work");
+    unrelated["title"] = json!("more review\nrésumé review");
     let mut child = rows[0].clone();
     child["id"] = json!("child");
     child["parent"] = json!({"session":id,"call":"child"});
     let mut running = rows[0].clone();
     running["id"] = json!("wrong-status");
     running["status"] = json!("running");
-    rows.extend([child, running]);
+    rows.extend([checkout, unrelated, child, running]);
     let sessions = serde_json::to_string(&rows).unwrap();
     let (asked, requests) = mpsc::channel();
     std::thread::spawn(move || {
@@ -3675,21 +3683,27 @@ fn session_list_hints_still_filter_on_a_legacy_server() {
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
     });
-    let output = checked(run(
-        root,
-        &["sessions", "--status", "idle,question", "--top-level"],
-    ));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let visible: Vec<_> = stdout
-        .lines()
-        .skip(1)
-        .map(|line| line.split('\t').next().unwrap())
-        .collect();
-    assert_eq!(visible, [id]);
-    assert_eq!(
-        requests.try_recv().unwrap(),
-        "/v1/sessions?status=idle%2Cquestion&top_level=true"
-    );
+    let header = "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS";
+    for (search, expected) in [
+        (None, vec![id, "matching-directory", "other-work"]),
+        (Some("RÉSUMÉ REVIEW"), vec![id, "matching-directory"]),
+        (Some("some other title"), Vec::new()),
+    ] {
+        let mut args = vec!["sessions", "--status", "idle,question", "--top-level"];
+        if let Some(query) = search {
+            args.extend(["--search", query]);
+        }
+        let output = checked(run(root, &args));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next(), Some(header));
+        let visible: Vec<_> = lines.map(|line| line.split('\t').next().unwrap()).collect();
+        assert_eq!(visible, expected);
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            "/v1/sessions?status=idle%2Cquestion&top_level=true"
+        );
+    }
 }
 
 /// A server on the socket of the state under `root` that lists `session`
