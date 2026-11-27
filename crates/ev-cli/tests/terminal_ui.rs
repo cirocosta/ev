@@ -847,11 +847,20 @@ decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 # A small VT model checks the visible input and cursor, not redraw byte snapshots.
 rows = [[]]
 x = y = 0
+viewport_top = 0
+cleared_frames = []
 pending = ''
+saved_cursor = None
 def screen_feed(text):
-    global x, y, pending
+    global x, y, pending, saved_cursor
     pending += text
     while pending:
+        if pending == '\x1b': return
+        if pending.startswith(('\x1b7', '\x1b8')):
+            if pending[1] == '7': saved_cursor = (x, y)
+            else: x, y = saved_cursor
+            pending = pending[2:]
+            continue
         if pending.startswith('\x1b['):
             match = re.match(r'\x1b\[([0-9;?]*)([ -/]*[@-~])', pending)
             if not match:
@@ -867,6 +876,9 @@ def screen_feed(text):
             elif op == 'J':
                 assert args in ('', '0'), 'composer must not clear committed scrollback'
                 while len(rows) <= y: rows.append([])
+                # tmux preserves the screen in history when ED starts at its origin.
+                if y == viewport_top and x == 0:
+                    cleared_frames.extend(''.join(row) for row in rows[y:])
                 rows[y] = rows[y][:x]
                 del rows[y+1:]
             elif op == 'K':
@@ -934,6 +946,16 @@ try:
     assert len(rows[y-2]) < 60 and 'fixture-visible' not in ''.join(rows[y-2]), 'the preview must fit the resized pane'
     assert not ''.join(rows[y-1]).strip() and not ''.join(rows[y-3]).strip(), 'preview must have blank lines above and below'
     assert_committed()
+    # A four-row split puts the live region at the viewport origin.
+    viewport_top = y - 3
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 4, 60, 0, 0))
+    os.write(master, b'x')
+    wait_for(lambda: line().strip() == '> draft-markerx', 'edit in a short pane')
+    assert not any('draft-marker' in row for row in cleared_frames), 'a repaint copied the draft to scrollback'
+    os.write(master, b'\x7f')
+    wait_for(lambda: line().strip() == '> draft-marker', 'restore draft')
+    viewport_top = 0
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     release.set()
     wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and '[fixture-visible' not in ''.join(rows[y-2]), 'completed output preserves draft')
     assert_committed()

@@ -407,6 +407,19 @@ fn right_completes_a_unique_command_without_running_it() {
 }
 
 #[test]
+fn a_one_row_pane_keeps_an_unshown_slash_completion_out_of_the_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.window = None;
+    ui.fallback_size = (80, 1).into();
+    ui.draft.set("/clo");
+    assert_eq!(ui.status(80), "");
+    ui.key(crossterm::event::KeyCode::Right.into()).unwrap();
+    assert_eq!(&*ui.draft, "/clo");
+}
+
+#[test]
 fn completion_keeps_word_motion_attention_and_history_edits_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
@@ -2445,7 +2458,7 @@ fn a_long_command_leaves_what_is_pending_in_the_status() {
         },
         80,
     );
-    let at_80 = |ui: &Ui<'_>| editor::Layout::new(&ui.draft, "> ", &ui.status(80), 80).status;
+    let at_80 = |ui: &Ui<'_>| editor::Layout::new(&ui.draft, "> ", &ui.status(80), 80, 24).status;
     let status = at_80(&ui);
     assert!(status.contains("1 queued"), "{status}");
     assert!(status.contains("planning"), "{status}");
@@ -2467,7 +2480,7 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
     assert_eq!(preview(&format!("e{}old", "\u{301}".repeat(72))), "[old] ");
     let controls = format!("{}tail", "\0".repeat(72));
     let status = stream_preview(&controls, 400, false);
-    let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400);
+    let layout = editor::Layout::new(&editor::Draft::default(), "> ", &status, 400, 24);
     assert!(layout.status.ends_with("tail]"), "{}", layout.status);
     assert_eq!(preview("first\nsecond"), "[second] ");
     assert_eq!(preview("first\n"), "[first] ");

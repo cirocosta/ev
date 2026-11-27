@@ -279,21 +279,24 @@ fn escape(text: &str) -> String {
 #[derive(Clone, Debug)]
 pub(super) struct Footprint {
     columns: usize,
+    breaks: usize,
     status: String,
     draft: String,
     cursor: usize,
 }
 
 impl Footprint {
-    pub fn rows_above_cursor(self, columns: usize) -> usize {
+    pub fn rows_around_cursor(self, columns: usize) -> (usize, usize) {
         let columns = columns.max(1);
-        let padding = if self.status.is_empty() { 0 } else { 2 };
         if columns == self.columns {
-            return 1 + padding;
+            return (self.breaks, 0);
         }
         let (status_row, _) = reflow(&self.status, columns, usize::MAX);
         let (draft_row, cursor_row) = reflow(&self.draft, columns, self.cursor);
-        status_row + 1 + padding + cursor_row.min(draft_row)
+        (
+            status_row + self.breaks + cursor_row,
+            draft_row - cursor_row,
+        )
     }
 }
 
@@ -365,6 +368,8 @@ fn reflow(text: &str, columns: usize, cursor: usize) -> (usize, usize) {
 }
 
 pub(super) struct Layout {
+    pub leading_gap: bool,
+    pub status_gap: bool,
     pub status: String,
     pub prompt: String,
     pub draft: String,
@@ -416,7 +421,7 @@ pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &s
 }
 
 impl Layout {
-    pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize) -> Self {
+    pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize, rows: u16) -> Self {
         use unicode_width::UnicodeWidthStr as _;
         // leave the last column untouched, including for the margin and prompt.
         let budget = columns.saturating_sub(1);
@@ -444,8 +449,15 @@ impl Layout {
         );
         let (visible, after) = draft.display(columns.saturating_sub(prompt.width()));
         let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
+        let status = if rows > 1 {
+            fit(&format!("  {status}"), budget).trim_end().to_owned()
+        } else {
+            String::new()
+        };
         Self {
-            status: fit(&format!("  {status}"), budget).trim_end().to_owned(),
+            leading_gap: rows > 1 + u16::from(!status.is_empty()),
+            status_gap: rows >= 4 && !status.is_empty(),
+            status,
             prompt,
             draft: visible,
             after,
@@ -457,6 +469,9 @@ impl Layout {
         let draft = self.prompt.width() + self.draft.width();
         Footprint {
             columns,
+            breaks: usize::from(self.leading_gap)
+                + usize::from(self.status_gap)
+                + usize::from(!self.status.is_empty()),
             status: self.status.clone(),
             draft: format!("{}{}", self.prompt, self.draft),
             cursor: draft - self.after,
@@ -539,11 +554,11 @@ mod tests {
     #[test]
     fn activity_has_blank_lines_above_and_below_but_idle_stays_compact() {
         let draft = Draft::default();
-        let active = Layout::new(&draft, "> ", "[thinking]", 80);
-        assert_eq!(active.footprint(80).rows_above_cursor(80), 3);
-        assert_eq!(active.footprint(80).rows_above_cursor(100), 3);
-        let idle = Layout::new(&draft, "> ", "", 80);
-        assert_eq!(idle.footprint(80).rows_above_cursor(80), 1);
+        let active = Layout::new(&draft, "> ", "[thinking]", 80, 24);
+        assert_eq!(active.footprint(80).rows_around_cursor(80).0, 3);
+        assert_eq!(active.footprint(80).rows_around_cursor(100).0, 3);
+        let idle = Layout::new(&draft, "> ", "", 80, 24);
+        assert_eq!(idle.footprint(80).rows_around_cursor(80).0, 1);
     }
 
     #[test]
@@ -556,11 +571,11 @@ mod tests {
         draft.set(ligature);
         for cursor in [0, 3, 6, 9] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 80);
+            let layout = Layout::new(&draft, "> ", "", 80, 24);
             assert_eq!(layout.draft, ligature);
             assert_eq!(layout.after, usize::from(cursor < 9));
             assert_eq!(layout.footprint(80).cursor, if cursor < 9 { 2 } else { 3 });
-            assert_eq!(layout.footprint(80).rows_above_cursor(3), 1);
+            assert_eq!(layout.footprint(80).rows_around_cursor(3).0, 1);
             assert_eq!(
                 draft.display(2),
                 (ligature.to_owned(), usize::from(cursor < 9))
@@ -594,7 +609,7 @@ mod tests {
             assert_eq!(draft.cursor, 0);
             loop {
                 for columns in [0, 1, 2, 3, 4, 5, 8, 10, 80] {
-                    let layout = Layout::new(&draft, "> ", text, columns);
+                    let layout = Layout::new(&draft, "> ", text, columns, 24);
                     assert!(
                         layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1),
                         "{text:?} at {} in {columns}",
@@ -605,7 +620,7 @@ mod tests {
                     let footprint = layout.footprint(columns);
                     assert!(footprint.cursor <= footprint.draft.width());
                     for resized in [0, 1, 2, 3, 5, 80] {
-                        footprint.clone().rows_above_cursor(resized);
+                        footprint.clone().rows_around_cursor(resized);
                     }
                 }
                 assert_eq!(&*draft, text);
@@ -628,7 +643,7 @@ mod tests {
             (draft.text.len(), 0),
         ] {
             draft.cursor = cursor;
-            let layout = Layout::new(&draft, "> ", "", 80);
+            let layout = Layout::new(&draft, "> ", "", 80, 24);
             assert_eq!(layout.draft, "👩‍💻👩‍💻👩‍💻");
             assert_eq!(layout.after, after);
             assert_eq!(layout.footprint(80).cursor, 8 - after);
@@ -647,7 +662,7 @@ mod tests {
         draft.set("hello 界 world\nnext");
         for columns in [0, 1, 2, 10, 14, 80] {
             for prompt in ["> ", "answer [blank skips]> ", "approve [y/N]> "] {
-                let layout = Layout::new(&draft, prompt, "long status 界", columns);
+                let layout = Layout::new(&draft, prompt, "long status 界", columns, 24);
                 assert!(layout.status.width() <= columns.saturating_sub(1));
                 assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));
                 assert!(layout.after <= layout.draft.width());
@@ -663,10 +678,32 @@ mod tests {
             ("answer [blank skips]> ", "?> "),
             ("approve [y/N]> ", "y/N> "),
         ] {
-            let narrow = Layout::new(&draft, prompt, "", 24);
+            let narrow = Layout::new(&draft, prompt, "", 24, 24);
             assert_eq!(narrow.prompt, short);
             assert!(narrow.draft.width() >= 15, "{:?}", narrow.draft);
-            assert_eq!(Layout::new(&draft, prompt, "", 80).prompt, prompt);
+            assert_eq!(Layout::new(&draft, prompt, "", 80, 24).prompt, prompt);
+        }
+    }
+
+    #[test]
+    fn short_panes_keep_the_draft_and_fit_the_status_before_adding_blank_lines() {
+        let mut draft = Draft::default();
+        draft.set("fix");
+        for rows in 1..=5 {
+            let layout = Layout::new(&draft, "> ", "[working]", 80, rows);
+            assert_eq!(layout.draft, "fix");
+            assert_eq!(layout.status.is_empty(), rows == 1);
+            assert_eq!(layout.leading_gap, rows >= 3);
+            assert_eq!(layout.status_gap, rows >= 4);
+            assert_eq!(
+                layout.footprint(80).rows_around_cursor(80),
+                (usize::from(rows.min(4) - 1), 0)
+            );
+            let idle = Layout::new(&draft, "> ", "", 80, rows);
+            assert_eq!(
+                idle.footprint(80).rows_around_cursor(80),
+                (usize::from(rows > 1), 0)
+            );
         }
     }
 
@@ -674,35 +711,39 @@ mod tests {
     fn footprint_tracks_reflowed_status_and_cursor_in_middle_of_draft() {
         let footprint = Footprint {
             columns: 80,
+            breaks: 3,
             status: "s".repeat(70),
             draft: "d".repeat(60),
             cursor: 35,
         };
-        assert_eq!(footprint.clone().rows_above_cursor(80), 3);
-        assert_eq!(footprint.clone().rows_above_cursor(10), 12);
-        assert_eq!(footprint.rows_above_cursor(100), 3);
+        assert_eq!(footprint.clone().rows_around_cursor(80).0, 3);
+        assert_eq!(footprint.clone().rows_around_cursor(10), (12, 2));
+        assert_eq!(footprint.rows_around_cursor(100).0, 3);
         let empty = Footprint {
             columns: 80,
+            breaks: 1,
             status: String::new(),
             draft: String::new(),
             cursor: 0,
         };
-        assert_eq!(empty.rows_above_cursor(1), 1);
+        assert_eq!(empty.rows_around_cursor(1).0, 1);
         let boundary = Footprint {
             columns: 80,
+            breaks: 3,
             status: "s".repeat(20),
             draft: "d".repeat(20),
             cursor: 20,
         };
-        assert_eq!(boundary.rows_above_cursor(10), 5);
+        assert_eq!(boundary.rows_around_cursor(10).0, 5);
         // six wide glyphs take three five-column rows, not ceil(12 / 5).
         let wide = Footprint {
             columns: 80,
+            breaks: 3,
             status: "界".repeat(6),
             draft: "draft".into(),
             cursor: 5,
         };
-        assert_eq!(wide.rows_above_cursor(5), 5);
+        assert_eq!(wide.rows_around_cursor(5).0, 5);
     }
 
     #[test]
@@ -721,7 +762,7 @@ mod tests {
                 assert!(window.len() <= 2 * WINDOW_SIDE_BYTES);
                 assert!(window.graphemes(true).count() <= 2 * WINDOW_SIDE_SEQUENCES);
                 assert!(local <= window.len());
-                let layout = Layout::new(&draft, "> ", &text, 80);
+                let layout = Layout::new(&draft, "> ", &text, 80, 24);
                 assert!(layout.draft.width() + layout.prompt.width() < 80);
                 assert!(layout.status.width() < 80);
                 assert!(layout.after <= layout.draft.width());

@@ -112,43 +112,59 @@ impl PaintedPrompt {
 }
 
 impl Ui<'_> {
-    /// The terminal width, as `crossterm::terminal::size` measures it.
     pub(super) fn columns(&self) -> u16 {
-        let columns = self
+        self.window_size().0
+    }
+
+    fn window_size(&self) -> (u16, u16) {
+        let (columns, rows) = self
             .window
             .as_ref()
             .and_then(|window| rustix::termios::tcgetwinsize(window).ok())
             .map_or_else(
                 || {
-                    *self.fallback_columns.get_or_init(|| {
-                        crossterm::terminal::size().map_or(80, |(columns, _)| columns)
-                    })
+                    *self
+                        .fallback_size
+                        .get_or_init(|| crossterm::terminal::size().unwrap_or((80, 24)))
                 },
-                |size| size.ws_col,
+                |size| (size.ws_col, size.ws_row),
             );
         // a pty with no size set says 0, which would fit no prompt or draft.
-        if columns == 0 { 80 } else { columns }
+        (
+            if columns == 0 { 80 } else { columns },
+            if rows == 0 { 24 } else { rows },
+        )
     }
 
-    pub(super) fn erase_composer(&self, out: &mut impl Write) -> io::Result<()> {
+    pub(super) fn erase_composer(&self, out: &mut impl Write, columns: usize) -> io::Result<()> {
         if let Some(previous) = self.composer.take() {
-            let up = previous.rows_above_cursor(usize::from(self.columns()));
-            write!(out, "\r")?;
-            if up > 0 {
-                queue!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
+            let (above, below) = previous.rows_around_cursor(columns);
+            write!(out, "\r\x1b[2K")?;
+            // erase only live lines. tmux can save a whole-screen erase to history.
+            if below > 0 {
+                queue!(out, cursor::SavePosition)?;
+                for _ in 0..below {
+                    write!(out, "\x1b[1B\x1b[2K")?;
+                }
+                queue!(out, cursor::RestorePosition)?;
             }
-            // only the composer and its reflowed tail lie below this anchor.
-            write!(out, "\x1b[J")?;
+            for _ in 0..above {
+                write!(out, "\x1b[1A\x1b[2K")?;
+            }
         }
         Ok(())
     }
 
     /// The line above the prompt: streamed text, or what the session is doing.
+    #[cfg(test)]
     pub(super) fn status(&self, columns: usize) -> String {
-        self.status_and_completion(columns).0
+        self.status_and_completion(columns, self.window_size().1).0
     }
 
-    fn status_and_completion(&self, columns: usize) -> (String, Option<&'static str>) {
+    fn status_and_completion(&self, columns: usize, rows: u16) -> (String, Option<&'static str>) {
+        if rows == 1 {
+            return (String::new(), None);
+        }
         if let Some(search) = &self.search {
             return (search.status(self, columns), None);
         }
@@ -340,23 +356,32 @@ impl Ui<'_> {
         }
         let mut out = self.output.lock();
         let prompt = self.prompt_destination();
-        let columns = usize::from(self.columns());
-        self.erase_composer(&mut out)?;
+        let (columns, rows) = self.window_size();
+        let columns = usize::from(columns);
+        self.erase_composer(&mut out, columns)?;
         let draft = self
             .search
             .as_ref()
             .map_or(&self.draft, |search| &search.query);
-        let layout = editor::Layout::new(draft, prompt.label(), &self.status(columns), columns);
+        let layout = editor::Layout::new(
+            draft,
+            prompt.label(),
+            &self.status_and_completion(columns, rows).0,
+            columns,
+            rows,
+        );
+        if layout.leading_gap {
+            write!(out, "\r\n")?;
+        }
         if !layout.status.is_empty() {
-            write!(
-                out,
-                "\r\n{}\r\n",
-                feed::paint(&layout.status, "90", self.color),
-            )?;
+            write!(out, "{}\r\n", feed::paint(&layout.status, "90", self.color))?;
+        }
+        if layout.status_gap {
+            write!(out, "\r\n")?;
         }
         write!(
             out,
-            "\r\n{}{}",
+            "{}{}",
             feed::paint(&layout.prompt, "36", self.color),
             layout.draft,
         )?;
@@ -409,7 +434,8 @@ impl Ui<'_> {
                     && self.draft.at_end()
                     && self.draft.starts_with('/') =>
             {
-                if let Some(name) = self.status_and_completion(usize::from(self.columns())).1 {
+                let (columns, rows) = self.window_size();
+                if let Some(name) = self.status_and_completion(usize::from(columns), rows).1 {
                     self.draft.set(name);
                 }
             }
