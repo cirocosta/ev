@@ -9,7 +9,7 @@ use super::{Access, Service, comment, review, strip_marker, text, user};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Pages read from each kind of discussion; a longer one fails the capture
 /// rather than record part of it.
@@ -281,6 +281,23 @@ pub(super) fn threads(
     resolution: &[Resolution],
     live: bool,
 ) -> Vec<Value> {
+    let mut by_root = HashMap::with_capacity(resolution.len());
+    let mut by_thread_id = HashMap::new();
+    for row in resolution {
+        // keep the first state for display, but never offer an ambiguous target.
+        by_root
+            .entry(row.root)
+            .and_modify(|(_, unique)| *unique = false)
+            .or_insert((row, true));
+        if live
+            && let Some(id) = row
+                .target
+                .as_ref()
+                .and_then(|target| target["thread_id"].as_str())
+        {
+            *by_thread_id.entry(id).or_insert(0usize) += 1;
+        }
+    }
     let mut threads: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
     for row in inline {
         let id = row["id"].as_u64().unwrap_or_default();
@@ -295,11 +312,10 @@ pub(super) fn threads(
                 .iter()
                 .find(|row| row["id"].as_u64() == Some(root))
                 .or(rows.first())?;
-            let mut matches = resolution.iter().filter(|row| row.root == root);
-            let known = matches.next();
-            let unique = matches.next().is_none();
+            let known = by_root.get(&root);
+            let state = known.map(|(row, _)| *row);
             // REST leaves out the line of an anchor the head no longer has.
-            let outdated = known.map_or(first["line"].is_null(), |row| row.outdated);
+            let outdated = state.map_or(first["line"].is_null(), |row| row.outdated);
             let mut thread = json!({
                 "id": root,
                 "path": first["path"],
@@ -310,7 +326,7 @@ pub(super) fn threads(
                 "commit_id": first["commit_id"],
                 "original_commit_id": first["original_commit_id"],
                 "outdated": outdated,
-                "resolved": known.map(|row| row.resolved),
+                "resolved": state.map(|row| row.resolved),
                 "html_url": first["html_url"],
                 "comments": rows.iter().map(|row| {
                     let mut c = comment(row, login);
@@ -319,16 +335,12 @@ pub(super) fn threads(
                 }).collect::<Vec<_>>(),
             });
             if live
-                && unique
+                && let Some((row, true)) = known
                 && first["id"].as_u64() == Some(root)
                 && first["in_reply_to_id"].is_null()
-                && let Some(target) = known.and_then(|row| row.target.as_ref())
-                && resolution
-                    .iter()
-                    .filter_map(|row| row.target.as_ref())
-                    .filter(|row| row["thread_id"] == target["thread_id"])
-                    .count()
-                    == 1
+                && let Some(target) = row.target.as_ref()
+                && let Some(id) = target["thread_id"].as_str()
+                && by_thread_id.get(id) == Some(&1)
             {
                 thread["resolution_target"] = target.clone();
             }
@@ -340,6 +352,48 @@ pub(super) fn threads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_threads() -> (Vec<Value>, Vec<Resolution>) {
+        let inline = (1..=1000)
+            .map(|id| json!({"id":id,"path":"src.rs","line":3}))
+            .chain([json!({"id":1001,"in_reply_to_id":1})])
+            .collect();
+        let row = |root, id: String, resolved| Resolution {
+            root,
+            resolved,
+            outdated: resolved,
+            target: resolution_target(
+                &json!({"id":id,"viewerCanResolve":true,"viewerCanUnresolve":true}),
+            ),
+        };
+        let mut resolution: Vec<_> = (1..=1000)
+            .map(|root| row(root, format!("thread-{root}"), true))
+            .collect();
+        resolution.push(row(1, "extra-root".into(), false));
+        resolution.push(row(1002, "thread-2".into(), false));
+        (inline, resolution)
+    }
+
+    #[test]
+    fn large_join_never_exports_ambiguous_targets() {
+        let (inline, resolution) = synthetic_threads();
+        let live = threads(&inline, "owner", &resolution, true);
+        let captured = threads(&inline, "owner", &resolution, false);
+        assert_eq!(live.len(), 1000);
+        assert_eq!(live[0]["id"], 1);
+        assert_eq!(live[0]["comments"][1]["id"], 1001);
+        for (index, (mut thread, captured)) in live.into_iter().zip(captured).enumerate() {
+            let target = thread.as_object_mut().unwrap().remove("resolution_target");
+            if index < 2 {
+                assert!(target.is_none(), "ambiguous root {}", index + 1);
+            } else {
+                assert_eq!(target.unwrap()["viewer_can_unresolve"], true);
+            }
+            assert_eq!(thread["resolved"], true);
+            assert_eq!(thread["outdated"], true);
+            assert_eq!(thread, captured);
+        }
+    }
 
     #[test]
     fn full_database_id_is_exact_and_positive() {
