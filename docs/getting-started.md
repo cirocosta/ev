@@ -205,7 +205,8 @@ message can hold at most 1 MB of text.
 
 When a question or approval changes while Enter, Tab, or Esc is queued,
 the terminal keeps the draft. Read the new prompt and press the key again
-to act on it.
+to act on it. Esc also stays bound to the displayed turn when a new turn
+starts.
 
 ### Commands
 

@@ -709,6 +709,51 @@ fn a_second_escape_read_in_search_cannot_deny_the_newly_exposed_approval() {
 }
 
 #[test]
+fn escape_keeps_the_turn_it_saw_without_holding_message_input() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for previous in ["turn-a", ""] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.turn = previous.into();
+        let old = ui.paint_prompt();
+        ui.turn = "turn-b".into();
+        ui.key_read(KeyCode::Esc.into(), old).unwrap();
+        let current = ui.paint_prompt();
+        ui.key_read(KeyCode::Esc.into(), old).unwrap();
+        ui.action(Lane::Urgent, |_, _| Ok(None));
+        let next = || {
+            finished
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update
+        };
+        assert!(
+            matches!(
+                next(),
+                Update::Finished(Completion {
+                    result: Ok(None),
+                    ..
+                })
+            ),
+            "stale Esc interrupted turn-b"
+        );
+        ui.key_read(KeyCode::Esc.into(), current).unwrap();
+        assert!(matches!(
+            next(),
+            Update::Finished(Completion { result: Err(_), .. })
+        ));
+
+        // Enter and Tab still target the same message composer across turns.
+        ui.draft.set("next task");
+        ui.key_read(KeyCode::Tab.into(), old).unwrap();
+        assert_eq!(ui.unconfirmed[0].1, "next task");
+    }
+}
+
+#[test]
 fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();

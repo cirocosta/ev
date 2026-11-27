@@ -95,6 +95,10 @@ pub(super) struct PaintedPrompt {
     session: u64,
     prompt: Prompt,
     controller: String,
+    interrupt_turn: Option<String>,
+    background_seq: u64,
+    send_since: u64,
+    escape_since: u64,
     pub(super) token: Arc<AtomicU64>,
 }
 
@@ -243,16 +247,48 @@ impl Ui<'_> {
         Prompt::Message
     }
 
-    fn record_prompt(&mut self, prompt: Prompt) {
-        if !self
-            .painted_prompt
-            .matches(self.generation, &self.controller, &prompt)
+    // without a foreground turn the server can stop background work in the
+    // session. a durable change can alter that set, even if the prompt stays >.
+    fn interrupt_target(&self) -> (Option<&str>, u64) {
+        if !self.live
+            || self.transition
+            || self.reconnect != super::Reconnect::None
+            || self.controller != self.client.id()
+            || self.approval.is_some()
+            || self.search.is_some()
         {
+            return (None, 0);
+        }
+        if self.turn.is_empty() {
+            (Some(""), self.state.last_seq)
+        } else {
+            (Some(&self.turn), 0)
+        }
+    }
+
+    fn record_prompt(&mut self, prompt: Prompt) {
+        let changed = !self
+            .painted_prompt
+            .matches(self.generation, &self.controller, &prompt);
+        let (turn, seq) = self.interrupt_target();
+        if !changed
+            && self.painted_prompt.interrupt_turn.as_deref() == turn
+            && self.painted_prompt.background_seq == seq
+        {
+            return;
+        }
+        self.painted_prompt.interrupt_turn = turn.map(str::to_owned);
+        self.painted_prompt.background_seq = seq;
+        self.painted_prompt.escape_since += 1;
+        if changed {
+            self.painted_prompt.send_since = self.painted_prompt.escape_since;
             self.painted_prompt.session = self.generation;
             self.painted_prompt.controller.clone_from(&self.controller);
             self.painted_prompt.prompt = prompt;
-            self.painted_prompt.token.fetch_add(1, Ordering::Release);
         }
+        self.painted_prompt
+            .token
+            .store(self.painted_prompt.escape_since, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -271,16 +307,26 @@ impl Ui<'_> {
             KeyCode::Tab | KeyCode::Esc => true,
             _ => false,
         };
-        if action
-            && self.search.is_none()
-            && (token != self.painted_prompt.token.load(Ordering::Relaxed)
-                || !self.painted_prompt.matches(
-                    self.generation,
-                    &self.controller,
-                    &self.prompt_destination(),
-                ))
-        {
-            return Ok(());
+        if action && self.search.is_none() {
+            let painted = &self.painted_prompt;
+            if !painted.matches(
+                self.generation,
+                &self.controller,
+                &self.prompt_destination(),
+            ) {
+                return Ok(());
+            }
+            if key.code == KeyCode::Esc {
+                let (turn, seq) = self.interrupt_target();
+                if token < painted.escape_since
+                    || painted.interrupt_turn.as_deref() != turn
+                    || painted.background_seq != seq
+                {
+                    return Ok(());
+                }
+            } else if token < painted.send_since {
+                return Ok(());
+            }
         }
         self.key(key)
     }
@@ -388,7 +434,7 @@ impl Ui<'_> {
             let _ = self.print(super::OBSERVING);
             return;
         }
-        if self.attention_waiting() {
+        if !self.live || self.transition || self.reconnect != super::Reconnect::None {
             return;
         }
         if let Some(approval) = &self.approval {

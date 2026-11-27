@@ -461,7 +461,7 @@ def control():
     wait(lambda: 'ev session' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
     request('POST', '/v1/sessions/'+id+'/commands', {'type':'control.claim'})
-    wait(lambda: 'takes control' in text(start), 'hint to take control')
+    wait(lambda: 'takes control' in text(start) and re.search(r'\[observing[^\]]*\]\s*> ', text(start)), 'observer prompt after the control notice')
     mark = len(raw)
     os.write(master, b'\r/help\r')
     wait(lambda: 'Commands:' in text(mark), 'help after a bare Enter')
@@ -511,7 +511,10 @@ def prompt_input():
             os.waitpid(process.pid, os.WUNTRACED)
             try:
                 os.write(master, keys)
-                assert unread() >= len(keys), 'fixture input was not queued'
+                deadline = time.monotonic() + 5
+                while unread() < len(keys):
+                    assert time.monotonic() < deadline, 'fixture input was not queued'
+                    time.sleep(.001)
             finally:
                 os.kill(process.pid, signal.SIGCONT)
             deadline = time.monotonic() + 5
