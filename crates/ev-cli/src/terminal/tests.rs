@@ -769,7 +769,8 @@ fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
     ui.key_read(KeyCode::Enter.into(), original).unwrap();
     let response = finished.recv_timeout(Duration::from_secs(5)).unwrap();
     ui.receive(response).unwrap();
-    assert_eq!(&*ui.draft, "y");
+    assert!(ui.draft.is_empty());
+    assert!(ui.approval_retry().is_some_and(|choice| choice.approved));
     ui.key_read(KeyCode::Esc.into(), original).unwrap();
     let retry = ui.paint_prompt();
     assert_ne!(original, retry);
@@ -777,6 +778,105 @@ fn an_approval_failure_before_repaint_needs_a_fresh_retry_key() {
     assert!(ui.deciding.is_none());
     ui.key_read(KeyCode::Enter.into(), retry).unwrap();
     assert_eq!(ui.deciding.as_deref(), Some("first"));
+}
+
+#[test]
+fn retrying_a_refused_choice_keeps_the_newer_draft() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "a".into(),
+        ..Approval::default()
+    });
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let shown = ui.paint_prompt();
+    ui.draft.set("yes");
+    ui.key_read(KeyCode::Enter.into(), shown).unwrap();
+    ui.draft.set("notes for the next turn");
+    let Update::Finished(completion) = finished
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .update
+    else {
+        panic!("missing first decision");
+    };
+    let refusal = ev_client::Error::Refused {
+        status: 409,
+        code: "conflict".into(),
+        text: "please retry".into(),
+    };
+    ui.failed(&refusal.into(), completion.failure).unwrap();
+    let retry = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), retry).unwrap();
+    assert_eq!(
+        ui.deciding.as_deref(),
+        Some("a"),
+        "retry must carry the saved choice"
+    );
+    assert_eq!(&*ui.draft, "notes for the next turn");
+}
+
+#[test]
+fn cancelling_an_exact_retry_requires_a_fresh_key_before_changing_the_choice() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "a".into(),
+        ..Approval::default()
+    });
+    ui.retry_decision = Some(ev_protocol::Decision {
+        approval: "a".into(),
+        approved: true,
+        ..Default::default()
+    });
+    ui.draft.set("/fork");
+    let retry = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
+    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
+    let fresh = ui.paint_prompt();
+    ui.key_read(KeyCode::Esc.into(), retry).unwrap();
+    assert!(ui.retry_decision.is_none() && ui.deciding.is_none());
+    assert_eq!(&*ui.draft, "/fork");
+    ui.key_read(KeyCode::Esc.into(), fresh).unwrap();
+    assert_eq!(ui.deciding.as_deref(), Some("a"));
+}
+
+#[test]
+fn a_gone_session_or_an_authority_refusal_keeps_the_new_draft_without_a_retry() {
+    let app = test_app();
+    for code in ["closed", "not_found", "not_controller"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.approval = Some(Approval {
+            id: "a".into(),
+            ..Approval::default()
+        });
+        ui.deciding = Some("a".into());
+        ui.draft.set("notes");
+        let status = if code == "not_found" { 404 } else { 409 };
+        ui.failed(
+            &ev_client::Error::Refused {
+                status,
+                code: code.into(),
+                text: code.into(),
+            }
+            .into(),
+            Failure::Decision(ev_protocol::Decision {
+                approval: "a".into(),
+                approved: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(ui.retry_decision.is_none() && ui.deciding.is_none());
+        assert_eq!(&*ui.draft, "notes");
+        assert_eq!(ui.controller.is_empty(), code == "not_controller");
+    }
 }
 
 #[test]
@@ -800,7 +900,7 @@ fn an_escape_denial_preserves_the_cursor_and_never_restores_decision_text() {
     assert_eq!(ui.draft.display(80), before);
     ui.receive(finished.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
-    assert!(ui.deciding.is_none() && ui.retry_decision.is_none());
+    assert!(ui.deciding.is_none() && ui.approval_retry().is_some_and(|choice| !choice.approved));
     assert_eq!(ui.draft.display(80), before);
 }
 
@@ -825,10 +925,11 @@ fn replay_reconciles_an_outstanding_decision_only_after_reaching_live() {
         if outcome == "failed" {
             ui.failed(
                 &Error::Message("request failed during replay".into()),
-                Failure::Decision {
-                    target: "new".into(),
-                    draft: Some("yes".into()),
-                },
+                Failure::Decision(ev_protocol::Decision {
+                    approval: "new".into(),
+                    approved: true,
+                    ..Default::default()
+                }),
             )
             .unwrap();
             assert!(ui.draft.is_empty());
@@ -840,7 +941,8 @@ fn replay_reconciles_an_outstanding_decision_only_after_reaching_live() {
         };
         ui.go_live(None).unwrap();
         assert_eq!(ui.deciding.as_deref(), (outcome == "same").then_some("new"));
-        assert_eq!(&*ui.draft, if outcome == "failed" { "yes" } else { "" });
+        assert!(ui.draft.is_empty());
+        assert_eq!(ui.approval_retry().is_some(), outcome == "failed");
     }
 }
 
@@ -1399,28 +1501,29 @@ fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
     assert!(!ui.transition);
 }
 #[test]
-fn matching_decision_after_failure_clears_only_unchanged_recovered_decision_text() {
-    for edited in [false, true] {
+fn matching_decision_after_failure_preserves_even_identical_new_text() {
+    for edited in ["", "y", "new text"] {
         let app = test_app();
         let mut ui = test_ui(&app);
         ui.approval = Some(Approval {
             id: "approval".into(),
             ..Approval::default()
         });
+        ui.deciding = Some("approval".into());
         ui.failed(
             &Error::Message("response lost".into()),
-            Failure::Decision {
-                target: "approval".into(),
-                draft: Some("y".into()),
-            },
+            Failure::Decision(ev_protocol::Decision {
+                approval: "approval".into(),
+                approved: true,
+                ..Default::default()
+            }),
         )
         .unwrap();
-        if edited {
-            ui.draft.set("new text");
-        }
+        assert!(ui.approval_retry().is_some());
+        ui.draft.set(edited);
         let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":true}})).unwrap();
         ui.apply_history(&event).unwrap();
-        assert_eq!(&*ui.draft, if edited { "new text" } else { "" });
+        assert_eq!(&*ui.draft, edited);
         assert!(ui.retry_decision.is_none());
     }
 }
@@ -1525,12 +1628,14 @@ fn an_approval_the_turn_withdrew_leaves_no_y_to_send_as_a_prompt() {
         id: "approval".into(),
         ..Approval::default()
     });
+    ui.deciding = Some("approval".into());
     ui.failed(
         &Error::Message("Connection refused".into()),
-        Failure::Decision {
-            target: "approval".into(),
-            draft: Some("y".into()),
-        },
+        Failure::Decision(ev_protocol::Decision {
+            approval: "approval".into(),
+            approved: true,
+            ..Default::default()
+        }),
     )
     .unwrap();
     let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":false,"reason":"the turn ended before a decision"}})).unwrap();
@@ -1549,10 +1654,11 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     ui.deciding = Some("new".into());
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision {
-            target: "old".into(),
-            draft: Some("y".into()),
-        },
+        Failure::Decision(ev_protocol::Decision {
+            approval: "old".into(),
+            approved: true,
+            ..Default::default()
+        }),
     )
     .unwrap();
     assert_eq!(&*ui.draft, "");
@@ -1560,13 +1666,15 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     assert_eq!(ui.deciding.as_deref(), Some("new"));
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision {
-            target: "new".into(),
-            draft: Some("n".into()),
-        },
+        Failure::Decision(ev_protocol::Decision {
+            approval: "new".into(),
+            approved: false,
+            ..Default::default()
+        }),
     )
     .unwrap();
-    assert_eq!(&*ui.draft, "n");
+    assert!(ui.draft.is_empty());
+    assert!(ui.approval_retry().is_some_and(|choice| !choice.approved));
 }
 #[test]
 fn an_unconfirmed_message_warns_once_and_then_lets_the_plan_be_implemented() {

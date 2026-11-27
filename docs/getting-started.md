@@ -173,6 +173,9 @@ directory.
    Esc denies it. Any other text is refused and kept as your draft.
    While `deciding> ` is displayed, ev waits for confirmation. Repeated
    Enter, Tab or Esc leaves the pending decision and any new draft alone.
+   If the request fails, `retry yes [Enter]> ` or `retry no [Enter]> `
+   shows the saved choice. Enter retries that choice for the same approval.
+   Esc returns to the approval prompt. Both actions preserve the new draft.
 6. When the prompt changes to `answer [blank skips]> `, the model asked
    you a question. Type an option number, several numbers separated by
    commas when the question allows it, or an answer in your own words. An

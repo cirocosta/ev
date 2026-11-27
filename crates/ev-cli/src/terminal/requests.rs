@@ -11,7 +11,7 @@ use ev_protocol::Input;
 use super::{Envelope, Update};
 use crate::Result;
 
-/// A failed decision or reply, kept until its acknowledgement arrives.
+/// A failed reply, kept until its acknowledgement arrives.
 pub(super) struct RetryDraft {
     /// The approval or question it answers.
     pub target: String,
@@ -21,10 +21,7 @@ pub(super) enum Failure {
     Report,
     Implementation,
     Transition,
-    Decision {
-        target: String,
-        draft: Option<String>,
-    },
+    Decision(ev_protocol::Decision),
     Input(Box<Input>),
     Reply(RetryDraft),
     /// A fork attempt; set when the server refused the fork itself, so

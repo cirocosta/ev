@@ -71,6 +71,7 @@ enum Prompt {
     Waiting,
     Approval(String, u64),
     Deciding(String),
+    RetryApproval(String, bool, u64),
     Answer {
         id: String,
         part: usize,
@@ -85,6 +86,8 @@ impl Prompt {
             Self::Waiting => "waiting> ",
             Self::Approval(_, _) => "approve [y/N]> ",
             Self::Deciding(_) => "deciding> ",
+            Self::RetryApproval(_, true, _) => "retry yes [Enter]> ",
+            Self::RetryApproval(_, false, _) => "retry no [Enter]> ",
             Self::Answer { .. } => "answer [blank skips]> ",
         }
     }
@@ -238,6 +241,13 @@ impl Ui<'_> {
         if let Some(approval) = &self.approval {
             if self.deciding.as_ref() == Some(&approval.id) {
                 return Prompt::Deciding(approval.id.clone());
+            }
+            if let Some(retry) = self.approval_retry() {
+                return Prompt::RetryApproval(
+                    approval.id.clone(),
+                    retry.approved,
+                    self.decision_attempt,
+                );
             }
             return Prompt::Approval(approval.id.clone(), self.decision_attempt);
         }
@@ -425,7 +435,18 @@ impl Ui<'_> {
             return Ok(());
         }
         if let Some(approval) = &self.approval {
-            self.send_decision(approval.id.clone(), false, None)?;
+            if self.approval_retry().is_some() {
+                self.retry_decision = None;
+            } else {
+                self.send_decision(
+                    ev_protocol::Decision {
+                        approval: approval.id.clone(),
+                        approved: false,
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+            }
         } else if let Some(turn) = self.interrupt_target() {
             let turn = turn.to_owned();
             self.action(Lane::Urgent, move |client, id| {

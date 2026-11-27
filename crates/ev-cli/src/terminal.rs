@@ -236,7 +236,7 @@ struct Ui<'a> {
     transition: bool,
     deciding: Option<String>,
     decision_attempt: u64,
-    retry_decision: Option<RetryDraft>,
+    retry_decision: Option<ev_protocol::Decision>,
     retry_reply: Option<RetryDraft>,
     replay: replay::Replay,
     activity: String,
@@ -569,6 +569,34 @@ impl<'a> Ui<'a> {
         }
     }
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
+        if let Failure::Decision(decision) = failure {
+            if self
+                .deciding
+                .take_if(|id| *id == decision.approval)
+                .is_none()
+            {
+                return Ok(());
+            }
+            if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
+                self.controller.clear();
+                return self.print(&format!("ev: {error}"));
+            }
+            if !self.live
+                || self
+                    .approval
+                    .as_ref()
+                    .is_some_and(|a| a.id == decision.approval)
+            {
+                let refused = matches!(error, Error::Client(err @ ev_client::Error::Refused { status: 400..=499, .. }) if !err.transient());
+                let gone = matches!(error, Error::Client(err) if matches!(err.code(), Some("closed" | "not_found")));
+                if !gone {
+                    self.retry_decision = Some(decision);
+                }
+                let outcome = if refused { "refused" } else { "unconfirmed" };
+                return self.print(&format!("ev: decision {outcome}: {error}"));
+            }
+            return Ok(());
+        }
         self.print(&format!("ev: {error}"))?;
         if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
             self.controller.clear();
@@ -622,21 +650,6 @@ impl<'a> Ui<'a> {
                     ))?;
                 }
                 self.retry_input = Some(*input);
-            }
-            Failure::Decision { target, draft } => {
-                let admitted = self.deciding.take_if(|id| *id == target).is_some();
-                let pending = self
-                    .approval
-                    .as_ref()
-                    .is_some_and(|request| request.id == target);
-                if let Some(draft) = draft
-                    && (pending || admitted && !self.live)
-                {
-                    if pending && self.draft.is_empty() {
-                        self.recover_draft(&draft);
-                    }
-                    self.retry_decision = Some(RetryDraft { target, draft });
-                }
             }
             Failure::Reply(retry)
                 if self
@@ -896,15 +909,14 @@ impl<'a> Ui<'a> {
                     retry.text
                 })
             }),
-            // a withdrawn approval clears too: its y or n would go out as a prompt.
-            "decision" => event.decision.as_ref().and_then(|decision| {
-                self.deciding.take_if(|id| *id == decision.approval);
-                Some(
+            "decision" => {
+                if let Some(decision) = &event.decision {
+                    self.deciding.take_if(|id| *id == decision.approval);
                     self.retry_decision
-                        .take_if(|retry| retry.target == decision.approval)?
-                        .draft,
-                )
-            }),
+                        .take_if(|retry| retry.approval == decision.approval);
+                }
+                None
+            }
             // a reason means the question was withdrawn and the reply never landed,
             // so keep it, unless option numbers would go out as a prompt.
             "answer" => event.answer.as_ref().and_then(|answer| {
@@ -973,13 +985,7 @@ impl<'a> Ui<'a> {
             let pending = self.approval.as_ref().map(|approval| &approval.id);
             self.deciding.take_if(|id| Some(&*id) != pending);
             self.retry_decision
-                .take_if(|retry| Some(&retry.target) != pending);
-            if self.draft.is_empty()
-                && let Some(retry) = &self.retry_decision
-            {
-                let text = retry.draft.clone();
-                self.recover_draft(&text);
-            }
+                .take_if(|retry| Some(&retry.approval) != pending);
             if let Some(approval) = &self.approval {
                 self.print(&approval_line(approval))?;
             }
@@ -1015,6 +1021,8 @@ impl<'a> Ui<'a> {
                 if let Some(approval) = event.approval {
                     if self.live {
                         self.deciding.take_if(|id| *id != approval.id);
+                        self.retry_decision
+                            .take_if(|retry| retry.approval != approval.id);
                         self.print(&approval_line(&approval))?;
                     }
                     self.approval = Some(*approval);
@@ -1119,6 +1127,7 @@ impl<'a> Ui<'a> {
         self.turn.clear();
         if self.live {
             self.deciding = None;
+            self.retry_decision = None;
         }
         self.approval = None;
         self.question = None;

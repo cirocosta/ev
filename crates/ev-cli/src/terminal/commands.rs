@@ -355,6 +355,19 @@ impl Ui<'_> {
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit"] | ["/status" | "/help", ..]
         );
         let observing = self.controller != self.client.id();
+        // At a retry prompt the saved choice owns Enter, even when the
+        // user has since typed a different answer or a slash command.
+        if !observing
+            && !self.attention_waiting()
+            && let Some(approval) = &self.approval
+        {
+            if self.deciding.as_ref() == Some(&approval.id) {
+                return Ok(());
+            }
+            if let Some(choice) = self.approval_retry().cloned() {
+                return self.send_decision(choice, false);
+            }
+        }
         // an observer answers no prompt. what only reads waits for an approval,
         // which takes every line but /fork. at a question, a leading space says
         // the line is its reply.
@@ -379,7 +392,7 @@ impl Ui<'_> {
             return self.print("ev: waiting for the session connection; draft kept");
         }
         if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
-            return self.decide_line(approval, text);
+            return self.decide_line(approval, &text);
         }
         if let Some(question) = self.question.clone() {
             return self.answer_line(&question, text);
@@ -392,47 +405,46 @@ impl Ui<'_> {
     }
 
     /// Takes `text` as the decision on the pending approval.
-    fn decide_line(&mut self, approval: String, text: String) -> Result<()> {
-        if self.deciding.as_ref() == Some(&approval) {
-            return Ok(());
-        }
-        let Some(approved) = replies::approval(&text) else {
+    fn decide_line(&mut self, approval: String, text: &str) -> Result<()> {
+        let Some(approved) = replies::approval(text) else {
             return self.print("ev: answer approval with y or n; your draft is kept");
         };
-        self.send_decision(approval, approved, Some(text))
+        self.send_decision(
+            Decision {
+                approval,
+                approved,
+                ..Decision::default()
+            },
+            true,
+        )
     }
 
-    pub(super) fn send_decision(
-        &mut self,
-        approval: String,
-        approved: bool,
-        draft: Option<String>,
-    ) -> Result<()> {
-        if self.deciding.as_ref() == Some(&approval) {
+    pub(super) fn approval_retry(&self) -> Option<&Decision> {
+        let approval = self.approval.as_ref()?;
+        self.retry_decision
+            .as_ref()
+            .filter(|retry| retry.approval == approval.id)
+    }
+
+    pub(super) fn send_decision(&mut self, decision: Decision, typed: bool) -> Result<()> {
+        if self.deciding.as_ref() == Some(&decision.approval) {
             return Ok(());
         }
-        let typed = draft.is_some();
-        let decision = Decision {
-            approval: approval.clone(),
-            approved,
-            ..Decision::default()
-        };
-        let failure = Failure::Decision {
-            target: approval.clone(),
-            draft,
-        };
+        let target = decision.approval.clone();
+        let failure = Failure::Decision(decision.clone());
         match self.schedule(Lane::Urgent, failure, move |client, id| {
             no_session(client.decide(&id, &decision))
         }) {
             Ok(()) => {
-                self.deciding = Some(approval);
+                self.deciding = Some(target);
+                self.retry_decision = None;
                 // a quick refusal can return to this approval before the next paint.
                 self.decision_attempt += 1;
                 if typed {
                     self.draft.clear();
                 }
             }
-            Err(failure) => self.queue_full("control queue is full; decision kept", failure)?,
+            Err(_) => self.print("ev: control queue is full; decision kept")?,
         }
         Ok(())
     }
