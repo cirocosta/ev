@@ -17,6 +17,8 @@ struct SessionBar: View {
     /// Images the composer is uploading into the draft.
     @State private var uploads = 0
     @State private var planDraft: Composer.PlanDraft?
+    @State private var goalDraft: UUID?
+    @State private var planRequest: UUID?
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     /// Whether the composer has the keyboard.
@@ -25,8 +27,17 @@ struct SessionBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
 
-    private var canTakeBack: Bool {
-        planDraft == nil && Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+    private func canTakeBack(_ item: SessionModel.Outgoing) -> Bool {
+        Self.canRestore(planPending: planRequest != nil, planSelected: planDraft != nil,
+                        goalSelected: goalDraft != nil, restoringPlan: item.planningReceipt != nil,
+                        matchingPlan: item.planningReceipt.map { planDraft == .receipt($0) } == true)
+            && Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+    }
+
+    nonisolated static func canRestore(
+        planPending: Bool, planSelected: Bool, goalSelected: Bool, restoringPlan: Bool, matchingPlan: Bool = false
+    ) -> Bool {
+        !planPending && (!planSelected || matchingPlan) && (!goalSelected || restoringPlan)
     }
 
     var body: some View {
@@ -69,12 +80,13 @@ struct SessionBar: View {
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
                 UnsentRow(
                     item: item,
-                    canEdit: canTakeBack,
+                    canEdit: canTakeBack(item),
                     retry: { model.retry(item) },
                     edit: {
                         // whole, into an empty draft: its images with its words.
-                        guard canTakeBack else { return }
+                        guard canTakeBack(item) else { return }
                         if let taken = model.takeBack(item) {
+                            goalDraft = nil
                             planDraft = taken.planningReceipt.map(Composer.PlanDraft.receipt)
                             draft = taken.text
                             attachments = taken.attachments
@@ -105,6 +117,8 @@ struct SessionBar: View {
                 live: live,
                 draft: $draft,
                 planDraft: $planDraft,
+                aim: $goalDraft,
+                planRequest: $planRequest,
                 attachments: $attachments,
                 pending: $uploads,
                 typing: $typing,

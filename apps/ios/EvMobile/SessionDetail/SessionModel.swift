@@ -94,9 +94,19 @@ final class SessionModel {
 
     var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planning }
     private(set) var planningFeedGeneration = 0
+    private(set) var planningReconnect = 0
 
-    func confirmsPlanning(_ receipt: PlanningReceipt) -> Bool {
-        caughtUp && lineage == receipt.lineage && transcript.cursor >= receipt.sequence && state.planning
+    func reconcilePlanning() {
+        caughtUp = false
+        planningReconnect += 1
+    }
+
+    func planningFeedReplayed(after generation: Int) -> Bool {
+        caughtUp && planningFeedGeneration > generation && lineage != nil
+    }
+
+    func confirmsPlanning(_ receipt: PlanningReceipt, enabled: Bool = true) -> Bool {
+        caughtUp && lineage == receipt.lineage && transcript.cursor >= receipt.sequence && state.planning == enabled
     }
 
     struct Outgoing: Identifiable, Equatable {
@@ -202,13 +212,14 @@ final class SessionModel {
         }
         scheduleInfoRefresh(delay: .zero)
         let mine = beginFollowing()
+        let reconnect = planningReconnect
         // on every way out: an early return is this follower's end too,
         // and a newer follower's is left to it.
         defer { endFollowing(mine) }
         for await element in client.follow(id, after: transcript.cursor, lineage: lineage) {
             // the view came back and follows anew: what this follower
             // still holds of its stream, the new one asked for too.
-            guard mine == follower else { return }
+            guard mine == follower, reconnect == planningReconnect else { return }
             guard case let .events(kept) = element else {
                 receive(element)
                 continue

@@ -124,6 +124,8 @@ private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.Stre
     for seq in 2...10_001 {
         model.receive(try planningFrame(true, seq: UInt64(seq)))
     }
+    #expect(model.transcript.cursor == 10_001)
+    #expect(!model.canSendPlanningDraft)
     #expect(changes.withLock { $0 } == 0)
     model.receive(try planningFrame(true, seq: 10_002))
     #expect(changes.withLock { $0 } == 1)
@@ -133,9 +135,65 @@ private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.Stre
     } onChange: {
         changes.withLock { $0 += 1 }
     }
-    model.receive(try planningFrame(false, seq: 10_003))
+    for seq in 10_003...20_002 {
+        model.receive(try planningFrame(true, seq: UInt64(seq)))
+    }
+    #expect(model.transcript.cursor == 20_002)
+    #expect(model.canSendPlanningDraft)
+    #expect(changes.withLock { $0 } == 1)
+    model.receive(try planningFrame(false, seq: 20_003))
     #expect(changes.withLock { $0 } == 2)
     #expect(!model.canSendPlanningDraft)
+}
+
+@Test func planRecoveryCanReplaceBlankGoalButOrdinaryEditCannot() {
+    #expect(SessionBar.canRestore(planPending: false, planSelected: false, goalSelected: true, restoringPlan: true))
+    #expect(!SessionBar.canRestore(planPending: false, planSelected: false, goalSelected: true, restoringPlan: false))
+    #expect(!SessionBar.canRestore(planPending: true, planSelected: false, goalSelected: true, restoringPlan: true))
+    #expect(!SessionBar.canRestore(planPending: false, planSelected: true, goalSelected: false, restoringPlan: false))
+}
+
+@Test func explicitPlanIntentSurvivesEveryConfirmationOutcome() {
+    let receipt = SessionModel.PlanningReceipt(lineage: "one", sequence: 4)
+    #expect(Composer.planDraft(after: .accepted(receipt), generation: 2) == .receipt(receipt))
+    #expect(Composer.planDraft(after: .notAttempted, generation: 2) == .notAttempted)
+    #expect(Composer.planDraft(after: .refused, generation: 2) == .refused)
+    #expect(Composer.planDraft(after: .unknown, generation: 2) == .unknown(2))
+    #expect(SessionBar.canRestore(planPending: false, planSelected: true, goalSelected: false,
+                                 restoringPlan: true, matchingPlan: true))
+}
+
+@Test func planMenuReceiptCanBeSuperseded() {
+    #expect(Composer.modeWasSuperseded(sameLineage: false, reachedReceipt: false, matchesMode: true))
+    #expect(Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: true, matchesMode: false))
+    #expect(!Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: false, matchesMode: false))
+    #expect(!Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: true, matchesMode: true))
+}
+
+@MainActor
+@Test func unknownPlanWaitsForReplayOnAReplacementJournal() {
+    let model = session(Receipts())
+    model.receive(.named("original"))
+    model.receive(liveFrame())
+    let generation = model.planningFeedGeneration
+    model.reconcilePlanning()
+    #expect(!model.planningFeedReplayed(after: generation))
+    model.receive(.named("replacement"))
+    #expect(!model.planningFeedReplayed(after: generation))
+    model.receive(liveFrame())
+    #expect(model.planningFeedReplayed(after: generation))
+}
+
+@Test func goalChoiceIsDisabledWhilePlanIsPending() {
+    #expect(!Composer.canChooseGoal(planPending: true, settingGoal: false, goalAvailable: true))
+    #expect(Composer.canChooseGoal(planPending: false, settingGoal: false, goalAvailable: true))
+}
+
+@Test func shortcutConsumesOnlyOneStandaloneBoundarySeparator() {
+    #expect(Composer.isShortcutSeparator(" ", afterBareShortcut: true))
+    #expect(!Composer.isShortcutSeparator(" ", afterBareShortcut: false))
+    #expect(!Composer.isShortcutSeparator(" Write notes", afterBareShortcut: true))
+    #expect(!Composer.isShortcutSeparator("  ", afterBareShortcut: true))
 }
 
 @MainActor

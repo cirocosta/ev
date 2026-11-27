@@ -76,10 +76,10 @@ extension SessionModel {
         case unknown
     }
 
-    func confirmPlan() async -> PlanningOutcome {
+    func confirmPlan(_ enabled: Bool = true) async -> PlanningOutcome {
         guard caughtUp, let lineage else { return .notAttempted }
         do {
-            let receipt = try await client.commandReceiptClaiming(id, .setPlanning(true))
+            let receipt = try await client.commandReceiptClaiming(id, .setPlanning(enabled))
             guard let sequence = receipt.seq, sequence > 0, receipt.lineage == lineage else { return .unknown }
             return .accepted(PlanningReceipt(lineage: lineage, sequence: sequence))
         } catch {
