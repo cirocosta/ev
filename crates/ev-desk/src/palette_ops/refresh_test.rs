@@ -141,6 +141,30 @@ struct Fixture {
     per_folder: usize,
 }
 
+#[test]
+fn quit_snapshot_advances_receipt_for_unremembered_arrangement() {
+    let mut fixture = Fixture::new(1);
+    let desk = fixture.desk();
+    let dir = tempfile::tempdir().unwrap();
+    let (persist, _) =
+        crate::persist::Persist::open(crate::record::Records::new(dir.path())).unwrap();
+    desk.persist = Some(persist);
+    desk.tabs_dirty = false;
+    desk.remember_for_quit();
+    let (previous, result) = desk
+        .persist
+        .as_ref()
+        .unwrap()
+        .flush_handle()
+        .flush_generation();
+    result.unwrap();
+    desk.tabs_dirty = true;
+    desk.remember_for_quit();
+    assert!(!desk.tabs_dirty);
+    assert!(desk.persist.as_ref().unwrap().generation() > previous);
+    drop(desk.persist.take());
+}
+
 impl Fixture {
     fn new(per_folder: usize) -> Self {
         let remote = Arc::new(Remote::default());

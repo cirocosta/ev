@@ -1857,6 +1857,15 @@ impl Desk {
         }
     }
 
+    pub(crate) fn remember_for_quit(&mut self) {
+        self.remember();
+        self.remember_draft();
+        self.remember_layout();
+        if let Some(persist) = &self.persist {
+            persist.files(&self.open_files());
+        }
+    }
+
     fn poll_system_quit(&mut self, host: &mut dyn ev_host::Host) -> bool {
         use std::sync::mpsc::TryRecvError;
         if self.system_quit.is_some() && !host.input_drained() {
@@ -1876,10 +1885,8 @@ impl Desk {
             self.notify("Quit cancelled. Your drafts are still open.".to_owned());
             return true;
         }
-        self.remember_draft();
-        self.remember_layout();
+        self.remember_for_quit();
         if let Some(persist) = &self.persist {
-            persist.files(&self.open_files());
             if self.quit_save.is_some() {
                 return false;
             }
