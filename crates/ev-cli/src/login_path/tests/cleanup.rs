@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn the_first_launch_can_return_while_profile_cleanup_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("login-path");
+    shell(dir.path(), &answer("/go/bin"));
+    let entered = dir.path().join("entered");
+    let release = dir.path().join("release");
+    script(
+        dir.path(),
+        "ps",
+        &format!(
+            "touch '{}'; while [ ! -e '{}' ]; do /bin/sleep 0.01; done; exec /bin/ps \"$@\"",
+            entered.display(),
+            release.display(),
+        ),
+    );
+    std::thread::scope(|scope| {
+        let (child_tx, child_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let root = dir.path();
+        let cache = &cache;
+        scope.spawn(move || {
+            let answer = resolve(cache, AMPLE.answer, |pipe| {
+                let child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "login_path::tests::session_leader",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("EV_LOGIN_PATH_TEST_REFRESH", root)
+                    .stdout(Stdio::null())
+                    .stderr(pipe)
+                    .spawn()
+                    .unwrap();
+                child_tx.send(child).unwrap();
+            });
+            let _ = tx.send(answer);
+        });
+        let mut child = child_rx.recv_timeout(AMPLE.answer).unwrap();
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while !entered.exists() && Instant::now() < timeout {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let early = rx.recv_timeout(Duration::from_secs(3));
+        let held = child.try_wait().unwrap().is_none() && entered.exists();
+        fs::write(&release, b"").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(held);
+        assert_eq!(early.unwrap().as_deref(), Some("/go/bin"));
+    });
+}
+
+#[test]
+fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let utility = script(
+        dir.path(),
+        "kill",
+        &format!("echo $$ > '{}'; kill -STOP $$", pid_file.display()),
+    );
+    let mut job = Command::new("/bin/sleep")
+        .arg("10")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    kill_job(
+        Pid::from_child(&job),
+        start + Duration::from_millis(500),
+        &utility,
+    );
+    let elapsed = start.elapsed();
+    let _ = job.kill();
+    let _ = job.wait();
+    let pid = fs::read_to_string(pid_file).unwrap();
+    let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    assert!(rustix::process::getpgid(Some(pid)).is_err());
+    assert!(elapsed < Duration::from_secs(3));
+}
+
+#[test]
 fn a_finished_profile_needs_one_listing() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("scans");

@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, PipeReader, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -74,10 +74,10 @@ fn resolve(cache: &Path, wait: Duration, refresh: impl FnOnce(Stdio)) -> Option<
         refresh(Stdio::null());
         return Some(login);
     }
-    // the refresh holds this pipe until it is done.
+    // a byte signals that the cache is ready. older helpers close the pipe.
     let (done, held) = io::pipe().ok()?;
     refresh(held.into());
-    finished(done, wait);
+    finished(done.take(1), wait);
     cached(cache)
 }
 
@@ -99,7 +99,7 @@ fn start_refresh(stdout: Stdio) {
     };
     // sh leaves its background job to init and exits at once.
     let _ = Command::new("/bin/sh")
-        .args(["-c", "\"$0\" \"$1\" &"])
+        .args(["-c", "\"$0\" \"$1\" --notify-ready &"])
         .arg(ev)
         .arg(REFRESH)
         .stdin(Stdio::null())
@@ -108,9 +108,8 @@ fn start_refresh(stdout: Stdio) {
         .status();
 }
 
-/// Waits at most `wait` for the refresh that holds the other end of `done`
-/// to end. A refresh that takes longer carries on for the next launch.
-fn finished(mut done: PipeReader, wait: Duration) {
+/// waits until the bounded reader finishes or its caller runs out of time.
+fn finished(mut done: impl Read + Send + 'static, wait: Duration) {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = io::copy(&mut done, &mut io::sink());
@@ -120,7 +119,7 @@ fn finished(mut done: PipeReader, wait: Duration) {
 }
 
 /// Asks the shell again and caches its answer for the next launch.
-pub fn refresh(state: &Path) -> io::Result<()> {
+pub fn refresh(state: &Path, notify: bool) -> io::Result<()> {
     // a session of its own, or no shell at all. the session holds whatever
     // the shell starts, so that all of it can be found and killed, and it
     // has no terminal, where an interactive shell in a background group
@@ -132,17 +131,38 @@ pub fn refresh(state: &Path) -> io::Result<()> {
         return Ok(());
     };
     match known(&shell) {
-        Some(shell) => rewrite(shell, Path::new(PS), &state.join(CACHE), BEHIND),
+        Some(shell) => rewrite(
+            shell,
+            Path::new(PS),
+            &state.join(CACHE),
+            BEHIND,
+            notify.then_some(&mut io::stdout().lock() as &mut dyn Write),
+        ),
         None => Ok(()),
     }
 }
 
 /// Replaces `cache` with the shell's answer. No usable answer leaves the
 /// last one in place.
-fn rewrite(shell: &Path, ps: &Path, cache: &Path, time: Time) -> io::Result<()> {
-    let Some(path) = capture(shell, ps, time) else {
-        return Ok(());
-    };
+fn rewrite(
+    shell: &Path,
+    ps: &Path,
+    cache: &Path,
+    time: Time,
+    ready: Option<&mut dyn Write>,
+) -> io::Result<()> {
+    with_answer(shell, ps, time, |path| {
+        store(cache, path)?;
+        if let Some(out) = ready {
+            // the launcher may already have timed out and closed its pipe.
+            let _ = out.write_all(b"R").and_then(|()| out.flush());
+        }
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
+}
+
+fn store(cache: &Path, path: &str) -> io::Result<()> {
     if let Some(state) = cache.parent() {
         DirBuilder::new()
             .recursive(true)
@@ -175,7 +195,12 @@ fn known(shell: &OsStr) -> Option<&Path> {
 
 /// Asks `shell`, run as a login and interactive shell, for its `PATH`,
 /// within `time`. The refresh also clears jobs it finds in its own session.
-fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
+fn with_answer<T>(
+    shell: &Path,
+    ps: &Path,
+    time: Time,
+    publish: impl FnOnce(&str) -> T,
+) -> Option<T> {
     // new for each run, so nothing a profile prints passes for one.
     let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
     let mut command = Command::new(shell);
@@ -190,8 +215,9 @@ fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
     let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
     let _ = child.kill();
     let _ = child.wait();
+    let published = path.as_deref().filter(|path| valid(path)).map(publish);
     end_jobs(ps, time.listing);
-    path.filter(|path| valid(path))
+    published
 }
 
 /// Starts `command` with nothing to read, in a process group of its own,
@@ -248,16 +274,16 @@ fn end_jobs(ps: &Path, listing: Duration) {
             if Instant::now() >= deadline {
                 return;
             }
-            kill_job(group, deadline);
+            kill_job(group, deadline, Path::new("/bin/kill"));
         }
     }
 }
 
 // joining the group pins its identity. the kernel refuses to join a group
 // that disappeared or whose ID now belongs to another session.
-fn kill_job(group: Pid, deadline: Instant) {
+fn kill_job(group: Pid, deadline: Instant, program: &Path) {
     let Ok((done, held)) = io::pipe() else { return };
-    let helper = Command::new("/bin/kill")
+    let helper = Command::new(program)
         .args(["-KILL", "0"])
         .env_clear()
         .process_group(group.as_raw_pid())
@@ -387,6 +413,10 @@ mod tests {
         script(dir, "shell", body)
     }
 
+    fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
+        with_answer(shell, ps, time, str::to_owned)
+    }
+
     /// The ps of this system.
     fn ps() -> &'static Path {
         Path::new(PS)
@@ -427,6 +457,19 @@ mod tests {
     #[test]
     #[ignore = "child process fixture invoked by in_session"]
     fn session_leader() {
+        if let Some(root) = std::env::var_os("EV_LOGIN_PATH_TEST_REFRESH") {
+            let root = Path::new(&root);
+            rustix::process::setsid().unwrap();
+            rewrite(
+                &root.join("shell"),
+                &root.join("ps"),
+                &root.join(CACHE),
+                AMPLE,
+                Some(&mut io::stderr().lock()),
+            )
+            .unwrap();
+            return;
+        }
         let Some(shell) = std::env::var_os("EV_LOGIN_PATH_TEST_SHELL") else {
             return;
         };
@@ -747,14 +790,35 @@ mod tests {
         // the state directory of a first launch may not exist yet.
         let state = dir.path().join("state");
         let cache = state.join("login-path");
-        rewrite(&shell(dir.path(), &answer("/go/bin")), ps(), &cache, AMPLE).unwrap();
+        rewrite(
+            &shell(dir.path(), &answer("/go/bin")),
+            ps(),
+            &cache,
+            AMPLE,
+            None,
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/go/bin");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&state), mode(&cache)), (0o700, 0o600));
-        rewrite(&shell(dir.path(), &answer("/opt/bin")), ps(), &cache, AMPLE).unwrap();
+        rewrite(
+            &shell(dir.path(), &answer("/opt/bin")),
+            ps(),
+            &cache,
+            AMPLE,
+            None,
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
         // no usable answer keeps the last one.
-        rewrite(&shell(dir.path(), &answer("bin")), ps(), &cache, AMPLE).unwrap();
+        rewrite(
+            &shell(dir.path(), &answer("bin")),
+            ps(),
+            &cache,
+            AMPLE,
+            None,
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
         // nothing but the cache is left behind.
         assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
@@ -771,7 +835,7 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             shell(&dir, &answer(&answers[index]))
         });
-        rewrite(&shells[0], ps(), &cache, AMPLE).unwrap();
+        rewrite(&shells[0], ps(), &cache, AMPLE, None).unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -781,7 +845,7 @@ mod tests {
                 }
             });
             for round in 1..40 {
-                rewrite(&shells[round % 2], ps(), &cache, AMPLE).unwrap();
+                rewrite(&shells[round % 2], ps(), &cache, AMPLE, None).unwrap();
             }
             done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
