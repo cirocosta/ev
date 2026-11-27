@@ -146,8 +146,15 @@ public enum GitHub {
         public let viewerCanResolve: Bool
         public let viewerCanUnresolve: Bool
 
-        public func desiredState(from resolved: Bool?) -> Bool? {
-            guard !threadId.isEmpty, let resolved else { return nil }
+        fileprivate var validID: Bool {
+            let scalars = threadId.unicodeScalars
+            return threadId.utf8.count <= 1024
+                && scalars.contains { !$0.properties.isWhitespace }
+                && !scalars.contains { $0.properties.generalCategory == .control }
+        }
+
+        public func desiredState(from resolved: Bool?, root: Int) -> Bool? {
+            guard root > 0, validID, let resolved else { return nil }
             return (resolved ? viewerCanUnresolve : viewerCanResolve) ? !resolved : nil
         }
     }
@@ -161,7 +168,8 @@ public enum GitHub {
         }
 
         public init(from decoder: Decoder) throws {
-            wrappedValue = try? ResolutionTarget(from: decoder)
+            let target = try? ResolutionTarget(from: decoder)
+            wrappedValue = target?.validID == true ? target : nil
         }
 
         public func encode(to encoder: Encoder) throws {
