@@ -91,54 +91,75 @@ struct GitHubDestination: View {
 final class GitHubCatalog {
     private(set) var found: [URL: [GitHub.Repository]] = [:]
     @ObservationIgnored private var checked: [URL: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var endpoints: [URL: Endpoint] = [:]
+    @ObservationIgnored private var pending: [URL: Task<Void, Never>] = [:]
+    @ObservationIgnored private let refreshAfter: Duration
+    @ObservationIgnored private let read: @Sendable (EvClient) async throws -> [GitHub.Repository]
 
-    private struct Read: Sendable {
-        let machine: URL
-        let result: Result<[GitHub.Repository], Error>
+    init(
+        refreshAfter: Duration = .seconds(15),
+        read: @escaping @Sendable (EvClient) async throws -> [GitHub.Repository] = {
+            try await $0.githubConnection().repositories
+        }
+    ) {
+        self.refreshAfter = refreshAfter
+        self.read = read
     }
 
     func load(_ machines: [Machine]) async {
-        generation += 1
-        let mine = generation
-        let active = Set(machines.map(\.id))
-        found = found.filter { active.contains($0.key) }
-        checked = checked.filter { active.contains($0.key) }
-        await withTaskGroup(of: Read.self) { pending in
-            for machine in machines where shouldCheck(machine.id) {
-                let (id, client) = (machine.id, machine.client)
-                pending.addTask {
-                    let result: Result<[GitHub.Repository], Error>
-                    do {
-                        result = try await .success(client.githubConnection().repositories)
-                    } catch {
-                        result = .failure(error)
-                    }
-                    return Read(machine: id, result: result)
-                }
+        guard !Task.isCancelled else { return }
+        let previous = endpoints
+        endpoints = Dictionary(
+            machines.map { ($0.id, $0.client.endpoint) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let changed = endpoints != previous
+        for (id, endpoint) in previous where endpoints[id] != endpoint {
+            pending.removeValue(forKey: id)?.cancel()
+            found[id] = nil
+            checked[id] = nil
+        }
+        for machine in machines where pending[machine.id] == nil {
+            // Pairing changes leave the other machines' cache and reads alone.
+            // A later visit with the same pairings still applies the refresh age.
+            if changed ? previous[machine.id] != machine.client.endpoint : shouldCheck(machine.id) {
+                start(machine)
             }
-            for await read in pending {
-                guard !Task.isCancelled, generation == mine else {
-                    pending.cancelAll()
-                    return
-                }
-                switch read.result {
-                case let .success(repositories):
-                    found[read.machine] = repositories
-                    checked[read.machine] = .now
-                case let .failure(error) where GitHub.Retained<GitHub.Page>.loses(error):
-                    found[read.machine] = nil
-                    checked[read.machine] = .now
-                case .failure:
-                    break
-                }
+        }
+        let reads = Array(pending.values)
+        for read in reads {
+            await read.value
+        }
+    }
+
+    private func start(_ machine: Machine) {
+        let (id, client) = (machine.id, machine.client)
+        // A change to SwiftUI's task key only retires affected reads.
+        pending[id] = Task { [weak self, read] in
+            let result: Result<[GitHub.Repository], Error>
+            do {
+                result = try await .success(read(client))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled, let self else { return }
+            pending[id] = nil
+            switch result {
+            case let .success(repositories):
+                found[id] = repositories
+                checked[id] = .now
+            case let .failure(error) where GitHub.Retained<GitHub.Page>.loses(error):
+                found[id] = nil
+                checked[id] = .now
+            case .failure:
+                break
             }
         }
     }
 
     private func shouldCheck(_ machine: URL) -> Bool {
         guard let time = checked[machine] else { return true }
-        return time.duration(to: .now) >= .seconds(15)
+        return time.duration(to: .now) >= refreshAfter
     }
 }
 
