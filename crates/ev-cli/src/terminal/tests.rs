@@ -2067,6 +2067,123 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn a_delayed_input_record_preserves_independently_typed_and_recalled_text() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for scenario in ["typed before failure", "edited back", "parked", "untouched"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.submit("//quit", "steer").unwrap();
+        let id = ui.unconfirmed[0].0.clone();
+        if scenario == "typed before failure" {
+            ui.paste("//quit");
+        }
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: id.clone(),
+                text: "/quit".into(),
+                mode: "steer".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        if scenario == "edited back" {
+            ui.paste("z");
+            ui.key(KeyCode::Backspace.into()).unwrap();
+        } else if scenario == "parked" {
+            ui.key(KeyCode::Up.into()).unwrap();
+        }
+        ui.key(KeyCode::Left.into()).unwrap();
+
+        accepted_input_with_id(&mut ui, &id, "/quit");
+        assert!(ui.retry_input.is_none());
+        if scenario == "untouched" {
+            assert_eq!(&*ui.draft, "");
+        } else {
+            ui.paste("!");
+            assert_eq!(&*ui.draft, "//qui!t", "{scenario}");
+        }
+        if scenario == "parked" {
+            ui.key(KeyCode::Down.into()).unwrap();
+            assert_eq!(&*ui.draft, "");
+        }
+    }
+}
+
+#[test]
+fn settling_an_input_preserves_the_selected_search_match() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("needle oldest");
+    ui.remember("needle newest");
+    ui.submit("other", "queue").unwrap();
+    let id = ui.unconfirmed[0].0.clone();
+    ui.failed(
+        &Error::Message("response lost".into()),
+        Failure::Input(Box::new(Input {
+            id: id.clone(),
+            text: "other".into(),
+            ..Input::default()
+        })),
+    )
+    .unwrap();
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("needle");
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert!(ui.status(80).contains("needle oldest"));
+
+    accepted_input_with_id(&mut ui, &id, "other");
+    ui.key(KeyCode::Enter.into()).unwrap();
+    assert_eq!(&*ui.draft, "needle oldest");
+}
+
+#[test]
+fn an_enter_read_for_a_cleared_search_hit_cannot_accept_its_replacement() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("needle earlier");
+    ui.remember("saved row");
+    ui.submit("needle recovery", "queue").unwrap();
+    let id = ui.unconfirmed[0].0.clone();
+    ui.recall(1);
+    ui.draft.clear();
+    ui.failed(
+        &Error::Message("response lost".into()),
+        Failure::Input(Box::new(Input {
+            id: id.clone(),
+            text: "needle recovery".into(),
+            ..Input::default()
+        })),
+    )
+    .unwrap();
+    ui.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    ui.paste("needle");
+    ui.key(KeyCode::Up.into()).unwrap();
+    let before = ui.paint_prompt();
+    assert_eq!(ui.status(80), "match: needle recovery");
+
+    accepted_input_with_id(&mut ui, &id, "needle recovery");
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert!(
+        ui.search.is_some(),
+        "accepted before the replacement was painted"
+    );
+    let after = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert!(ui.search.is_some(), "accepted a key read for the old match");
+    ui.key_read(KeyCode::Enter.into(), after).unwrap();
+    assert_eq!(ui.recalled, 2, "fresh Enter accepts the latest match");
+    assert_eq!(&*ui.draft, "needle recovery");
+}
+
+#[test]
 fn a_full_replay_never_restores_a_previous_journals_discard() {
     let app = test_app();
     for (incarnation, discard_before_live, draft) in [
@@ -2123,6 +2240,8 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
     let app = test_app();
     for recorded in [false, true] {
         let mut ui = test_ui(&app);
+        let (reports, _finished) = mpsc::sync_channel(4);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
         ui.live = true;
         ui.submit("notes", "queue").unwrap();
         let id = ui.unconfirmed[0].0.clone();
@@ -2535,7 +2654,9 @@ fn a_replayed_replacement_question_releases_the_attempt_behind_a_parked_draft() 
     ui.receive(failed).unwrap();
     ui.key(KeyCode::Up.into()).unwrap();
     let parked = ui.history.len();
-    let original = ui.edits[&parked].recovered_reply.clone().unwrap();
+    let Some(Recovery::Reply(original)) = ui.edits[&parked].recovery.clone() else {
+        panic!("expected parked reply");
+    };
     assert!(original.upgrade().is_some());
     ui.update(Update::Follow(Signal::Reset)).unwrap();
     replay_question(&mut ui, "replacement");

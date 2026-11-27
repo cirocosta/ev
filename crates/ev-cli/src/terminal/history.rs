@@ -1,13 +1,15 @@
 //! Search the same client-local inputs that Up and Down recall.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{Draft, Reconnect, Ui};
+use super::{Draft, Reconnect, Recovery, Ui};
 
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) query: Draft,
     // a small window around the match, so streamed redraws never rescan history.
     hit: Option<(usize, Draft)>,
+    // a journal update can replace the result while Enter is in the input queue.
+    pub(super) accept_since: u64,
 }
 
 impl Search {
@@ -151,9 +153,38 @@ impl Ui<'_> {
         }
     }
 
+    /// A recovery can be parked on a different history row from the visible draft.
+    pub(super) fn settle_recovery(&mut self, matches: impl Fn(&Recovery) -> bool, clear: bool) {
+        let had_text = !self.draft.is_empty();
+        let selected = self
+            .search
+            .as_ref()
+            .and_then(|s| s.hit.as_ref())
+            .map(|(row, _)| *row);
+        let mut selection_cleared = false;
+        let drafts = std::iter::once((self.recalled, &mut self.draft))
+            .chain(self.edits.iter_mut().map(|(&row, draft)| (row, draft)));
+        for (row, draft) in drafts {
+            if draft.recovery.as_ref().is_some_and(&matches) {
+                draft.recovery = None;
+                if clear {
+                    draft.clear();
+                    selection_cleared |= selected == Some(row);
+                }
+            }
+        }
+        if had_text && self.draft.is_empty() && self.search.is_none() {
+            self.painted_prompt.draft_changed();
+        }
+        if selection_cleared {
+            self.refresh_search();
+        }
+    }
+
     pub(super) fn refresh_search(&mut self) {
         if let Some(mut search) = self.search.take() {
             search.latest(self);
+            search.accept_since = self.painted_prompt.draft_changed();
             self.search = Some(search);
         }
     }
