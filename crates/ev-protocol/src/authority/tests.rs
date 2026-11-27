@@ -1487,6 +1487,56 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
 }
 
 #[test]
+fn creation_witness_binds_readiness_on_both_replay_paths() {
+    let id = "a".repeat(32);
+    let incarnation = "b".repeat(32);
+    let handle = "c".repeat(32);
+    let cwd = format!("/state/volumes/live/{handle}/data");
+    let commit = "d".repeat(40);
+    let source = "https://example.com/app.git";
+    let witness = json!({"version":1,"incarnation":incarnation,"handle":handle,
+        "generation":"e".repeat(32),"input":"api","source":source,"commit":commit,
+        "tree":"f".repeat(40),"baseline":"0".repeat(64)});
+    for text_path in [false, true] {
+        let mut state = AuthoritativeState::default();
+        let replay = |state: &mut AuthoritativeState, record: &Value| {
+            if text_path {
+                let line = record.to_string();
+                state
+                    .apply_text(&line, &bytes::Bytes::from(format!("{line}\n")))
+                    .map(|_| ())
+            } else {
+                state.apply(record).map(|_| ())
+            }
+        };
+        let header = event(
+            &state,
+            "session",
+            "session",
+            json!({"id":id,"incarnation":incarnation,"cwd":cwd,
+            "volume":{"handle":handle,"request_hash":"1".repeat(64),
+            "inputs":[{"name":"api","repository":source,"branch":"main","commit":commit}]}}),
+        );
+        replay(&mut state, &header).unwrap();
+        let mut ready = event(
+            &state,
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":id,"path":cwd,"creation_witness":witness}),
+        );
+        ready["workspace_ready"]["creation_witness"]["incarnation"] = json!(id);
+        assert!(replay(&mut state, &ready).is_err());
+        assert!(!state.workspace_ready());
+        ready["workspace_ready"]["creation_witness"] = witness.clone();
+        replay(&mut state, &ready).unwrap();
+        assert_eq!(
+            state.workspace.as_ref().unwrap()["creation_witness"],
+            witness
+        );
+    }
+}
+
+#[test]
 fn workspace_is_fenced_until_pinned_binding_is_ready() {
     let mut s = AuthoritativeState::default();
     let id = "a".repeat(32);

@@ -26,6 +26,48 @@ fn staged(volumes: &Volumes) -> Staged {
     staged
 }
 
+#[test]
+fn creation_witness_is_local_and_does_not_survive_recreation() {
+    use ev_protocol::volume_witness::VolumeWitness;
+    let (dir, volumes) = store();
+    let spec = spec();
+    let Stage::Staged(mut stage) = volumes.stage(&spec).unwrap() else {
+        panic!("fresh stage")
+    };
+    let witness = VolumeWitness {
+        version: 1,
+        incarnation: "a".repeat(32),
+        handle: spec.handle.clone(),
+        generation: Volumes::new_handle().unwrap(),
+        input: "app".into(),
+        source: "https://example.com/app.git".into(),
+        commit: "b".repeat(40),
+        tree: "c".repeat(40),
+        baseline: "d".repeat(64),
+    };
+    stage.record_creation_witness(witness.clone()).unwrap();
+    let published = stage.publish().unwrap();
+    assert!(
+        serde_json::to_value(&published)
+            .unwrap()
+            .get("creation_witness")
+            .is_none()
+    );
+    let reopened = Volumes::open(&volumes.root).unwrap();
+    assert_eq!(
+        Volumes::inspect(&reopened.root, &spec.handle)
+            .unwrap()
+            .unwrap()
+            .creation_witness(),
+        Some(&witness)
+    );
+    let alias = dir.path().join("alias");
+    symlink(dir.path(), &alias).unwrap();
+    assert!(Volumes::inspect(&alias.join("volumes"), &spec.handle).is_err());
+    reopened.retire(&spec.handle).unwrap().remove().unwrap();
+    assert!(reopened.create(&spec).unwrap().creation_witness().is_none());
+}
+
 fn mode(path: &Path) -> u32 {
     stdfs::symlink_metadata(path).unwrap().mode() & 0o7777
 }

@@ -89,6 +89,60 @@ impl Manager {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(dirty_as_conflict)
     }
 
+    /// Check creation provenance without loading or claiming a session.
+    pub fn volume_witness_status(&self, info: &Value) -> &'static str {
+        let handle = text(&info["volume"], "handle");
+        let incarnation = text(info, "incarnation");
+        let id = text(info, "id");
+        if handle.is_empty() || !valid_id(id) || !valid_id(incarnation) {
+            return "unwitnessed";
+        }
+        let Ok(state) = self
+            .capture_lifecycle(id)
+            .and_then(|events| validate_history(&events))
+        else {
+            return "mismatch";
+        };
+        if text(&state.session, "incarnation") != incarnation
+            || text(&state.session["volume"], "handle") != handle
+        {
+            return "mismatch";
+        }
+        let Some(witness) = state
+            .workspace
+            .as_ref()
+            .and_then(|w| w.get("creation_witness"))
+        else {
+            return "unwitnessed";
+        };
+        let Ok(expected) =
+            serde_json::from_value::<ev_protocol::volume_witness::VolumeWitness>(witness.clone())
+        else {
+            return "mismatch";
+        };
+        let Ok(root) = self.state_directory().map(|dir| dir.join("volumes")) else {
+            return "mismatch";
+        };
+        // Read metadata without creating store directories or taking a writer lock.
+        if ev_store::volume::Volumes::inspect(&root, handle)
+            .ok()
+            .flatten()
+            .is_some_and(|volume| {
+                volume
+                    .labels
+                    .get("session")
+                    .is_some_and(|label| label == id)
+                    && !volume.labels.contains_key("origin")
+                    && volume.path == Path::new(text(info, "cwd"))
+                    && volume.creation_witness() == Some(&expected)
+            })
+        {
+            "witnessed"
+        } else {
+            "mismatch"
+        }
+    }
+
     /// Create a session from inputs; `progress` hears each slow step. With
     /// `listed_only`, as for a network caller, a pod must run in a pool
     /// that the server's settings list.
@@ -581,6 +635,7 @@ impl Manager {
                 labels: BTreeMap::from([("session".to_owned(), id.to_owned())]),
             })
             .map_err(dirty_as_conflict)?;
+        let mut creation_witness = None;
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
@@ -666,6 +721,12 @@ impl Manager {
             if cancelled() {
                 return Err(SessionError::unavailable("volume composition cancelled"));
             }
+            creation_witness = witness::capture(&staged.data(), description, &spec);
+            if let Some(witness) = &creation_witness {
+                staged
+                    .record_creation_witness(witness.clone())
+                    .map_err(dirty_as_conflict)?;
+            }
             staged.publish().map_err(dirty_as_conflict)?;
         }
         let pod_uid = match crate::pods::session_pod(description) {
@@ -688,6 +749,9 @@ impl Manager {
             "workspace_ready",
             {
                 let mut ready = json!({"id":id,"path":cwd,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
+                if let Some(witness) = creation_witness {
+                    ready["creation_witness"] = json!(witness);
+                }
                 if !pod_uid.is_empty() {
                     ready["pod_uid"] = json!(pod_uid);
                 }
@@ -959,6 +1023,7 @@ mod capture;
 mod pull;
 #[cfg(test)]
 mod tests;
+mod witness;
 
 #[cfg(test)]
 thread_local! {

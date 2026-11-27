@@ -83,6 +83,7 @@ pub mod coordination;
 pub mod git_review;
 pub mod github_pulls;
 mod jitter;
+pub mod volume_witness;
 pub use jitter::Jitter;
 pub mod machine;
 pub mod model;

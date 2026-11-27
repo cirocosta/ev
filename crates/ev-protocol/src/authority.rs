@@ -944,6 +944,30 @@ impl AuthoritativeState {
             .ok_or("workspace transition requires pending managed intent")?;
         let w = &self.session["workspace"];
         let p = payload(raw, &e.kind)?;
+        if e.kind == "workspace_ready"
+            && let Some(raw_witness) = p.get("creation_witness")
+        {
+            let volume = &self.session["volume"];
+            let witness: crate::volume_witness::VolumeWitness =
+                serde_json::from_value(raw_witness.clone())
+                    .map_err(|_| "invalid volume creation witness")?;
+            let [input] = volume["inputs"].as_array().map_or(&[][..], Vec::as_slice) else {
+                return Err("volume creation witness requires one input".into());
+            };
+            if !self.session["pod"].is_null()
+                || !self.session["parent"].is_null()
+                || !witness.valid_for(text(&self.session, "incarnation"), text(volume, "handle"))
+                || witness.input != text(input, "name")
+                || crate::volume_witness::canonical_source(text(input, "repository")).as_deref()
+                    != Some(witness.source.as_str())
+                || witness.commit != text(input, "commit")
+                || ["directory", "pull_request", "volume"]
+                    .iter()
+                    .any(|key| !text(input, key).is_empty())
+            {
+                return Err("volume creation witness does not match the session input".into());
+            }
+        }
         if present(&self.session, "volume") && e.kind == "workspace_ready" {
             if text(p, "id") != text(&self.session, "id")
                 || text(p, "path") != text(&self.session, "cwd")
@@ -1336,6 +1360,9 @@ impl AuthoritativeState {
                 let w = self.workspace.as_mut().expect("validated managed intent");
                 w["ready"] = json!(true);
                 w["error"] = Value::Null;
+                if let Some(witness) = raw["workspace_ready"].get("creation_witness") {
+                    w["creation_witness"] = witness.clone();
+                }
                 for field in ["instructions", "instruction_sources", "skills"] {
                     self.session[field] = raw["workspace_ready"][field].clone();
                 }

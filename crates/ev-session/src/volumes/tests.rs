@@ -60,6 +60,34 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn git_creation_baseline_includes_ignored_files_and_declines_external_git_data() {
+    let fixture = Fixture::new();
+    let description = json!({"incarnation":new_id()});
+    let commit = git(&fixture.source, &["rev-parse", "HEAD"]);
+    let volume = SessionVolume {
+        handle: new_id(), request_hash: "a".repeat(64),
+        inputs: vec![serde_json::from_value(json!({"name":"app","repository":"https://example.com/app.git","branch":"main","commit":commit})).unwrap()],
+    };
+    let capture = || witness::capture(&fixture.root, &description, &volume);
+    let before = capture().unwrap();
+    assert_eq!(
+        before.tree,
+        git(&fixture.source, &["rev-parse", "HEAD^{tree}"])
+    );
+    assert_eq!(before.baseline, capture().unwrap().baseline);
+    fs::write(fixture.source.join(".git/info/exclude"), "scratch\n").unwrap();
+    let ignored = capture().unwrap();
+    fs::write(fixture.source.join("scratch"), "local bytes").unwrap();
+    assert_ne!(ignored.baseline, capture().unwrap().baseline);
+    fs::write(
+        fixture.source.join(".git/objects/info/alternates"),
+        "/elsewhere\n",
+    )
+    .unwrap();
+    assert!(capture().is_none());
+}
+
 fn git(directory: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(directory)
@@ -165,6 +193,65 @@ fn new_root_inputs_are_refused_before_any_acquisition() {
     );
     assert!(!fixture.root.join("managed").exists());
     assert_eq!(fixture.manager.list().unwrap(), Vec::<Value>::new());
+}
+
+#[test]
+fn published_witness_without_ready_is_not_adopted_after_restart() {
+    let mut fixture = Fixture::new();
+    let id = new_id();
+    let handle = new_id();
+    let store = fixture.manager.volume_store().unwrap();
+    let path = store.path(&handle);
+    let inputs = json!([{"name":"app","repository":"https://example.com/app.git","branch":"main","commit":git(&fixture.source,&["rev-parse","HEAD"])}]);
+    let raw = json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+    let request: Request = serde_json::from_value(raw.clone()).unwrap();
+    let volume = SessionVolume {
+        handle: handle.clone(),
+        request_hash: request.identity_hash(false).unwrap(),
+        inputs: request.inputs.clone(),
+    };
+    let session = fixture.manager.create_raw(json!({"id":id,"cwd":path,"volume":volume,"settings":fixture.manager.project_settings(&request.settings).unwrap()}),Vec::new()).unwrap();
+    let description = lock(&session.inner).state.session.clone();
+    let Stage::Staged(mut stage) = store
+        .stage(&Spec {
+            handle: handle.clone(),
+            labels: BTreeMap::from([("session".into(), id.clone())]),
+        })
+        .unwrap()
+    else {
+        panic!("fresh stage")
+    };
+    let checkout = stage.data().join("app");
+    git(
+        &stage.data(),
+        &[
+            "clone",
+            "--no-local",
+            fixture.source.to_str().unwrap(),
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let witness = witness::capture(&stage.data(), &description, &volume).unwrap();
+    stage.record_creation_witness(witness.clone()).unwrap();
+    stage.publish().unwrap();
+    drop(session);
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    let retried = fixture
+        .manager
+        .create_volumes(raw, Vec::new(), false, &CancellationToken::new(), &|_| {})
+        .unwrap();
+    assert!(lock(&retried.inner).state.workspace_ready());
+    assert_eq!(
+        fixture.manager.volume_witness_status(&retried.info()),
+        "unwitnessed"
+    );
+    assert_eq!(
+        store.get(&handle).unwrap().unwrap().creation_witness(),
+        Some(&witness)
+    );
 }
 
 #[test]

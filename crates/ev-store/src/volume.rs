@@ -52,9 +52,25 @@ pub struct Volume {
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
     pub created: String,
+    #[serde(skip)]
+    witness: Option<ev_protocol::volume_witness::VolumeWitness>,
     /// Where the data lives; derived from the store root, never stored.
     #[serde(skip)]
     pub path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VolumeMetadata<V> {
+    #[serde(flatten)]
+    volume: V,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creation_witness: Option<serde_json::Value>,
+}
+
+impl Volume {
+    pub fn creation_witness(&self) -> Option<&ev_protocol::volume_witness::VolumeWitness> {
+        self.witness.as_ref()
+    }
 }
 
 /// What to create. Staging a live handle again with the same labels returns
@@ -111,6 +127,22 @@ impl Volumes {
     /// Where a live volume's data is.
     pub fn path(&self, handle: &str) -> PathBuf {
         self.root.join("live").join(handle).join("data")
+    }
+
+    /// Read existing metadata without initializing a store.
+    pub fn inspect(root: &Path, handle: &str) -> Result<Option<Volume>> {
+        check_handle(handle)?;
+        if stdfs::canonicalize(root)? != root {
+            return Err(invalid("noncanonical volume store root"));
+        }
+        let live = root.join("live");
+        let directory = live.join(handle);
+        for path in [root, &live, &directory, &directory.join("data")] {
+            if !stdfs::symlink_metadata(path)?.is_dir() {
+                return Err(invalid("invalid live volume directory"));
+            }
+        }
+        Self::read(&directory)
     }
 
     pub fn get(&self, handle: &str) -> Result<Option<Volume>> {
@@ -228,6 +260,7 @@ impl Volumes {
                 copy: Copy::None,
                 labels: spec.labels.clone(),
                 created: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                witness: None,
                 path: self.path(&spec.handle),
             },
             copier: Copier::default(),
@@ -313,7 +346,13 @@ impl Volumes {
     fn read(directory: &Path) -> Result<Option<Volume>> {
         match fs::read(&directory.join(METADATA), 1 << 20) {
             Ok(bytes) => {
-                let mut volume: Volume = serde_json::from_slice(&bytes)?;
+                let metadata: VolumeMetadata<Volume> = serde_json::from_slice(&bytes)?;
+                let mut volume = metadata.volume;
+                volume.witness = metadata.creation_witness.and_then(|value| {
+                    serde_json::from_value::<ev_protocol::volume_witness::VolumeWitness>(value)
+                        .ok()
+                        .filter(|w| w.valid_for(&w.incarnation, &volume.handle))
+                });
                 volume.path = directory.join("data");
                 Ok(Some(volume))
             }
@@ -497,6 +536,19 @@ pub struct Staged {
 }
 
 impl Staged {
+    pub fn record_creation_witness(
+        &mut self,
+        witness: ev_protocol::volume_witness::VolumeWitness,
+    ) -> Result<()> {
+        if self.volume.witness.is_some()
+            || !witness.valid_for(&witness.incarnation, &self.volume.handle)
+        {
+            return Err(invalid("invalid volume creation witness"));
+        }
+        self.volume.witness = Some(witness);
+        Ok(())
+    }
+
     pub fn data(&self) -> PathBuf {
         self.init.join("data")
     }
@@ -565,7 +617,15 @@ impl Staged {
         let data = self.data();
         fs::replace(
             &self.init.join(METADATA),
-            &serde_json::to_vec_pretty(&self.volume)?,
+            &serde_json::to_vec_pretty(&VolumeMetadata {
+                volume: &self.volume,
+                creation_witness: self
+                    .volume
+                    .witness
+                    .as_ref()
+                    .map(serde_json::to_value)
+                    .transpose()?,
+            })?,
         )?;
         sync_all(&data)?;
         let live = self.store.root.join("live").join(&self.volume.handle);
