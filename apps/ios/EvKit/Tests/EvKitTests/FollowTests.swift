@@ -9,6 +9,38 @@ private func record(_ seq: UInt64) -> String {
     #"{"seq":\#(seq),"type":"turn.start","turn_start":{"id":"t\#(seq)"}}"#
 }
 
+@Test func unicodeLineSeparatorsInsideAnEventDoNotSplitItsRecord() async {
+    let text = "next\u{85}line\u{2028}new\u{2029}paragraph"
+    let input = #"{"seq":2,"type":"input","input":{"text":"\#(text)"}}"#
+    let body = Data("\(record(1))\r\n\r\n\(input)\n\(record(3))\r\n\(live)".utf8)
+    let client = ServerStub.client { n, _ in
+        guard n < 3 else { return ServerStub.Answer(status: 404) }
+        return ServerStub.Answer(body: body)
+    }
+    var seqs: [UInt64] = []
+    var receivedText: String?
+    var caughtUp = false
+    var disconnected = false
+    for await element in client.follow("s") {
+        if case .disconnected = element {
+            disconnected = true
+        }
+        guard case let .event(event) = element else { continue }
+        if case .live = event.payload {
+            caughtUp = true
+            break
+        }
+        seqs.append(event.seq)
+        if case let .input(input) = event.payload {
+            receivedText = input.text
+        }
+    }
+    #expect(caughtUp)
+    #expect(seqs == [1, 2, 3])
+    #expect(receivedText == text)
+    #expect(!disconnected)
+}
+
 /// Opens a session as a view does, from a launch that holds nothing in
 /// memory: follows it until the replay is in. The server's first answer
 /// is `lines` then `live`, after `arrived` ran. Gives the records

@@ -6,16 +6,15 @@ use std::sync::{
 };
 
 use ev_client::SessionInfo;
-use ev_protocol::Input;
+use ev_protocol::{Answer, Input};
 
 use super::{Envelope, Update};
 use crate::Result;
 
-/// A failed reply, kept until its acknowledgement arrives.
-pub(super) struct RetryDraft {
-    /// The approval or question it answers.
-    pub target: String,
-    pub draft: String,
+/// The original final spelling is available until a failure returns it to the composer.
+pub(super) struct PendingReply {
+    pub answer: Arc<Answer>,
+    pub draft: Option<String>,
 }
 pub(super) enum Failure {
     Report,
@@ -23,7 +22,7 @@ pub(super) enum Failure {
     Transition,
     Decision(ev_protocol::Decision),
     Input(Box<Input>),
-    Reply(RetryDraft),
+    Reply(Arc<Answer>),
     /// A fork attempt; set when the server refused the fork itself, so
     /// no fork has the attempt's identity.
     Fork(Arc<AtomicBool>),
