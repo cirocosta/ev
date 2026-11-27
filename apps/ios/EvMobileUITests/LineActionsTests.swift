@@ -187,21 +187,23 @@ final class LineActionsTests: XCTestCase {
         XCTAssertTrue(previous.isHittable)
         XCTAssertFalse(currentText.exists)
         XCTAssertFalse(previousText.exists)
+        let collapsedPreviousFrame = previous.frame
         keepScreen("renamed-ax5-landscape-details")
         current.tap()
         XCTAssertTrue(currentText.waitForExistence(timeout: 5))
         current.tap()
-        previous.tap()
         XCTAssertFalse(currentText.exists)
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            previous.isHittable && abs(previous.frame.minY - collapsedPreviousFrame.minY) < 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+        previous.tap()
         XCTAssertTrue(previousText.waitForExistence(timeout: 5))
         previous.tap()
-        UIPasteboard.general.items = []
-        previous.press(forDuration: 0.8)
-        let copy = app.buttons["Copy Path"].firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        copy.tap()
-        XCTAssertTrue(UIPasteboard.general.hasStrings)
-        app.buttons["Close"].tap()
+        checkCopiedPath(currentPath, from: current, in: app)
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.tap()
+        checkCopiedPath(previousPath, from: previous, in: app)
         XCTAssertEqual(renamed.value as? String, "Shown")
         app.buttons["Jump to File"].tap()
         app.buttons["parse.rs"].tap()
@@ -214,6 +216,29 @@ final class LineActionsTests: XCTestCase {
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.47))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
         keepScreen("renamed-ax5-landscape-after-hunk")
+    }
+
+    private func checkCopiedPath(_ path: String, from row: XCUIElement, in app: XCUIApplication) {
+        UIPasteboard.general.items = []
+        row.press(forDuration: 0.8)
+        let copy = app.buttons["Copy Path"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        app.buttons["Close"].tap()
+
+        // The runner cannot read another app's pasteboard. Paste in ev,
+        // where the copy originated, without sending the comment.
+        app.buttons["line-comment"].tap()
+        let editor = app.textViews["composer-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.press(forDuration: 1)
+        let paste = app.menuItems["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual(editor.value as? String, path)
+        editor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: path.count))
+        app.buttons["Close"].tap()
     }
 
     private func keepScreen(_ name: String) {
