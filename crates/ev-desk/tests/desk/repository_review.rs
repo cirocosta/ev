@@ -734,6 +734,7 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
     }
 
     fn copy_first_word(rig: &mut Rig, expected: &str) {
+        rig.key(Key::Home, Modifiers::NONE, code::HOME);
         rig.click_label("Jump to file");
         rig.click_label("shared.txt");
         let viewport = rig
@@ -902,6 +903,65 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
     assert!(rig.rect_of("1 of 1").is_some());
     copy_first_word(&mut rig, "FromFinal");
     assert_eq!(bus.git.lock().unwrap().len(), 11);
+
+    // A different Trees value clears a Walk's patches. Use two real readers
+    // instead: retain this Walk and open its commit in a separate Pinned tab.
+    let walk = rig.desk().views().shown.unwrap();
+    let viewport_y = |rig: &Rig| rig.rect_of("Copy full commit SHA ddddddd").unwrap().1;
+    let walk_y = viewport_y(&rig);
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    rig.click_label("Open as tab");
+    wait_for(&mut rig, &bus, 12);
+    answer(&bus, 11, Answer::Commit(latest));
+    wait_for(&mut rig, &bus, 13);
+    answer(&bus, 12, files());
+    wait_for(&mut rig, &bus, 14);
+    draw_reply(&mut rig, &bus, 13, patch("FromPinned"));
+    copy_first_word(&mut rig, "FromPinned");
+    let pinned = rig.desk().views().shown.unwrap();
+    assert_ne!(pinned, walk);
+
+    // Revisit the loaded Walk and establish its own shown selection and offset.
+    rig.desk().show_view(walk);
+    rig.nudge();
+    copy_first_word(&mut rig, "FromFinal");
+    assert_eq!(viewport_y(&rig), walk_y);
+    rig.desk().show_view(pinned);
+    rig.nudge();
+    copy_first_word(&mut rig, "FromPinned");
+
+    rig.script.host_mut().clipboard = None;
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char('c'))
+            .with_code(code::C)
+            .with_modifiers(Modifiers::META),
+    ));
+    rig.send(Event::Scroll(
+        ev_host::Scroll::new((0.0, -400.0), ev_host::ScrollUnit::Pixels)
+            .with_position((1000.0, 300.0)),
+    ));
+    let frame = rig.frames();
+    rig.desk().show_view(walk);
+    rig.script.wake_pending();
+    assert!(rig.script.frame_now(rig.window));
+    assert_eq!(rig.frames(), frame + 1);
+    assert_eq!(rig.desk().views().shown, Some(walk));
+    assert_eq!(
+        rig.script.host().clipboard,
+        None,
+        "old Copy must not read the Walk selection"
+    );
+    assert_eq!(
+        viewport_y(&rig),
+        walk_y,
+        "old wheel must not advance the Walk"
+    );
+    assert_eq!(
+        bus.git.lock().unwrap().len(),
+        14,
+        "the Walk patch was already loaded"
+    );
+    copy_first_word(&mut rig, "FromFinal");
 }
 
 #[test]
