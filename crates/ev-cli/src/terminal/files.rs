@@ -22,7 +22,7 @@ impl Ui<'_> {
     pub(super) fn list_edits(&mut self, command: &str, all: bool) -> crate::Result<()> {
         let cwd = self.session.cwd.clone();
         self.read_files(command, move |client, id| {
-            Ok(edits(&cwd, client.changes(id)?, all))
+            Ok(edits(&cwd, client.changes_summary(id)?, all))
         })
     }
 
@@ -69,7 +69,7 @@ fn edits(cwd: &str, mut files: Vec<FileChange>, all: bool) -> String {
         push_escaped(&mut text, path);
         let noun = if file.edits == 1 { "edit" } else { "edits" };
         let _ = write!(text, "  {} {noun}", file.edits);
-        if file.net.is_some() {
+        if file.net_available.unwrap_or(file.net.is_some()) {
             let _ = write!(text, "  +{} -{}", file.added, file.removed);
         } else {
             text.push_str("  net unavailable");
@@ -152,7 +152,9 @@ mod tests {
             {"path":"/work/unchanged","edits":2,"net":{}},
             {"path":"/work-sibling/bad\n\u{1b}","edits":1,"added":99,"removed":42,
              "note":"Missing baseline.\nNext line."},
-            {"path":"/work/../outside","edits":1,"net":{}}
+            {"path":"/work/../outside","edits":1,"net":{}},
+            {"path":"/work/summary","edits":2,"net_available":true,"added":0,"removed":0},
+            {"path":"/work/missing","edits":1,"net_available":false,"added":99}
         ]))
         .unwrap();
         assert_eq!(
@@ -165,6 +167,8 @@ mod tests {
                 r"/work-sibling/bad\n\u{1b}  1 edit  net unavailable",
                 r"  Missing baseline.\nNext line.",
                 "/work/../outside  1 edit  +0 -0",
+                "summary  2 edits  +0 -0",
+                "missing  1 edit  net unavailable",
             ]
             .join("\n")
         );

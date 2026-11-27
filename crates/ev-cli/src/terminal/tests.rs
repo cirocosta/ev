@@ -1816,13 +1816,21 @@ fn held_file_search(switch: bool) {
 #[test]
 fn an_observer_lists_edits_without_taking_control() {
     let body = r#"{"files":[{"path":"/only/on/server/changed.rs","edits":2,"net":{"hunks":[{"lines":["+patch content"]}]},"added":3,"removed":1}]}"#;
-    let text = held_workspace_read("/edits", "changes", body, false).unwrap();
+    let text = held_workspace_read("/edits", "changes?view=summary", body, false).unwrap();
     assert_eq!(text, "Recorded file edits\nchanged.rs  2 edits  +3 -1");
 }
 
 #[test]
 fn a_held_edits_listing_cannot_print_in_the_next_session() {
-    assert!(held_workspace_read("/edits --all", "changes", r#"{"files":[]}"#, true).is_none());
+    assert!(
+        held_workspace_read(
+            "/edits --all",
+            "changes?view=summary",
+            r#"{"files":[]}"#,
+            true
+        )
+        .is_none()
+    );
 }
 
 fn held_workspace_read(command: &str, route: &str, body: &str, switch: bool) -> Option<String> {
