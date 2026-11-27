@@ -107,6 +107,15 @@ def wait(text):
 
 
 def exercise(proc):
+    if scenario == "observe":
+        wait("[observing")
+        os.write(master, b"y\r")
+        wait("draft kept")
+        os.write(master, b"\x03/quit\r")
+        wait("ev resume --observe " + sid)
+        assert proc.wait(timeout=5) == 0
+        assert commands == [], commands
+        return
     if scenario == "loading-help":
         assert history.wait(5)
         wait("loading> ")
@@ -154,7 +163,8 @@ def exercise(proc):
 
 with socketserver.ThreadingUnixStreamServer(root + "/state/ev.sock", Handler) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    proc = subprocess.Popen([binary, "resume", sid], cwd=root, env=env, stdin=slave,
+    args = ["--observe"] if scenario == "observe" else []
+    proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)
     try:
         exercise(proc)
