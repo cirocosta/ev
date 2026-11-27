@@ -277,9 +277,11 @@ impl Voice {
         c.stop();
         c.retry.notify_one();
         let mut state = c.state.lock();
-        c.changed.wait_while_for(&mut state,
+        c.changed.wait_while_for(
+            &mut state,
             |s| s.phase == Phase::Ending && s.message.is_empty(),
-            Duration::from_secs(2));
+            Duration::from_secs(2),
+        );
     }
 
     pub fn control(&self, action: Control) {
