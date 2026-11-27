@@ -879,6 +879,7 @@ impl AuthoritativeState {
                     || !present(&self.session, "volume")
                     || Some(binding) != self.creation_ownership.as_ref()
                     || text(binding, "session_id") != text(&self.session, "id")
+                    || !hex(text(binding, "incarnation"), 32)
                     || text(binding, "incarnation") != text(&self.session, "incarnation")
                     || text(binding, "handle") != text(&self.session["volume"], "handle")
                     || text(binding, "path") != text(&self.session, "cwd")

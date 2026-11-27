@@ -66,7 +66,7 @@ def server(binary, root):
                 proc.wait()
 
 
-def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
+def case(binary, phase, torn, action, fenced, reader=None, candidate=False, held=False):
     sid = "a" * 32
     route = "/v1/sessions/" + sid
     with tempfile.TemporaryDirectory(prefix="ev-reclaim-") as directory:
@@ -101,6 +101,10 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
                 {"seq": len(lines) + 1, "time": stamp, "type": kind, kind: data}
             )
 
+        if held:
+            append(
+                "goal", {"action": "set", "id": "c" * 32, "objective": "held fixture"}
+            )
         choice = {"version": 1, "binding": binding} if fenced else False
         if fenced or action not in ("claim", "mail"):
             append(
@@ -116,7 +120,7 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
         elif action not in ("claim", "mail"):
             append("archive", {"complete": True})
         data = b"".join(json.dumps(line).encode() + b"\n" for line in lines)
-        journal.write_bytes(data + (b'{"type":' if torn else b""))
+
         path = Path(binding["path"])
         (path / "original").write_bytes(b"original workspace bytes")
         tomb = (
@@ -131,7 +135,43 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
                 import shutil
 
                 shutil.rmtree(tomb)
-            path.mkdir(parents=True)
+            donor = "d" * 32
+            volume_route = "/v1/volumes/" + binding["handle"]
+            with server(binary, root) as request:
+                status, body = request(
+                    "POST",
+                    "/v1/volume-sessions",
+                    json.dumps(
+                        {
+                            "id": donor,
+                            "inputs": [],
+                            "settings": {
+                                "provider": "codex",
+                                "model": "m",
+                                "permissions": "ask",
+                            },
+                        }
+                    ),
+                )
+                assert status == 200, (status, body)
+                source = json.loads(body.splitlines()[-1])["result"]
+                (Path(source["cwd"]) / "replacement").write_bytes(
+                    b"replacement generation"
+                )
+                status, body = request("PUT", f"/v1/sessions/{donor}/archive")
+                assert status == 200, (status, body)
+                status, archive = request(
+                    "GET", "/v1/volumes/" + source["volume"]["handle"] + "/archive"
+                )
+                assert status == 200, (status, archive)
+                status, body = request("PUT", volume_route, archive)
+                assert status == 200, (status, body)
+                status, body = request("GET", volume_route)
+                assert (
+                    status == 200 and json.loads(body)["handle"] == binding["handle"]
+                ), (status, body)
+            assert (path.parent / "volume.json").is_file()
+        journal.write_bytes(data + (b'{"type":' if torn else b""))
         companion = hashlib.sha256(b"ev companion\0" + sid.encode()).hexdigest()[:32]
         files = [
             journals / "companions" / (companion + ".jsonl"),
@@ -140,13 +180,14 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
         ]
         for file in files:
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(file.name.encode())
+            if not file.exists():
+                file.write_bytes(file.name.encode())
 
         def snapshot():
             return (
                 {
                     str(file): file.read_bytes()
-                    for base in (path.parent, tomb, journals / (sid + ".blobs"))
+                    for base in (path.parents[2], journals / (sid + ".blobs"))
                     for file in base.rglob("*")
                     if file.is_file()
                 },
@@ -207,8 +248,12 @@ def case(binary, phase, torn, action, fenced, reader=None, candidate=False):
                     body,
                 )
                 assert "creation_ownership" not in json.loads(body)["provisioning"]
+                if held:
+                    assert json.loads(body)["settled"] is False
                 status, body = request(
-                    "GET", route + "/events?after=2", first_record=True
+                    "GET",
+                    route + f"/events?after={3 if held else 2}",
+                    first_record=True,
                 )
                 assert status == 200 and b'"keep_workspace"' in body, (status, body)
                 status, body = request("GET", "/v1/sessions")
@@ -235,6 +280,16 @@ if __name__ == "__main__":
         ("armed", "retired", "reclaimed"), (False, True), ("claim", "mail")
     ):
         case(reader, phase, torn, action, fenced=True, reader=reader, candidate=True)
+    case(
+        reader,
+        "armed",
+        True,
+        "claim",
+        fenced=True,
+        reader=reader,
+        candidate=True,
+        held=True,
+    )
     for action in ("claim", "mail"):
         case(reader, "legacy", False, action, fenced=False, candidate=True)
     for action in ("archive", "delete", "confirm"):

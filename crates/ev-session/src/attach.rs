@@ -323,7 +323,16 @@ impl Manager {
             Err(error) => return Err(error),
         };
         if summary["settled"] != true {
-            return Ok(Err(Reload::Load));
+            // Fenced history can have outstanding work, but this build must
+            // never recover it through a writer. Keep its passive replay.
+            let mut state = crate::AuthoritativeState::default();
+            Journal::fold(&self.path(id), |text, line| {
+                state.apply_text(text, &line)?;
+                Ok(())
+            })?;
+            if state.archive_reclaim.is_none() {
+                return Ok(Err(Reload::Load));
+            }
         }
         self.dormancy.step(id, "described");
         let (changed, watch) = self.watch(id);
