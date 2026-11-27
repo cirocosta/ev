@@ -87,8 +87,7 @@ struct GitHubLabelPicker: View {
             .onChange(of: query) { visibleLimit = Self.visiblePageSize }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(applying)
+                    Button(applying ? "Close" : "Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirmTitle) { Task { await apply() } }
