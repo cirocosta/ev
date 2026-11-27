@@ -534,7 +534,7 @@ impl Manager {
     /// Confirm resource teardown for an existing archive, without changing its
     /// durable review, retention choice, or controller. Ordinary load recovery applies.
     pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
-        self.confirm_archive_cleanup_loaded(&self.get_for_archive_mutation(id)?)
+        self.confirm_archive_cleanup_loaded(&self.get(id)?)
     }
 
     /// Confirm cleanup for the same incarnation whose external owners drained.
@@ -592,7 +592,7 @@ impl Manager {
     }
 
     pub fn archive_with(&self, id: &str, client: &str, archive: ArchiveRequest) -> Result<()> {
-        self.archive_loaded(&self.get_for_archive_mutation(id)?, client, archive, |_| {})
+        self.archive_loaded(&self.get(id)?, client, archive, |_| {})
     }
 
     /// Archive exactly the loaded session, even if its ID is reused.
@@ -785,7 +785,7 @@ impl Manager {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
-        let loaded = match self.get_for_archive_mutation(id) {
+        let loaded = match self.get(id) {
             Ok(session) => Some(session),
             Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
             Err(error) if error.code == ErrorCode::Closed => None,
@@ -799,7 +799,7 @@ impl Manager {
         let session = if let Some(session) = loaded {
             session
         } else {
-            let (journal, state) = match self.open_managed_journal(id, true) {
+            let (journal, state) = match self.open_managed_journal(id) {
                 Ok(opened) => opened,
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),

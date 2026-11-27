@@ -297,7 +297,7 @@ fn nonempty(value: &str) -> Option<&str> {
 }
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
-    let session = call.app.sessions.get_for_archive_mutation(call.param(0))?;
+    let session = call.app.sessions.get(call.param(0))?;
     let request = if call.body.is_empty() {
         ArchiveRequest::default()
     } else {
@@ -319,7 +319,7 @@ fn close_terminals_if_closed(call: &Call, session: &Arc<Session>) {
 }
 /// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
-    let session = call.app.sessions.get_for_archive_mutation(call.param(0))?;
+    let session = call.app.sessions.get(call.param(0))?;
     // a shell still in the workspace can keep its teardown from finishing.
     close_terminals_if_closed(call, &session);
     call.app.sessions.confirm_archive_cleanup_loaded(&session)?;
