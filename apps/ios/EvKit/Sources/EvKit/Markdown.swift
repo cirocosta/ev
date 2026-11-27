@@ -55,9 +55,13 @@ public enum MarkdownBlock: Equatable, Sendable {
     }()
 
     public static func parse(_ source: String) -> [MarkdownBlock] {
+        parse(lines: source.components(separatedBy: "\n")[...], at: 0)
+    }
+
+    static func parse(lines: ArraySlice<String>, at start: Int) -> [MarkdownBlock] {
         var parser = MarkdownParser()
-        var offset = 0
-        for line in source.components(separatedBy: "\n") {
+        var offset = start
+        for line in lines {
             parser.feed(line, at: offset)
             offset += line.utf8.count + 1
         }
@@ -249,54 +253,9 @@ struct MarkdownParser {
     private var quote: [String] = []
     /// Lines that start with a pipe: a table, if the second rules it.
     private var table = TableLines()
-    private var fence: Fence?
+    private var fence: MarkdownFence?
     /// How many lines of tables were split into cells.
     private(set) var scans = 0
-
-    private struct Fence {
-        let language: String
-        let marker: Character
-        let width: Int
-        let offset: Int
-        /// Its lines so far, joined as they come: an open fence's block is
-        /// made again with each token, and joining them each time cost the
-        /// length of the code.
-        var text: String?
-
-        init?(_ line: Substring, offset: Int) {
-            guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
-            let width = line.prefix(while: { $0 == marker }).count
-            guard width >= 3 else { return nil }
-            let info = line.dropFirst(width)
-            guard marker != "`" || !info.contains("`") else { return nil }
-            language = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-            self.marker = marker
-            self.width = width
-            self.offset = offset
-        }
-
-        func closes(with line: String) -> Bool {
-            line.count >= width && line.allSatisfy { $0 == marker }
-        }
-
-        mutating func append(_ line: String) {
-            if text == nil {
-                text = line
-            } else {
-                text?.append("\n")
-                text?.append(line)
-            }
-        }
-
-        func block(closed: Bool) -> MarkdownBlock {
-            let text = text ?? ""
-            let format = language.lowercased()
-            if closed, format == "mermaid" || format == "svg" {
-                return .visual(language: format, text: text, offset: offset)
-            }
-            return .code(language: language, text: text)
-        }
-    }
 
     /// How long the open fence's code is so far, in UTF-8 bytes.
     var fenceBytes: Int {
@@ -313,11 +272,12 @@ struct MarkdownParser {
     /// not added to it, unless it closes it.
     mutating func feed(_ raw: String, at offset: Int, shown: Int = .max) {
         let raw = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
-        let line = raw.trimmingCharacters(in: .whitespaces)
-        let indent = raw.utf8.prefix(while: { $0 == 32 }).count
         if fence != nil {
-            continueFence(raw, line, indent: indent, adds: fenceBytes < shown)
-        } else if indent <= 3, let open = Fence(raw.dropFirst(indent), offset: offset + indent) {
+            continueFence(raw, adds: fenceBytes < shown)
+            return
+        }
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        if let open = MarkdownFence(raw, offset: offset) {
             flush()
             fence = open
         } else if line.isEmpty {
@@ -377,8 +337,8 @@ struct MarkdownParser {
         return blocks
     }
 
-    private mutating func continueFence(_ raw: String, _ line: String, indent: Int, adds: Bool) {
-        if raw.utf8.dropFirst(indent).first != 9, indent <= 3, let open = fence, open.closes(with: line) {
+    private mutating func continueFence(_ raw: String, adds: Bool) {
+        if let open = fence, open.closes(with: raw) {
             blocks.append(open.block(closed: true))
             fence = nil
         } else if adds {

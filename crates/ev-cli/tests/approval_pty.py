@@ -1,0 +1,143 @@
+"""Exercise the decision receipt and journal independently through ev's PTY."""
+import http.server
+import pty
+import select
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+
+binary, root, api, scenario = sys.argv[1:]
+for name in ("home", "state"):
+    os.mkdir(os.path.join(root, name), 0o700)
+private_json("settings.json", {"tailscale": False})
+env = dict(os.environ, HOME=root, EV_STATE=root + "/state", EV_HOME=root + "/home",
+           CODEX_HOME=root + "/codex", NO_COLOR="1", TERM="xterm-256color")
+build = subprocess.check_output([binary, "version"], env=env, text=True).split()[1]
+sid = "0123456789abcdef0123456789abcdef"
+path = "/v1/sessions/" + sid
+stamp = "2026-11-13T00:00:00Z"
+session = dict(id=sid, cwd=root, status="running", updated=stamp)
+decisions = []
+received = threading.Event()
+receipt = threading.Event()
+advance = threading.Event()
+replay = threading.Event()
+stop = threading.Event()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value=None, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/x-ndjson" if value is None else "application/json")
+        self.end_headers()
+        if value is not None:
+            self.wfile.write(json.dumps(value).encode())
+
+    def event(self, kind, seq=None, **fields):
+        value = dict(type=kind, time=stamp, **fields)
+        if seq is not None:
+            value["seq"] = seq
+        self.wfile.write(json.dumps(value).encode() + b"\n")
+
+    def do_GET(self):
+        if self.path == "/v1/voice/events":
+            self.reply()
+            stop.wait(15)
+        elif self.path.startswith(path + "/events?"):
+            self.reply()
+            if not advance.is_set():
+                self.event("session", 1, session={"id": sid, "cwd": root})
+                self.event("turn.start", 2, turn_start={"id": "turn"})
+                self.event("approval", 3, approval={"id": "a", "tool": "shell", "effect": "first"})
+                self.event("live", live={})
+                if not advance.wait(15) or scenario != "refused":
+                    return
+            elif not replay.wait(15):
+                return
+            self.event("decision", 4, decision={"approval": "a", "approved": True})
+            if scenario == "lost-next":
+                self.event("approval", 5, approval={"id": "b", "tool": "shell", "effect": "second"})
+            if scenario != "refused":
+                self.event("live", live={})
+            stop.wait(15)
+        else:
+            self.reply({"/v1/info": {"api": int(api), "build": build}, path: session,
+                        "/v1/sessions": [session]}[self.path])
+
+    def do_POST(self):
+        cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if cmd["type"] == "control.claim":
+            self.reply({})
+            return
+        assert self.path == path + "/commands" and cmd["type"] == "approval.decide", cmd
+        decisions.append((cmd["approval"], cmd["approved"]))
+        received.set()
+        if len(decisions) == 1:
+            if not receipt.wait(15):
+                return
+            if scenario == "refused":
+                self.reply({"code": "conflict", "error": "fixture refused the decision"}, 409)
+            # A lost receipt closes the response after accepting the choice.
+            return
+        self.reply({})
+
+
+master, slave = pty.openpty()
+raw = bytearray()
+def wait(text):
+    marker = text.encode()
+    end = time.monotonic() + 10
+    while marker not in raw:
+        assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions)
+        if select.select([master], [], [], .05)[0]:
+            raw.extend(os.read(master, 65536))
+    del raw[:raw.index(marker) + len(marker)]
+
+
+with socketserver.ThreadingUnixStreamServer(root + "/state/ev.sock", Handler) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    proc = subprocess.Popen([binary, "resume", sid], cwd=root, env=env, stdin=slave,
+                            stdout=slave, stderr=slave, start_new_session=True)
+    try:
+        wait("approve [y/N]> ")
+        os.write(master, b"yes\r")
+        wait("deciding> ")
+        assert received.wait(5)
+        received.clear()
+        # A different answer tests the retry payload. An identical new spelling
+        # tests that late acknowledgement leaves independently typed text alone.
+        draft = "n" if scenario == "refused" else "yes"
+        os.write(master, draft.encode() + b"\x01\t\r")
+        wait("deciding> " + draft)
+        receipt.set()
+        wait("decision refused" if scenario == "refused" else "decision unconfirmed")
+        wait("retry yes [Enter]> " + draft)
+        if scenario == "refused":
+            os.write(master, b"\r")
+            assert received.wait(5)
+            wait("deciding> " + draft)
+            advance.set()
+        else:
+            advance.set()
+            wait("disconnected")
+            replay.set()
+        prompt = "approve [y/N]> " if scenario == "lost-next" else "\r\n> "
+        wait(prompt + draft)
+        os.write(master, b"X")
+        wait(prompt + "X" + draft)
+        os.write(master, b"\x03\x04")
+        wait("detached")
+        assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
+    finally:
+        for gate in (receipt, advance, replay, stop):
+            gate.set()
+        os.close(slave)
+        os.close(master)
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait(timeout=5)

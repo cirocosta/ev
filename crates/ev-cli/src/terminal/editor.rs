@@ -418,6 +418,12 @@ impl Layout {
         let budget = columns.saturating_sub(1);
         let short = if prompt.starts_with("approve") {
             "y/N> "
+        } else if prompt.starts_with("retry yes") {
+            "retry y> "
+        } else if prompt.starts_with("retry no") {
+            "retry n> "
+        } else if prompt == "deciding> " {
+            "wait> "
         } else if prompt.starts_with("answer") || prompt == "find> " {
             "?> "
         } else {

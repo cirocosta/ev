@@ -108,14 +108,15 @@
         }
 
         var body: some View {
-            let only = ProcessInfo.processInfo.environment["EV_GALLERY"].flatMap(Section.init(rawValue:))
+            let name = ProcessInfo.processInfo.environment["EV_GALLERY"]
+            let only = name.flatMap(Section.init(rawValue:))
             // a page of its own, as the app shows it: a list in a scroll
             // view would have no height, and a composer is tried with its
             // keyboard over the page.
-            if let only, let page = page(only) {
+            if let name, let page = GitHubGallery.readingPage(name) ?? only.flatMap(page) {
                 page
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("gallery-\(only.rawValue)")
+                    .accessibilityIdentifier("gallery-\(name)")
             } else {
                 sections(only)
             }
@@ -131,8 +132,7 @@
             if let part = JiraGallery.Part(rawValue: section.rawValue) {
                 return AnyView(JiraGallery(part: part, framed: false))
             }
-            return GitHubGallery.readingPage(section.rawValue)
-                ?? ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
+            return ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
         }
 
         private func sections(_ only: Section?) -> some View {

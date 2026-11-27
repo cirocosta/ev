@@ -72,3 +72,16 @@ struct GitHubMarkdownTests {
         return result
     }
 }
+
+@Test func githubDisclosureIdentitySurvivesEditsAndDistinguishesAmbiguousSummaries() {
+    let unique = "<details><summary>Verification</summary>\nOld body\n</details>"
+    let revised = unique.replacingOccurrences(of: "Old body", with: "New body")
+    #expect(GitHubMarkdownRow.rows(unique).map(\.id) == GitHubMarkdownRow.rows(revised).map(\.id))
+
+    let a = "<details><summary>Logs</summary>\nA\n</details>"
+    let b = "<details><summary>Logs</summary>\nB\n</details>"
+    let original = GitHubMarkdownRow.rows(a + "\n\n" + b).map(\.id)
+    let reordered = GitHubMarkdownRow.rows(b + "\n\n" + a).map(\.id)
+    #expect(original.count == 2)
+    #expect(reordered == Array(original.reversed()))
+}
