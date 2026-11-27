@@ -54,7 +54,7 @@ the old viewer). These workflows are missing as a whole:
 | Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Feed shell previews, groups, approvals and questions | Built: structural shell previews with preserved counts, group boundaries, labels, live previews, tallies, failures, changes and timing, nested folds and thinking labels. The group keeps disclosure in its gutter and shows its state after the label; secondary summaries give way at narrow widths. Approval requests retain busy state until the exact journal target settles, with target-aware read-only history; answered/withdrawn questions have wrapped disclosures. Missing in shell observations: Copy original result and Return to terminal. Local MCP approval labels resolve from a matching originating call; relayed, missing or mismatched origins retain raw protocol labels without fetching child sessions |
 | Connection recovery | Cursor resume, refused-cursor replay, typed-event decode continuation and interrupted closed-replay recovery are verified from the real client socket through window readback. Completed closed follows normally end. Missing grace still needs its transport-to-window proof. Malformed JSON framing is not covered by the typed-event proof; chrome loss labels are checked with nonempty glyph ink, not decoded glyph strings. |
-| Canvas, dictation, voice | The synthetic dictation capsule preview works through `ev-view dictation-preview`; the ordinary viewer hosts dictation with saved settings and close/reopen residency. Live audio, permissions and external-app typing still need a desktop check. Canvas and voice are not built |
+| Canvas, dictation, voice | The synthetic dictation capsule preview works through `ev-view dictation-preview`; the ordinary viewer hosts dictation with saved settings and close/reopen residency. Live audio, permissions and external-app typing still need a desktop check. macOS Live Voice uses the devices on the viewer’s Mac and the selected session’s server. Canvas is not built |
 | Archives page, archiving, deleting archived sessions | Built: the library with search and a virtual list, archive from a row menu and `/archive` (at once, no confirmation), delete with its confirmation and refusals. Not built: the archive review page (summary, labels, discarding a kept workspace), the sidebar's hover icon and drag to Archive, the trash icon and the menu's Delete |
 | Machine page, memory page, timeline | Memory is built in a session's Details view (list, remember, edit, forget with Undo, move, suggestions, restore, undo of a merge) and on machine and project pages. The machine page shows host rows, charts, server build and Refresh: route discovery and memory binding precede its poll, an older answer cannot finish it, and a failure keeps the last report with the error. A changed memory endpoint restarts listing and streaming, retains visible drafts and warns about pending old writes; retained panels compare finalized dispatch origins on reopen, and old callbacks cannot settle a new binding or newer send. Failed verification keeps drafts and uncertainty through recovery; completed Undo waits for endpoint verification. Not built: configured providers, activity, projects, running commands and sessions on the machine page. The timeline has Chart in a session-owned tab: slice and span zoom, Back and Reset, transcript jumps, and optional subagent details. Its default overview uses worker-prepared indexes with bounded screen traversal, and zoom/drag stay on real timestamps as new work arrives. Hidden timeline views release their own runtime demand, keep the displayed snapshot and resume from a fresh current-fold publication. Chart glyph jobs cancel and join on hide, and queued stale hints request no frame; running time advances only after the current glyph set painted ready. Missing timeline parts: Graph, model first-output and streaming phases, process evidence markers and legacy observed-process coverage. |
 | Sound and system notifications | Not built. The bell and its panel work |
@@ -70,6 +70,27 @@ inbox; starting a session; the second-launch handoff.
 
 A key or command whose feature is missing says `<Name> is not built
 yet` in the status bar. It does not fail silently.
+
+## Live Voice on macOS
+
+Open a session and click the microphone above its message box, or enter
+`/voice`. You can also bind **Start or End Voice** in Settings > Shortcuts.
+On the first start in a viewer run, confirm the session and machine. The Mac
+running the viewer supplies the microphone and plays the reply. The selected
+ev server relays audio to Codex and saves the final voice lines in that session.
+If macOS asks for microphone access, allow it to join the conversation.
+
+You can type while listening or speaking. **Mute** closes your microphone
+input and **Unmute** opens it again. **Cut In** stops the current spoken
+reply. **End** leaves the room. The corresponding slash commands are
+`/voice on`, `/voice mute`, `/voice unmute`, and `/voice off`.
+
+Switching tabs, hiding the window, or using another app keeps the call
+in its original session. Open ev’s menu bar item to show that session,
+mute, unmute, or end the call. It shares the dictation menu and works when
+dictation is disabled. Starting voice in another session asks you to confirm
+the move and waits for the first room to release. Closing the owning session
+tab ends the call. If the call is interrupted, use **Rejoin** to try again.
 
 ## Your saved state
 
@@ -160,7 +181,7 @@ Work continues in small changes, in this order of use:
 3. Settings pages (built; what is left in them is in the table above).
 4. Columns and panes, and the remaining sidebar and launch rows.
 5. Plan mode, goals in the feed, forks.
-6. Canvas, dictation, voice.
+6. Canvas and native audio verification.
 8. Frame tails: allocations in data frames,
    the hub case over budget, a recorded baseline, then pacing.
 
