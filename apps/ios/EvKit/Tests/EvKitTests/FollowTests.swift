@@ -19,7 +19,11 @@ private func record(_ seq: UInt64) -> String {
     var seqs: [UInt64] = []
     var receivedText: String?
     var caughtUp = false
+    var disconnected = false
     for await element in client.follow("s") {
+        if case .disconnected = element {
+            disconnected = true
+        }
         guard case let .event(event) = element else { continue }
         if case .live = event.payload {
             caughtUp = true
@@ -33,7 +37,7 @@ private func record(_ seq: UInt64) -> String {
     #expect(caughtUp)
     #expect(seqs == [1, 2, 3])
     #expect(receivedText == text)
-    #expect(ServerStub.requests(of: client).count == 1)
+    #expect(!disconnected)
 }
 
 /// Opens a session as a view does, from a launch that holds nothing in
