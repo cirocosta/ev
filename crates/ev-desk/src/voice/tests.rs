@@ -1,0 +1,315 @@
+//! The desktop coordinator owns admission and release while the view comes and goes.
+use super::*;
+use ev_client::{Client, Endpoint};
+use ev_live::{Config, DirectoryRoute, Firehose, Params, Wakes};
+use futures_util::SinkExt as _;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{TcpListener, TcpStream},
+};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+const BASE: &str = "/v1/sessions/s/voice/rooms";
+const INFO: &str = r#"{"api":5,"capabilities":["voice-room-v1","voice-room-journal-identity-v1","voice-room-release-by-attempt-v1"]}"#;
+
+struct Request {
+    socket: TcpStream,
+    attempt: String,
+    body: Vec<u8>,
+}
+impl Request {
+    async fn next(listener: &TcpListener, method: &str, path: &str) -> Self {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut read = BufReader::new(socket);
+            let mut line = String::new();
+            if read.read_line(&mut line).await.unwrap() == 0 {
+                continue;
+            }
+            // A scheduled poll can reach the listener just before a user action.
+            if line.starts_with("GET ") && line.contains("?since=") {
+                let _ = read.get_mut().write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 18\r\n\r\n{\"unchanged\":true}").await;
+                continue;
+            }
+            assert_eq!(line.trim_end(), format!("{method} {path} HTTP/1.1"));
+            let mut length = 0;
+            let mut attempt = String::new();
+            loop {
+                line.clear();
+                assert!(read.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (key, value) = line.trim_end().split_once(':').unwrap();
+                if key.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+                if key.eq_ignore_ascii_case("x-ev-voice-attempt") {
+                    attempt = value.trim().to_owned();
+                }
+            }
+            let mut body = vec![0; length];
+            read.read_exact(&mut body).await.unwrap();
+            return Self {
+                socket: read.into_inner(),
+                attempt,
+                body,
+            };
+        }
+    }
+
+    async fn reply(self, status: &str, body: &str) {
+        self.try_reply(status, body).await.unwrap();
+    }
+
+    async fn try_reply(mut self, status: &str, body: &str) -> std::io::Result<()> {
+        let text = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        self.socket.write_all(text.as_bytes()).await
+    }
+}
+
+async fn admission(listener: &TcpListener, base: &str) -> Request {
+    Request::next(listener, "GET", "/v1/info")
+        .await
+        .reply("200 OK", INFO)
+        .await;
+    Request::next(listener, "POST", base).await
+}
+
+async fn wait_for(voice: &Voice, wake: &Notify, wanted: impl Fn(&State) -> bool) {
+    loop {
+        let state = voice.state();
+        if wanted(&state) {
+            return;
+        }
+        wake.notified().await;
+    }
+}
+
+fn exercise(case: impl AsyncFnOnce(&Hub)) {
+    // The two scenarios use the process-wide microphone reservation.
+    static MIC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _mic = MIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let hub = Hub::new(
+        Arc::new(Firehose::new(Params {
+            sessions: 1,
+            ..Default::default()
+        })),
+        Wakes::new(|| {}),
+        Config::default(),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(12), Box::pin(case(&hub)))
+            .await
+            .expect("voice coordinator did not settle");
+    });
+    hub.shutdown();
+}
+
+#[test]
+fn cancelled_or_lost_admission_owes_a_release_before_a_fresh_start() {
+    exercise(async |hub| {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(server.local_addr().unwrap().to_string()),
+            "desk",
+        );
+        let (guard, _retire) = DirectoryRoute::staged();
+        let wake = Arc::new(Notify::new());
+        let start = |voice: &mut Voice| {
+            let signal = wake.clone();
+            voice.start_on(
+                hub,
+                SessionKey::new("mac", "s"),
+                Some((client.clone(), guard.clone())),
+                Sound::Fixture(device::Config {
+                    discard_output: true,
+                    ..Default::default()
+                }),
+                false,
+                move || signal.notify_one(),
+            );
+        };
+        let mut voice = Voice::default();
+        start(&mut voice);
+        let post = admission(&server, BASE).await;
+        let body: Value = serde_json::from_slice(&post.body).unwrap();
+        let id = body["attempt"].as_str().unwrap();
+        let first = voice.state().attempt;
+        assert_eq!(voice.state().phase, Phase::Joining);
+        voice.end();
+        // Ending already owns the room even though its POST has no reply.
+        start(&mut voice);
+        assert_eq!(voice.state().attempt, first);
+        let release = Request::next(&server, "DELETE", BASE).await;
+        assert_eq!(release.attempt, id);
+        // Both responses disappear. A missing reply proves nothing about the lease.
+        drop(post);
+        drop(release);
+        wait_for(&voice, &wake, |s| {
+            s.phase == Phase::Ending && !s.message.is_empty()
+        })
+        .await;
+        start(&mut voice);
+        assert_eq!(voice.state().attempt, first);
+        voice.end();
+        let retried = Request::next(&server, "DELETE", BASE).await;
+        assert_eq!(retried.attempt, id);
+        retried.reply("204 No Content", "").await;
+        wait_for(&voice, &wake, |s| s.phase == Phase::Off).await;
+        start(&mut voice);
+        assert_ne!(voice.state().attempt, first);
+        // This time the POST's connection drops before any local cancellation.
+        let next = admission(&server, BASE).await;
+        let body: Value = serde_json::from_slice(&next.body).unwrap();
+        let second = body["attempt"].as_str().unwrap();
+        assert_ne!(second, id);
+        drop(next);
+        let release = Request::next(&server, "DELETE", BASE).await;
+        assert_eq!(release.attempt, second);
+        assert_eq!(voice.state().phase, Phase::Ending);
+        release.reply("204 No Content", "").await;
+        wait_for(&voice, &wake, |s| s.phase == Phase::Error).await;
+        assert!(!voice.state().message.is_empty());
+        voice.end();
+        assert_eq!(voice.state().phase, Phase::Off);
+    });
+}
+
+struct Target {
+    server: TcpListener,
+    base: String,
+    key: SessionKey,
+    route: DirectoryRoute,
+    _retain: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Target {
+    async fn new(machine: &str, id: &str) -> Self {
+        let (route, retain) = DirectoryRoute::staged();
+        Self {
+            server: TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            base: format!("/v1/sessions/{id}/voice/rooms"),
+            key: SessionKey::new(machine, id),
+            route,
+            _retain: Box::new(retain),
+        }
+    }
+
+    async fn join(
+        &self,
+        hub: &Hub,
+        voice: &mut Voice,
+        wake: &Arc<Notify>,
+        muted: bool,
+        output: Option<std::path::PathBuf>,
+    ) -> (Value, WebSocketStream<TcpStream>) {
+        let client = Client::new(
+            Endpoint::Tcp(self.server.local_addr().unwrap().to_string()),
+            "desk",
+        );
+        let signal = wake.clone();
+        voice.start_on(
+            hub,
+            self.key.clone(),
+            Some((client, self.route.clone())),
+            Sound::Fixture(device::Config {
+                discard_output: output.is_none(),
+                output,
+                input: None,
+            }),
+            muted,
+            move || signal.notify_one(),
+        );
+        let open = admission(&self.server, &self.base).await;
+        let mut snap = json!({"attempt":open.attempt,"room":"r","generation":5,"epoch":2,"capture_epoch":1,"state":"speaking","muted":false,"transcripts":[],"revision":1});
+        open.reply("200 OK", &snap.to_string()).await;
+        let (socket, _) = self.server.accept().await.unwrap();
+        let media = tokio_tungstenite::accept_async(socket).await.unwrap();
+        if muted {
+            let pending = self.control("mute").await;
+            snap["muted"] = true.into();
+            snap["state"] = "muted".into();
+            snap["capture_epoch"] = 3.into();
+            snap["revision"] = 2.into();
+            pending.reply("200 OK", &snap.to_string()).await;
+        }
+        wait_for(voice, wake, |s| {
+            s.phase == if muted { Phase::Muted } else { Phase::Speaking }
+        })
+        .await;
+        (snap, media)
+    }
+    async fn control(&self, action: &str) -> Request {
+        let req = Request::next(&self.server, "POST", &format!("{}/r/control", self.base)).await;
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(body, json!({"generation":5,"action":action}));
+        req
+    }
+    async fn end(&self, voice: &mut Voice, wake: &Notify, snapshot: &Value) {
+        voice.end();
+        let end = Request::next(
+            &self.server,
+            "DELETE",
+            &format!("{}/r?generation=5", self.base),
+        )
+        .await;
+        assert_eq!(end.attempt, snapshot["attempt"].as_str().unwrap());
+        end.reply("204 No Content", "").await;
+        wait_for(voice, wake, |s| s.phase == Phase::Off).await;
+    }
+}
+
+fn media_packet(marker: u8) -> Message {
+    let frame = Packet {
+        sequence: 1,
+        epoch: 2,
+        pcm: &[marker; ev_protocol::voice_room::PCM_BYTES],
+    };
+    Message::Binary(frame.encode().into())
+}
+
+#[test]
+fn ending_a_held_control_keeps_old_audio_and_receipts_out_of_the_replacement() {
+    exercise(async |hub| {
+        let a = Target::new("machine-a", "a").await;
+        let b = Target::new("machine-b", "b").await;
+        let mut voice = Voice::default();
+        let wake = Arc::new(Notify::new());
+        let (mut old, mut old_media) = a.join(hub, &mut voice, &wake, false, None).await;
+        voice.control(Control::Mute);
+        let pending = a.control("mute").await;
+        a.end(&mut voice, &wake, &old).await;
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("replacement.wav");
+        let (new, mut media) = b
+            .join(hub, &mut voice, &wake, true, Some(output.clone()))
+            .await;
+        // A delayed server write can still succeed in the kernel's send buffer.
+        // Its receipt and marked PCM must be harmless in either case.
+        old["state"] = "listening".into();
+        let _ = pending.try_reply("200 OK", &old.to_string()).await;
+        let _ = old_media.send(media_packet(0x11)).await;
+        media.send(media_packet(0x42)).await.unwrap();
+        let pcm = ev_protocol::voice_room::PCM_BYTES;
+        while std::fs::metadata(&output).unwrap().len() < 44 + pcm as u64 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let current = voice.state();
+        assert_eq!(current.phase, Phase::Muted);
+        assert_eq!(current.key.as_ref(), Some(&b.key));
+        b.end(&mut voice, &wake, &new).await;
+        let wave = std::fs::read(output).unwrap();
+        assert_eq!(ev_voice::audio::parse_wav(&wave).unwrap(), vec![0x42; pcm]);
+    });
+}
