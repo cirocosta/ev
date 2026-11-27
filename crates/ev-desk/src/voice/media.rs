@@ -39,13 +39,17 @@ pub(super) async fn conversation(
     let (device, mut frames) = loop {
         tokio::select! {
             ready = &mut opening => break ready.map_err(problem)?.map_err(problem)?,
-            packet = media.receive() => { if packet.map_err(lost)?.is_none() { return Ok(()); } }
+            packet = media.receive() => {
+                if packet.map_err(lost)?.is_none() {
+                    return Ok(());
+                }
+            }
         }
     };
     c.gates.lock().device = Some(device.clone());
     tokio::select! {
-        result = monitor(c,a,first,controls,captions) => result,
-        result = duplex(c,&device,media,&mut frames) => result,
+        result = monitor(c, a, first, controls, captions) => result,
+        result = duplex(c, &device, media, &mut frames) => result,
     }
 }
 async fn monitor(
@@ -87,7 +91,9 @@ async fn monitor(
         let command = tokio::select! {
             command = controls.recv() => command,
             result = poll => {
-                if let Some(next) = result.map_err(lost)? { current = next; }
+                if let Some(next) = result.map_err(lost)? {
+                    current = next;
+                }
                 continue;
             }
         };
@@ -115,11 +121,15 @@ async fn duplex(
                 tokio::time::sleep_until(next).await;
                 frames.recv().await
             } => {
-                let frame = frame.ok_or_else(|| lost(device.error().unwrap_or_else(|| "Voice microphone disconnected.".into())))?;
-                if !frame.is_fresh(std::time::Instant::now()) {continue;}
-                let epoch = c.gates.lock().capture.filter(|_|
+                let frame = frame.ok_or_else(|| {
+                    lost(device.error().unwrap_or_else(|| "Voice microphone disconnected.".into()))
+                })?;
+                if !frame.is_fresh(std::time::Instant::now()) {
+                    continue;
+                }
+                let epoch = c.gates.lock().capture.filter(|_| {
                     frame.generation == device.generation() && !c.stop.is_cancelled()
-                );
+                });
                 if let Some(epoch) = epoch {
                     seq += 1;
                     let now = tokio::time::Instant::now();
@@ -130,18 +140,25 @@ async fn duplex(
                 }
             }
             result = media.receive() => {
-                let Some(bytes) = result.map_err(lost)? else { return Ok(()); };
-                let p=Packet::decode(&bytes).expect("validated packet");
-                let mut g=c.gates.lock();
-                if p.epoch<g.epoch || p.sequence<=g.sequence {continue;}
+                let Some(bytes) = result.map_err(lost)? else {
+                    return Ok(());
+                };
+                let p = Packet::decode(&bytes).expect("validated packet");
+                let mut g = c.gates.lock();
+                if p.epoch < g.epoch || p.sequence <= g.sequence {
+                    continue;
+                }
                 if p.epoch > g.epoch {
                     device.interrupt();
                     g.epoch = p.epoch;
                 }
                 g.sequence = p.sequence;
-                if !g.joined || g.cut || c.stop.is_cancelled() {continue;}
-                c.update_level(&c.speaker_level, p.pcm);
+                if !g.joined || g.cut || c.stop.is_cancelled() {
+                    continue;
+                }
                 device.play(p.pcm.to_vec()).map_err(lost)?;
+                drop(g);
+                c.update_level(&c.speaker_level, p.pcm);
             }
         }
     }
