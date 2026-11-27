@@ -395,12 +395,13 @@ async fn run(
         let media = socket.as_mut().expect("attached socket");
         conversation(&c, &a, first, media, (lease, config), rx, &captions).await
     };
-    let mut outcome = tokio::select! {biased;
-        ()=c.stop.cancelled()=>Ok(()),
-        ()=shutdown.cancelled()=>Ok(()),
-        ()=guard.clone().retired()=>Err(lost("Voice server route changed.")),
-        ()=c.overflow.cancelled()=>Err(lost("Voice controls stalled. Rejoin to continue.")),
-        result=work=>result,
+    let mut outcome = tokio::select! {
+        biased;
+        () = c.stop.cancelled() => Ok(()),
+        () = shutdown.cancelled() => Ok(()),
+        () = guard.clone().retired() => Err(lost("Voice server route changed.")),
+        () = c.overflow.cancelled() => Err(lost("Voice controls stalled. Rejoin to continue.")),
+        result = work => result,
     };
     c.close_audio();
     if let Some(media) = &mut socket {
@@ -435,7 +436,10 @@ async fn run(
                     s.message = format!("Microphone off. Release unconfirmed: {e}. Retry End.");
                 }),
             }
-            tokio::select! {()=c.retry.notified()=>{},()=shutdown.cancelled()=>return}
+            tokio::select! {
+                () = c.retry.notified() => {}
+                () = shutdown.cancelled() => return,
+            }
         }
     }
     c.finish(outcome);
