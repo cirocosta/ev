@@ -78,8 +78,8 @@ struct GitHubDestination: View {
             )
         case let .checks(server, repository, pull):
             ChecksPage(client: client, server: server, repository: repository, pull: pull)
-        case let .changes(_, repository, pull):
-            PullChangesPage(client: client, repository: repository, number: pull)
+        case let .changes(server, repository, pull):
+            PullChangesPage(client: client, server: server, repository: repository, number: pull)
         case let .job(job):
             JobPage(client: client, route: job)
         }

@@ -367,7 +367,7 @@ pub(super) struct Layout {
     pub after: usize,
 }
 
-fn fit(text: &str, budget: usize) -> String {
+pub(super) fn fit(text: &str, budget: usize) -> String {
     let text = bounded_prefix(text);
     let mut end = 0;
     let mut used = 0;

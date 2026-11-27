@@ -11,15 +11,46 @@ import Observation
 @MainActor @Observable
 final class PullChangesModel {
     /// Where a thread sits in a file.
-    struct Place: Hashable {
+    struct Place: Hashable, Sendable {
         let side: String
         let line: Int
     }
 
+    struct ThreadPreview: Identifiable, Sendable {
+        struct Comment: Identifiable, Sendable {
+            let id: Int
+            let author: String
+            let text: AttributedString
+
+            init(_ comment: GitHub.Comment) {
+                id = comment.id
+                author = comment.author?.login ?? "someone"
+                let excerpt = Excerpt.head(of: comment.body, lines: 12, bytes: 1021) ?? comment.body
+                text = inlineMarkdown(excerpt)
+            }
+        }
+
+        let id: Int
+        let root: Comment?
+        let replies: [Comment]
+        let omittedReplies: Int
+        let resolved: Bool
+
+        init(_ thread: GitHub.Thread) {
+            id = thread.id
+            root = thread.comments.first.map(Comment.init)
+            replies = thread.comments.dropFirst().suffix(2).map(Comment.init)
+            omittedReplies = max(0, thread.comments.count - 3)
+            resolved = thread.resolved == true
+        }
+    }
+
+    typealias ThreadIndex = [String: [Place: [ThreadPreview]]]
+
     private(set) var files: [GitHub.PullFile] = []
     private(set) var rows: [String: [Diff.Row]] = [:]
     /// Each file's threads by place, built once per discussion read.
-    private(set) var threads: [String: [Place: [GitHub.Thread]]] = [:]
+    private(set) var threads: ThreadIndex = [:]
     private(set) var first: GitHub.PullFiles?
     private(set) var next: Int?
     private(set) var loaded = false
@@ -57,6 +88,7 @@ final class PullChangesModel {
     @ObservationIgnored private let detail: @Sendable () async throws -> GitHub.Detail
     /// Parses patches into rows off the main actor; tests hold it.
     @ObservationIgnored private let prepare: @Sendable ([GitHub.PullFile]) async -> [(String, [Diff.Row])]
+    @ObservationIgnored private let prepareThreads: @Sendable ([GitHub.Thread]) async -> ThreadIndex
 
     init(
         page: @escaping @Sendable (Int) async throws -> GitHub.PullFiles,
@@ -65,11 +97,15 @@ final class PullChangesModel {
             await Task.detached(priority: .userInitiated) {
                 files.compactMap { file in file.patch.map { (file.id, Diff.rows($0)) } }
             }.value
+        },
+        prepareThreads: @escaping @Sendable ([GitHub.Thread]) async -> ThreadIndex = { threads in
+            await PullChangesModel.index(threads)
         }
     ) {
         self.page = page
         self.detail = detail
         self.prepare = prepare
+        self.prepareThreads = prepareThreads
     }
 
     convenience init(client: EvClient, repository: GitHub.Repository, number: Int) {
@@ -126,7 +162,7 @@ final class PullChangesModel {
             } catch {
                 read = .failure(error)
             }
-            place(read, generation: asked, order: order)
+            await place(read, generation: asked, order: order)
         } catch {
             // a load given up on says nothing, and leaves the page as it was.
             guard asked == generation, let text = ErrorText(error) else { return }
@@ -194,7 +230,7 @@ final class PullChangesModel {
         let asked = generation
         // for the pair on screen now: a refresh may be about to show
         // another while this read is on its way.
-        guard let pair = first.map({ Pair(head: $0.headSha, base: $0.baseSha) }) else { return }
+        guard let pair = currentPair else { return }
         reads += 1
         let order = reads
         let read: Result<GitHub.Detail, any Error>
@@ -203,12 +239,16 @@ final class PullChangesModel {
         } catch {
             read = .failure(error)
         }
-        place(read, generation: asked, order: order, pair: pair)
+        await place(read, generation: asked, order: order, pair: pair)
     }
 
     private struct Pair: Equatable {
         let head: String?
         let base: String?
+    }
+
+    private var currentPair: Pair? {
+        first.map { Pair(head: $0.headSha, base: $0.baseSha) }
     }
 
     /// Places threads by line only when the server checked the discussion
@@ -217,39 +257,43 @@ final class PullChangesModel {
     /// before the discussion was.
     private func place(
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil
-    ) {
-        guard asked == generation, order > shown, let pinned = first, pair == nil || pair == Pair(
-            head: pinned.headSha,
-            base: pinned.baseSha
-        ) else { return }
-        if case let .failure(error) = read, (error as? EvError)?.status != 409 {
-            // not read this time: the threads last checked for this same
-            // pair stay; a changed pair already cleared them on load.
-            return
-        }
-        shown = order
+    ) async {
+        guard !Task.isCancelled, asked == generation, order > shown,
+              let pinned = currentPair, pair == nil || pair == pinned
+        else { return }
         switch read {
-        case .failure:
-            hide(.moved)
+        case .failure(let error):
+            // the last result remains visible after a transient failure.
+            if (error as? EvError)?.status == 409 {
+                hide(.moved, order: order)
+            }
         case let .success(discussion):
-            guard let head = discussion.headSha, let base = discussion.baseSha else { return hide(.unchecked) }
-            guard head == pinned.headSha, base == pinned.baseSha else { return hide(.moved) }
+            guard let head = discussion.headSha, let base = discussion.baseSha else {
+                return hide(.unchecked, order: order)
+            }
+            guard Pair(head: head, base: base) == pinned else { return hide(.moved, order: order) }
+            let prepared = await prepareThreads(discussion.threads ?? [])
+            guard !Task.isCancelled, asked == generation, order > shown, pinned == currentPair else { return }
+            shown = order
             threadsHidden = nil
-            threads = Self.index(discussion.threads ?? [])
+            threads = prepared
         }
     }
 
-    private func hide(_ why: HiddenThreads) {
+    private func hide(_ why: HiddenThreads, order: Int) {
+        shown = order
         threadsHidden = why
         threads = [:]
     }
 
     /// Each file's current threads by side and line.
-    nonisolated static func index(_ threads: [GitHub.Thread]) -> [String: [Place: [GitHub.Thread]]] {
-        var index: [String: [Place: [GitHub.Thread]]] = [:]
+    @concurrent nonisolated static func index(_ threads: [GitHub.Thread]) async -> ThreadIndex {
+        var index: ThreadIndex = [:]
         for thread in threads where !thread.outdated {
+            if Task.isCancelled { return [:] }
             guard let path = thread.path, let line = thread.line else { continue }
-            index[path, default: [:]][Place(side: thread.side ?? "RIGHT", line: line), default: []].append(thread)
+            index[path, default: [:]][Place(side: thread.side ?? "RIGHT", line: line), default: []]
+                .append(ThreadPreview(thread))
         }
         return index
     }

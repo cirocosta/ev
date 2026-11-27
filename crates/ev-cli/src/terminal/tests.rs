@@ -1319,6 +1319,49 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
 }
 
 #[test]
+fn an_observer_lists_all_sessions_without_switching() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.controller = "other".into();
+    ui.args.set_remote("vm:".into());
+    ui.draft.set("/resume --all");
+    ui.send_line("/resume --all".into(), "queue").unwrap();
+    assert!(
+        !ui.transition,
+        "listing sessions must keep the current session"
+    );
+    assert_eq!(ui.controller, "other");
+    assert_eq!(ui.history, vec!["/resume --all"]);
+}
+
+#[test]
+fn a_malformed_full_listing_keeps_an_observers_draft_and_sends_no_claim() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.controller = "other".into();
+    let (reports, finished) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    let text = "/resume --all extra";
+    ui.draft.set(text);
+    ui.send_line(text.into(), "queue").unwrap();
+    assert_eq!(&*ui.draft, text);
+    assert!(!ui.transition);
+    ui.action(Lane::Urgent, |_, _| Ok(None));
+    assert!(matches!(
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .update,
+        Update::Finished(Completion {
+            result: Ok(None),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn an_observer_leaves_for_another_session_without_seizing_this_one() {
     let app = test_app();
     for text in ["/new", "/resume abc"] {

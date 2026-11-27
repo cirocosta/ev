@@ -342,10 +342,10 @@ struct PullChangesTests {
         #expect(target(base: "b1") != target(base: "b2"), "a base-only change does not")
     }
 
-    @Test func outdatedThreadsAreNotPlaced() throws {
+    @Test func outdatedThreadsAreNotPlaced() async throws {
         let json = #"[{"id":1,"path":"a","side":"RIGHT","line":2,"outdated":true,"comments":[]}]"#
         let threads = try decoder.decode([GitHub.Thread].self, from: Data(json.utf8))
-        #expect(PullChangesModel.index(threads).isEmpty)
+        #expect(await PullChangesModel.index(threads).isEmpty)
     }
 
     /// Threads placed for one pair do not survive a load of another: not
@@ -385,9 +385,7 @@ struct PullChangesTests {
         #expect(model.threads.isEmpty && model.threadsHidden == .unchecked)
     }
 
-    /// The pull request moved while the server read its discussion: the
-    /// page says so and offers a reload, which places the threads once
-    /// the pair holds.
+    /// A reload at the new pair recovers the discussion after a conflict.
     @Test func aDiscussionConflictAsksForAReload() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1"))
@@ -403,27 +401,37 @@ struct PullChangesTests {
         #expect(model.threads["a.swift"]?.isEmpty == false && model.threadsHidden == nil)
     }
 
-    /// A read after a comment wins over a refresh's read sent earlier at
-    /// the same pair that answers later: the new comment stays (#1482).
-    @Test func anOlderDiscussionDoesNotHideANewerOne() async throws {
+    @Test func anOlderPreparedThreadIndexDoesNotReplaceANewerReply() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1"))
+        let older = try detail(head: "h1", thread: 1)
         let reads = Discussions()
-        try reads.answer(0, .success(detail(head: "h1", thread: 1)), held: true)
+        reads.answer(0, .success(older))
         try reads.answer(1, .success(detail(head: "h1", thread: 1, more: [2])))
-        let model = PullChangesModel(page: { try await server.page($0) }, detail: { try await reads.read() })
+        let projection = Discussions()
+        projection.answer(0, .success(older), held: true)
+        let model = PullChangesModel(
+            page: { try await server.page($0) },
+            detail: { try await reads.read() },
+            prepareThreads: { threads in
+                if threads.count == 1 {
+                    _ = try? await projection.read()
+                }
+                return await PullChangesModel.index(threads)
+            }
+        )
         let load = Task { await model.load() }
-        defer { reads.release(0) }
-        #expect(await eventually { reads.waits(0) && model.first?.headSha == "h1" })
+        defer { projection.release(0) }
+        try #require(await eventually { projection.waits(0) })
         await model.reloadThreads()
-        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 2)] != nil, "the new comment is placed")
-        reads.release(0)
+        let newest = PullChangesModel.Place(side: "RIGHT", line: 2)
+        #expect(model.threads["a.swift"]?[newest] != nil)
+        projection.release(0)
         await load.value
-        #expect(model.threads["a.swift"]?[.init(side: "RIGHT", line: 2)] != nil, "the older read did not replace it")
+        #expect(model.threads["a.swift"]?[newest] != nil)
     }
 
-    /// An older read's conflict does not hide threads a newer read placed;
-    /// a newer transient failure leaves them too.
+    /// Keep the latest threads across an older conflict or a transient failure.
     @Test func anOlderConflictDoesNotHideANewerIndex() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1"))

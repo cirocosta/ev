@@ -11,6 +11,8 @@ and its reply is never sent.
 
 With --hold-counts PATH, an open-counts request creates PATH.requested and
 waits for PATH before answering. Other requests proceed independently.
+With --dense-review PATH, the file and inline comment lists load dense
+review data only while PATH exists.
 
 Point an ev server at it with $EV_HOME/github.json:
 
@@ -63,6 +65,7 @@ PULL = {
     "body": "Defers header parsing until a field is read.\n\nFixes #7.", "user": user("maria"),
     "created_at": "2026-11-21T12:00:00Z", "updated_at": "2026-11-23T08:30:00Z",
     "html_url": "https://github.com/fixture/app/pull/42", "comments": 1, "labels": [],
+    "changed_files": 1, "additions": 1, "deletions": 1,
     "head": {"ref": "lazy-headers", "sha": HEAD, "label": "maria:lazy-headers", "repo": {"full_name": "maria/app"}},
     "base": {"ref": "main", "sha": BASE, "label": "fixture:main", "repo": {"full_name": "fixture/app", "clone_url": "https://github.com/fixture/app.git"}},
     "mergeable_state": "unstable",
@@ -81,9 +84,44 @@ INLINE = [
     {"id": 71, "path": "src/parse.rs", "line": 41, "original_line": 41, "side": "RIGHT", "commit_id": HEAD, "original_commit_id": HEAD,
      "body": "Is this import still used?", "user": user("dev"), "diff_hunk": "@@ -38,6 +38,7 @@"},
     {"id": 72, "in_reply_to_id": 71, "body": "No, removing it.", "user": user("maria")},
+    {"id": 74, "in_reply_to_id": 71, "body": "I checked the remaining call sites.", "user": user("dev")},
     {"id": 73, "path": "src/header.rs", "line": None, "original_line": 12, "side": "RIGHT", "commit_id": BASE, "original_commit_id": BASE,
      "body": "This anchor moved in a later push.", "user": user("dev")},
 ]
+
+DENSE_REVIEW_LINES = 31
+
+
+def long_review_reply(heading):
+    pieces = [
+        f"**Step {index}** calls `parse(token)` before `flush(saved[{index}])` "
+        "and [reads details](https://example.com/log)."
+        for index in range(660)
+    ]
+    return heading + "\n\n" + "\n".join(pieces)[:63000]
+
+
+def dense_review():
+    comments = [{
+        "id": 75, "in_reply_to_id": 71, "body": long_review_reply("Code-heavy latest reply."), "user": user("dev"),
+    }]
+    for index in range(DENSE_REVIEW_LINES):
+        root = 100 + index * 10
+        comments.append({
+            "id": root, "path": "src/parse.rs", "line": 42 + index, "side": "RIGHT", "commit_id": HEAD,
+            "body": f"Keep the `token_{index}` boundary.", "user": user("dev"),
+        })
+        for offset in range(1, 3):
+            comments.append({
+                "id": root + offset, "in_reply_to_id": root,
+                "body": f"Checked line {42 + index}, case `{offset}`.", "user": user("maria"),
+            })
+    return comments
+
+
+def dense_review_active():
+    gate = state["dense_review"]
+    return gate is not None and gate.is_file()
 
 
 def job(job_id, attempt, conclusion, step):
@@ -185,7 +223,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == REPO + "/pulls/42/reviews":
             return self.reply(200, REVIEWS)
         if path == REPO + "/pulls/42/comments":
-            return self.reply(200, INLINE)
+            with lock:
+                dense = state["dense_comments"] if dense_review_active() else []
+                comments = INLINE + dense + state["inline_replies"]
+            return self.reply(200, comments)
+        if path == REPO + "/pulls/42/files":
+            dense = dense_review_active()
+            count = 1 + (DENSE_REVIEW_LINES if dense else 0)
+            patch = f"@@ -41 +41,{count} @@\n-use crate::headers;\n+use crate::parser;"
+            if dense:
+                patch += "".join(f"\n+let token_{index} = parser.next();" for index in range(DENSE_REVIEW_LINES))
+            return self.reply(200, [{
+                "filename": "src/parse.rs", "status": "modified", "additions": count, "deletions": 1, "patch": patch,
+            }])
         m = re.fullmatch(REPO + r"/pulls/(\d+)(?:/(reviews|comments))?", path)
         if m:
             with lock:
@@ -236,6 +286,19 @@ class Handler(BaseHTTPRequestHandler):
         label_target = re.fullmatch(REPO + r"/issues/(\d+)/labels", path)
         if label_target:
             return self.add_labels(int(label_target.group(1)), body.get("labels", []))
+        if path == REPO + "/pulls/42/comments/71/replies":
+            with lock:
+                state["next"] += 1
+                comment = {
+                    "id": state["next"], "in_reply_to_id": 71, "body": body["body"], "user": user("fixture-bot"),
+                    "html_url": f"https://github.com/fixture/app/pull/42#discussion_r{state['next']}",
+                }
+                state["inline_replies"].append(comment)
+                if dense_review_active():
+                    state["dense_comments"][0] = {
+                        **state["dense_comments"][0], "body": long_review_reply("Refreshed code-heavy reply."),
+                    }
+            return self.reply(201, comment)
         if path == REPO + "/pulls":
             if not all(body.get(key) for key in ("head", "base", "title")):
                 return self.reply(422, {"message": "A title, head and base are required"})
@@ -345,9 +408,15 @@ def main():
     parser.add_argument("--reject-pull-labels-once", action="store_true",
                         help="refuse the first label write to a newly created pull request")
     parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
+    parser.add_argument("--dense-review", type=Path, help="load dense PR 42 data when this file exists")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
+    state["dense_review"] = args.dense_review
+    state["dense_comments"] = dense_review() if args.dense_review else []
+    state["inline_replies"] = []
+    if args.dense_review:
+        PULL["additions"] += DENSE_REVIEW_LINES
     state["hold_issue_labels"] = args.hold_issue_labels
     state["hold_label_page"] = args.hold_label_page
     state["label_pages"] = max(1, args.label_pages)

@@ -8,6 +8,7 @@ mod history;
 mod replay;
 mod replies;
 mod requests;
+mod sessions;
 mod stream;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
@@ -71,6 +72,7 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    Sessions(sessions::Listing),
     SettingsAccepted {
         history: u64,
         notice: SettingsNotice,
@@ -431,8 +433,16 @@ impl<'a> Ui<'a> {
                 std::env::var_os("NO_COLOR").is_some(),
                 std::env::var("TERM").ok().as_deref(),
             ),
-            // the controlling terminal answers even when stdout is redirected.
-            window: std::fs::File::open("/dev/tty").ok(),
+            // measure the terminal we print to, including a PTY with no controlling
+            // terminal. redirected output can still use the controlling terminal.
+            window: if tty {
+                std::os::fd::AsFd::as_fd(&io::stdout())
+                    .try_clone_to_owned()
+                    .ok()
+                    .map(std::fs::File::from)
+            } else {
+                std::fs::File::open("/dev/tty").ok()
+            },
             fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             painted_prompt: PaintedPrompt::default(),
@@ -717,6 +727,7 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
                 if history != self.settings_history || notice.seq == 0 {
                     self.print(
