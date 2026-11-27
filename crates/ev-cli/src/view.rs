@@ -108,7 +108,7 @@ pub fn session(
     environment: Vec<String>,
 ) -> Result<SessionInfo> {
     if !directory.resume.is_empty() {
-        let session = select(client.list()?, &directory.resume, None)?
+        let session = select(client.list()?, &directory.resume, None, "local")?
             .ok_or_else(|| Error::Message(format!("no session {:?}", directory.resume)))?;
         check(&session, &directory.path)?;
         return Ok(session);

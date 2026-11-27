@@ -1,5 +1,6 @@
 //! Session selection and bounded cross-machine reads shared by CLI commands.
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -8,9 +9,10 @@ use ev_client::{Client, Server, SessionInfo};
 use crate::{Error, Result};
 
 pub fn select(
-    sessions: Vec<SessionInfo>,
+    mut sessions: Vec<SessionInfo>,
     reference: &str,
     cwd: Option<&str>,
+    machine: &str,
 ) -> Result<Option<SessionInfo>> {
     if reference == "last" {
         return Ok(sessions
@@ -29,16 +31,94 @@ pub fn select(
                 }
             }));
     }
-    let mut matches = sessions
-        .into_iter()
-        .filter(|session| session.id.starts_with(reference));
-    let first = matches.next();
-    if matches.next().is_some() {
-        return Err(Error::Usage(format!(
-            "session prefix {reference:?} is ambiguous"
-        )));
+    sessions.retain(|session| session.id.starts_with(reference));
+    if sessions.len() > 1 {
+        let machine = match machine {
+            "" => "local",
+            vm if vm.starts_with("vm:") => "selected VM",
+            name => name,
+        };
+        return Err(ambiguous(
+            reference,
+            sessions.iter().map(|s| (machine, s.id.as_str())),
+            |_| true,
+        ));
     }
-    Ok(first)
+    Ok(sessions.pop())
+}
+
+/// Names only session IDs and their machines; titles and directories can be private.
+pub fn ambiguous<'a>(
+    reference: &str,
+    candidates: impl IntoIterator<Item = (&'a str, &'a str)>,
+    addressable: impl Fn(&str) -> bool,
+) -> Error {
+    const SHOWN: usize = 3;
+    let mut matches: Vec<_> = candidates.into_iter().collect();
+    matches.sort_unstable();
+    matches.dedup();
+    let groups = || matches.chunk_by(|a, b| a.0 == b.0);
+    let across = if groups().nth(1).is_some() {
+        " across machines"
+    } else {
+        ""
+    };
+    let mut message = format!("session prefix {} is ambiguous{across}", label(reference));
+    // show one from each machine first, even if the first has many matches.
+    let examples = groups()
+        .map(|g| &g[0])
+        .chain(groups().flat_map(|g| &g[1..]));
+    let mut command = None;
+    for &(machine, id) in examples.take(SHOWN) {
+        let dns = dns_name(machine);
+        let name = if dns {
+            format!("{machine:?}")
+        } else {
+            label(machine)
+        };
+        let _ = write!(message, "\n  {} on {name}", label(id));
+        if command.is_none()
+            && (dns || machine == "local")
+            && ev_protocol::peer::valid_session(id)
+            && addressable(machine)
+        {
+            command = Some((machine, id));
+        }
+    }
+    if matches.len() > SHOWN {
+        let _ = write!(message, "\n  {} more", matches.len() - SHOWN);
+    }
+    if let Some((machine, id)) = command {
+        if machine != "local" {
+            message
+                .push_str("\nIf no saved profile shadows this machine name, read one match with");
+        }
+        let _ = write!(message, "\n  ev show --remote {machine} {id}");
+    }
+    Error::Usage(message)
+}
+
+fn dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.contains('.')
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+        })
+}
+
+fn label(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut text: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    format!("{text:?}")
 }
 
 /// How many servers are listed at once.
@@ -167,13 +247,16 @@ mod tests {
             session("wanted", "/here", "idle", "2026-10-23T09:00:00Z"),
         ];
         assert_eq!(
-            select(rows.clone(), "last", Some("/here"))
+            select(rows.clone(), "last", Some("/here"), "local")
                 .unwrap()
                 .unwrap()
                 .id,
             "wanted"
         );
-        assert_eq!(select(rows, "last", None).unwrap().unwrap().id, "new-other");
+        assert_eq!(
+            select(rows, "last", None, "local").unwrap().unwrap().id,
+            "new-other"
+        );
     }
     #[test]
     fn prefixes_are_unique_and_missing_sessions_are_distinct_from_errors() {
@@ -181,10 +264,14 @@ mod tests {
             session("abc2", "/b", "closed", "2026-10-23T11:00:00Z"),
             session("abc1", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
-        assert!(select(rows.clone(), "abc", None).is_err());
-        assert!(select(rows.clone(), "missing", None).unwrap().is_none());
+        assert!(select(rows.clone(), "abc", None, "local").is_err());
+        assert!(
+            select(rows.clone(), "missing", None, "local")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
-            select(rows, "abc2", None).unwrap().unwrap().status,
+            select(rows, "abc2", None, "local").unwrap().unwrap().status,
             "closed"
         );
     }
@@ -196,7 +283,10 @@ mod tests {
             session("second", "/a", "idle", "2026-10-23T12:00:00Z"),
         ];
         assert_eq!(
-            select(rows, "last", Some("/a")).unwrap().unwrap().id,
+            select(rows, "last", Some("/a"), "local")
+                .unwrap()
+                .unwrap()
+                .id,
             "first"
         );
     }

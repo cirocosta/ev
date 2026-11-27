@@ -249,7 +249,9 @@ impl App {
                 Err(error) => return Err(error.into()),
             }
         }
-        if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
+        if let Some(session) =
+            crate::selection::select(client.list()?, reference, directory, remote)?
+        {
             return Ok((client, session, remote.to_owned()));
         }
         if remote.is_empty() && reference != "last" {
@@ -257,21 +259,32 @@ impl App {
                 .into_iter()
                 .filter(|server| !server.local)
                 .collect();
-            let mut found = Vec::new();
-            for (server, sessions) in crate::selection::lists(&servers) {
-                if let Ok(sessions) = sessions
-                    && let Some(session) = crate::selection::select(sessions, reference, None)?
-                {
-                    found.push((server.client, session, server.machine));
+            let listings = crate::selection::lists(&servers);
+            let mut found = listings
+                .iter()
+                .filter_map(|(server, rows)| Some((server, rows.as_ref().ok()?)))
+                .flat_map(|(server, rows)| {
+                    rows.iter()
+                        .filter(|row| row.id.starts_with(reference))
+                        .map(move |row| (server, row))
+                });
+            if let Some((server, session)) = found.next() {
+                if let Some(second) = found.next() {
+                    let candidates = [(server, session), second].into_iter().chain(found);
+                    return Err(crate::selection::ambiguous(
+                        reference,
+                        candidates.map(|(server, row)| (server.machine.as_str(), row.id.as_str())),
+                        |name| {
+                            name != "local"
+                                && servers.iter().filter(|s| s.machine == name).count() == 1
+                        },
+                    ));
                 }
-            }
-            if found.len() == 1 {
-                return Ok(found.pop().expect("one session"));
-            }
-            if found.len() > 1 {
-                return Err(Error::Usage(format!(
-                    "session prefix {reference:?} is ambiguous across machines"
-                )));
+                return Ok((
+                    server.client.clone(),
+                    session.clone(),
+                    server.machine.clone(),
+                ));
             }
         }
         Err(Error::Message(format!(
