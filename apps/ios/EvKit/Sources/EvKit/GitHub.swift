@@ -70,6 +70,7 @@ public enum GitHub {
         public var htmlUrl: String?
         public var labels: [String]?
         public var body: String?
+        public var previewRevision: String?
         public var locked: Bool?
         public var actions: Actions?
         public var head: Branch?
@@ -113,6 +114,7 @@ public enum GitHub {
         public var id: Int
         public var author: User?
         public var body: String
+        public var previewRevision: String?
         public var createdAt: String?
         public var htmlUrl: String?
         public var editable: Bool?
@@ -123,6 +125,7 @@ public enum GitHub {
         public var author: User?
         public var state: String?
         public var body: String?
+        public var previewRevision: String?
         public var submittedAt: String?
     }
 
@@ -180,6 +183,7 @@ public enum GitHub {
     public struct Detail: Decodable, Sendable {
         public var repository: String
         public var viewer: Viewer
+        public var previewGeneration: String?
         public var item: Item
         public var comments: [Comment]
         public var reviews: [Review]?
@@ -538,7 +542,7 @@ public extension EvClient {
     /// Reads one bounded image batch from the current GitHub discussion source.
     func githubImagePreviews(
         _ repository: GitHub.Repository, kind: GitHub.Kind, number: Int,
-        source: GitHubImageSource, assets: [String]
+        source: GitHubImageSource, assets: [String], proof: GitHubImageProof
     ) async throws -> GitHubImageBatch {
         struct Request: Encodable {
             let pull: Bool
@@ -546,14 +550,15 @@ public extension EvClient {
             let source: GitHubImageSource.Kind
             let sourceId: Int?
             let assets: [String]
+            let proof: GitHubImageProof
 
             enum CodingKeys: String, CodingKey {
-                case pull, number, source, assets
+                case pull, number, source, assets, proof
                 case sourceId = "source_id"
             }
         }
         let bytes = try JSONEncoder().encode(Request(
-            pull: kind == .pull, number: number, source: source.kind, sourceId: source.id, assets: assets
+            pull: kind == .pull, number: number, source: source.kind, sourceId: source.id, assets: assets, proof: proof
         ))
         let path = "/v1/github" + Self.repo(repository) + "/image-previews"
         return try await send(
@@ -595,7 +600,7 @@ public extension EvClient {
 
     func githubDetail(_ repository: GitHub.Repository, kind: GitHub.Kind, number: Int) async throws -> GitHub.Detail {
         let path = Self.repo(repository) + (kind == .issue ? "/issues/\(number)" : "/pulls/\(number)")
-        return try await github(path, as: GitHub.Detail.self)
+        return try await github(path, query: [URLQueryItem(name: "refresh_viewer", value: "1")], as: GitHub.Detail.self)
     }
 
     /// One page of the files a pull request changes, with their patches.

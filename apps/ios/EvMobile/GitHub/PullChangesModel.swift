@@ -21,9 +21,11 @@ final class PullChangesModel {
             let id: Int
             let author: String
             let text: AttributedString
+            let previewRevision: String?
 
             init(_ comment: GitHub.Comment) {
                 id = comment.id
+                previewRevision = comment.previewRevision
                 author = comment.author?.login ?? "someone"
                 text = GitHubImageAsset.diffExcerpt(comment.body)
             }
@@ -344,6 +346,8 @@ final class PullChangesModel {
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
     private(set) var imageViewer: String?
+    private var previewRead = 0
+    private(set) var previewRevisions: [Int: String] = [:]
 
     private func place(
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil,
@@ -363,6 +367,15 @@ final class PullChangesModel {
                 return hide(.unchecked, order: order)
             }
             guard Pair(head: head, base: base) == pinned else { return hide(.moved, order: order) }
+            guard order >= previewRead else { return }
+            previewRead = order
+            let revisions = (discussion.threads ?? []).flatMap(\.comments).reduce(into: [Int: String]()) {
+                $0[$1.id] = $1.previewRevision
+            }
+            previewRevisions = revisions
+            if imageViewer != discussion.previewGeneration {
+                imageViewer = nil
+            }
             let prepared = await prepareThreads(discussion.threads ?? [])
             guard !Task.isCancelled, asked == generation, order > shown, pinned == currentPair,
                   receipt == nil || receipt == shared?.receipt else { return }
@@ -370,7 +383,9 @@ final class PullChangesModel {
             placedGeneration = asked
             shown = order
             threadsHidden = nil
-            imageViewer = discussion.viewer.login
+            if previewRead == order {
+                imageViewer = discussion.previewGeneration
+            }
             threads = prepared
         }
     }

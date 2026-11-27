@@ -10,9 +10,9 @@ extension GitHubMarkdown {
     }
 
     func photos<Content: View>(
-        _ body: String, source: GitHubImageSource, expanded: [String] = [], excerpt: AttributedString? = nil, enabled: Bool = true, @ViewBuilder content: () -> Content
+        _ body: String, source: GitHubImageSource, revision: String? = nil, expanded: [String] = [], excerpt: AttributedString? = nil, enabled: Bool = true, @ViewBuilder content: () -> Content
     ) -> some View {
-        GitHubPhotos(source: body, expanded: expanded, excerpt: excerpt, enabled: enabled, target: source, context: self, content: content())
+        GitHubPhotos(source: body, revision: revision, expanded: expanded, excerpt: excerpt, enabled: enabled, target: source, context: self, content: content())
             .id(PhotosID(client: imagePreviews.map(ObjectIdentifier.init), page: page, target: source))
     }
 }
@@ -21,6 +21,7 @@ struct GitHubPhotoRendering {
     let enabled: Bool
     let target: GitHubImageSource
     let input: PhotoInput?
+    var revision: String? { input?.revision }
 }
 
 extension EnvironmentValues {
@@ -67,6 +68,7 @@ struct GitHubPhotoProse: View {
 
 struct GitHubPhotos<Content: View>: View {
     let source: String
+    let revision: String?
     let expanded: [String]
     let excerpt: AttributedString?
     let enabled: Bool
@@ -76,33 +78,30 @@ struct GitHubPhotos<Content: View>: View {
     var body: some View {
         content.environment(\.githubPhotoRendering, GitHubPhotoRendering(
             enabled: enabled, target: target,
-            input: enabled ? PhotoInput(context: context, target: target, body: source, excerpt: excerpt) : nil
+            input: enabled ? PhotoInput(context: context, target: target, revision: revision) : nil
         ))
     }
 }
 
 private struct TileKey: Hashable, Sendable {
     let owner: UUID
-    let viewer: String
+    let proof: GitHubImageProof
     let repository: GitHub.Repository
     let kind: GitHub.Kind
     let number: Int
     let target: GitHubImageSource
-    let projection: String
     let asset: String
 }
 
 struct PhotoInput {
     let context: GitHubMarkdown
     let target: GitHubImageSource
-    let body: String
-    let excerpt: AttributedString?
+    let revision: String?
 
     fileprivate func key(_ asset: String) -> TileKey? {
-        guard let client = context.imagePreviews, let viewer = context.imageViewer else { return nil }
-        return TileKey(owner: client.cacheScope, viewer: viewer, repository: context.repository,
-                       kind: context.kind, number: context.number, target: target,
-                       projection: body + "\0" + (excerpt.map { String($0.characters) } ?? ""), asset: asset)
+        guard let client = context.imagePreviews, let generation = context.imageViewer, let revision else { return nil }
+        return TileKey(owner: client.cacheScope, proof: .init(revision: revision, generation: generation), repository: context.repository,
+                       kind: context.kind, number: context.number, target: target, asset: asset)
     }
 }
 
@@ -217,9 +216,9 @@ private actor TileFlights {
             flight = Flight(id: UUID(), task: Task {
                 do {
                     let batch = try await client.githubImagePreviews(
-                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset]
+                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset], proof: key.proof
                     )
-                    guard !Task.isCancelled, batch.viewerLogin == key.viewer, batch.revision != nil,
+                    guard !Task.isCancelled, batch.matches(key.proof),
                           let entry = batch.images.first(where: { $0.id == key.asset }) else { return .unavailable }
                     if let seconds = entry.retryAfter { return .temporary(seconds) }
                     guard let bytes = entry.data, let picture = Self.decode(bytes) else { return .unavailable }

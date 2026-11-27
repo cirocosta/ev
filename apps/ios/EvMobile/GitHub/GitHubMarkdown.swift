@@ -11,16 +11,19 @@ struct GitHubMarkdown: Sendable {
     let number: Int
     let imagePreviews: EvClient?
     let imageViewer: String?
+    let liveInlineRevisions: [Int: String]?
 
     init(
         address: String?, repository: GitHub.Repository, kind: GitHub.Kind, number: Int,
-        previews: EvClient? = nil, imagePreviews: EvClient? = nil, imageViewer: String? = nil
+        previews: EvClient? = nil, imagePreviews: EvClient? = nil, imageViewer: String? = nil,
+        liveInlineRevisions: [Int: String]? = nil
     ) {
         self.repository = repository
         self.kind = kind
         self.number = number
         self.imagePreviews = imagePreviews
         self.imageViewer = imageViewer
+        self.liveInlineRevisions = liveInlineRevisions
         self.previews = previews
         let segment = kind == .issue ? "issues" : "pull"
         if let url = address.flatMap({ URL(string: $0) }), Self.isWebURL(url),
