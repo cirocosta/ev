@@ -149,7 +149,7 @@ pub fn install(mtm: MainThreadMarker) {
 }
 
 /// Installs voice commands independently of the dictation tap and its permissions.
-/// A click carries the ticket of the menu item that AppKit actually displayed.
+/// A click carries the ticket of the displayed menu item.
 pub fn install_voice_menu(mtm: MainThreadMarker, action: impl Fn(u64, VoiceMenuAction) + 'static) {
     install(mtm);
     with_bar(|bar| {
