@@ -386,6 +386,49 @@ fn quit_returns_while_the_pinned_release_is_still_pending() {
     });
 }
 
+#[test]
+fn quit_finalizes_the_audio_worker_while_release_is_held() {
+    exercise(async |hub| {
+        let target = Target::new("machine", "s").await;
+        let mut voice = Voice::default();
+        let wake = Arc::new(Notify::new());
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("quit.wav");
+        let (_, mut media) = target
+            .join(hub, &mut voice, &wake, false, Some(wav.clone()))
+            .await;
+        let pcm = [0x27; ev_protocol::voice_room::PCM_BYTES];
+        media
+            .send(Message::Binary(
+                Packet {
+                    sequence: 1,
+                    epoch: 2,
+                    pcm: &pcm,
+                }
+                .encode()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        wait_for_pcm(&wav, 1).await;
+        voice.shutdown();
+        let release = Request::next(
+            &target.server,
+            "DELETE",
+            &format!("{}/r?generation=5", target.base),
+        )
+        .await;
+        assert!(voice.releasing());
+        assert!(!ev_voice::audio::room_owns_microphone());
+        assert_eq!(
+            ev_voice::audio::parse_wav(&std::fs::read(wav).unwrap()).unwrap(),
+            pcm
+        );
+        release.reply("204 No Content", "").await;
+        wait_for(&voice, &wake, |s| s.phase == Phase::Off).await;
+    });
+}
+
 // a pong acknowledges that the duplex reader processed every earlier frame.
 async fn sync_media(media: &mut WebSocketStream<TcpStream>) -> usize {
     let token = b"read barrier".as_slice();

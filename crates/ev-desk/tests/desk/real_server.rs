@@ -38,6 +38,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod voice_quit;
+
 /// A short scratch root: the server's socket must fit `sun_path`.
 struct Scratch(tempfile::TempDir);
 
