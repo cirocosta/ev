@@ -219,6 +219,14 @@ struct Shared {
     trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
     gate: Gate,
+    #[cfg(test)]
+    save_probe: Mutex<Option<SaveProbe>>,
+}
+
+#[cfg(test)]
+struct SaveProbe {
+    measured: std::sync::mpsc::Sender<(Duration, Duration, Duration)>,
+    release: Option<std::sync::mpsc::Sender<()>>,
 }
 
 /// A test's hold on the background writer between its snapshot and its
@@ -406,6 +414,8 @@ impl Persist {
             trace,
             #[cfg(test)]
             gate: Gate::default(),
+            #[cfg(test)]
+            save_probe: Mutex::default(),
         });
         let recorder = Arc::new(recorder);
         let thread = std::thread::Builder::new().name("persist".into()).spawn({
@@ -859,13 +869,41 @@ fn write_now(
     let path = records.workbench();
     let destination = records.clone();
     let drafts = Arc::clone(&shared.drafts);
+    #[cfg(test)]
+    let (probe, release) = lock(&shared.save_probe)
+        .take()
+        .map_or((None, None), |probe| {
+            (
+                Some((std::time::Instant::now(), probe.measured)),
+                probe.release,
+            )
+        });
     let outcome = recorder.transact(&path, move || {
+        #[cfg(test)]
+        let started = probe.as_ref().map(|_| std::time::Instant::now());
         for (key, saved) in folds {
             let state = file.content.state.sessions.entry(&key);
             state.folds.expanded = saved.folds.expanded.iter().copied().collect();
             state.folds.collapsed = saved.folds.collapsed.iter().copied().collect();
             (state.compact, state.group_fold_epoch) = saved.compact.stamp();
             state.pending_group_reset = saved.pending_group_reset.iter().copied().collect();
+        }
+        #[cfg(test)]
+        if let Some((submitted, measured)) = probe {
+            let mut sync_elapsed = Duration::ZERO;
+            let result = lock(&drafts).save(&destination, file, updates, |path| {
+                let start = std::time::Instant::now();
+                let result = atomic::sync_directory(path);
+                sync_elapsed = start.elapsed();
+                result
+            });
+            let finished = std::time::Instant::now();
+            let _ = measured.send((
+                finished - submitted,
+                finished - started.unwrap(),
+                sync_elapsed,
+            ));
+            return result;
         }
         lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
     });
@@ -880,6 +918,12 @@ fn write_now(
     }
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
+    }
+    #[cfg(test)]
+    if let Some(release) = release {
+        release
+            .send(())
+            .expect("recorder gate must be active through enqueue");
     }
 }
 
@@ -2204,7 +2248,14 @@ mod tests {
             for i in 0..10_000 {
                 draft_payload::save(&records, &format!("preseed {i:05}")).unwrap();
             }
-            let (persist, _) = Persist::open(records.clone()).unwrap();
+            // Start the predecessor without waiting for the product debounce.
+            let (persist, _) = Persist::open_inner(
+                records.clone(),
+                Duration::ZERO,
+                #[cfg(all(target_os = "macos", feature = "native-measure"))]
+                None,
+            )
+            .unwrap();
             let session = key(1);
             let mut flush = Vec::new();
             let mut save = Vec::new();
@@ -2212,39 +2263,33 @@ mod tests {
             let mut root = Vec::new();
             let mut sync = Vec::new();
             for i in 0..100 {
-                if queued {
-                    persist.draft(&key(2), &format!("pending {i}"));
-                }
-                // Measure a durable workbench transaction on the actual recorder
-                // lane, separately from the end-to-end Persist flush below.
+                let release = if queued {
+                    let (entered, active) = std::sync::mpsc::channel();
+                    let (release, released) = std::sync::mpsc::channel();
+                    // Occupy the actual lane before submitting the draft. This
+                    // transaction never writes; the save probe releases it only
+                    // after enqueue, so batch iteration order cannot bypass it.
+                    persist
+                        .recorder
+                        .transact(&dir.path().join("benchmark-gate"), move || {
+                            entered.send(()).unwrap();
+                            released
+                                .recv_timeout(Duration::from_secs(10))
+                                .map_err(io::Error::other)
+                        })
+                        .unwrap();
+                    active.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Some(release)
+                } else {
+                    None
+                };
                 let (timing, measured) = std::sync::mpsc::channel();
-                let destination = records.clone();
-                let drafts = Arc::clone(&persist.shared.drafts);
-                let name = record_key(&session).name();
-                let submitted = Instant::now();
-                persist
-                    .recorder
-                    .transact(&dir.path().join("timed-save"), move || {
-                        let start = Instant::now();
-                        let mut sync_elapsed = Duration::ZERO;
-                        lock(&drafts).save(
-                            &destination,
-                            WorkbenchFile::default(),
-                            vec![(name, Arc::from(format!("save {i}")))],
-                            |path| {
-                                let start = Instant::now();
-                                let result = atomic::sync_directory(path);
-                                sync_elapsed = start.elapsed();
-                                result
-                            },
-                        )?;
-                        timing
-                            .send((submitted.elapsed(), start.elapsed(), sync_elapsed))
-                            .unwrap();
-                        Ok(())
-                    })
-                    .unwrap();
-                persist.draft(&session, &format!("flush {i}"));
+                *lock(&persist.shared.save_probe) = Some(SaveProbe {
+                    measured: timing,
+                    release,
+                });
+                let expected = format!("flush {i}");
+                persist.draft(&session, &expected);
                 let start = Instant::now();
                 persist.flush().unwrap();
                 flush.push(start.elapsed());
@@ -2257,17 +2302,18 @@ mod tests {
                 let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
                     panic!("expected durable manifest");
                 };
-                assert!(
-                    file.content
-                        .drafts
-                        .values()
-                        .all(|draft| matches!(draft, Draft::Payload(_)))
-                );
+                let name = record_key(&session).name();
+                let reference = &file.content.drafts[&name];
+                assert!(matches!(reference, Draft::Payload(_)));
                 root.push(start.elapsed());
+                assert_eq!(
+                    draft_payload::load(&records, &name, reference).unwrap(),
+                    expected
+                );
             }
             let max_pass = *transaction.iter().max().unwrap();
             println!(
-                "queued={queued}, n=100, 10000 distinct 13-byte seed payloads: save p95={:?}, flush p95={:?}, max timed recorder transaction={max_pass:?}, root read/decode/check max={:?}, manifest directory+parent sync max={:?}",
+                "queued={queued}, n=100, 10000 distinct 13-byte seed payloads: zero debounce; enqueue-to-save p95={:?}, flush p95={:?}, max workbench transaction={max_pass:?}, root read/decode/check max={:?}, manifest directory+parent sync max={:?}",
                 percentile(&mut save),
                 percentile(&mut flush),
                 root.iter().max().unwrap(),
