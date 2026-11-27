@@ -4469,7 +4469,22 @@ async fn native_editor_round_trip_rejects_stale_save() {
         "",
     )
     .await;
-    assert_eq!(value(response).await["files"][0]["human_edits"], 1);
+    let full = value(response).await["files"][0].clone();
+    assert_eq!(full["human_edits"], 1);
+    assert!(full["net"]["hunks"].is_array());
+    assert!(full.get("net_available").is_none());
+    let response = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/changes?view=summary"),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut expected = full;
+    expected.as_object_mut().unwrap().remove("net");
+    expected["net_available"] = json!(true);
+    assert_eq!(value(response).await["files"][0], expected);
     let response = request(app, "GET", "/v1/server/machine", "").await;
     let _: ev_client::MachineReport = serde_json::from_value(value(response).await).unwrap();
 }
