@@ -36,6 +36,7 @@ pub(crate) async fn list(call: Call) -> Reply {
         let hint = crate::listing::Hint::parse(
             call.query.get("status").map(String::as_str),
             call.query.get("top_level").map(String::as_str),
+            call.query.get("last").map(String::as_str),
         );
         let (body, tag, memo) = if let Some(hint) = hint {
             crate::listing::filtered(&call.app, hint, turn)?
