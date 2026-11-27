@@ -3894,6 +3894,9 @@ fn show_transcript_lists_each_turn_with_its_tool_calls() {
          > again\ntool no-such-tool: failed\nsecond answer\n"
     );
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
+    let last = checked(show(root, &["--transcript", "--last", "1", &id]));
+    assert_eq!(last.stdout, b"> again\ntool no-such-tool: failed\nsecond answer\n");
+    assert!(last.stderr.is_empty());
 
     let shown = checked(show(root, &["--transcript", "--json", &id]));
     let text = std::str::from_utf8(&shown.stdout).unwrap();
