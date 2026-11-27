@@ -1476,6 +1476,7 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
         s.apply(&event(&s, "workspace_ready", "workspace_ready", wrong))
             .is_err()
     );
+    let before_ready = s.clone();
     apply(
         &mut s,
         "workspace_ready",
@@ -1484,6 +1485,19 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
     );
     assert!(s.runnable());
     assert_eq!(s.session["instructions"], "found");
+    // Optional ownership is not interpreted by either readiness fold.
+    let mut replay = before_ready;
+    let raw = event(
+        &replay,
+        "workspace_ready",
+        "workspace_ready",
+        json!({
+            "id":id,"path":cwd,"instructions":"found","creation_ownership":[false,42]
+        }),
+    );
+    replay.apply(&raw).unwrap();
+    assert!(replay.runnable());
+    assert_eq!(replay.session, s.session);
 }
 
 #[test]
