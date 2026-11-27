@@ -83,6 +83,37 @@ import Testing
         #expect(b.intent(root: 9, target: target) != nil)
     }
 
+    @Test func initialReadExhaustionCanBeRetried() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = Endpoint(baseURL: URL(string: "http://epoch.test")!, token: "fixture")
+        let repo = GitHub.Repository(owner: "o", name: "r")
+        let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+        a.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory,
+                          submit: { .init(id: $0.id, phase: "unknown") },
+                          lookup: { .init(id: $0, phase: "rejected") })
+        await a.open()
+        let target = try #require(a.shown.value?.threads?.first?.resolutionTarget)
+        let intent = try #require(a.intent(root: 9, target: target))
+        var reads = 0
+        let b = PullDiscussion(fetch: {
+            reads += 1
+            if reads == 1 { await a.send(intent, placementIsCurrent: { true }) }
+            if reads == 2, let entry = a.record(root: 9, node: "node") { await a.check(entry) }
+            return try Self.detail(title: "read \(reads)")
+        }, isOwner: { true })
+        b.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory)
+        await b.open()
+        #expect(reads == 2)
+        if case .failed = b.shown.phase {} else { Issue.record("Expected a recoverable initial read failure") }
+        #expect(b.shown.value == nil)
+        #expect(b.intent(root: 9, target: target) == nil)
+        await b.refresh()
+        #expect(reads == 3)
+        #expect(b.shown.value?.item.title == "read 3")
+        #expect(b.intent(root: 9, target: target) != nil)
+    }
+
     @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
