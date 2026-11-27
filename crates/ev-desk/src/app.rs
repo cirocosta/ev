@@ -297,6 +297,8 @@ pub struct Desk {
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
     pub(crate) dictation: Option<crate::dictation::Host>,
+    pub(crate) voice: crate::voice::Voice,
+    pub(crate) voice_ui: crate::voice_ops::VoiceUi,
     /// Retained synthetic component states; absent in normal windows.
     pub(crate) gallery: Option<Box<crate::chrome::gallery::Gallery>>,
     /// The page that starts a session, when one covers the conversation.
@@ -769,6 +771,8 @@ impl Desk {
             ever_opened: false,
             compact: restored.compact,
             settings_open: false,
+            voice: crate::voice::Voice::default(),
+            voice_ui: crate::voice_ops::VoiceUi::default(),
             menus_plain: false,
             settings: crate::settings::State::new(files),
             dictation,
@@ -2014,6 +2018,7 @@ impl App for Desk {
         // A cancel already delivered to the modal wins over queued upload
         // mail, which the underlay drains below.
         self.reconcile_canvas(ui);
+        self.sync_voice();
         let blocked = self.expansion.begin_build();
         if self.expansion.take_preview_opened() {
             ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
@@ -2029,6 +2034,8 @@ impl App for Desk {
         self.declare_expansion(ui);
         self.declare_canvas(ui);
         self.finish_shell_copy(ui);
+        #[cfg(target_os = "macos")]
+        self.sync_voice_menu();
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -2068,6 +2075,9 @@ impl App for Desk {
 
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
+        let voice_changed = self.sync_voice();
+        #[cfg(target_os = "macos")]
+        self.handle_voice_menu();
         let expanded = self.observe_expansion();
         let canvas_image = self.canvas.as_mut().is_some_and(|canvas| {
             let photo = canvas.sync_photo(&self.pictures);
@@ -2123,6 +2133,24 @@ impl App for Desk {
                 why = Some(name);
             }
         };
+        note(
+            voice_changed
+                || (self.window_active
+                    && self.voice.level() > 0.001
+                    && !self.covered()
+                    && self
+                        .voice
+                        .state()
+                        .key
+                        .as_ref()
+                        .and_then(|key| self.tabs.find(key))
+                        .and_then(|at| self.tabs.get(at))
+                        .is_some_and(|tab| {
+                            self.workbench
+                                .is_visible(crate::panes::Resource::Session(tab.serial))
+                        })),
+            "voice",
+        );
         note(self.again, "changed");
         note(expanded, "expanded-diagram");
         note(canvas_image, "canvas-image");
@@ -2177,6 +2205,8 @@ impl App for Desk {
 
     fn start(&mut self, cx: &mut EventCx) {
         cx.host().set_menus(&self.keys.menus());
+        #[cfg(target_os = "macos")]
+        self.install_voice_menu();
         if let Some(dictation) = &mut self.dictation {
             dictation.start();
             self.load_settings();

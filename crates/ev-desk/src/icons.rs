@@ -22,6 +22,8 @@ use ev_ui::{Id, PaintCx, Sizing, Style, Ui};
 /// An icon of the chrome.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
+    /// Live Voice.
+    Mic,
     /// The sidebar's toggle.
     PanelLeft,
     /// The right panel's toggle.
@@ -110,7 +112,8 @@ pub enum Icon {
     Ellipse,
 }
 
-const SOURCES: [(Icon, &str); 43] = [
+const SOURCES: [(Icon, &str); 44] = [
+    (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),

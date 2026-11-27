@@ -64,6 +64,8 @@ pub enum Action {
     FocusComposer,
     /// Fold or unfold every group of activity in every conversation.
     ToggleCompact,
+    /// Start or end Live Voice in the selected session.
+    Voice,
     /// Search the conversation.
     Search,
     /// Show the session's terminal, or start one.
@@ -146,7 +148,7 @@ const COMMANDS: [(&str, Action); 35] = [
     ("app.terminal", Action::OpenTerminal),
     ("app.new_terminal", Action::NewTerminal),
     ("app.inspector", Action::ToggleDetails),
-    ("app.voice", Action::Unbuilt("app.voice")),
+    ("app.voice", Action::Voice),
     ("app.file_preview", Action::ToggleFilePreview),
     ("app.compact", Action::ToggleCompact),
     ("app.sidebar", Action::ToggleSidebar),

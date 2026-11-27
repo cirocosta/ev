@@ -84,7 +84,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
     Some(match command {
         Command::New => "Starting a session in this directory",
         Command::Fold | Command::Unfold => "Folding every turn",
-        Command::Voice => "Voice",
+
         Command::Fork => "The fork composer",
         Command::Compact => "Compacting a conversation",
         Command::Stop
@@ -92,6 +92,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Effort
         | Command::Goal
         | Command::Plan
+        | Command::Voice
         | Command::Help
         | Command::Files
         | Command::Archive
@@ -119,6 +120,10 @@ impl Desk {
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        if command == Command::Voice {
+            self.slash_voice(tab_index, value);
+            return;
+        }
         if command == Command::Fork {
             if let Some(tab) = self.tabs.get_mut(tab_index) {
                 tab.data.composer.set_box("/fork");

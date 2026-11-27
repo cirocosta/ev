@@ -68,6 +68,11 @@ impl Host {
         self.applied = Some(enabled);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_menu(&self) -> bool {
+        matches!(self.backend, Backend::Native)
+    }
+
     pub(crate) fn resident(&self) -> bool {
         self.started
     }
