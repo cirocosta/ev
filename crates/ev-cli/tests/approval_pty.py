@@ -17,6 +17,8 @@ env = dict(os.environ, HOME=root, EV_STATE=root + "/state", EV_HOME=root + "/hom
 build = subprocess.check_output([binary, "version"], env=env, text=True).split()[1]
 sid = "0123456789abcdef0123456789abcdef"
 path = "/v1/sessions/" + sid
+other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+other_path = "/v1/sessions/" + other
 stamp = "2026-11-13T00:00:00Z"
 session = dict(id=sid, cwd=root, status="running", updated=stamp)
 decisions = []
@@ -50,6 +52,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/voice/events":
             self.reply()
             stop.wait(15)
+        elif self.path.startswith(other_path + "/events?"):
+            if self.path.endswith("after=2"):
+                self.reply({"code": "cursor", "error": "server restarted"}, 409)
+                return
+            assert self.path.endswith("after=0"), self.path
+            self.reply()
+            self.event("session", 1, session={"id": other, "cwd": root})
+            self.event("turn.start", 2, turn_start={"id": "second-turn"})
+            if not received.is_set():
+                self.event("live", live={"controller": "second-driver", "status": {"activity": "target running"}})
+                received.wait(10)
+            else:
+                self.event("approval", 3, approval={"id": "again", "tool": "shell", "effect": "after restart"})
+                self.event("live", live={})
+                stop.wait(10)
         elif self.path.startswith(path + "/events?"):
             self.reply()
             if not advance.is_set():
@@ -63,6 +80,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.event("live", live={})
                 if scenario == "observe":
                     if advance.wait(10):
+                        self.event("decision", 4, decision={"approval": "a", "approved": True})
+                        self.event("question", 5, question={"id": "q", "questions": [
+                            {"question": "Which directory?"}, {"question": "Which branch?"}]})
                         self.event("control", control={"client": self.headers["X-Ev-Client"]})
                         self.event("status", status={"activity": "owner updated"})
                     stop.wait(10)
@@ -79,9 +99,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             stop.wait(15)
         else:
             self.reply({"/v1/info": {"api": int(api), "build": build}, path: session,
-                        "/v1/sessions": [session]}[self.path])
+                        "/v1/sessions": [session], other_path: dict(session, id=other)}[self.path])
+
+    def unexpected_write(self):
+        commands.append((self.command, self.path))
+        self.reply({"error": "passive client sent a mutation"}, 403)
+
+    do_PUT = do_PATCH = do_DELETE = unexpected_write
 
     def do_POST(self):
+        if scenario == "observe":
+            self.unexpected_write()
+            return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         commands.append(cmd["type"])
         if cmd["type"] == "control.claim":
@@ -122,12 +151,29 @@ def exercise(proc):
         wait("draft kept")
         # Even a frame naming this client can't turn a watcher into a controller.
         advance.set()
-        wait("owner updated")
+        wait("Which directory?")
+        wait("Which branch?")
+        preceding = wait("owner updated") + wait("> y")
         os.write(master, b"\r\t\x03/status\r")
-        preceding = wait("Reported tokens")
-        assert b"draft kept" not in preceding, preceding
+        preceding += wait("Reported tokens")
+        for repeated in [b"draft kept", b"Which directory?", b"Which branch?"]:
+            assert repeated not in preceding, preceding
+        os.write(master, ("/resume " + other + "\r").encode())
+        wait("target running")
+        wait("> ")
+        os.write(master, b"\x1b")
+        wait("[observing")
+        os.write(master, b"/status\r")
+        wait("Reported tokens")
+        received.set()  # Drop the stream and reject its cursor once.
+        wait("history cursor reset")
+        wait("requests approval: after restart")
+        wait("[observing")
+        wait("> ")
+        os.write(master, b"y\r\x03/status\r")
+        wait("Reported tokens")
         os.write(master, b"/quit\r")
-        wait("ev resume --observe " + sid + " returns")
+        wait("ev resume --remote fixture --observe " + other + " returns")
         assert b"Esc interrupts" not in raw, bytes(raw)
         assert proc.wait(timeout=5) == 0
         assert commands == [], commands
@@ -177,9 +223,16 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-with socketserver.ThreadingUnixStreamServer(root + "/state/ev.sock", Handler) as server:
+if scenario == "observe":
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    with open(root + "/state/remotes.json", "w") as profiles:
+        json.dump({"remotes": {"fixture": {"url": "http://127.0.0.1:%d" % server.server_port}}}, profiles)
+    args = ["--remote", "fixture", "--observe"]
+else:
+    server = socketserver.ThreadingUnixStreamServer(root + "/state/ev.sock", Handler)
+    args = []
+with server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    args = ["--observe"] if scenario == "observe" else []
     proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)
     try:

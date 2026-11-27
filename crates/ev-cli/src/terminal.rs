@@ -1493,12 +1493,17 @@ impl<'a> Ui<'a> {
     }
 
     fn print_question(&self) -> Result<()> {
-        if let Some(question) = self
-            .question
-            .as_ref()
-            .and_then(|question| question.questions.get(self.replies.len()))
-        {
-            self.print(&replies::prompt(question, !self.passive))?;
+        let Some(question) = &self.question else {
+            return Ok(());
+        };
+        if self.passive && question.questions.len() > 1 {
+            let mut text = String::new();
+            for (part, query) in question.questions.iter().enumerate() {
+                let _ = writeln!(text, "{}. {}", part + 1, query.question);
+            }
+            self.print(&text)?;
+        } else if let Some(query) = question.questions.get(self.replies.len()) {
+            self.print(&replies::prompt(query, !self.passive))?;
         }
         Ok(())
     }

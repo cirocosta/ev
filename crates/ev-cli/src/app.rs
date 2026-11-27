@@ -1134,10 +1134,9 @@ fn session_command(verb: &str, args: &Args, session: &str) -> String {
     match args.get("remote") {
         "" => format!("ev {verb}{observe} {session}"),
         remote
-            if !observe.is_empty()
-                && !remote
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b)) =>
+            if !remote
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b)) =>
         {
             format!(
                 "ev {verb} --remote {}{observe} {session}",
@@ -1874,6 +1873,36 @@ mod prompt_tests {
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+
+    #[test]
+    fn return_commands_preserve_the_remote_as_one_shell_argument() {
+        let remote = "vm:/tmp/O'Brien test";
+        for observe in [false, true] {
+            let mut args =
+                Args::promptless(&[format!("--observe={observe}")], &[], &["observe"]).unwrap();
+            args.set_remote(remote.into());
+            for verb in ["resume", "close"] {
+                let hint = session_command(verb, &args, "abc");
+                let parsed = std::process::Command::new("/bin/sh")
+                    .args(["-c", &format!("set -- {hint}\nprintf '%s\\n' \"$@\"")])
+                    .output()
+                    .unwrap();
+                assert!(parsed.status.success(), "{hint:?}");
+                let mut expected = vec!["ev", verb, "--remote", remote];
+                if observe && verb == "resume" {
+                    expected.push("--observe");
+                }
+                expected.push("abc");
+                assert_eq!(
+                    String::from_utf8(parsed.stdout)
+                        .unwrap()
+                        .lines()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_resolved_path_replaces_the_one_a_session_would_get() {
