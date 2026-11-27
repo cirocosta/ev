@@ -67,10 +67,10 @@ fn request_timeout() -> Error {
     ))
 }
 
-struct Reply {
-    status: u16,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
     etag: Option<String>,
-    body: Bytes,
+    pub(crate) body: Bytes,
 }
 
 impl Client {
@@ -149,7 +149,7 @@ impl Transport {
     }
 
     /// [`Transport::exchange`] with its own deadline.
-    async fn exchange_within(
+    pub(crate) async fn exchange_within(
         &self,
         request: reqwest::RequestBuilder,
         limit: usize,
