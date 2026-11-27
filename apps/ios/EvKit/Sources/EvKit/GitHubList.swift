@@ -397,9 +397,10 @@ public extension GitHub {
             }
         }
 
-        /// The top row shown before that is still listed, unless the list
-        /// was at its top, where it stays to show what came in.
+        /// After a change to the displayed order, keep the top surviving
+        /// row unless the list was at its top, where it shows what came in.
         private func keep(_ old: [Item], _ visible: Set<Int>) -> Int? {
+            guard !old.lazy.map(\.id).elementsEqual(rows.lazy.map(\.id)) else { return nil }
             let shown = old.filter { visible.contains($0.id) }
             guard let top = shown.first, top.id != old.first?.id else { return nil }
             let listed = Set(rows.map(\.id))
