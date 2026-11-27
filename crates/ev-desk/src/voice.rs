@@ -9,7 +9,10 @@ use ev_voice::audio::{
 use parking_lot::Mutex;
 mod media;
 use media::{conversation, meter};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -44,14 +47,15 @@ pub struct Voice {
 
 struct Call {
     state: Mutex<Arc<State>>,
+    changed: parking_lot::Condvar,
     gates: Mutex<Gates>,
     wake: Box<dyn Fn() + Send + Sync>,
     stop: CancellationToken,
     retry: Notify,
     overflow: CancellationToken,
     audio_worker: Mutex<Option<AudioWorker>>,
-    mic_level: std::sync::atomic::AtomicU32,
-    speaker_level: std::sync::atomic::AtomicU32,
+    mic_level: Mutex<Option<Level>>,
+    speaker_level: Mutex<Option<Level>>,
     controls: mpsc::Sender<(Control, u64)>,
 }
 
@@ -70,12 +74,26 @@ struct Gates {
     joined: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Level {
+    sample: f32,
+    at: Instant,
+}
+
+impl Level {
+    fn current(level: Option<Self>, now: Instant) -> f32 {
+        level
+            .filter(|v| now.duration_since(v.at) < Duration::from_millis(120))
+            .map_or(0.0, |v| v.sample)
+    }
+}
+
 impl Call {
-    fn update_level(&self, channel: &std::sync::atomic::AtomicU32, pcm: &[u8]) {
-        let level = meter(pcm);
-        let threshold = 0.10;
-        let old = channel.swap(level.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        if level >= threshold && f32::from_bits(old) < threshold {
+    fn update_level(&self, channel: &Mutex<Option<Level>>, pcm: &[u8]) {
+        let sample = meter(pcm);
+        let at = Instant::now();
+        let prior = channel.lock().replace(Level { sample, at });
+        if sample >= 0.10 && Level::current(prior, at) < 0.10 {
             (self.wake)();
         }
     }
@@ -85,6 +103,7 @@ impl Call {
         change(&mut next);
         if next != **state {
             *state = Arc::new(next);
+            self.changed.notify_all();
             drop(state);
             (self.wake)();
         }
@@ -163,9 +182,10 @@ impl Voice {
     }
 
     pub fn level(&self) -> f32 {
-        use std::sync::atomic::Ordering::Relaxed;
+        let now = Instant::now();
         self.call.as_ref().map_or(0.0, |c| {
-            f32::from_bits(c.mic_level.load(Relaxed).max(c.speaker_level.load(Relaxed)))
+            Level::current(*c.mic_level.lock(), now)
+                .max(Level::current(*c.speaker_level.lock(), now))
         })
     }
 
@@ -212,6 +232,7 @@ impl Voice {
                 message: String::new(),
             })),
             wake: Box::new(wake),
+            changed: parking_lot::Condvar::new(),
             gates: Mutex::new(Gates {
                 rejoin_muted: muted,
                 ..Gates::default()
@@ -247,6 +268,18 @@ impl Voice {
                 _ => c.stop(),
             }
         }
+    }
+
+    /// AppKit quits as soon as its delegate returns. Give the pinned release
+    /// one bounded opportunity to finish before its runtime disappears.
+    pub fn shutdown(&mut self) {
+        let Some(c) = &self.call else { return };
+        c.stop();
+        c.retry.notify_one();
+        let mut state = c.state.lock();
+        c.changed.wait_while_for(&mut state,
+            |s| s.phase == Phase::Ending && s.message.is_empty(),
+            Duration::from_secs(2));
     }
 
     pub fn control(&self, action: Control) {
