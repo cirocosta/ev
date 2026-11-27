@@ -127,6 +127,24 @@ struct MarkdownText: View {
         Inline.styled(text, cache: true, gitHub: gitHub)
     }
 
+    static func imageLinks(_ attributed: AttributedString) -> AttributedString {
+        var output = AttributedString()
+        for run in attributed.runs {
+            var part = AttributedString(attributed[run.range])
+            if let url = run.imageURL {
+                part.imageURL = nil
+                if GitHubMarkdown.isWebURL(url) {
+                    let alt = String(part.characters).replacingOccurrences(of: "\u{FFFC}", with: "")
+                    part = AttributedString(alt.isEmpty ? "Open image on GitHub" : alt)
+                    part.link = url
+                    part.underlineStyle = .single
+                }
+            }
+            output += part
+        }
+        return output
+    }
+
     /// Prose, its new words easing in while it streams.
     @ViewBuilder
     private func prose(_ text: String, settled: Bool, style: PlanSelectableText.Style = .body) -> some View {
@@ -140,8 +158,12 @@ struct MarkdownText: View {
                     }
                 }
         } else {
-            Text(Self.styled(text, gitHub: gitHub))
-                .lineSpacing(gitHub == nil ? 0 : Space.hair)
+            let attributed = Self.styled(text, gitHub: gitHub)
+            if gitHub == nil {
+                Text(attributed)
+            } else {
+                GitHubPhotoProse(text: attributed).lineSpacing(Space.hair)
+            }
         }
     }
 }
@@ -150,6 +172,15 @@ extension MarkdownText {
     /// Parses and styles messages ahead of their rows, off the main actor:
     /// newest first, as a person scrolls back from the end. A row that is
     /// built later finds its text ready, so scrolling parses nothing.
+    @concurrent
+    nonisolated static func prepareImageSelectors(_ sources: [String], gitHub: GitHubMarkdown) async -> [String] {
+        guard sources.reduce(0, { $0 + $1.utf8.count }) <= 512 << 10 else { return [] }
+        await prepare(sources, gitHub: gitHub)
+        guard !Task.isCancelled else { return [] }
+        let prose = sources.flatMap { GitHubImagePart.visibleProse(in: GitHubMarkdownBlock.cached($0)) }
+        return GitHubImagePart.selectors(in: prose.flatMap { GitHubImagePart.split(styled($0, gitHub: gitHub)) })
+    }
+
     @concurrent
     nonisolated static func prepare(_ sources: [String], gitHub: GitHubMarkdown? = nil) async {
         for source in sources {
@@ -230,6 +261,7 @@ private enum Inline {
             attributed[run.range].backgroundColor = Theme.fill
         }
         if let gitHub {
+            attributed = GitHubImageAsset.recognizingHTML(in: attributed)
             gitHub.addReferences(to: &attributed)
             for run in attributed.runs {
                 guard let url = run.link else { continue }

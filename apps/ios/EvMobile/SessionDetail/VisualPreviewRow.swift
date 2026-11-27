@@ -285,7 +285,7 @@ private struct VisualPreviewDetail: View {
 }
 
 /// The image view fits the viewport at 1x and keeps its zoom when detail arrives.
-private struct ZoomPreview: UIViewRepresentable {
+struct ZoomPreview: UIViewRepresentable {
     let image: CGImage
 
     func makeCoordinator() -> Coordinator {

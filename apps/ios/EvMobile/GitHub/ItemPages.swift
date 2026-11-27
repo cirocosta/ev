@@ -53,13 +53,19 @@ struct ItemPage: View {
                         .workItemInsets(top: Space.block, bottom: Space.block)
                         .listRowSeparator(.hidden)
                     if kind == .issue {
-                        descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
+                        gitHub.photos(detail.item.body ?? "", source: .init(.description), expanded: GitHubDescription.expandedSources(projection.rows)) {
+                            descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
+                        }
                     }
                 }
                 .listRowBackground(Color.clear)
                 if kind == .pull {
                     pullSection(detail)
-                    Section { descriptionRows(projection.rows, owner: owner, gitHub: gitHub) }
+                    Section {
+                        gitHub.photos(detail.item.body ?? "", source: .init(.description), expanded: GitHubDescription.expandedSources(projection.rows)) {
+                            descriptionRows(projection.rows, owner: owner, gitHub: gitHub)
+                        }
+                    }
                         .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
@@ -72,7 +78,9 @@ struct ItemPage: View {
                                     status: review.state?.lowercased()
                                 )
                                 if let body = review.body, !body.isEmpty {
-                                    MarkdownText(source: body, gitHub: gitHub)
+                                    gitHub.photos(body, source: .init(.review, id: review.id)) {
+                                        MarkdownText(source: body, gitHub: gitHub)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -344,7 +352,8 @@ private extension ItemPage {
     func markdown(for item: GitHub.Item) -> GitHubMarkdown {
         GitHubMarkdown(
             address: item.htmlUrl, repository: repository, kind: kind, number: number,
-            previews: capabilities.contains(.mermaidPreviews) ? client : nil
+            previews: capabilities.contains(.mermaidPreviews) ? client : nil,
+            imagePreviews: capabilities.contains(.imagePreviews) ? client : nil
         )
     }
 
@@ -483,7 +492,9 @@ struct CommentRow: View {
                     .padding(.vertical, -Space.close)
                 }
             }
-            MarkdownText(source: comment.body, gitHub: gitHub)
+            gitHub.photos(comment.body, source: .init(.comment, id: comment.id)) {
+                MarkdownText(source: comment.body, gitHub: gitHub)
+            }
         }
         .padding(.vertical, Space.tight)
         .accessibilityElement(children: .contain)
@@ -525,7 +536,9 @@ struct ThreadRow: View {
             ForEach(thread.comments) { comment in
                 VStack(alignment: .leading, spacing: Space.close) {
                     DiscussionHeader(author: comment.author?.login, time: comment.createdAt)
-                    MarkdownText(source: comment.body, gitHub: gitHub)
+                    gitHub.photos(comment.body, source: .init(.inline, id: comment.id)) {
+                        MarkdownText(source: comment.body, gitHub: gitHub)
+                    }
                 }
                 .padding(.top, Space.item)
             }
