@@ -1529,11 +1529,16 @@ fn a_malformed_full_listing_keeps_an_observers_draft_and_sends_no_claim() {
     ui.controller = "other".into();
     let (reports, finished) = mpsc::sync_channel(8);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
-    let text = "/resume --all extra";
-    ui.draft.set(text);
-    ui.send_line(text.into(), "queue").unwrap();
-    assert_eq!(&*ui.draft, text);
-    assert!(!ui.transition);
+    for text in [
+        "/resume --all extra",
+        "/resume --search",
+        "/resume --all --search   ",
+    ] {
+        ui.draft.set(text);
+        ui.send_line(text.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(!ui.transition);
+    }
     ui.action(Lane::Urgent, |_, _| Ok(None));
     assert!(matches!(
         finished

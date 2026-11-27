@@ -21,8 +21,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Starts a session in the same directory with the current settings.",
             ),
             (
-                "/resume [ID|--all]",
-                "Lists recent open sessions. Use --all for the full list, or an ID or unique prefix to switch.",
+                "/resume [ID | [--all] [--search TEXT]]",
+                "Lists recent open sessions. Search by title or directory with --search TEXT. Use --all for every row, or an ID or unique prefix to switch.",
             ),
             (
                 "/fork [PROMPT]",
@@ -382,7 +382,7 @@ impl Ui<'_> {
         let reads = local_command
             || matches!(
                 words.as_slice(),
-                ["/resume"] | ["/resume", "--all", ..] | ["/voice", "status"]
+                ["/resume"] | ["/resume", "--all" | "--search", ..] | ["/voice", "status"]
             );
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
@@ -751,7 +751,15 @@ impl Ui<'_> {
                 };
                 self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
             }
-            ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2),
+            ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
+            ["/resume", "--search", ..] | ["/resume", "--all", "--search", ..] => {
+                let (_, phrase) = text.split_once("--search").expect("matched search flag");
+                let phrase = phrase.trim();
+                if phrase.is_empty() {
+                    return self.print("usage: /resume [--all] --search TEXT; draft kept");
+                }
+                self.list_sessions(words[1] == "--all", Some(phrase.to_owned()));
+            }
             ["/resume", prefix] => {
                 let app = self.app.clone();
                 let args = self.args.clone();
