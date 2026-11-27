@@ -233,6 +233,13 @@ fn buttons(ui: &mut Ui, styles: &Styles, items: &[(&'static str, Act)]) -> Optio
 }
 
 impl Desk {
+    /// Installs a fixed room publication for a window test, without opening devices.
+    #[cfg(feature = "probe")]
+    pub fn stage_voice(&mut self, state: State) {
+        self.voice = crate::voice::Voice::probe(state);
+        self.cx.waker.wake();
+    }
+
     pub(crate) fn voice_target(&self) -> Option<&SessionKey> {
         self.conversation_shown()
             .then(|| self.tabs.active_tab())
@@ -504,7 +511,10 @@ impl Desk {
                 }
                 _ => false,
             };
-            if accepted && (r.action == Act::End || r.attempt == state.attempt) {
+            if accepted
+                && r.attempt == state.attempt
+                && (r.action == Act::End || state.key.as_ref() == Some(&r.key))
+            {
                 self.consume_voice_draft(&r.key, Some(r.draft));
             } else if state.attempt == r.attempt && attached(state.phase) {
                 self.voice_ui.receipt = Some(r);

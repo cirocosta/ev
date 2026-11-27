@@ -337,6 +337,81 @@ fn local_commands_run_and_clear_the_box() {
 }
 
 #[test]
+fn live_voice_strip_follows_the_room_and_preserves_typed_text() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let mut rig = Rig::with_journal(&calm());
+    let key = rig.desk().active_key().unwrap().clone();
+    typed(&mut rig, "a typed message");
+    for (phase, wanted, absent) in [
+        (VoicePhase::Joining, "Joining Live Voice…", "Mute"),
+        (VoicePhase::Listening, "Mute", "Cut In"),
+        (VoicePhase::Speaking, "Cut In", "Rejoin"),
+        (VoicePhase::Muted, "Unmute", "Cut In"),
+        (VoicePhase::Ending, "Ending Live Voice…", "Mute"),
+        (VoicePhase::Interrupted, "Rejoin", "Mute"),
+        (VoicePhase::Error, "Live Voice stopped", "Cut In"),
+    ] {
+        rig.desk().stage_voice(VoiceState {
+            key: Some(key.clone()),
+            attempt: 1,
+            phase,
+            muted: phase == VoicePhase::Muted,
+            ..VoiceState::default()
+        });
+        rig.until_shown(wanted);
+        assert!(rig.center_of(absent).is_none());
+        assert_eq!(text(&mut rig), "a typed message");
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_voice_command_consumes_only_the_accepted_attempt_and_draft() {
+    use ev_desk::{VoicePhase, VoiceState};
+    let mut rig = Rig::with_journal(&calm());
+    let key = rig.desk().active_key().unwrap().clone();
+    let stage = |rig: &mut Rig, attempt, muted| {
+        rig.desk().stage_voice(VoiceState {
+            key: Some(key.clone()),
+            attempt,
+            muted,
+            phase: if muted {
+                VoicePhase::Muted
+            } else {
+                VoicePhase::Listening
+            },
+            ..VoiceState::default()
+        });
+        rig.until_shown(if muted {
+            "Microphone muted"
+        } else {
+            "Listening"
+        });
+    };
+    stage(&mut rig, 1, false);
+    typed(&mut rig, "/voice mute");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "/voice mute");
+    stage(&mut rig, 1, true);
+    assert_eq!(text(&mut rig), "");
+
+    stage(&mut rig, 2, false);
+    typed(&mut rig, "/voice mute");
+    rig.enter(false);
+    stage(&mut rig, 3, true);
+    assert_eq!(
+        text(&mut rig),
+        "/voice mute",
+        "new call with the same session"
+    );
+    stage(&mut rig, 3, false);
+    rig.enter(false);
+    rig.type_text(" later");
+    stage(&mut rig, 3, true);
+    assert_eq!(text(&mut rig), "/voice mute later");
+}
+
+#[test]
 fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     let (mut rig, bus) = Rig::with_bus(&calm());
     typed(&mut rig, "/");
