@@ -1223,6 +1223,30 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
 }
 
 #[test]
+fn the_last_cut_can_be_inserted_in_a_recalled_draft_at_its_caret() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.remember("left right");
+    ui.paste("cut 橋e\u{301}");
+    ui.key(ctrl('w')).unwrap();
+    assert_eq!(&*ui.draft, "cut ");
+    ui.key(KeyCode::Up.into()).unwrap();
+    ui.key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
+        .unwrap();
+    ui.key(ctrl('y')).unwrap();
+    ui.key(KeyCode::Char('!').into()).unwrap();
+    assert_eq!(&*ui.draft, "left 橋e\u{301}!right");
+    ui.key(KeyCode::Down.into()).unwrap();
+    ui.key(ctrl('y')).unwrap();
+    assert_eq!(&*ui.draft, "cut 橋e\u{301}");
+    assert_eq!(ui.history, ["left right"]);
+    assert!(ui.unconfirmed.is_empty());
+}
+
+#[test]
 fn moving_through_history_loses_neither_an_edit_nor_the_draft_before_it() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     const UP: &str = "<up>";
