@@ -221,6 +221,7 @@ final class PullDiscussion {
         let first = shown.begin()
         let task = Task {
             var revision = first
+            var retriedJournalChange = false
             while isOwner() {
                 let journalAtStart = journalRevision?.value
                 let result: Result<GitHub.Detail, Error>
@@ -232,14 +233,23 @@ final class PullDiscussion {
                     revision = next
                     continue
                 }
-                let displayed = result.map { detail in
+                guard journalAtStart == journalRevision?.value else {
+                    if retriedJournalChange { break }
+                    retriedJournalChange = true
+                    continue
+                }
+                let displayed = result.flatMap { detail -> Result<GitHub.Detail, Error> in
+                    if let file = writes?.3 {
+                        do { pending = try readJournal(file) }
+                        catch { return .failure(error) }
+                    }
                     var detail = detail
                     merges.observe(detail.item)
                     detail.item = merges.shown(detail.item)
-                    return detail
+                    return .success(detail)
                 }
                 if shown.apply(revision, displayed) {
-                    switch result {
+                    switch displayed {
                     case .success:
                         placementInvalidated = false
                         readJournalRevision = journalAtStart

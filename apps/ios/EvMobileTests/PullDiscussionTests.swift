@@ -44,6 +44,45 @@ import Testing
         #expect(b.intent(root: 9, target: target) != nil)
     }
 
+    @Test func anotherBoardRefreshesPendingAndDiscardsAReadOverSettlement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = Endpoint(baseURL: URL(string: "http://board-refresh.test")!, token: "fixture")
+        let repo = GitHub.Repository(owner: "o", name: "r")
+        let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+        a.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory,
+                          submit: { .init(id: $0.id, phase: "unknown") },
+                          lookup: { .init(id: $0, phase: "rejected") })
+        var reads = 0
+        var onRead: ((Int) async -> Void)?
+        let b = PullDiscussion(fetch: {
+            reads += 1
+            let asked = reads
+            await onRead?(asked)
+            return try Self.detail(title: "read \(asked)")
+        }, isOwner: { true })
+        b.configureWrites(client: EvClient(endpoint: endpoint), repository: repo, number: 3, directory: directory)
+        await a.open()
+        await b.open()
+        let target = try #require(a.shown.value?.threads?.first?.resolutionTarget)
+        let intent = try #require(a.intent(root: 9, target: target))
+        await a.send(intent, placementIsCurrent: { true })
+        let entry = try #require(a.record(root: 9, node: "node"))
+        await b.refresh()
+        #expect(b.record(root: 9, node: "node")?.operation.id == entry.operation.id)
+        #expect(b.intent(root: 9, target: target) == nil)
+        onRead = { asked in
+            if asked == 3 { await a.check(entry) }
+            if asked == 4 { #expect(b.shown.value?.item.title == "read 2") }
+        }
+        await b.refresh()
+        onRead = nil
+        #expect(reads == 4)
+        #expect(b.shown.value?.item.title == "read 4")
+        #expect(b.record(root: 9, node: "node") == nil)
+        #expect(b.intent(root: 9, target: target) != nil)
+    }
+
     @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -92,12 +131,12 @@ import Testing
         #expect(posts.count == 1)
     }
 
-    private static func detail() throws -> GitHub.Detail {
+    private static func detail(title: String = "t") throws -> GitHub.Detail {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(GitHub.Detail.self, from: Data("""
         {"repository":"o/r","viewer":{"login":"me","permission":"write"},"complete":true,"comments":[],
-        "item":{"id":1,"number":3,"kind":"pull","title":"t","state":"open"},
+        "item":{"id":1,"number":3,"kind":"pull","title":"\(title)","state":"open"},
         "threads":[{"id":9,"outdated":false,"comments":[],"resolved":false,
         "resolution_target":{"thread_id":"node","viewer_can_resolve":true,"viewer_can_unresolve":true}}]}
         """.utf8))
