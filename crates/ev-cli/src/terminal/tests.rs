@@ -650,6 +650,36 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
 }
 
 #[test]
+fn a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for (observing, approval) in [(false, false), (true, false), (false, true)] {
+        let mut ui = test_ui(&app);
+        if observing {
+            ui.controller = "other".into();
+        }
+        ui.draft.set("yes");
+        ui.key(KeyCode::Left.into()).unwrap();
+        let loading = ui.paint_prompt();
+        if approval {
+            ui.approval = Some(Approval::default());
+        }
+        ui.go_live(None).unwrap();
+        ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+        let live = ui.paint_prompt();
+        assert_ne!(loading, live);
+        for code in [KeyCode::Enter, KeyCode::Tab] {
+            ui.key_read(code.into(), loading).unwrap();
+        }
+        assert_eq!(&*ui.draft, "yes");
+        assert!(ui.deciding.is_none());
+        assert_eq!(ui.unconfirmed.len(), 0);
+        ui.key_read(KeyCode::Char('!').into(), live).unwrap();
+        assert_eq!(&*ui.draft, "ye!s");
+    }
+}
+
+#[test]
 fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
     use crossterm::event::KeyCode;
     let app = test_app();
@@ -1421,6 +1451,13 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
                 }
                 ui.draft.set(text);
                 ui.send_line(text.into(), "queue").unwrap();
+                if guard == "replay" && matches!(text, "/help" | "/help close" | "/quit" | "/exit")
+                {
+                    assert_eq!(&*ui.draft, "");
+                    assert_eq!(ui.history, vec![text]);
+                    assert_eq!(ui.done, matches!(text, "/quit" | "/exit"));
+                    continue;
+                }
                 assert_eq!(&*ui.draft, text, "{guard}, observing={observing}");
                 assert!(ui.history.is_empty(), "{guard}, observing={observing}");
                 assert_eq!(ui.replies, Vec::<Reply>::new());
