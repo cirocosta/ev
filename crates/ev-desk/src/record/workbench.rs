@@ -787,7 +787,28 @@ impl WorkbenchFile {
                 Loaded::Empty
             };
         };
-        match serde_json::from_slice::<Self>(&bytes) {
+        Self::decode(&bytes)
+    }
+
+    pub(crate) fn load_isolated(directory: &std::fs::File) -> std::io::Result<Loaded> {
+        use rustix::fs::{Mode, OFlags, openat};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = match openat(directory, "workbench.json", flags, Mode::empty()) {
+            Ok(file) => std::fs::File::from(file),
+            Err(rustix::io::Errno::NOENT) => return Ok(Loaded::Empty),
+            Err(error) => return Err(error.into()),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("manifest is not a regular file"));
+        }
+        Ok(match atomic::read_bounded(file) {
+            Ok(bytes) => Self::decode(&bytes),
+            Err(error) => Loaded::Unusable(error.to_string()),
+        })
+    }
+
+    fn decode(bytes: &[u8]) -> Loaded {
+        match serde_json::from_slice::<Self>(bytes) {
             Ok(file) if file.version == VERSION => Loaded::Ready(Box::new(file)),
             Ok(file) => Loaded::Unusable(format!("unsupported workbench version {}", file.version)),
             Err(error) => Loaded::Unusable(error.to_string()),

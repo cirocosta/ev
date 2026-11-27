@@ -71,12 +71,14 @@ impl Records {
         self
     }
 
-    pub(crate) fn lock_workbench(&self) -> std::io::Result<Option<std::fs::File>> {
+    pub(crate) fn open_workbench(
+        &self,
+    ) -> std::io::Result<(workbench::Loaded, Option<std::fs::File>)> {
         use rustix::fs::{Mode, OFlags, open, openat};
         use std::os::unix::fs::MetadataExt;
 
         if !self.isolated {
-            return Ok(None);
+            return Ok((workbench::WorkbenchFile::load(&self.workbench()), None));
         }
         let path = self.workbench_directory();
         let lock = || -> std::io::Result<_> {
@@ -84,8 +86,8 @@ impl Records {
             let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let dir = std::fs::File::from(open(&path, flags | OFlags::DIRECTORY, Mode::empty())?);
             let uid = rustix::process::geteuid().as_raw();
-            let meta = dir.metadata()?;
-            if meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            let meta_dir = dir.metadata()?;
+            if meta_dir.uid() != uid || meta_dir.mode() & 0o077 != 0 {
                 return Err(std::io::Error::other("workbench directory is not private"));
             }
             let file = std::fs::File::from(openat(
@@ -108,7 +110,22 @@ impl Records {
                 ),
                 std::fs::TryLockError::Error(err) => err,
             })?;
-            Ok(Some(file))
+            // Compare resolved directory identities: a relative legacy link can
+            // name this directory just as an absolute link can.
+            match std::fs::metadata(self.state.join("view-workbench")) {
+                Ok(legacy) if legacy.dev() == meta_dir.dev() && legacy.ino() == meta_dir.ino() => {
+                    return Err(std::io::Error::other(
+                        "legacy workbench aliases the isolated store",
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let loaded = workbench::WorkbenchFile::load_isolated(&dir).map_err(|error| {
+                std::io::Error::new(error.kind(), format!("workbench.json: {error}"))
+            })?;
+            Ok((loaded, Some(file)))
         };
         lock().map_err(|err| std::io::Error::new(err.kind(), format!("{}: {err}", path.display())))
     }
