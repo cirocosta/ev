@@ -56,10 +56,30 @@ struct Caption {
 pub(super) struct Captions {
     lines: Vec<Caption>,
     revision: u32,
-    projected: bool,
+    projected: usize,
 }
 
 impl Captions {
+    pub(super) fn reset(&mut self) {
+        self.lines.clear();
+    }
+
+    /// A reset keeps the prior journal visible until replay catches up.
+    /// Drop just the transient tail from that retained snapshot.
+    pub(super) fn remove_previous(&mut self, rows: &mut Tree<Row>) -> Option<crate::Change> {
+        let count = std::mem::take(&mut self.projected);
+        if count == 0 {
+            return None;
+        }
+        let end = rows.len();
+        let start = end - count;
+        rows.truncate(start);
+        Some(crate::Change {
+            old: start..end,
+            new: start..start,
+        })
+    }
+
     pub(super) fn update(
         &mut self,
         transcript: &Transcript,
@@ -126,11 +146,11 @@ impl Captions {
     pub(super) fn project(&mut self, transcript: &Transcript, rows: &mut Tree<Row>) -> bool {
         self.lines.retain(|p| !transcript.has_voice_line(&p.key));
         let had = self.projected;
-        self.projected = !self.lines.is_empty();
+        self.projected = self.lines.len();
         for p in &self.lines {
             rows.push(p.row.clone());
         }
-        had || self.projected
+        had != 0 || self.projected != 0
     }
 }
 
@@ -150,9 +170,9 @@ mod tests {
         }
     }
 
-    fn captions(folder: &mut Folder, lines: Vec<VoiceLine>) {
+    fn captions(folder: &mut Folder, lines: &[VoiceLine]) {
         let inbox = Arc::new(Inbox::default());
-        inbox.offer("room-a", 1, &lines);
+        inbox.offer("room-a", 1, lines);
         folder.local(Local::Captions {
             epoch: folder.reset_epoch,
             inbox,
@@ -183,14 +203,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_drops_the_previous_rooms_previews_while_waiting_for_replay() {
+        let mut folder = Folder::new("s".into());
+        captions(&mut folder, &[line("1", "old room", false)]);
+        assert_eq!(said(&mut folder).len(), 1);
+        let old_epoch = folder.reset_epoch;
+        folder.apply([Signal::Reset]);
+        let old = Arc::new(Inbox::default());
+        old.offer("room-a", 1, &[line("1", "old room again", true)]);
+        folder.local(Local::Captions {
+            epoch: old_epoch,
+            inbox: old,
+        });
+        assert!(said(&mut folder).is_empty());
+        assert!(said(&mut folder).is_empty());
+    }
+
+    #[test]
     fn recorded_lines_and_previews_trade_places_in_one_snapshot() {
         let mut folder = Folder::new("s".into());
         let first = line("1", "yes", true);
         let second = line("2", "yes", true);
         let partial = line("3", "later", false);
-        captions(&mut folder, vec![first.clone(), second.clone(), partial]);
+        captions(&mut folder, &[first.clone(), second.clone(), partial]);
         assert_eq!(said(&mut folder).len(), 3);
-        captions(&mut folder, vec![]);
+        captions(&mut folder, &[]);
         assert_eq!(said(&mut folder).len(), 2, "end removes only the partial");
         let events = [
             serde_json::json!({"type":"session","session":{"id":"s","cwd":"/w"}}),
@@ -206,7 +243,7 @@ mod tests {
             ("You · Voice".into(), "yes".into()),
         ];
         assert_eq!(said(&mut folder), expected);
-        captions(&mut folder, vec![first, second]);
+        captions(&mut folder, &[first, second]);
         assert_eq!(
             said(&mut folder),
             expected,

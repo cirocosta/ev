@@ -644,7 +644,7 @@ impl Folder {
 
     fn reset(&mut self) {
         self.transcript.clear();
-        self.captions = captions::Captions::default();
+        self.captions.reset();
         self.touched.clear();
         self.streamed = Streamed::default();
         self.pending.stream = true;
@@ -1120,12 +1120,16 @@ impl Folder {
             snap.question_row = None;
             snap.lag = lag;
             snap.reset_epoch = self.reset_epoch;
-            // the rows are the ones shown: nothing changed in them.
+            // the previous journal stays visible while replay catches up.
             snap.prev_generation = self.generation;
             self.generation += 1;
             snap.generation = self.generation;
             snap.changes = Arc::clone(&self.no_changes);
             snap.full = false;
+            if let Some(change) = self.captions.remove_previous(&mut snap.rows) {
+                snap.changes = Arc::from([change]);
+                self.shown = Some(snap.clone());
+            }
             self.pending.news = false;
             return snap;
         }
