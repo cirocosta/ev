@@ -1499,6 +1499,21 @@ fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
 }
 
 #[test]
+fn an_observer_can_read_the_recorded_input_queue() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.controller = "other".into();
+    for command in ["/queue", "/queue --all"] {
+        ui.draft.set(command);
+        ui.send_line(command.into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, "");
+        assert_eq!(ui.history.last().map(String::as_str), Some(command));
+        assert_eq!(ui.controller, "other");
+    }
+}
+
+#[test]
 fn an_observer_lists_all_sessions_without_switching() {
     let app = test_app();
     let mut ui = test_ui(&app);
