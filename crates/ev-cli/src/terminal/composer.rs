@@ -108,9 +108,10 @@ pub(super) struct PaintedPrompt {
 }
 
 impl PaintedPrompt {
-    pub(super) fn draft_changed(&mut self) {
+    pub(super) fn draft_changed(&mut self) -> u64 {
         // only the UI publishes tokens. reserve its next paint for the restored text.
         self.send_since = self.token.load(Ordering::Relaxed) + 1;
+        self.send_since
     }
 
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
@@ -353,6 +354,15 @@ impl Ui<'_> {
             KeyCode::Tab | KeyCode::Esc => true,
             _ => false,
         };
+        if key.code == KeyCode::Enter
+            && key.modifiers.is_empty()
+            && self
+                .search
+                .as_ref()
+                .is_some_and(|search| token < search.accept_since)
+        {
+            return Ok(());
+        }
         if action && self.search.is_none() {
             let painted = &self.painted_prompt;
             if !painted.matches(

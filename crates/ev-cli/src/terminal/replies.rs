@@ -1,6 +1,6 @@
 use ev_protocol::{Answer, Query, Reply};
 
-use super::Ui;
+use super::{Recovery, Ui};
 
 impl Ui<'_> {
     pub(super) fn settle_reply(&mut self, answer: &Answer) {
@@ -23,7 +23,7 @@ impl Ui<'_> {
         // parked drafts can outlive the session that restored them.
         let attempt = std::sync::Arc::downgrade(&pending.answer);
         self.settle_recovery(
-            |source| matches!(source, super::editor::Recovery::Reply(owner) if owner.ptr_eq(&attempt)),
+            |source| matches!(source, Recovery::Reply(owner) if owner.ptr_eq(&attempt)),
             clear,
         );
         if !clear
