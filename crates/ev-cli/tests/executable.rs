@@ -130,6 +130,25 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
 }
 
 #[test]
+fn passive_resume_recognizes_help_and_refuses_settings_before_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| command(dir.path()).env_clear().args(args).output().unwrap();
+    let help = checked(run(&["resume", "--observe", "--help"]));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--observe"));
+    for setting in ["--model", "--provider", "--effort"] {
+        let output = run(&["resume", "--observe", setting, "value"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--observe cannot change"));
+    }
+    let ordinary = run(&["resume", "--observe=false", "--model", "value"]);
+    assert_eq!(
+        ordinary.stderr,
+        b"ev: HOME is required to locate ev files\n"
+    );
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
 fn command_help_shows_only_the_requested_topic_offline() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| checked(command(dir.path()).args(args).output().unwrap()).stdout;

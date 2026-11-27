@@ -49,7 +49,7 @@ impl Ui<'_> {
             return self
                 .print("ev: wait for the live session before editing the queue; draft kept");
         }
-        if self.controller != self.client.id() {
+        if !self.controls() {
             return self.print("ev: take control before editing the queue; draft kept");
         }
         if self.approval.is_some() || self.question.is_some() {

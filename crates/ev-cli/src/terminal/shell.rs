@@ -26,6 +26,7 @@ pub(super) struct Attempt {
 
 impl Ui<'_> {
     pub(super) fn shell_control(&mut self, confirmed: bool) {
+        let confirmed = confirmed && !self.passive;
         if self.shell_control != confirmed {
             self.shell_control = confirmed;
             self.painted_prompt.shell_changed();

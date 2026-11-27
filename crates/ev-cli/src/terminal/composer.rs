@@ -226,7 +226,7 @@ impl Ui<'_> {
             };
             return (status, None);
         }
-        let observing = self.controller != self.client.id();
+        let observing = !self.controls();
         let mut preview = stream_preview(&self.streamed.text, columns, observing);
         if preview.is_empty() && self.voice.here(&self.session.id) {
             preview = stream_preview(&self.voice.partial, columns, observing);
@@ -252,15 +252,16 @@ impl Ui<'_> {
                 parts.push(format!("{children} background children"));
             }
             if self.voice.here(&self.session.id) {
-                parts.push(self.voice.status(&self.session.id));
+                parts.push(self.voice.status(&self.session.id, self.passive));
             }
             if self.planning {
                 parts.push(
-                    if self
-                        .state
-                        .planning
-                        .as_ref()
-                        .is_some_and(|p| p.proposal.is_some())
+                    if !self.passive
+                        && self
+                            .state
+                            .planning
+                            .as_ref()
+                            .is_some_and(|p| p.proposal.is_some())
                         && self.state.planning_switch_ready().is_ok()
                     {
                         "plan ready: /plan implement".into()
@@ -316,7 +317,7 @@ impl Ui<'_> {
         if !self.live {
             return Prompt::Loading;
         }
-        if self.controller != self.client.id() {
+        if !self.controls() {
             return Prompt::Observing;
         }
         if self.attention_waiting() {
@@ -348,7 +349,7 @@ impl Ui<'_> {
         (self.live
             && !self.transition
             && self.reconnect == super::Reconnect::None
-            && self.controller == self.client.id()
+            && self.controls()
             && self.approval.is_none()
             && self.file_picker.is_none()
             && self.search.is_none()
@@ -566,9 +567,9 @@ impl Ui<'_> {
             }
             KeyCode::Enter | KeyCode::Tab => {
                 let text = self.draft.to_string();
-                if let Some(command) = super::shell::command(&text)
-                    && (self.controller != self.client.id()
-                        || self.question.is_none() && self.approval.is_none())
+                if !self.passive
+                    && let Some(command) = super::shell::command(&text)
+                    && (!self.controls() || self.question.is_none() && self.approval.is_none())
                 {
                     return self.shell_line(
                         &text,
@@ -597,7 +598,10 @@ impl Ui<'_> {
     }
 
     fn interrupt(&mut self) -> Result<()> {
-        if self.controller != self.client.id() {
+        if self.passive {
+            return self.refuse_passive_action();
+        }
+        if !self.controls() {
             return self.print(super::OBSERVING);
         }
         if !self.live || self.transition || self.reconnect != super::Reconnect::None {

@@ -40,7 +40,7 @@ impl Search {
         if let Some(reason) = ui.search_blocked() {
             return format!("{reason} · Esc returns to the prompt");
         }
-        let owner = if ui.controller != ui.client.id() {
+        let owner = if !ui.controls() {
             "observing · "
         } else if !ui.turn.is_empty() {
             "working · "
@@ -65,7 +65,7 @@ impl Search {
 
 impl Ui<'_> {
     pub(super) fn search_blocked(&self) -> Option<&'static str> {
-        let controls = self.controller == self.client.id();
+        let controls = self.controls();
         if self.transition {
             Some("changing sessions")
         } else if self.reconnect == Reconnect::Disconnected {

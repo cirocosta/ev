@@ -207,6 +207,20 @@ impl App {
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
+        self.connect_to(remote, false)
+    }
+
+    pub(super) fn local_for_attach(&self, passive: bool) -> Result<Client> {
+        if !passive {
+            return self.paths.local(&self.client_id, true);
+        }
+        // a watcher must never start a daemon or replace a quiet controller's.
+        let client = self.paths.client(&self.client_id);
+        check(&client)?;
+        Ok(client)
+    }
+
+    fn connect_to(&self, remote: &str, observe: bool) -> Result<Client> {
         if let Some(directory) = remote.strip_prefix("vm:") {
             if directory.is_empty() {
                 return Err(Error::Usage("vm: requires a state directory".into()));
@@ -216,7 +230,7 @@ impl App {
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return self.paths.local(&self.client_id, true);
+            return self.local_for_attach(observe);
         }
         let profiles = ev_client::remotes::Profiles::load(&self.paths.state.join("remotes.json"))?;
         let name = if remote == "default" {
@@ -232,7 +246,7 @@ impl App {
             check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
-        let local = self.paths.local(&self.client_id, true)?;
+        let local = self.local_for_attach(observe)?;
         let machine = local
             .machines()?
             .into_iter()
@@ -256,7 +270,7 @@ impl App {
             ));
         }
         let remote = args.get("remote");
-        let client = self.connect(remote)?;
+        let client = self.connect_to(remote, args.flag("observe"))?;
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
@@ -777,10 +791,19 @@ impl App {
 
     fn interactive(command: &str, input: &[String]) -> Result<()> {
         let mut args = if command == "resume" {
-            Args::promptless(input, &[], &["compact"])?
+            Args::promptless(input, &[], &["compact", "observe"])?
         } else {
             Args::parse(input, &[], &["compact"])?
         };
+        if args.flag("observe")
+            && ["provider", "model", "effort"]
+                .iter()
+                .any(|key| args.has(key))
+        {
+            return Err(Error::Usage(
+                "--observe cannot change --provider, --model or --effort".into(),
+            ));
+        }
         let app = Self::find()?;
         let (client, session, prompt) = if command == "resume" {
             if ["input", "id", "pod", "on", "image"]
@@ -1147,9 +1170,24 @@ pub(crate) fn resume_command(args: &Args, session: &str) -> String {
 
 /// `ev VERB` on `session`, naming the remote that holds it.
 fn session_command(verb: &str, args: &Args, session: &str) -> String {
+    let observe = if verb == "resume" && args.flag("observe") {
+        " --observe"
+    } else {
+        ""
+    };
     match args.get("remote") {
-        "" => format!("ev {verb} {session}"),
-        remote => format!("ev {verb} --remote {remote} {session}"),
+        "" => format!("ev {verb}{observe} {session}"),
+        remote
+            if !remote
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b)) =>
+        {
+            format!(
+                "ev {verb} --remote {}{observe} {session}",
+                ev_remote::ssh::shell_quote(remote)
+            )
+        }
+        remote => format!("ev {verb} --remote {remote}{observe} {session}"),
     }
 }
 
@@ -1879,6 +1917,36 @@ mod prompt_tests {
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+
+    #[test]
+    fn return_commands_preserve_the_remote_as_one_shell_argument() {
+        let remote = "vm:/tmp/O'Brien test";
+        for observe in [false, true] {
+            let mut args =
+                Args::promptless(&[format!("--observe={observe}")], &[], &["observe"]).unwrap();
+            args.set_remote(remote.into());
+            for verb in ["resume", "close"] {
+                let hint = session_command(verb, &args, "abc");
+                let parsed = std::process::Command::new("/bin/sh")
+                    .args(["-c", &format!("set -- {hint}\nprintf '%s\\n' \"$@\"")])
+                    .output()
+                    .unwrap();
+                assert!(parsed.status.success(), "{hint:?}");
+                let mut expected = vec!["ev", verb, "--remote", remote];
+                if observe && verb == "resume" {
+                    expected.push("--observe");
+                }
+                expected.push("abc");
+                assert_eq!(
+                    String::from_utf8(parsed.stdout)
+                        .unwrap()
+                        .lines()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_resolved_path_replaces_the_one_a_session_would_get() {

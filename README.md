@@ -124,6 +124,7 @@ From the directory you want to work in:
 ev --permissions ask "explain this repository"  # start an interactive session
 ev sessions                                     # list sessions
 ev resume                                       # reattach to the latest one here
+ev resume --observe                             # watch it without taking control
 ev view                                         # open the viewer (macOS)
 ```
 

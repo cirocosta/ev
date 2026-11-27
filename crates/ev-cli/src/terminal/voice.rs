@@ -10,7 +10,7 @@ impl View {
     pub fn here(&self, session: &str) -> bool {
         self.state.session == session && self.state.attached()
     }
-    pub fn status(&self, session: &str) -> String {
+    pub fn status(&self, session: &str, passive: bool) -> String {
         if self.here(session) {
             format!(
                 "voice {}{}",
@@ -24,15 +24,19 @@ impl View {
         } else if self.state.status == "error" {
             format!("voice stopped: {}", self.state.error)
         } else if self.state.attached() {
-            format!(
-                "voice talks to session {}; /voice moves it here",
-                self.state.session
-            )
+            let hint = if passive {
+                ""
+            } else {
+                "; /voice moves it here"
+            };
+            format!("voice talks to session {}{hint}", self.state.session)
+        } else if passive {
+            "voice off".into()
         } else {
             "voice off; /voice starts it on this session".into()
         }
     }
-    pub fn apply(&mut self, frame: VoiceFrame, session: &str) -> Option<String> {
+    pub fn apply(&mut self, frame: VoiceFrame, session: &str, passive: bool) -> Option<String> {
         match frame {
             VoiceFrame::State(state) => {
                 let changed =
@@ -42,7 +46,7 @@ impl View {
                 if !self.state.attached() {
                     self.partial.clear();
                 }
-                (changed && relevant).then(|| self.status(session))
+                (changed && relevant).then(|| self.status(session, passive))
             }
             VoiceFrame::Line(line) => {
                 self.partial = if line.done {
@@ -75,8 +79,8 @@ mod tests {
             session: "other".into(),
             ..VoiceState::default()
         };
-        view.apply(VoiceFrame::State(state), "here");
+        view.apply(VoiceFrame::State(state), "here", false);
         assert!(!view.here("here"));
-        assert!(view.status("here").contains("other"));
+        assert!(view.status("here", false).contains("other"));
     }
 }
