@@ -237,7 +237,7 @@ struct Ui<'a> {
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
     unconfirmed: Vec<(String, String)>,
-    /// Recorded input from this terminal, until delivery or discard.
+    /// Input sent by this terminal in the current journal, until settled.
     queued_here: HashSet<String>,
     recover_after_replay: Option<String>,
     implementation_pending: bool,
@@ -673,6 +673,7 @@ impl<'a> Ui<'a> {
                 // a refusal is final and already said: the line did not arrive.
                 if definitive_refusal(error) {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
+                    self.queued_here.remove(&input.id);
                 }
                 if self.draft.is_empty() {
                     self.recover_draft(&input.text);
@@ -860,6 +861,8 @@ impl<'a> Ui<'a> {
 
     /// Drops what was folded from the event stream, which replays from the start.
     fn forget_history(&mut self) {
+        // a full replay cannot prove which journal accepted an earlier request.
+        self.queued_here.clear();
         self.recover_after_replay = None;
         self.live = false;
         self.last_message = 0;
@@ -893,7 +896,6 @@ impl<'a> Ui<'a> {
         // the next session never records the last one's lines.
         let note = self.unconfirmed_note();
         self.unconfirmed.clear();
-        self.queued_here.clear();
         if !note.is_empty() {
             let _ = self.print(note.trim_start());
         }
@@ -936,12 +938,12 @@ impl<'a> Ui<'a> {
         let acknowledged = match event.kind.as_str() {
             ev_protocol::TYPE_INPUT if event.persisted() => {
                 event.input.as_ref().and_then(|input| {
-                    if let Some(index) = self.unconfirmed.iter().position(|(id, _)| id == &input.id)
-                    {
-                        self.queued_here.insert(self.unconfirmed.remove(index).0);
-                    }
+                    self.unconfirmed.retain(|(id, _)| id != &input.id);
                     if input.implementation.is_some() {
                         self.implementation_pending = false;
+                    } else if !self.queued_here.contains(&input.id) {
+                        // keep the draft and the stable id for an explicit retry.
+                        return None;
                     }
                     let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
                     Some(if retry.implementation.is_some() {
@@ -1028,8 +1030,6 @@ impl<'a> Ui<'a> {
             let question = self.question.as_ref().map(|q| &q.id);
             self.pending_reply
                 .take_if(|p| Some(&p.answer.question) != question);
-            // a reset can replace the journal that recorded a pending input.
-            self.queued_here.retain(|id| self.state.seen(id));
             let pending = self.approval.as_ref().map(|approval| &approval.id);
             self.deciding.take_if(|id| Some(&*id) != pending);
             self.retry_decision

@@ -266,6 +266,11 @@ impl Ui<'_> {
             .as_ref()
             .filter(|retry| retry.implementation.is_none() && retry.text == text)
         {
+            Some(retry) if self.state.seen(&retry.id) => {
+                self.retry_input = None;
+                self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
+                return Ok(false);
+            }
             Some(retry) => retry.clone(),
             None => Input {
                 id: ev_client::new_input_id(),
@@ -285,6 +290,7 @@ impl Ui<'_> {
         }
         // a retry keeps its input id, so it stays one line.
         self.unconfirmed.retain(|(id, _)| *id != sent);
+        self.queued_here.insert(sent.clone());
         self.unconfirmed.push((sent, text.to_owned()));
         Ok(true)
     }
