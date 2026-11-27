@@ -312,6 +312,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/github", CLIENT, Empty, Async(github::connection)),
         route(M::GET, "/v1/github/operations/{}", CLIENT, Empty, Async(github::operation)),
         route(M::GET, "/v1/github/repos/{}/{}", CLIENT, Empty, Async(github::repository)),
+        route(M::GET, "/v1/github/repos/{}/{}/labels", CLIENT, Empty, Async(github::labels)),
         route(M::GET, "/v1/github/repos/{}/{}/issues", CLIENT, Empty, Async(github::issues)),
         route(M::GET, "/v1/github/repos/{}/{}/issues/{}", CLIENT, Empty, Async(github::issue)),
         route(M::GET, "/v1/github/repos/{}/{}/pulls", CLIENT, Empty, Async(github::pulls)),

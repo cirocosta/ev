@@ -2547,6 +2547,62 @@ fn github_files_upstream() -> axum::Router {
 }
 
 #[tokio::test]
+async fn github_label_catalog_route() {
+    use axum::{Json, Router, routing::get};
+    let upstream = Router::new()
+        .route("/user", get(|| async { Json(json!({"login":"octo"})) }))
+        .route(
+            "/repos/o/r/labels",
+            get(|| async { Json(json!([{"name":"bug","color":"ab1234","description":null}])) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
+    let (root, mut app) = fixture(false);
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    std::fs::write(
+        root.path().join("home/github.json"),
+        json!({"api_url":api_url,"token":"fixture-token","repositories":["o/r"]}).to_string(),
+    )
+    .unwrap();
+    let path = "/v1/github/repos/o/r/labels";
+    assert_eq!(
+        request(app.clone(), "GET", path, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    app.trusted = true;
+    let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "github-label-selection-v1")
+    );
+    for bad in ["", "0", "bad", "4294967296"] {
+        assert_eq!(
+            request(app.clone(), "GET", &format!("{path}?page={bad}"), "")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        request(app.clone(), "GET", "/v1/github/repos/o/other/labels", "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = request(app, "GET", path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        value(response).await,
+        json!({"labels":[{"name":"bug","color":"ab1234","description":null}],"next_page":null})
+    );
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn github_pull_files_pages_and_bounds_patches() {
     let upstream = github_files_upstream();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
