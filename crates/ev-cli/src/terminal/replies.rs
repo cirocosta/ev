@@ -261,6 +261,16 @@ mod tests {
     }
 
     #[test]
+    fn numbered_questions_show_one_literal_hint_after_the_options() {
+        for multiple in [false, true] {
+            let prompt = prompt(&query(multiple));
+            assert!(prompt.ends_with("\n=TEXT sends literal text."), "{prompt}");
+            assert_eq!(prompt.matches("=TEXT").count(), 1);
+            assert!(prompt.find("2. b").unwrap() < prompt.find("=TEXT").unwrap());
+        }
+    }
+
+    #[test]
     fn numbers_inside_free_text_stay_text() {
         for text in ["3 apples", "2 more days", "1 2 3 go"] {
             let reply = parse(&query(false), text).unwrap();
