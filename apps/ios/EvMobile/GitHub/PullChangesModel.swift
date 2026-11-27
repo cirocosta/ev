@@ -35,6 +35,7 @@ final class PullChangesModel {
         let replies: [Comment]
         let omittedReplies: Int
         let resolved: Bool
+        let resolutionTarget: GitHub.ResolutionTarget?
 
         init(_ thread: GitHub.Thread) {
             id = thread.id
@@ -42,6 +43,7 @@ final class PullChangesModel {
             replies = thread.comments.dropFirst().suffix(2).map(Comment.init)
             omittedReplies = max(0, thread.comments.count - 3)
             resolved = thread.resolved == true
+            resolutionTarget = thread.resolutionTarget
         }
     }
 
@@ -108,11 +110,22 @@ final class PullChangesModel {
         self.prepareThreads = prepareThreads
     }
 
-    convenience init(client: EvClient, repository: GitHub.Repository, number: Int) {
+    var shared: PullDiscussion?
+    private(set) var placedReceipt: Int?
+    private var placedGeneration: Int?
+
+    var placementTicket: Int? {
+        guard !refreshing, threadsHidden == nil, placedGeneration == generation,
+              let placedReceipt, placedReceipt == shared?.eligibleRevision else { return nil }
+        return shown
+    }
+
+    convenience init(client: EvClient, repository: GitHub.Repository, number: Int, shared: PullDiscussion? = nil) {
         self.init(
             page: { try await client.githubPullFiles(repository, pull: number, page: $0) },
             detail: { try await client.githubDetail(repository, kind: .pull, number: number) }
         )
+        self.shared = shared
     }
 
     func load() async {
@@ -128,7 +141,7 @@ final class PullChangesModel {
             async let firstPage = page(1)
             reads += 1
             let order = reads
-            async let discussion = detail()
+            async let discussion = discussionForLoad()
             let got = try await firstPage
             guard asked == generation else { return }
             // a new pair takes the old one's threads with it: they were
@@ -158,11 +171,13 @@ final class PullChangesModel {
             }
             let read: Result<GitHub.Detail, any Error>
             do {
-                read = try await .success(discussion)
+                if let detail = try await discussion { read = .success(detail) }
+                else { await projectShared(); return }
             } catch {
                 read = .failure(error)
             }
-            await place(read, generation: asked, order: order)
+            if shared != nil { await projectShared() }
+            else { await place(read, generation: asked, order: order) }
         } catch {
             // a load given up on says nothing, and leaves the page as it was.
             guard asked == generation, let text = ErrorText(error) else { return }
@@ -226,7 +241,32 @@ final class PullChangesModel {
     }
 
     /// The discussion again, after a comment was written.
+    private func discussionForLoad() async throws -> GitHub.Detail? {
+        if let shared {
+            await shared.open()
+            return nil
+        }
+        return try await detail()
+    }
+
+    func projectShared() async {
+        guard let shared else { return }
+        if shared.placementInvalidated, currentPair != nil {
+            reads += 1
+            hide(.moved, order: reads)
+            return
+        }
+        guard let revision = shared.receipt, let detail = shared.shown.value else { return }
+        reads += 1
+        await place(.success(detail), generation: generation, order: reads, receipt: revision)
+    }
+
     func reloadThreads() async {
+        if let shared {
+            await shared.refresh(afterWrite: true)
+            await projectShared()
+            return
+        }
         let asked = generation
         // for the pair on screen now: a refresh may be about to show
         // another while this read is on its way.
@@ -256,7 +296,8 @@ final class PullChangesModel {
     /// request's own head and base are not that check: they were read
     /// before the discussion was.
     private func place(
-        _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil
+        _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil,
+        receipt: Int? = nil
     ) async {
         guard !Task.isCancelled, asked == generation, order > shown,
               let pinned = currentPair, pair == nil || pair == pinned
@@ -273,7 +314,10 @@ final class PullChangesModel {
             }
             guard Pair(head: head, base: base) == pinned else { return hide(.moved, order: order) }
             let prepared = await prepareThreads(discussion.threads ?? [])
-            guard !Task.isCancelled, asked == generation, order > shown, pinned == currentPair else { return }
+            guard !Task.isCancelled, asked == generation, order > shown, pinned == currentPair,
+                  receipt == nil || receipt == shared?.receipt else { return }
+            placedReceipt = receipt
+            placedGeneration = asked
             shown = order
             threadsHidden = nil
             threads = prepared
