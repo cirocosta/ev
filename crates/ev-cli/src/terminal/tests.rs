@@ -1516,6 +1516,58 @@ fn an_observer_can_read_the_recorded_input_queue() {
 }
 
 #[test]
+fn an_observer_searches_the_attached_workspace_and_keeps_a_new_draft() {
+    use std::os::unix::net::UnixListener;
+
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("attached.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (sender, results) = mpsc::sync_channel(8);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), &app.client_id),
+        serde_json::from_value(serde_json::json!({
+            "id": "remote-session", "cwd": "/only/on/server",
+            "status": "idle", "updated": "2026-10-23T00:00:00Z"
+        }))
+        .unwrap(),
+        Args::default(),
+        String::new(),
+        sender,
+    );
+    ui.live = true;
+    ui.controller = "other".into();
+    let command = "/files BLUE ROADS";
+    ui.draft.set(command);
+    ui.send_line(command.into(), "queue").unwrap();
+    let mut request =
+        crate::test_http::accept(&listener, "GET /v1/sessions/remote-session/files/all");
+    ui.draft.set("a newer draft");
+    let body = r#"{"files":["server/blue roads.rs","unrelated.rs"],"truncated":false}"#;
+    write!(
+        request.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+
+    let update = results.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Update::Print(text) = update.update else {
+        panic!("expected workspace paths")
+    };
+    assert!(
+        text.lines().any(|line| line == "server/blue roads.rs"),
+        "{text}"
+    );
+    assert!(!text.contains("unrelated.rs"), "{text}");
+    ui.update(Update::Print(text)).unwrap();
+    assert_eq!(&*ui.draft, "a newer draft");
+    assert_eq!(ui.controller, "other");
+}
+
+#[test]
 fn an_observer_lists_all_sessions_without_switching() {
     let app = test_app();
     let mut ui = test_ui(&app);
