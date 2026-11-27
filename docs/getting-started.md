@@ -330,8 +330,10 @@ exit status a script can test, see [ev decide](decide.md).
 | `ev dictate` | [Dictation](ev-view/dictation.md) |
 
 `ev version`, `ev --version`, and `ev -v` print `ev` and the build ID.
-`ev help`, `ev --help`, and `ev -h` print the full usage text. For one
-command, use `ev help COMMAND`. For example, `ev help show` and
+`ev help`, `ev --help`, and `ev -h` show common invocations and a command
+index. Use `ev help flags` for session flags and workspace inputs, or
+`ev help --all` for the full reference. For one command, use
+`ev help COMMAND`. For example, `ev help show` and
 `ev show --help` show how to retrieve an answer or transcript.
 A sentence such as `ev help me fix this` is a prompt.
 

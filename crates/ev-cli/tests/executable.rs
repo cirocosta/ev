@@ -160,7 +160,7 @@ fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
         .map(|line| line.len().div_ceil(80).max(1))
         .sum();
     assert!(
-        physical_rows <= 24,
+        physical_rows <= 23,
         "root help occupies {physical_rows} rows at 80 columns"
     );
     assert!(overview.contains("ev resume last"));
@@ -169,7 +169,10 @@ fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
     let reference = run(&["help", "--all"]);
     assert_eq!(reference, include_str!("../src/usage.txt"));
     let flags = run(&["help", "flags"]);
-    assert!(flags.starts_with("Session flags:"));
+    assert_eq!(
+        flags,
+        &reference[reference.find("Session flags:").unwrap()..]
+    );
     assert!(flags.contains("--input NAME="));
     assert!(flags.contains("--permissions"));
     assert!(!flags.contains("ev serve"));
@@ -196,6 +199,8 @@ fn closed_stdout_ends_output_quietly() {
         &["version"],
         &["stop", "--help"],
         &["help", "show"],
+        &["help", "flags"],
+        &["help", "--all"],
     ] {
         // a reader that is gone before ev writes makes every write fail.
         let (reader, writer) = std::io::pipe().unwrap();
@@ -590,6 +595,7 @@ fn prompt_text_is_never_answered_with_help() {
     // these are prompts, so they reach for the server this state refuses.
     for args in [
         &["help", "me", "fix", "this"][..],
+        &["help", "flags", "for", "this", "command"],
         &["version", "of", "node"],
         &["ask", "--", "-h"],
         &["remove"],
