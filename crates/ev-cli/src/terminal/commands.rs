@@ -90,6 +90,10 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         "Input",
         &[
             (
+                "/files TEXT",
+                "Finds workspace paths containing TEXT, ignoring case. Shows up to eight complete paths. For pods, searches the server copy.",
+            ),
+            (
                 "/queue [--all]",
                 "Shows recorded inputs still waiting, oldest first. Use --all to show more than eight.",
             ),
@@ -416,7 +420,10 @@ impl Ui<'_> {
         let replying = !observing && self.question.is_some() && !slash;
         let held = replying || !observing && self.approval.is_some();
         let reads = local_command
-            || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"])
+            || matches!(
+                words.as_slice(),
+                ["/resume"] | ["/files", ..] | ["/voice", "status"]
+            )
             || matches!(words.as_slice(), ["/resume", flag, ..] if flag.starts_with("--"));
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
@@ -756,6 +763,7 @@ impl Ui<'_> {
                 Ok(text) => self.print(&text)?,
                 Err(reason) => return self.print(&reason),
             },
+            ["/files", _, ..] => return self.search_files(text),
             ["/queue"] | ["/queue", "--all"] => {
                 let list =
                     super::queue::snapshot(self.state.queue(), words.len() == 2, self.columns());
