@@ -153,7 +153,7 @@ impl Sound {
 }
 
 impl Voice {
-    #[cfg(feature = "probe")]
+    #[cfg(any(target_os = "macos", feature = "probe"))]
     pub fn probe(state: State) -> Self {
         Self {
             serial: state.attempt,
