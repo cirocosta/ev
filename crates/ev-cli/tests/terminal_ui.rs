@@ -791,7 +791,8 @@ try:
     wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
-                            ('effort', b'ev: effort: provider default'), ('help', b'Commands:')]:
+                            ('effort', b'ev: effort: provider default'), ('status', b'Reported tokens (ended turns)'),
+                            ('help', b'Commands:')]:
         start = len(raw)
         os.write(master, ('/' + command + '\r').encode())
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)

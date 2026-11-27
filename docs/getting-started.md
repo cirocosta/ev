@@ -212,6 +212,7 @@ with a space to send it as text instead.
 | Command | Effect |
 | --- | --- |
 | `/help` | Lists keys and commands. |
+| `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
