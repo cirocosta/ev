@@ -1449,10 +1449,8 @@ fn accepted_window_close_clears_capture_while_a_vetoed_close_preserves_it() {
             rig.send(Event::Focus(false));
             rig.pump();
         } else {
-            assert!(
-                rig.script.window(rig.window).is_none(),
-                "accepted host close"
-            );
+            rig.settle("close accepted", |desk| desk.quit_requested());
+            assert!(rig.script.host().quit_called, "accepted host close");
         }
         rig.desk().run(Action::ToggleSidebar);
         assert_ne!(
