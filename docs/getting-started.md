@@ -178,8 +178,10 @@ directory.
    Esc returns to the approval prompt. Both actions preserve the new draft.
 6. When the prompt changes to `answer [blank skips]> `, the model asked
    you a question. Type an option number, several numbers separated by
-   commas when the question allows it, or an answer in your own words. An
-   empty line skips the question.
+   commas when the question allows it, or an answer in your own words. To
+   give a port number such as `9090` as text, type `=9090`. The terminal
+   removes this prefix, so `==port` sends `=port`. An empty line skips
+   the question.
 7. Press Ctrl-D on an empty line to detach. ev prints the command that
    returns to the session, for example `ev resume ID`.
 

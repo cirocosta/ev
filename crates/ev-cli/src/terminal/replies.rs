@@ -88,35 +88,45 @@ pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
             "{word} is a command; answer first, or start the line with a space to send it as text"
         ));
     }
-    if text.chars().take(4001).count() > 4000 {
+    let literal = text.strip_prefix('=').filter(|body| !body.is_empty());
+    let body = literal.unwrap_or(text);
+    if body.chars().take(4001).count() > 4000 {
         return Err("reply text must contain at most 4000 characters".into());
     }
-    // only a reply made wholly of numbers picks options; "3 apples" is text.
-    let Ok(numbers) = text
-        .split(|character: char| character == ',' || character.is_whitespace())
+    if text.trim().is_empty() {
+        return Ok(Reply::default());
+    }
+    let mut fields = text
+        .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|field| !field.is_empty())
-        .map(str::parse::<isize>)
-        .collect::<Result<Vec<_>, _>>()
-    else {
+        .peekable();
+    // recognize the spelling first: overflowing numbers are invalid options,
+    // but a number followed by words is still an ordinary text reply.
+    let number = |field: &str| {
+        let digits = field.strip_prefix(['+', '-']).unwrap_or(field);
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    if literal.is_some() || fields.peek().is_none() || !fields.clone().all(number) {
         return Ok(Reply {
-            text: text.into(),
+            text: body.into(),
             ..Reply::default()
         });
-    };
+    }
     let mut options = Vec::new();
-    for number in numbers {
-        let index = usize::try_from(number)
+    for field in fields {
+        let index = field
+            .parse::<usize>()
             .ok()
-            .and_then(|number| number.checked_sub(1))
+            .and_then(|n| n.checked_sub(1))
             .filter(|index| *index < query.options.len())
-            .ok_or_else(|| format!("pick options 1 to {}", query.options.len()))?;
+            .ok_or_else(|| format!("pick options 1 to {}, or type =TEXT", query.options.len()))?;
         if options.contains(&index) {
-            return Err("an option may be selected only once".into());
+            return Err("pick each option once, or type =TEXT".into());
         }
         options.push(index);
     }
     if options.len() > 1 && !query.multiple {
-        return Err("pick one option".into());
+        return Err("pick one option, or type =TEXT".into());
     }
     Ok(Reply {
         options,
@@ -148,6 +158,58 @@ mod tests {
         }
         assert!(parse(&query(false), "1 2").is_err());
         assert!(parse(&query(false), &"é".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn literal_answers_remove_one_leading_equals_and_keep_the_rest() {
+        let query = query(true);
+        for (typed, expected) in [
+            ("=9090", "9090"),
+            ("=1, 2", "1, 2"),
+            ("==port", "=port"),
+            ("=", "="),
+            ("=/close", "/close"),
+            ("=  2 ", "  2 "),
+            (" =9090", " =9090"),
+        ] {
+            assert_eq!(
+                parse(&query, typed).unwrap(),
+                Reply {
+                    text: expected.into(),
+                    ..Reply::default()
+                },
+                "{typed:?}"
+            );
+        }
+        let limit = "é".repeat(4000);
+        assert_eq!(parse(&query, &format!("={limit}")).unwrap().text, limit);
+        assert!(parse(&query, &format!("={limit}é")).is_err());
+    }
+
+    #[test]
+    fn literal_answers_distinguish_a_comma_from_a_skipped_question() {
+        let query = query(false);
+        for punctuation in [",", " , , ", ",\n,"] {
+            assert_eq!(parse(&query, punctuation).unwrap().text, punctuation);
+        }
+        assert_eq!(parse(&query, " \t\n").unwrap(), Reply::default());
+        assert_eq!(parse(&query, "  +2  ").unwrap().options, [1]);
+    }
+
+    #[test]
+    fn literal_answers_keep_overflowing_option_numbers_for_correction() {
+        let query = query(true);
+        let huge = "9".repeat(80);
+        for typed in [huge.clone(), format!("1,-{huge}"), "9090".into()] {
+            let error = parse(&query, &typed).unwrap_err();
+            assert!(
+                error.contains("1 to 2") && error.contains("=TEXT"),
+                "{error}"
+            );
+        }
+        for text in [format!("{huge} apples"), format!("{huge}x")] {
+            assert_eq!(parse(&query, &text).unwrap().text, text);
+        }
     }
 
     #[test]
