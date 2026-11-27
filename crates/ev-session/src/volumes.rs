@@ -724,11 +724,15 @@ impl Manager {
             if cancelled() {
                 return Err(SessionError::unavailable("volume composition cancelled"));
             }
-            creation_witness = witness::capture(&staged.data(), description, &spec);
+            creation_witness =
+                witness::capture(&staged.data(), description, &spec, cancellation, &cancelled);
             if let Some(witness) = &creation_witness {
                 staged
                     .record_creation_witness(witness.clone())
                     .map_err(dirty_as_conflict)?;
+            }
+            if cancelled() {
+                return Err(SessionError::unavailable("volume composition cancelled"));
             }
             staged.publish().map_err(dirty_as_conflict)?;
         }

@@ -1230,6 +1230,20 @@ async fn run_git(
         .map_err(|_| invalid("Git output is not UTF-8"))
 }
 
+/// Probe a staged checkout with fixed Git settings and a bounded runtime.
+pub async fn probe_checkout(
+    directory: &Path,
+    args: &[&str],
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_git_bytes(directory, args, true, cancellation),
+    )
+    .await
+    .map_err(|_| invalid("Git checkout probe timed out"))?
+}
+
 async fn run_git_bytes(
     directory: &Path,
     args: &[&str],

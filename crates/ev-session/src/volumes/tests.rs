@@ -69,7 +69,16 @@ fn git_creation_baseline_includes_ignored_files_and_declines_external_git_data()
         handle: new_id(), request_hash: "a".repeat(64),
         inputs: vec![serde_json::from_value(json!({"name":"app","repository":"https://example.com/app.git","branch":"main","commit":commit})).unwrap()],
     };
-    let capture = || witness::capture(&fixture.root, &description, &volume);
+    let token = CancellationToken::new();
+    let capture = || witness::capture(&fixture.root, &description, &volume, &token, &|| false);
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        witness::capture(&fixture.root, &description, &volume, &token, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 3
+        })
+        .is_none()
+    );
     let before = capture().unwrap();
     assert_eq!(
         before.tree,
@@ -231,7 +240,14 @@ fn published_witness_without_ready_is_not_adopted_after_restart() {
             checkout.to_str().unwrap(),
         ],
     );
-    let witness = witness::capture(&stage.data(), &description, &volume).unwrap();
+    let witness = witness::capture(
+        &stage.data(),
+        &description,
+        &volume,
+        &CancellationToken::new(),
+        &|| false,
+    )
+    .unwrap();
     stage.record_creation_witness(witness.clone()).unwrap();
     stage.publish().unwrap();
     drop(session);

@@ -4,18 +4,21 @@ use std::{
     io::{self, Read},
     os::unix::fs::MetadataExt as _,
     path::Path,
-    process::Command,
 };
 
+use crate::lifecycle::run_project;
 use ev_protocol::{SessionVolume, volume_witness::VolumeWitness};
 use ev_store::volume::Volumes;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use tokio_util::sync::CancellationToken;
 
 pub(super) fn capture(
     root: &Path,
     description: &Value,
     volume: &SessionVolume,
+    cancellation: &CancellationToken,
+    cancelled: &impl Fn() -> bool,
 ) -> Option<VolumeWitness> {
     let [input] = volume.inputs.as_slice() else {
         return None;
@@ -47,40 +50,41 @@ pub(super) fn capture(
         }
     }
     let mut baseline = Sha256::new();
-    hash_tree(root, &mut baseline, &mut (64 << 20), &mut 16_384, 0).ok()?;
+    hash_tree(
+        root,
+        &mut baseline,
+        &mut (64 << 20),
+        &mut 16_384,
+        0,
+        cancelled,
+    )
+    .ok()?;
+    let probe = |args: &[&str]| {
+        if cancelled() {
+            return None;
+        }
+        run_project(ev_store::project::probe_checkout(
+            &checkout,
+            args,
+            cancellation,
+        ))
+        .ok()
+    };
     let object = |arg| {
-        let output = Command::new("git")
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .current_dir(&checkout)
-            .args(["--git-dir=.git", "rev-parse", "--verify", arg])
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        Some(
+            String::from_utf8(probe(&["--git-dir=.git", "rev-parse", "--verify", arg])?)
+                .ok()?
+                .trim()
+                .to_owned(),
+        )
     };
     if object("HEAD")? != input.commit || checkout.join(".gitmodules").exists() {
         return None;
     }
     let tree = object("HEAD^{tree}")?;
-    let entries = Command::new("git")
-        .env_clear()
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .current_dir(&checkout)
-        .args(["--git-dir=.git", "ls-files", "--stage", "-z"])
-        .output()
-        .ok()?;
-    if !entries.status.success()
+    let entries = probe(&["--git-dir=.git", "ls-files", "--stage", "-z"])?;
+    if cancelled()
         || entries
-            .stdout
             .split(|b| *b == 0)
             .any(|entry| entry.starts_with(b"160000 "))
     {
@@ -108,7 +112,11 @@ fn hash_tree(
     bytes: &mut u64,
     entries: &mut usize,
     depth: usize,
+    cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let unsupported = || io::Error::other("unsupported staged tree");
     *entries = entries.checked_sub(1).ok_or_else(unsupported)?;
     let meta = fs::symlink_metadata(path)?;
@@ -116,6 +124,9 @@ fn hash_tree(
     if meta.is_dir() && depth < 64 {
         let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             if children.len() >= *entries {
                 return Err(unsupported());
             }
@@ -127,13 +138,33 @@ fn hash_tree(
             let name = child.as_encoded_bytes();
             hash.update((name.len() as u64).to_le_bytes());
             hash.update(name);
-            hash_tree(&path.join(child), hash, bytes, entries, depth + 1)?;
+            hash_tree(
+                &path.join(child),
+                hash,
+                bytes,
+                entries,
+                depth + 1,
+                cancelled,
+            )?;
         }
     } else if meta.is_file() && meta.nlink() == 1 {
         *bytes = bytes.checked_sub(meta.len()).ok_or_else(unsupported)?;
         hash.update(meta.len().to_le_bytes());
         let mut file = fs::File::open(path)?.take(meta.len() + 1);
-        if io::copy(&mut file, hash)? != meta.len() {
+        let mut buffer = [0; 8192];
+        let mut total = 0;
+        loop {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            total += read as u64;
+        }
+        if total != meta.len() {
             return Err(unsupported());
         }
     } else {
