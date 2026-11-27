@@ -1902,8 +1902,44 @@ fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
     assert_eq!(listed(&guard(root).0, &id).permissions, "read-only");
 }
 
-/// Queued behind a turn, it would take the control that turn's own approval
-/// needs, and both would wait for good.
+#[test]
+fn an_open_pipe_is_rejected_as_soon_as_its_message_exceeds_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut child = command(root)
+        .args(["ask", "--json"])
+        .stdin(reader)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut message = "é".repeat(ev_protocol::MAX_INPUT_TEXT / 2);
+    message.push('x');
+    writer.write_all(message.as_bytes()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        exited,
+        "ev waited for the producer to close an oversized pipe"
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("1 MiB"));
+    assert!(!root.join("state/ev.sock").exists());
+}
+
 #[test]
 fn an_oversized_piped_prompt_cannot_create_or_take_control_of_a_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -1932,11 +1968,13 @@ fn an_oversized_piped_prompt_cannot_create_or_take_control_of_a_session() {
         assert_eq!(client.list().unwrap().len(), 1, "{args:?}: {stderr}");
         assert_eq!(journal(root, &id), journal_before, "{args:?}");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.as_slice(), b"");
         assert!(stderr.contains("1 MiB"), "{stderr}");
     }
 }
 
+/// Queued behind a turn, it would take the control that turn's own approval
+/// needs, and both would wait for good.
 #[test]
 fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     let dir = tempfile::tempdir().unwrap();
