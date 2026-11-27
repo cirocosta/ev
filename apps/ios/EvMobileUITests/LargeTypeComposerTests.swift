@@ -33,6 +33,25 @@ final class LargeTypeComposerTests: XCTestCase {
         size.map { String($0.dropFirst("UICTContentSizeCategory".count)) } ?? "default"
     }
 
+    func testNewSessionKeyboardReturnAddsALine() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("new-session", size: nil)
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("First line")
+
+        let keyboard = app.keyboards.firstMatch
+        let returnKey = keyboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ==[c] %@", "Return")).firstMatch
+        XCTAssertTrue(returnKey.waitForExistence(timeout: 5))
+        returnKey.tap()
+        field.typeText("Second line")
+
+        XCTAssertEqual(field.value as? String, "First line\nSecond line")
+        XCTAssertTrue(app.buttons["Start"].firstMatch.isHittable)
+    }
+
     func testLargestNewSessionCanFindStartWithAnInwardSwipe() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("new-session", size: "UICTContentSizeCategoryAccessibilityXXXL")

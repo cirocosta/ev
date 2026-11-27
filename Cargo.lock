@@ -1201,6 +1201,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "unicase",
  "unicode-segmentation",
  "unicode-width",
 ]

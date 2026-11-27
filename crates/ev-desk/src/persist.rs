@@ -219,6 +219,14 @@ struct Shared {
     trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
     gate: Gate,
+    #[cfg(test)]
+    save_probe: Mutex<Option<SaveProbe>>,
+}
+
+#[cfg(test)]
+struct SaveProbe {
+    measured: std::sync::mpsc::Sender<(Duration, Duration, Duration)>,
+    release: Option<std::sync::mpsc::Sender<()>>,
 }
 
 /// A test's hold on the background writer between its snapshot and its
@@ -361,6 +369,8 @@ impl Persist {
             committed: std::mem::take(&mut file.content.drafts),
             saved: BTreeMap::new(),
             set_aside,
+            #[cfg(test)]
+            before_publish: None,
         }));
         restored.seen = seen.clone();
         let model = Model {
@@ -404,6 +414,8 @@ impl Persist {
             trace,
             #[cfg(test)]
             gate: Gate::default(),
+            #[cfg(test)]
+            save_probe: Mutex::default(),
         });
         let recorder = Arc::new(recorder);
         let thread = std::thread::Builder::new().name("persist".into()).spawn({
@@ -857,13 +869,41 @@ fn write_now(
     let path = records.workbench();
     let destination = records.clone();
     let drafts = Arc::clone(&shared.drafts);
+    #[cfg(test)]
+    let (probe, release) = lock(&shared.save_probe)
+        .take()
+        .map_or((None, None), |probe| {
+            (
+                Some((std::time::Instant::now(), probe.measured)),
+                probe.release,
+            )
+        });
     let outcome = recorder.transact(&path, move || {
+        #[cfg(test)]
+        let started = probe.as_ref().map(|_| std::time::Instant::now());
         for (key, saved) in folds {
             let state = file.content.state.sessions.entry(&key);
             state.folds.expanded = saved.folds.expanded.iter().copied().collect();
             state.folds.collapsed = saved.folds.collapsed.iter().copied().collect();
             (state.compact, state.group_fold_epoch) = saved.compact.stamp();
             state.pending_group_reset = saved.pending_group_reset.iter().copied().collect();
+        }
+        #[cfg(test)]
+        if let Some((submitted, measured)) = probe {
+            let mut sync_elapsed = Duration::ZERO;
+            let result = lock(&drafts).save(&destination, file, updates, |path| {
+                let start = std::time::Instant::now();
+                let result = atomic::sync_directory(path);
+                sync_elapsed = start.elapsed();
+                result
+            });
+            let finished = std::time::Instant::now();
+            let _ = measured.send((
+                finished - submitted,
+                finished - started.unwrap(),
+                sync_elapsed,
+            ));
+            return result;
         }
         lock(&drafts).save(&destination, file, updates, atomic::sync_directory)
     });
@@ -879,6 +919,12 @@ fn write_now(
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
+    #[cfg(test)]
+    if let Some(release) = release {
+        release
+            .send(())
+            .expect("recorder gate must be active through enqueue");
+    }
 }
 
 /// Only the recorder updates the committed draft index, in manifest write order.
@@ -886,6 +932,8 @@ struct DraftState {
     committed: BTreeMap<String, Draft>,
     saved: BTreeMap<String, (Arc<str>, Draft)>,
     set_aside: bool,
+    #[cfg(test)]
+    before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl DraftState {
@@ -921,6 +969,10 @@ impl DraftState {
                     });
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(gate) = self.before_publish.take() {
+            gate();
         }
         if let Err(error) = self.publish(records, file, sync) {
             // A repair may replace the directory, not just the manifest.
@@ -2005,9 +2057,302 @@ mod tests {
     }
 
     #[test]
+    fn recorder_payload_before_manifest() {
+        use std::io::{BufRead, Read, Write};
+        use std::process::{Child, Command, ExitStatus, Stdio};
+
+        struct Process(Child);
+        impl Process {
+            fn finish(&mut self) -> ExitStatus {
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    if let Some(status) = self.0.try_wait().unwrap() {
+                        return status;
+                    }
+                    assert!(std::time::Instant::now() < until, "child did not exit");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        impl Drop for Process {
+            fn drop(&mut self) {
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+
+        const PATH: &str = "EV_TEST_PAYLOAD_WINDOW_PATH";
+        const STAGE: &str = "EV_TEST_PAYLOAD_WINDOW_STAGE";
+        const A: &str = "prior draft café";
+        const B: &str = "new draft 雪";
+        const SMALL: &str = "unrelated draft";
+        const RECOVERY: &str = "moved-aside draft";
+        let (session, small, recovery) = (key(1), key(2), key(3));
+        let published = |records: &Records| {
+            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+                panic!("expected current manifest");
+            };
+            file
+        };
+        let assert_aside = |records: &Records, expected: bool| {
+            let path = records
+                .workbench_directory()
+                .join("workbench.json.unusable");
+            if expected {
+                let file: WorkbenchFile =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let name = record_key(&recovery).name();
+                assert_eq!(
+                    draft_payload::load(records, &name, &file.content.drafts[&name]).unwrap(),
+                    RECOVERY
+                );
+            } else {
+                assert!(!path.exists());
+            }
+        };
+        if let Some(path) = std::env::var_os(PATH) {
+            let records = Records::new(path).isolated();
+            let (persist, restored) = Persist::open(records.clone()).unwrap();
+            match std::env::var(STAGE).unwrap().as_str() {
+                "write" => {
+                    lock(&persist.shared.drafts).before_publish = Some(Box::new(|| {
+                        println!("PAYLOAD VISIBLE");
+                        std::io::stdout().flush().unwrap();
+                        let mut request = [0];
+                        std::io::stdin().read_exact(&mut request).unwrap();
+                        assert_eq!(&request, b"?");
+                        println!("CHECKPOINT OBSERVED");
+                        std::io::stdout().flush().unwrap();
+                        std::io::stdin().read_exact(&mut request).unwrap();
+                        assert_eq!(&request, b"!");
+                    }));
+                    persist.draft(&session, B);
+                    persist.flush().unwrap();
+                }
+                "publish" => assert_eq!(restored.session(&session).draft, B),
+                "restart" => assert_eq!(restored.session(&session).draft, A),
+                stage => panic!("unexpected stage: {stage}"),
+            }
+            assert_eq!(restored.session(&small).draft, SMALL);
+            assert_aside(
+                &records,
+                std::env::var_os("EV_TEST_PAYLOAD_WINDOW_ASIDE").is_some(),
+            );
+            return;
+        }
+
+        for aside in [false, true] {
+            for kill in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let records = Records::new(dir.path()).isolated();
+                if aside {
+                    let (persist, _) = Persist::open(records.clone()).unwrap();
+                    persist.draft(&recovery, RECOVERY);
+                    persist.flush().unwrap();
+                    drop(persist);
+                    let mut file = published(&records);
+                    file.version += 1;
+                    std::fs::write(records.workbench(), file.encode().unwrap()).unwrap();
+                }
+                let (persist, _) = Persist::open(records.clone()).unwrap();
+                persist.tabs([&session, &small].into_iter(), Some(0));
+                persist.draft(&session, A);
+                persist.draft(&small, SMALL);
+                persist.flush().unwrap();
+                drop(persist);
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "persist::tests::recorder_payload_before_manifest",
+                        "--nocapture",
+                    ])
+                    .env(PATH, dir.path())
+                    .env_remove("EV_TEST_PAYLOAD_WINDOW_ASIDE");
+                if aside {
+                    command.env("EV_TEST_PAYLOAD_WINDOW_ASIDE", "1");
+                }
+                let mut child = Process(
+                    command
+                        .env(STAGE, "write")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut input = child.0.stdin.take().unwrap();
+                let output = child.0.stdout.take().unwrap();
+                let (report, reports) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    for line in std::io::BufReader::new(output)
+                        .lines()
+                        .map_while(Result::ok)
+                    {
+                        if matches!(line.as_str(), "PAYLOAD VISIBLE" | "CHECKPOINT OBSERVED")
+                            && report.send(line).is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                let checkpoint = || reports.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(checkpoint(), "PAYLOAD VISIBLE");
+                input.write_all(b"?").unwrap();
+                assert_eq!(checkpoint(), "CHECKPOINT OBSERVED");
+                let file = published(&records);
+                let name = record_key(&session).name();
+                assert_eq!(
+                    draft_payload::load(&records, &name, &file.content.drafts[&name]).unwrap(),
+                    A
+                );
+                let payloads = records.workbench_directory().join("draft-payloads");
+                assert!(
+                    std::fs::read_dir(payloads)
+                        .unwrap()
+                        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == B.as_bytes())
+                );
+                assert_aside(&records, aside);
+                if kill {
+                    child.0.kill().unwrap();
+                    assert!(!child.finish().success());
+                } else {
+                    input.write_all(b"!").unwrap();
+                    assert!(child.finish().success());
+                }
+                let mut reopen = Process(
+                    command
+                        .env(STAGE, if kill { "restart" } else { "publish" })
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::inherit())
+                        .spawn()
+                        .unwrap(),
+                );
+                assert!(reopen.finish().success());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "baseline benchmark; run separately on a quiet host"]
+    fn measure_preseeded_recorder_latency() {
+        use std::time::Instant;
+        let percentile = |samples: &mut [Duration]| {
+            samples.sort_unstable();
+            samples[(samples.len() * 95).div_ceil(100) - 1]
+        };
+        for queued in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = Records::new(dir.path()).isolated();
+            for i in 0..10_000 {
+                draft_payload::save(&records, &format!("preseed {i:05}")).unwrap();
+            }
+            // Start the predecessor without waiting for the product debounce.
+            let (persist, _) = Persist::open_inner(
+                records.clone(),
+                Duration::ZERO,
+                #[cfg(all(target_os = "macos", feature = "native-measure"))]
+                None,
+            )
+            .unwrap();
+            let session = key(1);
+            let mut flush = Vec::new();
+            let mut save = Vec::new();
+            let mut transaction = Vec::new();
+            let mut root = Vec::new();
+            let mut sync = Vec::new();
+            for i in 0..100 {
+                let release = if queued {
+                    let (entered, active) = std::sync::mpsc::channel();
+                    let (release, released) = std::sync::mpsc::channel();
+                    // Occupy the actual lane before submitting the draft. This
+                    // transaction never writes; the save probe releases it only
+                    // after enqueue, so batch iteration order cannot bypass it.
+                    persist
+                        .recorder
+                        .transact(&dir.path().join("benchmark-gate"), move || {
+                            entered.send(()).unwrap();
+                            released
+                                .recv_timeout(Duration::from_secs(10))
+                                .map_err(io::Error::other)
+                        })
+                        .unwrap();
+                    active.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Some(release)
+                } else {
+                    None
+                };
+                let (timing, measured) = std::sync::mpsc::channel();
+                *lock(&persist.shared.save_probe) = Some(SaveProbe {
+                    measured: timing,
+                    release,
+                });
+                let expected = format!("flush {i}");
+                persist.draft(&session, &expected);
+                let start = Instant::now();
+                persist.flush().unwrap();
+                flush.push(start.elapsed());
+                let (end_to_end, pass, synced) =
+                    measured.recv_timeout(Duration::from_secs(10)).unwrap();
+                save.push(end_to_end);
+                transaction.push(pass);
+                sync.push(synced);
+                let start = Instant::now();
+                let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+                    panic!("expected durable manifest");
+                };
+                let name = record_key(&session).name();
+                let reference = &file.content.drafts[&name];
+                assert!(matches!(reference, Draft::Payload(_)));
+                root.push(start.elapsed());
+                assert_eq!(
+                    draft_payload::load(&records, &name, reference).unwrap(),
+                    expected
+                );
+            }
+            let max_pass = *transaction.iter().max().unwrap();
+            println!(
+                "queued={queued}, n=100, 10000 distinct 13-byte seed payloads: zero debounce; enqueue-to-save p95={:?}, flush p95={:?}, max workbench transaction={max_pass:?}, root read/decode/check max={:?}, manifest directory+parent sync max={:?}",
+                percentile(&mut save),
+                percentile(&mut flush),
+                root.iter().max().unwrap(),
+                sync.iter().max().unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn measure_retained_payloads_after_revisions_and_send_clear() {
+        for isolated in [false, true] {
+            for aside in [false, true] {
+                measure_revisions(isolated, aside);
+            }
+        }
+    }
+
+    fn measure_revisions(isolated: bool, aside: bool) {
+        use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
+        let records = if isolated {
+            records.isolated()
+        } else {
+            records
+        };
+        let mut recovery = BTreeMap::new();
+        if aside {
+            let (persist, _) = Persist::open(records.clone()).unwrap();
+            persist.draft(&key(3), "recovery draft");
+            persist.flush().unwrap();
+            drop(persist);
+            let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
+                panic!("expected published manifest");
+            };
+            recovery.clone_from(&file.content.drafts);
+            file.version += 1;
+            std::fs::write(records.workbench(), file.encode().unwrap()).unwrap();
+        }
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let (sent, other) = (key(1), key(2));
         let other_text = "keep this draft";
@@ -2021,7 +2366,8 @@ mod tests {
             file.content.drafts
         };
         let measure = |stage: &str| {
-            let (mut count, mut bytes) = (0, 0);
+            let current = read_manifest();
+            let mut totals = [(0, 0, 0); 3];
             for entry in std::fs::read_dir(records.workbench_directory().join("draft-payloads"))
                 .expect("payload directory")
             {
@@ -2032,13 +2378,29 @@ mod tests {
                     && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                     && entry.file_type().expect("entry type").is_file()
                 {
-                    count += 1;
-                    bytes += entry.metadata().expect("payload metadata").len();
+                    let references = |drafts: &BTreeMap<String, Draft>| {
+                        drafts.values().any(|draft| {
+                        matches!(draft, Draft::Payload(hash) if hash.as_bytes() == name)
+                    })
+                    };
+                    let class = if references(&current) {
+                        0
+                    } else if references(&recovery) {
+                        1
+                    } else {
+                        2
+                    };
+                    let meta = entry.metadata().expect("payload metadata");
+                    let (count, logical, allocated) = &mut totals[class];
+                    *count += 1;
+                    *logical += meta.len();
+                    *allocated += meta.blocks() * 512;
                 }
             }
             // Observational baseline, not a contract to retain orphaned payloads.
             println!(
-                "{stage}: {count} payload files, {bytes} logical bytes (includes other draft)"
+                "isolated={isolated} aside={aside} {stage}: (files, logical, allocated) current={:?} recovery-pinned={:?} unreferenced-on-known-roots={:?}; uncertain reachability={aside}",
+                totals[0], totals[1], totals[2]
             );
         };
         let body = "é".repeat(524_280);
@@ -2068,7 +2430,8 @@ mod tests {
         ));
         measure("after Send-style clear");
         drop(persist);
-        let (_persist, restored) = Persist::open(records).expect("reopen");
+        let (_persist, restored) = Persist::open(records.clone()).expect("reopen");
+        measure("after restart");
         assert_eq!(restored.session(&sent).draft, "");
         assert_eq!(restored.session(&other).draft, other_text);
     }
@@ -2225,6 +2588,7 @@ mod tests {
             committed: BTreeMap::new(),
             saved: BTreeMap::new(),
             set_aside: false,
+            before_publish: None,
         };
         let name = "alpha/s1";
         let save =
@@ -2237,7 +2601,16 @@ mod tests {
                 )
             };
         save(&mut state, "old", atomic::sync_directory).expect("seed");
-        save(&mut state, "visible", |_| {
+        save(&mut state, "visible", |directory| {
+            let records = Records::new(directory.parent().unwrap());
+            let name = "alpha/s1";
+            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+                panic!("manifest rename must be visible before sync");
+            };
+            assert_eq!(
+                draft_payload::load(&records, name, &file.content.drafts[name]).unwrap(),
+                "visible"
+            );
             Err(io::Error::other("sync failed"))
         })
         .expect_err("manifest not acknowledged");
