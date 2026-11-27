@@ -87,7 +87,7 @@ struct Library: View {
         .background { Theme.background.ignoresSafeArea() }
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.large)
-        .task(id: model.machines.map(\.id)) { await github.load(model.machines) }
+        .task(id: model.machines.map(\.client.endpoint)) { await github.load(model.machines) }
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
         }
