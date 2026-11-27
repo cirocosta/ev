@@ -50,8 +50,18 @@ final class PullDiscussion {
         self.isOwner = isOwner
     }
 
+    @MainActor @Observable
+    fileprivate final class JournalRevision {
+        var value = 0
+    }
+
+    private static let journalRevisions = NSMapTable<NSURL, JournalRevision>.strongToWeakObjects()
+    private var journalRevision: JournalRevision?
+    private var readJournalRevision: Int?
+
     struct Intent: Equatable {
         let revision: Int
+        let journalRevision: Int?
         let root: Int
         let target: GitHub.ResolutionTarget
         let desired: Bool
@@ -88,6 +98,10 @@ final class PullDiscussion {
         do {
             do { pending = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
+            let key = file as NSURL
+            let revision = Self.journalRevisions.object(forKey: key) ?? JournalRevision()
+            Self.journalRevisions.setObject(revision, forKey: key)
+            journalRevision = revision
             writes = (client, repository, number, file, Self.digest(client.endpoint.token))
         } catch {
             // unreadable evidence must not permit another send.
@@ -115,7 +129,7 @@ final class PullDiscussion {
               let thread = shown.value?.threads?.first(where: { $0.id == root }),
               thread.resolutionTarget == target, let desired = target.desiredState(from: thread.resolved, root: root)
         else { return nil }
-        return Intent(revision: revision, root: root, target: target, desired: desired)
+        return Intent(revision: revision, journalRevision: readJournalRevision, root: root, target: target, desired: desired)
     }
 
     func send(_ intent: Intent, placementIsCurrent: () -> Bool) async {
@@ -130,6 +144,7 @@ final class PullDiscussion {
             pending = try readJournal(file)
             guard record(root: intent.root, node: intent.target.threadId) == nil else { return }
             try save(pending + [entry], to: file)
+            journalRevision?.value += 1
         }
         catch { notice[intent.root] = "Not sent: could not save the operation."; return }
         invalidate()
@@ -171,7 +186,9 @@ final class PullDiscussion {
         } else {
             records[index].acknowledged = true
         }
-        try? save(records, to: file)
+        if (try? save(records, to: file)) != nil, applied || status.phase == "rejected" {
+            journalRevision?.value += 1
+        }
     }
 
     private func invalidate() {
@@ -180,7 +197,8 @@ final class PullDiscussion {
     }
 
     var eligibleRevision: Int? {
-        isOwner() && shown.isCurrent && receipt == shown.generation ? receipt : nil
+        isOwner() && shown.isCurrent && receipt == shown.generation
+            && readJournalRevision == journalRevision?.value ? receipt : nil
     }
 
     func open() async {
@@ -204,6 +222,7 @@ final class PullDiscussion {
         let task = Task {
             var revision = first
             while isOwner() {
+                let journalAtStart = journalRevision?.value
                 let result: Result<GitHub.Detail, Error>
                 do { result = try await .success(fetch()) }
                 catch { result = .failure(error) }
@@ -223,6 +242,7 @@ final class PullDiscussion {
                     switch result {
                     case .success:
                         placementInvalidated = false
+                        readJournalRevision = journalAtStart
                         receipt = revision
                     case let .failure(error):
                         if (error as? EvError)?.status == 409 || GitHub.Retained<GitHub.Detail>.loses(error) {
