@@ -356,6 +356,36 @@ fn fit(text: &str, budget: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Fits the newest visible text in a bounded stream preview.
+pub(super) fn fit_status_tail(text: &str, columns: usize, reserved: usize) -> &str {
+    let budget = columns.saturating_sub(reserved);
+    // keep the closing bracket inside the layout's bounded prefix after escaping controls.
+    let sequences = (WINDOW_SIDE_SEQUENCES * 2).saturating_sub(reserved);
+    let start = if text.len() > sequences {
+        text.grapheme_indices(true)
+            .rev()
+            .take(sequences)
+            .last()
+            .map_or(text.len(), |(at, _)| at)
+    } else {
+        0
+    };
+    let text = &text[start..];
+    if text.width() <= budget {
+        return text;
+    }
+    let mut start = text.len();
+    let mut remaining = budget;
+    for unit in width_units(text).into_iter().rev() {
+        if unit.width > remaining {
+            break;
+        }
+        remaining -= unit.width;
+        start = unit.start;
+    }
+    &text[start..]
+}
+
 impl Layout {
     pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize) -> Self {
         use unicode_width::UnicodeWidthStr as _;

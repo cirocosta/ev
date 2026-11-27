@@ -303,7 +303,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         elif 'HANG' in text:
             time.sleep(60)
         elif 'PARTIAL' in text:
-            chunk = {'choices':[{'index':0,'delta':{'role':'assistant','content':'partial-text'},'finish_reason':None}]}
+            chunk = {'choices':[{'index':0,'delta':{'role':'assistant','content':'first line\npartial-text\n\n'},'finish_reason':None}]}
             self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
             self.wfile.flush()
             time.sleep(60)

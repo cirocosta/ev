@@ -92,17 +92,16 @@ impl Ui<'_> {
     }
 
     /// The line above the prompt: streamed text, or what the session is doing.
-    pub(super) fn status(&self) -> String {
+    pub(super) fn status(&self, columns: usize) -> String {
         // what was running is unknown: recovery ends a turn the server lost.
         if self.disconnected {
             return "[disconnected] ".into();
         }
-        let mut preview = stream_preview(&self.streamed.text);
-        if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
-        {
-            preview = stream_preview(&self.voice.partial);
-        }
         let observing = self.controller != self.client.id();
+        let mut preview = stream_preview(&self.streamed.text, columns, observing);
+        if preview.is_empty() && self.voice.here(&self.session.id) {
+            preview = stream_preview(&self.voice.partial, columns, observing);
+        }
         if preview.is_empty() {
             let mut parts = Vec::new();
             if observing {
@@ -165,9 +164,6 @@ impl Ui<'_> {
             {
                 preview = super::commands::hint(&self.draft);
             }
-        } else if observing {
-            // inside the bracket, ahead of what the width may clip.
-            preview.insert_str(1, "observing; ");
         }
         preview
     }
@@ -184,9 +180,9 @@ impl Ui<'_> {
         } else {
             "> "
         };
-        let columns = self.columns();
+        let columns = usize::from(self.columns());
         self.erase_composer(&mut out)?;
-        let layout = editor::Layout::new(&self.draft, prompt, &self.status(), usize::from(columns));
+        let layout = editor::Layout::new(&self.draft, prompt, &self.status(columns), columns);
         if !layout.status.is_empty() {
             write!(
                 out,
@@ -206,8 +202,7 @@ impl Ui<'_> {
                 cursor::MoveLeft(u16::try_from(layout.after).unwrap_or(u16::MAX))
             )?;
         }
-        self.composer
-            .replace(Some(layout.footprint(usize::from(columns))));
+        self.composer.replace(Some(layout.footprint(columns)));
         out.flush()?;
         Ok(())
     }
@@ -316,17 +311,36 @@ impl Ui<'_> {
     }
 }
 
-pub(super) fn stream_preview(text: &str) -> String {
-    if text.is_empty() {
+/// Starts within the last 72 scalars at a known grapheme boundary. If a run
+/// needs older context (such as regional indicators), skip its uncertain prefix.
+fn recent_tail(text: &str) -> &str {
+    use unicode_segmentation::GraphemeCursor;
+    let mut chars = text.char_indices().rev();
+    let Some((cut, _)) = chars.nth(71) else {
+        return text;
+    };
+    let Some((context, _)) = chars.next() else {
+        return text;
+    };
+    let chunk = &text[context..];
+    for (offset, _) in text[cut..].char_indices() {
+        let at = cut + offset;
+        if GraphemeCursor::new(at, text.len(), true).is_boundary(chunk, context) == Ok(true) {
+            return &text[at..];
+        }
+    }
+    ""
+}
+
+pub(super) fn stream_preview(text: &str, columns: usize, observing: bool) -> String {
+    let tail = recent_tail(text).trim_end();
+    if tail.is_empty() {
         return String::new();
     }
-    // scan back at most 72 characters, however long the last line is.
-    let start = text
-        .char_indices()
-        .rev()
-        .take_while(|(_, character)| *character != '\n')
-        .take(72)
-        .last()
-        .map_or(text.len(), |(index, _)| index);
-    format!("[{}] ", display_text(&text[start..]))
+    let line = tail.rsplit('\n').next().unwrap_or_default();
+    let line = display_text(line).replace('\t', " ");
+    let prefix = if observing { "[observing; " } else { "[" };
+    // reserve the two-cell gutter, closing bracket and terminal's last column.
+    let visible = editor::fit_status_tail(&line, columns, prefix.len() + 4);
+    format!("{prefix}{visible}] ")
 }
