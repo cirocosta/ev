@@ -105,7 +105,7 @@ fn a_watcher_reads_recorded_direct_shell_output_beyond_the_preview() {
     ui.passive = true;
     ui.controller = "other".into();
     let id = "0123456789abcdef0123456789abcdef";
-    let call = format!("human-shell-{id}");
+    let call = "human-shell-reader-demo";
     let output = "one\ntwo\nthree\nfour\nfive\nlast-recorded-line\n";
     for (kind, field, body) in [
         (
@@ -709,5 +709,53 @@ fn an_attention_prompt_or_a_literal_message_never_schedules_a_shell_command() {
         accept(post);
         completed(&mut ui, &updates);
     }
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    ui.approval = Some(Approval {
+        id: "approval".into(),
+        ..Default::default()
+    });
+    ui.retry_decision = Some(ev_protocol::Decision {
+        approval: "approval".into(),
+        approved: true,
+        ..Default::default()
+    });
+    for (text, kept) in [("/output", ""), ("/output invalid", "/output invalid")] {
+        ui.draft.set(text);
+        press(&mut ui, KeyCode::Enter);
+        assert_eq!(&*ui.draft, kept);
+        assert!(
+            ui.retry_decision
+                .as_ref()
+                .is_some_and(|decision| decision.approved)
+        );
+        quiet(&ui, &updates, &listener);
+    }
+    ui.approval = None;
+    ui.retry_decision = None;
+    ui.question = Some(Question {
+        id: "question".into(),
+        questions: vec![ev_protocol::Query::default(); 2],
+        ..Default::default()
+    });
+    ui.draft.set("/output");
+    press(&mut ui, KeyCode::Enter);
+    assert!(ui.replies.is_empty());
+    ui.draft.set("=/output");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(ui.replies[0].text, "/output");
+    quiet(&ui, &updates, &listener);
+    ui.question = None;
+    ui.controller = "other".into();
+    ui.draft.set("/output invalid");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "/output invalid");
+    assert_eq!(ui.controller, "other");
     quiet(&ui, &updates, &listener);
 }

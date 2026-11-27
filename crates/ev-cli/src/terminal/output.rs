@@ -1,0 +1,498 @@
+//! The latest direct shell's recorded bytes, independent of how its feed was rendered.
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+
+use ev_protocol::{Event, Message};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
+
+use super::{Reconnect, Ui};
+
+const BYTES: usize = 64 << 10;
+const LINES: usize = 128;
+
+#[derive(Default)]
+enum Status {
+    #[default]
+    None,
+    Pending,
+    Running,
+    Exited(i64),
+    Interrupted(Option<i64>),
+    Unknown,
+    Incomplete,
+}
+
+#[derive(Default)]
+pub(super) struct Output {
+    status: Status,
+    pending_input: String,
+    turn: String,
+    command: String,
+    call: String,
+    stopping: bool,
+    process: String,
+    bytes: VecDeque<u8>,
+    earlier: bool,
+    owner_cut: bool,
+}
+
+impl Output {
+    pub(super) fn record(&mut self, event: &Event) {
+        match event.kind.as_str() {
+            ev_protocol::TYPE_INPUT => {
+                if let Some(input) = &event.input
+                    && input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL
+                {
+                    *self = Self {
+                        status: Status::Pending,
+                        pending_input: input.id.clone(),
+                        ..Self::default()
+                    };
+                }
+            }
+            ev_protocol::TYPE_TURN_START => {
+                if let Some(start) = &event.turn_start {
+                    if start.human_shell {
+                        *self = Self {
+                            status: Status::Pending,
+                            turn: start.id.clone(),
+                            ..Self::default()
+                        };
+                    } else if matches!(self.status, Status::Pending | Status::Running) {
+                        self.unconfirmed();
+                    }
+                }
+            }
+            ev_protocol::TYPE_DISCARD => {
+                if let Some(discard) = &event.discard
+                    && !self.pending_input.is_empty()
+                    && discard.input == self.pending_input
+                {
+                    self.unconfirmed();
+                }
+            }
+            ev_protocol::TYPE_MESSAGE => {
+                if let Some(message) = &event.message
+                    && message.human_shell
+                    && !self.turn.is_empty()
+                {
+                    self.message(message);
+                }
+            }
+            ev_protocol::TYPE_TURN_END => {
+                if let Some(end) = &event.turn_end
+                    && !self.turn.is_empty()
+                    && end.id == self.turn
+                {
+                    if end.human_shell && end.status == "interrupted" {
+                        let exit = match self.status {
+                            Status::Exited(code) => Some(code),
+                            Status::Interrupted(code) => code,
+                            _ => None,
+                        };
+                        self.status = Status::Interrupted(exit);
+                    } else if matches!(self.status, Status::Pending | Status::Running) {
+                        self.unconfirmed();
+                    }
+                    self.turn.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn unreadable(&mut self) {
+        *self = Self {
+            status: Status::Incomplete,
+            ..Self::default()
+        };
+    }
+
+    fn unconfirmed(&mut self) {
+        self.status = Status::Unknown;
+        self.pending_input.clear();
+        self.call.clear();
+        self.turn.clear();
+    }
+
+    fn message(&mut self, message: &Message) {
+        if message.role == "assistant" {
+            let [call] = message.tool_calls.as_slice() else {
+                return self.unconfirmed();
+            };
+            if call.name != "shell" || call.id.is_empty() || !self.call.is_empty() {
+                return self.unconfirmed();
+            }
+            let action = call.arguments["action"].as_str();
+            let matches = match action {
+                Some("run") => matches!(self.status, Status::Pending) && self.process.is_empty(),
+                Some("poll" | "stop") => {
+                    matches!(self.status, Status::Running)
+                        && call.arguments["id"].as_str() == Some(&self.process)
+                }
+                _ => false,
+            };
+            if !matches {
+                return self.unconfirmed();
+            }
+            if action == Some("run")
+                && let Some(command) = call.arguments["command"].as_str()
+            {
+                let short = super::feed::grapheme_prefix(command, 96);
+                super::files::push_escaped(&mut self.command, short);
+                if short.len() < command.len() {
+                    self.command.push('…');
+                }
+            }
+            self.stopping = action == Some("stop");
+            self.call.clone_from(&call.id);
+        } else if message.role == "tool" {
+            if self.call.is_empty() || self.call != message.tool_call_id {
+                return self.unconfirmed();
+            }
+            self.call.clear();
+            self.result(message);
+        }
+    }
+
+    fn result(&mut self, message: &Message) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&message.text) else {
+            return self.unconfirmed();
+        };
+        let Some((id, output)) = super::feed::shell_body(&value) else {
+            return self.unconfirmed();
+        };
+        let facts = message.facts.as_ref().and_then(|f| f.shell.as_ref());
+        if id.is_empty()
+            || !self.process.is_empty() && self.process != id
+            || facts.is_some_and(|f| !f.id.is_empty() && f.id != id)
+        {
+            return self.unconfirmed();
+        }
+        let reported_exit = value["exit_code"].as_i64();
+        if facts
+            .and_then(|f| f.exit_code)
+            .zip(reported_exit)
+            .is_some_and(|(a, b)| a != b)
+        {
+            return self.unconfirmed();
+        }
+        self.owner_cut |=
+            facts.is_some_and(|f| f.truncated) || value["truncated"].as_bool() == Some(true);
+        self.append(output);
+        if self.process.is_empty() {
+            id.clone_into(&mut self.process);
+        }
+        let running = value["running"].as_bool() == Some(true);
+        let exit = reported_exit.or_else(|| facts.and_then(|f| f.exit_code));
+        if running && exit.is_none() && !message.failed {
+            self.status = Status::Running;
+        } else if self.stopping && !running && (exit.is_some() || !message.failed) {
+            self.status = Status::Interrupted(exit);
+        } else if let Some(code) = exit
+            && !running
+        {
+            self.status = Status::Exited(code);
+        } else {
+            self.unconfirmed();
+        }
+    }
+
+    fn append(&mut self, chunk: &str) {
+        let excess = (self.bytes.len() + chunk.len()).saturating_sub(BYTES);
+        self.earlier |= excess != 0;
+        let drain = excess.min(self.bytes.len());
+        self.bytes.drain(..drain);
+        let new = &chunk.as_bytes()[excess - drain..];
+        let needed = self.bytes.len() + new.len();
+        if self.bytes.capacity() < needed {
+            let capacity = (self.bytes.capacity() * 2).max(needed).min(BYTES);
+            self.bytes.reserve_exact(capacity - self.bytes.len());
+        }
+        self.bytes.extend(new);
+    }
+
+    fn display(&mut self, live: bool) -> String {
+        let mut text = String::from("Last direct shell output");
+        if !live {
+            text.push_str(" (last received history; not live)");
+        }
+        match self.status {
+            Status::Incomplete => {
+                text.push_str(
+                    "\nSession history is incomplete; the latest direct shell output is unknown.",
+                );
+                return text;
+            }
+            Status::None => {
+                text.push_str(if live {
+                    "\nNo direct shell command recorded."
+                } else {
+                    "\nNo direct shell command in the history received so far."
+                });
+                return text;
+            }
+            Status::Pending => text.push_str(" — awaiting a recorded result"),
+            Status::Running => text.push_str(" — last recorded as running"),
+            Status::Exited(code) => {
+                let _ = write!(text, " — exit {code}");
+            }
+            Status::Interrupted(code) => {
+                text.push_str(" — interrupted");
+                if let Some(code) = code {
+                    let _ = write!(text, " (exit {code})");
+                }
+            }
+            Status::Unknown => text.push_str(" — outcome unconfirmed"),
+        }
+        if !self.command.is_empty() {
+            let _ = write!(text, "\nCommand: {}", self.command);
+        }
+        let bytes = self.bytes.make_contiguous();
+        let start = bytes
+            .iter()
+            .position(|b| b & 0xc0 != 0x80)
+            .unwrap_or(bytes.len());
+        let mut body =
+            std::str::from_utf8(&bytes[start..]).expect("a suffix of UTF-8 shell output");
+        if self.earlier {
+            body = complete_suffix(body);
+        }
+        let line_cut = body
+            .strip_suffix('\n')
+            .unwrap_or(body)
+            .rmatch_indices('\n')
+            .nth(LINES - 1);
+        if let Some((i, _)) = line_cut {
+            body = &body[i + 1..];
+        }
+        if self.owner_cut {
+            text.push_str("\nThe shell owner truncated recorded output.");
+        }
+        if self.earlier || line_cut.is_some() {
+            text.push_str("\nEarlier output omitted locally (64 KiB or 128 logical lines).");
+        }
+        if body.is_empty() {
+            if self.bytes.is_empty() {
+                text.push_str("\nNo output recorded.");
+            }
+            return text;
+        }
+        for line in body.split_terminator('\n') {
+            text.push_str("\n│ ");
+            text.push_str(
+                &super::display_text_with(line, super::layout_control).replace('\t', "    "),
+            );
+        }
+        text
+    }
+}
+
+// The ring can start inside a grapheme. Only keep a boundary the Unicode
+// cursor can prove without the discarded prefix. Bound each lookbehind even
+// for very long regional-indicator runs or joined sequences.
+fn complete_suffix(text: &str) -> &str {
+    for (at, _) in text.grapheme_indices(true).skip(1) {
+        let context = text.ceil_char_boundary(at.saturating_sub(32));
+        let mut cursor = GraphemeCursor::new(at + 1, text.len() + 1, true);
+        if cursor.is_boundary(&text[context..], context + 1) == Ok(true) {
+            return &text[at..];
+        }
+    }
+    ""
+}
+
+impl Ui<'_> {
+    pub(super) fn show_output(&mut self, command: &str) -> crate::Result<()> {
+        if command.split_whitespace().count() != 1 {
+            return self.print("ev: usage: /output; draft kept");
+        }
+        let text = self
+            .recorded_output
+            .display(self.live && self.reconnect == Reconnect::None);
+        self.remember(command);
+        self.draft.clear();
+        self.print(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn event(output: &mut Output, kind: &str, key: &str, body: Value) {
+        let event = serde_json::from_value(json!({
+            "seq":1,"time":"2026-01-01T01:02:03Z","type":kind,key:body
+        }))
+        .unwrap();
+        output.record(&event);
+    }
+
+    fn turn(output: &mut Output) {
+        event(
+            output,
+            "turn.start",
+            "turn_start",
+            json!({"id":"human","human_shell":true}),
+        );
+    }
+
+    fn call(output: &mut Output, id: &str, args: Value) {
+        event(
+            output,
+            "message",
+            "message",
+            json!({"role":"assistant","human_shell":true,
+            "tool_calls":[{"name":"shell","id":id,"arguments":args}]}),
+        );
+    }
+
+    fn result(output: &mut Output, id: &str, value: Value) {
+        event(
+            output,
+            "message",
+            "message",
+            json!({"role":"tool","human_shell":true,
+            "tool_call_id":id,"text":value.to_string()}),
+        );
+    }
+
+    #[test]
+    fn distinct_poll_and_stop_calls_join_chunks_and_keep_empty_completion() {
+        let mut output = Output::default();
+        turn(&mut output);
+        call(
+            &mut output,
+            "human-shell-open",
+            json!({"action":"run","command":"echo\nX\u{202e}"}),
+        );
+        result(
+            &mut output,
+            "human-shell-open",
+            json!({"id":"sh7","running":true,"output":"par"}),
+        );
+        assert!(output.display(true).contains("last recorded as running"));
+        call(
+            &mut output,
+            "human-shell-poll",
+            json!({"action":"poll","id":"sh7"}),
+        );
+        result(
+            &mut output,
+            "human-shell-poll",
+            json!({"id":"sh7","running":true,"output":"tial\n"}),
+        );
+        call(
+            &mut output,
+            "human-shell-stop",
+            json!({"action":"stop","id":"sh7"}),
+        );
+        result(
+            &mut output,
+            "human-shell-stop",
+            json!({"id":"sh7","running":false,"exit_code":-9,"output":""}),
+        );
+        let text = output.display(false);
+        assert!(text.contains("not live") && text.contains("interrupted (exit -9)"));
+        assert!(text.contains(r"Command: echo\nX\u{202e}"));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("│ "))
+                .collect::<Vec<_>>(),
+            ["│ partial"]
+        );
+    }
+
+    #[test]
+    fn new_commands_and_unconfirmed_results_do_not_borrow_other_output() {
+        let mut output = Output::default();
+        turn(&mut output);
+        call(
+            &mut output,
+            "human-shell-first",
+            json!({"action":"run","command":"first"}),
+        );
+        result(
+            &mut output,
+            "human-shell-first",
+            json!({"id":"sh1","running":false,"output":"old","exit_code":0}),
+        );
+        event(
+            &mut output,
+            "turn.end",
+            "turn_end",
+            json!({"id":"human","human_shell":true,"status":"done"}),
+        );
+        event(
+            &mut output,
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"human-shell-first","text":"foreign"}),
+        );
+        assert!(output.display(true).contains("│ old"));
+        event(
+            &mut output,
+            "input",
+            "input",
+            json!({"id":"new","from":"human_shell","mode":"queue","text":"second"}),
+        );
+        let pending = output.display(true);
+        assert!(pending.contains("awaiting") && !pending.contains("old"));
+        turn(&mut output);
+        call(
+            &mut output,
+            "human-shell-second",
+            json!({"action":"run","command":"second"}),
+        );
+        result(
+            &mut output,
+            "human-shell-second",
+            json!({"id":"sh2","running":true,"output":"known"}),
+        );
+        call(
+            &mut output,
+            "human-shell-wrong",
+            json!({"action":"poll","id":"sh1"}),
+        );
+        result(
+            &mut output,
+            "human-shell-wrong",
+            json!({"id":"sh1","running":false,"output":"foreign","exit_code":0}),
+        );
+        let text = output.display(true);
+        assert!(
+            text.contains("outcome unconfirmed")
+                && text.contains("│ known")
+                && !text.contains("foreign")
+        );
+        output.unreadable();
+        assert!(output.display(true).contains("history is incomplete"));
+        assert!(!output.display(true).contains("known\n│ known"));
+    }
+
+    #[test]
+    fn output_keeps_only_complete_graphemes_and_the_last_128_logical_lines() {
+        let mut output = Output {
+            status: Status::Exited(0),
+            owner_cut: true,
+            ..Output::default()
+        };
+        output.append(&("a".repeat(40000) + &"b".repeat(13000)));
+        output.append(&"c".repeat(26000));
+        assert_eq!(output.bytes.len(), BYTES);
+        assert!(output.bytes.capacity() <= BYTES);
+        let rows = (0..140).map(|i| format!("row-{i}\n")).collect::<String>();
+        output.append(&rows);
+        let view = output.display(true);
+        assert_eq!(view.lines().filter(|l| l.starts_with("│ ")).count(), 128);
+        assert!(view.contains("│ row-12\n") && view.contains("│ row-139"));
+        assert!(view.contains("omitted locally") && view.contains("owner truncated"));
+        let mut giant = Output {
+            status: Status::Exited(0),
+            ..Output::default()
+        };
+        giant.append(&("start".to_owned() + &"\u{301}".repeat(BYTES) + "Z\n"));
+        assert_eq!(giant.display(true).lines().last(), Some("│ Z"));
+    }
+}

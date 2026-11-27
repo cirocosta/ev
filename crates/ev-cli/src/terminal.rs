@@ -7,6 +7,7 @@ mod feed;
 mod file_picker;
 mod files;
 mod history;
+mod output;
 mod queue;
 mod replay;
 mod replies;
@@ -241,6 +242,7 @@ struct Ui<'a> {
     state: ev_protocol::State,
     retry_input: Option<Input>,
     shell: Option<shell::Attempt>,
+    recorded_output: output::Output,
     shell_control: bool,
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
@@ -447,6 +449,7 @@ impl<'a> Ui<'a> {
             state: ev_protocol::State::default(),
             retry_input: None,
             shell: None,
+            recorded_output: output::Output::default(),
             shell_control: !passive,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
@@ -870,6 +873,7 @@ impl<'a> Ui<'a> {
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
                 self.state.skip(seq);
+                self.recorded_output.unreadable();
                 self.invalidate_settings_notices()?;
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
@@ -913,6 +917,7 @@ impl<'a> Ui<'a> {
         self.cancel_file_picker();
         // a full replay cannot prove which journal accepted an earlier request.
         self.reset_shell_proof();
+        self.recorded_output = output::Output::default();
         self.queued_here.clear();
         self.queue_edit = None;
         self.withdrawn_edit = None;
@@ -1025,6 +1030,7 @@ impl<'a> Ui<'a> {
                 .apply(event)
                 .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
             self.shell_event(event);
+            self.recorded_output.record(event);
         }
         self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
         match event.kind.as_str() {

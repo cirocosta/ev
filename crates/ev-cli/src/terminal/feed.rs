@@ -301,7 +301,7 @@ pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> 
     ))
 }
 
-fn shell_body(value: &serde_json::Value) -> Option<(&str, &str)> {
+pub(super) fn shell_body(value: &serde_json::Value) -> Option<(&str, &str)> {
     value["running"].as_bool()?;
     Some((value["id"].as_str()?, value["output"].as_str()?))
 }
