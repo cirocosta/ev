@@ -146,9 +146,9 @@ struct PullChangesPage: View {
 
     private func resolution(for thread: PullChangesModel.ThreadPreview) -> ThreadResolutionControl? {
         guard let shared = model.shared else { return nil }
-        let ticket = model.placementTicket
+        let ticket = model.structuralPlacementTicket
         return ThreadResolutionControl(discussion: shared, root: thread.id, target: thread.resolutionTarget) {
-            ticket != nil && ticket == model.placementTicket
+            ticket != nil && ticket == model.structuralPlacementTicket
         }
     }
 
