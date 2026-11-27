@@ -215,6 +215,20 @@ struct ItemPage: View {
         }
     }
 
+    private func reviewedCommit(_ sha: String, current: String?) -> some View {
+        let short = String(sha.prefix(12))
+        let differs = current.map { sha.caseInsensitiveCompare($0) != .orderedSame } ?? false
+        return Text(differs ? "Reviewed \(short) · Different from current head" : "Reviewed \(short)")
+            .font(.caption)
+            .foregroundStyle(Theme.inkDim)
+            .accessibilityLabel(differs ? "Reviewed commit, different from current head" : "Reviewed commit")
+            .accessibilityValue(sha)
+            .accessibilityIdentifier("conversation-review-commit")
+            .contextMenu {
+                Button("Copy Commit", systemImage: "document.on.document") { UIPasteboard.general.string = sha }
+            }
+    }
+
     @ToolbarContentBuilder
     private func toolbar(jump: @escaping (DiscussionAnchor) -> Void) -> some ToolbarContent {
         if let detail {
@@ -486,7 +500,10 @@ private extension ItemPage {
                         DiscussionHeader(
                             author: review.author?.login, time: review.submittedAt, status: review.state?.lowercased()
                         )
-                        if !split, let body = review.body, !body.isEmpty {
+                        if let commit = review.commitId, !commit.isEmpty {
+                            reviewedCommit(commit, current: displayed.isCurrent ? detail?.headSha : nil)
+                        }
+                        if !split, let body = review.visibleBody, !body.isEmpty {
                             let source = GitHubImageSource(.review, id: review.id)
                             gitHub.photos(body, source: source, revision: review.previewRevision) {
                                 MarkdownText(source: body, gitHub: gitHub)

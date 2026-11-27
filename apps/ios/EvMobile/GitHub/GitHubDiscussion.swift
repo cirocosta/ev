@@ -175,7 +175,7 @@ struct GitHubDiscussion {
     func source(of body: Body) -> (text: String, revision: String?)? {
         switch body {
         case let .comment(id): comments[id].map { ($0.body, $0.previewRevision) }
-        case let .review(id): reviews[id].map { ($0.body ?? "", $0.previewRevision) }
+        case let .review(id): reviews[id].map { ($0.visibleBody ?? "", $0.previewRevision) }
         }
     }
 
@@ -209,7 +209,7 @@ struct GitHubDiscussion {
 
     private static func sources(_ detail: GitHub.Detail) -> [(Body, String)] {
         detail.comments.map { (.comment($0.id), $0.body) }
-            + (detail.reviews ?? []).map { (.review($0.id), $0.body ?? "") }
+            + (detail.reviews ?? []).map { (.review($0.id), $0.visibleBody ?? "") }
     }
 
     private mutating func reconcile() {
