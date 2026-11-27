@@ -300,7 +300,12 @@ fn literal_slash_drafts_round_trip_through_recall_and_the_wire_limit() {
     ui.send_line(spelling.clone(), "queue").unwrap();
     let raw = &ui.unconfirmed.last().unwrap().1;
     assert_eq!(raw.len(), limit);
-    assert!(raw == &spelling[1..]);
+    assert!(
+        raw.strip_prefix('/')
+            .unwrap()
+            .bytes()
+            .all(|byte| byte == b'x')
+    );
     spelling.push('x');
     ui.draft.set(&spelling);
     ui.send_line(spelling.clone(), "queue").unwrap();
