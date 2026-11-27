@@ -828,6 +828,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recent_listing_selects_by_instant_then_session_id() {
+        let (root, app) = finished(12);
+        for (number, time) in [
+            (12, "2025-01-02T02:00:00+02:00"),
+            (13, "2025-01-02T01:30:00Z"),
+            (14, "2025-01-02T05:30:00+04:00"),
+        ] {
+            let id = finished_id(number);
+            let event =
+                json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path()}});
+            std::fs::write(
+                root.path().join(format!("state/sessions/{id}.jsonl")),
+                format!("{event}\n"),
+            )
+            .unwrap();
+        }
+        let response = get(&app, "/v1/sessions?last=1").await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], finished_id(13));
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
     async fn session_list_hints_are_advisory() {
         use axum::http::{StatusCode, header::ETAG};
         let (root, app) = finished(16);
