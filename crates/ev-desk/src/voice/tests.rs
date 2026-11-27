@@ -180,7 +180,7 @@ fn cancelled_or_lost_admission_owes_a_release_before_a_fresh_start() {
         assert_eq!(voice.state().phase, Phase::Ending);
         release.reply("204 No Content", "").await;
         wait_for(&voice, &wake, |s| s.phase == Phase::Error).await;
-        assert!(!voice.state().message.is_empty());
+        assert_ne!(voice.state().message, "");
         voice.end();
         assert_eq!(voice.state().phase, Phase::Off);
     });
