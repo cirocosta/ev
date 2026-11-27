@@ -67,7 +67,7 @@ pub fn open_file(path: &Path, mode: OpenMode) -> Result<File> {
     Ok(file)
 }
 
-fn check_file(file: &File, path: &Path) -> Result<()> {
+pub(crate) fn check_file(file: &File, path: &Path) -> Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file()
         || metadata.nlink() != 1
