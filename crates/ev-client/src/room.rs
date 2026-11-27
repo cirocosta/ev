@@ -258,6 +258,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>
 
 pub struct Playback<'a>(&'a Connection);
 pub struct Capture<'a>(&'a Connection);
+pub struct ReadyCapture<'a>(&'a Connection);
 
 impl Media {
     /// Both halves borrow this attempt. Hold the socket only for one nonblocking poll.
@@ -277,7 +278,7 @@ impl Media {
 
     pub async fn capture(&mut self, packet: Packet<'_>) -> Result<(), String> {
         let (_, mut writer) = self.split();
-        writer.start(packet)?;
+        writer.ready().await?.start(&packet)?;
         writer.flush().await
     }
 
@@ -285,30 +286,43 @@ impl Media {
         self.split().0.receive().await
     }
 }
-impl Capture<'_> {
+impl ReadyCapture<'_> {
     /// Submit under the caller's microphone gate. Flush before submitting again.
     /// Once committed to the websocket, a partially written frame cannot be withdrawn.
-    pub fn start(&mut self, packet: Packet<'_>) -> Result<(), String> {
+    pub fn start(self, packet: &Packet<'_>) -> Result<(), String> {
         self.0
             .lock()
             .expect("voice socket mutex")
             .start_send_unpin(Message::Binary(packet.encode().into()))
             .map_err(|e| e.to_string())
     }
+}
+
+impl Capture<'_> {
+    pub async fn ready(&mut self) -> Result<ReadyCapture<'_>, String> {
+        self.wait(|socket, cx| socket.poll_ready_unpin(cx)).await?;
+        Ok(ReadyCapture(self.0))
+    }
 
     pub async fn flush(&mut self) -> Result<(), String> {
-        tokio::time::timeout(
-            Duration::from_millis(250),
-            std::future::poll_fn(|cx| {
-                self.0
-                    .lock()
-                    .expect("voice socket mutex")
-                    .poll_flush_unpin(cx)
-            }),
-        )
-        .await
-        .map_err(|_| "voice capture stalled".to_owned())?
-        .map_err(|e| e.to_string())
+        self.wait(|socket, cx| socket.poll_flush_unpin(cx)).await
+    }
+
+    async fn wait(
+        &mut self,
+        poll: impl Fn(
+            &mut dyn MediaSocket,
+            &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), SocketError>>,
+    ) -> Result<(), String> {
+        let operation = std::future::poll_fn(|cx| {
+            let mut socket = self.0.lock().expect("voice socket mutex");
+            poll(&mut **socket, cx)
+        });
+        tokio::time::timeout(Duration::from_millis(250), operation)
+            .await
+            .map_err(|_| "voice capture stalled".to_owned())?
+            .map_err(|e| e.to_string())
     }
 }
 impl Playback<'_> {
