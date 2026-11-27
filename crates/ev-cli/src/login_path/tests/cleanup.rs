@@ -55,31 +55,62 @@ fn the_first_launch_can_return_while_profile_cleanup_is_held() {
 
 #[test]
 fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
-    let dir = tempfile::tempdir().unwrap();
-    let pid_file = dir.path().join("pid");
-    let utility = script(
-        dir.path(),
-        "kill",
-        &format!("echo $$ > '{}'; kill -STOP $$", pid_file.display()),
-    );
-    let mut job = Command::new("/bin/sleep")
-        .arg("10")
+    let mut fixture = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "login_path::tests::cleanup::stopped_helper_fixture",
+            "--ignored",
+        ])
+        .env("EV_TEST_STOPPED_HELPER", "1")
         .process_group(0)
         .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = fixture.try_wait().unwrap() {
+            assert!(status.success(), "stopped helper fixture {status}");
+            return;
+        }
+        if Instant::now() >= deadline {
+            // the unreaped fixture owns this group, including its stopped helper.
+            rustix::process::kill_process_group(Pid::from_child(&fixture), Signal::KILL).unwrap();
+            fixture.wait().unwrap();
+            panic!("stopped helper fixture exceeded its deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "runs in a private process group under a watchdog"]
+fn stopped_helper_fixture() {
+    use rustix::process::{WaitOptions, kill_process, waitpid};
+    if std::env::var_os("EV_TEST_STOPPED_HELPER").is_none() {
+        return;
+    }
+    let (done, held) = io::pipe().unwrap();
+    let helper = Command::new("/bin/sleep")
+        .arg("10")
+        .stdout(held)
+        .spawn()
+        .unwrap();
+    let pid = Pid::from_child(&helper);
+    kill_process(pid, Signal::STOP).unwrap();
+    let (_, status) = waitpid(Some(pid), WaitOptions::UNTRACED).unwrap().unwrap();
+    assert!(status.stopped());
+    // the fixture is already stopped when its cleanup budget begins.
     let start = Instant::now();
-    kill_job(
-        Pid::from_child(&job),
-        start + Duration::from_millis(500),
-        &utility,
-    );
+    let budget = Duration::from_millis(100);
+    reap_helper(helper, done, start + budget);
     let elapsed = start.elapsed();
-    let _ = job.kill();
-    let _ = job.wait();
-    let pid = fs::read_to_string(pid_file).unwrap();
-    let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
-    assert!(rustix::process::getpgid(Some(pid)).is_err());
-    assert!(elapsed < Duration::from_secs(3));
+    assert!(
+        elapsed >= budget && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert!(matches!(
+        waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
 }
 
 #[test]

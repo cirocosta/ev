@@ -274,16 +274,16 @@ fn end_jobs(ps: &Path, listing: Duration) {
             if Instant::now() >= deadline {
                 return;
             }
-            kill_job(group, deadline, Path::new("/bin/kill"));
+            kill_job(group, deadline);
         }
     }
 }
 
 // joining the group pins its identity. the kernel refuses to join a group
 // that disappeared or whose ID now belongs to another session.
-fn kill_job(group: Pid, deadline: Instant, program: &Path) {
+fn kill_job(group: Pid, deadline: Instant) {
     let Ok((done, held)) = io::pipe() else { return };
-    let helper = Command::new(program)
+    let helper = Command::new("/bin/kill")
         .args(["-KILL", "0"])
         .env_clear()
         .process_group(group.as_raw_pid())
@@ -291,11 +291,15 @@ fn kill_job(group: Pid, deadline: Instant, program: &Path) {
         .stdout(held)
         .stderr(Stdio::null())
         .spawn();
-    if let Ok(mut helper) = helper {
-        finished(done, deadline.saturating_duration_since(Instant::now()));
-        let _ = helper.kill();
-        let _ = helper.wait();
+    if let Ok(helper) = helper {
+        reap_helper(helper, done, deadline);
     }
+}
+
+fn reap_helper(mut helper: Child, done: io::PipeReader, deadline: Instant) {
+    finished(done, deadline.saturating_duration_since(Instant::now()));
+    let _ = helper.kill();
+    let _ = helper.wait();
 }
 
 /// What `ps` prints: the pid and the process group of every process. A ps
