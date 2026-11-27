@@ -93,7 +93,9 @@ fn packet(sequence: u64, start: Instant) -> Message {
 fn samples(output: &Path) -> Vec<Duration> {
     let bytes = std::fs::read(output).unwrap();
     bytes[44..]
-        .chunks_exact(PCM_BYTES)
+        .as_chunks::<PCM_BYTES>()
+        .0
+        .iter()
         .map(|chunk| Duration::from_micros(u64::from_le_bytes(chunk[..8].try_into().unwrap())))
         .collect()
 }
@@ -111,7 +113,11 @@ async fn observe(start: Instant, output: &Path, count: usize) -> (Duration, Dura
     }
     (
         ages.into_iter().max().unwrap(),
-        played.windows(2).map(|w| w[1] - w[0]).max().unwrap(),
+        played
+            .windows(2)
+            .map(|w| w[1].checked_sub(w[0]).unwrap())
+            .max()
+            .unwrap(),
     )
 }
 
@@ -225,7 +231,7 @@ async fn outgoing_stall_preserves_playout_and_cut_in() {
                 ..capture(10)
             },
             device::Captured {
-                captured_at: Instant::now() - Duration::from_secs(1),
+                captured_at: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
                 ..capture(11)
             },
         ] {
