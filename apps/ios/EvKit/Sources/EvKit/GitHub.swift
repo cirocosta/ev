@@ -127,6 +127,20 @@ public enum GitHub {
         public var body: String?
         public var previewRevision: String?
         public var submittedAt: String?
+        public var commitId: String?
+
+        /// Older owners return the formal review's write receipt in its raw body.
+        public var visibleBody: String? {
+            guard let body, body.hasPrefix("<!-- ev-operation:") else { return body }
+            let separator = body.range(of: "\r\n\r\n").flatMap {
+                body[..<$0.lowerBound].contains(where: \.isNewline) ? nil : $0
+            } ?? body.range(of: "\n\n")
+            let header = body[..<(separator?.lowerBound ?? body.endIndex)]
+            guard header.hasSuffix(" -->") else { return body }
+            let id = header.dropFirst("<!-- ev-operation:".count).dropLast(" -->".count).utf8
+            guard id.count == 32, id.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return body }
+            return separator.map { String(body[$0.upperBound...]) } ?? ""
+        }
     }
 
     /// An inline review thread: a first comment and its replies, anchored
