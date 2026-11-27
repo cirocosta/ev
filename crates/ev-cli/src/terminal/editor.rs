@@ -762,6 +762,36 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_clipped_draft_shows_its_hidden_sides_in_the_existing_gap() {
+        let mut draft = Draft::default();
+        draft.set(&"0123456789".repeat(12));
+        for (cursor, label) in [
+            (0, "more draft →"),
+            (60, "← more draft →"),
+            (120, "← more draft"),
+        ] {
+            draft.cursor = cursor;
+            let layout = Layout::new(&draft, "> ", "", 40, 8);
+            assert_eq!(layout.status.trim(), label);
+            assert_eq!(layout.footprint(40).rows_around_cursor(40), (1, 0));
+            assert_eq!(layout.draft, draft.display(38).0);
+            for (prompt, status) in [
+                ("> ", "[thinking]"),
+                ("answer [blank skips]> ", ""),
+                ("find> ", ""),
+            ] {
+                assert!(
+                    !Layout::new(&draft, prompt, status, 40, 8)
+                        .status
+                        .contains("more draft")
+                );
+            }
+            assert_eq!(Layout::new(&draft, "> ", "", 40, 1).status, "");
+            assert_eq!(Layout::new(&draft, "> ", "", 160, 8).status, "");
+        }
+    }
+
+    #[test]
     fn footprint_tracks_reflowed_status_and_cursor_in_middle_of_draft() {
         let footprint = Footprint {
             columns: 80,
