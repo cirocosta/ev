@@ -2261,6 +2261,37 @@ fn usage_of(ends: &[Value]) -> Value {
 }
 
 #[test]
+fn ask_can_append_piped_context_to_an_instruction_as_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let provider = fixture_chat(root, 1, |body| {
+        let messages: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0]["content"],
+            "Explain this diff\n\n  first line\n\tsecond café"
+        );
+        json!({"role":"assistant","content":"two lines"})
+    });
+    let path = root.join("context");
+    fs::write(&path, "  first line\n\tsecond café\n").unwrap();
+    let mut ev = command(root);
+    ev.args(["ask", "--json", "--stdin", "Explain", "this", "diff"])
+        .stdin(fs::File::open(path).unwrap());
+    let output = checked(bounded(ev));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["answer"], "two lines");
+    provider.join().unwrap();
+}
+
+#[test]
 fn ask_json_prints_one_object_for_a_finished_turn() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
