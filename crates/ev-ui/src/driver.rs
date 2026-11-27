@@ -156,6 +156,10 @@ pub trait App {
     }
 
     /// Process a wake with access to the host, even with no visible window.
+    fn drain_input_before_wake(&self) -> bool {
+        false
+    }
+
     fn host_wake(&mut self, _host: &mut dyn Host) -> bool {
         self.wake()
     }
@@ -1665,6 +1669,11 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn wake(&mut self, host: &mut dyn Host) {
         self.ensure_started(host);
+        if self.app.drain_input_before_wake() && !self.core.events.is_empty() {
+            // widgets consume edits during build, not in deliver_events.
+            let now = host.now();
+            self.run_frame(host, &FrameTime::new(now, now, 0));
+        }
         if self.app.host_wake(host) {
             self.want(host, Cause::of("wake"));
         }
