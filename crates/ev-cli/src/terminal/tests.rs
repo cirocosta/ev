@@ -414,7 +414,7 @@ fn a_one_row_pane_keeps_an_unshown_slash_completion_out_of_the_draft() {
     ui.window = None;
     ui.fallback_size = (80, 1).into();
     ui.draft.set("/clo");
-    assert!(ui.status(80).is_empty());
+    assert_eq!(ui.status(80), "");
     ui.key(crossterm::event::KeyCode::Right.into()).unwrap();
     assert_eq!(&*ui.draft, "/clo");
 }
