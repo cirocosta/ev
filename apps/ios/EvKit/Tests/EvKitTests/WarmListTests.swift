@@ -151,6 +151,18 @@ struct WarmListTests {
         #expect(none == nil, "the run had ended")
     }
 
+    @Test func aNewRevisionWithTheSameRowOrderDoesNotScroll() throws {
+        var model = try liveRun(tail: false)
+        let check = try model.revalidated()
+        var fresh = reply([a, b], "live", revision: "r2", next: 2, paging: "p2")
+        fresh.items[1].updatedAt = "2026-11-25T10:05:00Z"
+        model.apply(check, .success(fresh), visible: [b])
+
+        #expect(model.rows == fresh.items)
+        #expect(model.anchor == nil)
+        #expect(try model.paged().paging == "p2")
+    }
+
     @Test func aChangedFirstPageRestoresTheTopSurvivingVisibleRow() throws {
         var model = try liveRun(tail: true)
         let check = try model.revalidated()
