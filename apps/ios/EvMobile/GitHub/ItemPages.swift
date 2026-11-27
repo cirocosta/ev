@@ -24,6 +24,13 @@ struct ItemPage: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            itemList
+                .toolbar { toolbar { proxy.scrollTo($0, anchor: .top) } }
+        }
+    }
+
+    private var itemList: some View {
         List {
             if case let .stale(checked, reason) = shown.phase {
                 GitHubStaleStatus(checked: checked, reason: reason) { await load() }
@@ -46,7 +53,7 @@ struct ItemPage: View {
                         .listRowBackground(Color.clear)
                 }
                 if let reviews = detail.reviews, !reviews.isEmpty {
-                    Section("Reviews") {
+                    Section {
                         ForEach(reviews) { review in
                             VStack(alignment: .leading, spacing: Space.close) {
                                 DiscussionHeader(
@@ -61,23 +68,29 @@ struct ItemPage: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .readingWidth()
                             .workItemInsets()
+                            .id(DiscussionAnchor.review(review.id))
                         }
+                    } header: {
+                        sectionTitle("Reviews")
                     }
                     .listRowBackground(Color.clear)
                 }
                 if let threads = detail.threads, !threads.isEmpty {
-                    Section("Review threads") {
+                    Section {
                         ForEach(threads) { thread in
                             ThreadRow(thread: thread, gitHub: gitHub) {
                                 writing = target("reply", commentId: thread.id)
                             }
                             .readingWidth()
                             .workItemInsets()
+                            .id(DiscussionAnchor.thread(thread.id))
                         }
+                    } header: {
+                        sectionTitle("Review threads")
                     }
                     .listRowBackground(Color.clear)
                 }
-                Section(detail.comments.isEmpty ? "No comments yet" : "Conversation") {
+                Section {
                     ForEach(detail.comments) { comment in
                         // an edit starts from the text shown: only a current one.
                         CommentRow(comment: comment, gitHub: gitHub, editable: shown.isCurrent) {
@@ -85,10 +98,16 @@ struct ItemPage: View {
                         }
                         .readingWidth()
                         .workItemInsets()
+                        .id(DiscussionAnchor.comment(comment.id))
                     }
                     if !detail.complete {
-                        Text("Older comments were not all read.").font(.footnote).foregroundStyle(Theme.inkDim)
+                        Text("Older comments were not all read.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.inkDim)
+                            .workItemInsets()
                     }
+                } header: {
+                    sectionTitle(detail.comments.isEmpty ? "No comments yet" : "Conversation")
                 }
                 .listRowBackground(Color.clear)
             } else if case let .gone(reason) = shown.phase {
@@ -118,7 +137,6 @@ struct ItemPage: View {
         .navigationTitle("#\(String(number))")
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbar }
         .refreshable { await load() }
         .task { await load() }
         .sheet(item: $writing) { target in
@@ -136,11 +154,12 @@ struct ItemPage: View {
     }
 
     @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
+    private func toolbar(jump: @escaping (DiscussionAnchor) -> Void) -> some ToolbarContent {
         if let detail {
             ToolbarItem(placement: .bottomBar) {
                 if detail.item.actions?.comment ?? true {
                     Button("Comment", systemImage: "text.bubble") { writing = target("comment") }
+                        .labelStyle(.titleAndIcon)
                         .accessibilityIdentifier("comment-button")
                 }
             }
@@ -148,7 +167,11 @@ struct ItemPage: View {
                 // edits and state changes follow from the item as read: a
                 // read that is not current offers none of them.
                 let current = shown.isCurrent
-                Menu("Actions", systemImage: "ellipsis.circle") {
+                Menu("Actions", systemImage: "ellipsis") {
+                    if let first = discussionStart(detail) {
+                        Button("Jump to Discussion", systemImage: "text.bubble") { jump(first) }
+                            .accessibilityIdentifier("jump-to-discussion")
+                    }
                     if current, kind == .issue, let issue = issueLink(detail) {
                         Button("Plan a fix", systemImage: "checklist") {
                             start(
@@ -192,58 +215,6 @@ struct ItemPage: View {
             input,
             EvClient.Repository(url: input.repositoryURL.absoluteString, branch: detail.viewer.defaultBranch ?? "")
         )
-    }
-
-    private func header(_ detail: GitHub.Detail) -> some View {
-        VStack(alignment: .leading, spacing: Space.close) {
-            Text(detail.item.title)
-                .font(.detailTitle)
-                .foregroundStyle(Theme.ink)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("github-item-title")
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.close) { headerMetadata(detail) }
-                    .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: Space.tight) { headerMetadata(detail) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private func headerMetadata(_ detail: GitHub.Detail) -> some View {
-        StateChip(state: detail.item.state)
-        Text("by \(detail.item.author?.login ?? "someone")")
-            .font(.footnote)
-            .foregroundStyle(Theme.inkDim)
-    }
-
-    @ViewBuilder private func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
-        if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
-                MarkdownText.row(row.block, gitHub: gitHub)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("github-description-block-\(index)")
-                    .readingWidth()
-                    .workItemInsets(
-                        top: descriptionGap(row, first: index == 0),
-                        bottom: index == rows.count - 1 ? Space.block : 0
-                    )
-                    .listRowSeparator(.hidden)
-            }
-        }
-    }
-
-    private func descriptionGap(_ row: FeedLine.MarkdownRow, first: Bool) -> CGFloat {
-        if first {
-            return 0
-        }
-        if case .heading = row.block {
-            return Space.card
-        }
-        return row.gap ?? Space.block
     }
 
     private func pullSection(_ detail: GitHub.Detail) -> some View {
@@ -323,6 +294,84 @@ struct ItemPage: View {
     }
 }
 
+private extension ItemPage {
+    enum DiscussionAnchor: Hashable {
+        case review(Int), thread(Int), comment(Int)
+    }
+
+    func discussionStart(_ detail: GitHub.Detail) -> DiscussionAnchor? {
+        if let review = detail.reviews?.first {
+            return .review(review.id)
+        }
+        if let thread = detail.threads?.first {
+            return .thread(thread.id)
+        }
+        return detail.comments.first.map { .comment($0.id) }
+    }
+
+    func header(_ detail: GitHub.Detail) -> some View {
+        VStack(alignment: .leading, spacing: Space.close) {
+            Text(detail.item.title)
+                .font(.detailTitle)
+                .foregroundStyle(Theme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("github-item-title")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.close) { headerMetadata(detail) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: Space.tight) { headerMetadata(detail) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder func headerMetadata(_ detail: GitHub.Detail) -> some View {
+        StateChip(state: detail.item.state)
+        Text("by \(detail.item.author?.login ?? "someone")")
+            .font(.footnote)
+            .foregroundStyle(Theme.inkDim)
+    }
+
+    @ViewBuilder func description(_ detail: GitHub.Detail, gitHub: GitHubMarkdown) -> some View {
+        if let body = detail.item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let rows = MarkdownBlock.cached(body).flatMap(FeedLine.markdownRows(of:))
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                MarkdownText.row(row.block, gitHub: gitHub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("github-description-block-\(index)")
+                    .readingWidth()
+                    .workItemInsets(
+                        top: descriptionGap(row, first: index == 0),
+                        bottom: index == rows.count - 1 ? Space.block : 0
+                    )
+                    .listRowSeparator(.hidden)
+            }
+        }
+    }
+
+    func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.inkDim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .readingWidth()
+            .padding(.horizontal, Space.close)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    func descriptionGap(_ row: FeedLine.MarkdownRow, first: Bool) -> CGFloat {
+        if first {
+            return 0
+        }
+        if case .heading = row.block {
+            return Space.card
+        }
+        return row.gap ?? Space.block
+    }
+}
+
 extension GitHub.DraftTarget: @retroactive Identifiable {
     public var id: Self {
         self
@@ -337,7 +386,7 @@ struct CommentRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.close) {
-            HStack(alignment: .top) {
+            HStack {
                 DiscussionHeader(author: comment.author?.login, time: comment.createdAt)
                 Spacer(minLength: Space.close)
                 if editable, comment.editable == true {
@@ -347,6 +396,7 @@ struct CommentRow: View {
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.borderless)
+                    .padding(.vertical, -Space.close)
                 }
             }
             MarkdownText(source: comment.body, gitHub: gitHub)

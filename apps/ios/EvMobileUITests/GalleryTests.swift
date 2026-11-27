@@ -318,3 +318,42 @@ final class GalleryTests: XCTestCase {
         }
     }
 }
+
+extension GalleryTests {
+    func testGitHubIssueReferenceOpensTheRightURL() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-reading")
+        let reference = app.links["#17"]
+        guard reference.waitForExistence(timeout: 5) else {
+            return XCTFail("No issue link in the description: \(app.debugDescription)")
+        }
+        reference.tap()
+        let opened = app.staticTexts["gallery-opened-url"]
+        XCTAssertTrue(opened.waitForExistence(timeout: 5))
+        XCTAssertEqual(opened.label, "https://github.com/acme/checkout/issues/17")
+    }
+
+    func testGitHubDiscussionJumpReachesTheFirstComment() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-reading", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let comment = app.otherElements["comment-38"]
+        XCTAssertFalse(comment.exists && comment.isHittable)
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
+        XCTAssertTrue(comment.isHittable)
+    }
+
+    func testGitHubTaskStatesRemainReadableAtLargestTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-issue-reading", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let unchecked = app.images["Unchecked"]
+        for _ in 0 ..< 5 where !unchecked.exists || !unchecked.isHittable {
+            list.swipeUp()
+        }
+        XCTAssertTrue(app.images["Checked"].exists)
+        XCTAssertTrue(unchecked.exists && unchecked.isHittable)
+    }
+}
