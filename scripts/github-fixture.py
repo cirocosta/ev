@@ -117,6 +117,21 @@ def log_text(job_id):
     return "\n".join(lines) + "\n"
 
 
+def await_gate(path):
+    if path is None:
+        return True
+    requested = path.with_name(path.name + ".requested")
+    with requested.open("a") as witness:
+        witness.write("requested\n")
+    deadline = time.monotonic() + 25
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not path.exists():
+        path.with_name(path.name + ".expired").touch()
+        return False
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -144,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == REPO:
             return self.reply(200, {"permissions": {"push": True, "pull": True}, "private": False, "default_branch": "main"})
         if path == REPO + "/labels":
-            return self.reply(200, list(LABELS.values()))
+            return self.label_page(int(query.get("page", ["1"])[0]))
         if path == REPO + "/issues":
             wanted = query.get("state", ["open"])[0]
             rows = [i for i in ISSUES if wanted == "all" or i["state"] == wanted]
@@ -241,15 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(201, pull)
         if path == "/graphql":
             if body.get("query", "").startswith("query OpenCounts"):
-                gate = state.get("hold_counts")
-                if gate is not None:
-                    gate.with_name(gate.name + ".requested").touch()
-                    deadline = time.monotonic() + 25
-                    while not gate.exists() and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    if not gate.exists():
-                        gate.with_name(gate.name + ".expired").touch()
-                        return self.reply(504, {"message": "counts gate expired"})
+                if not await_gate(state.get("hold_counts")):
+                    return self.reply(504, {"message": "counts gate expired"})
                 return self.reply(200, {"data": {"repository": {
                     "issues": {"totalCount": sum(issue["state"] == "open" for issue in ISSUES)},
                     "pullRequests": {"totalCount": sum(pull["state"] == "open" for pull in PULLS)},
@@ -274,6 +282,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(201, {k: v for k, v in comment.items() if k != "_at"})
         return self.reply(404, {"message": "Not Found"})
 
+    def label_page(self, number):
+        pages = state["label_pages"]
+        if number == 2 and not await_gate(state["hold_label_page"]):
+            return self.reply(504, {"message": "label page gate expired"})
+        catalog = list(LABELS.values())
+        rows = catalog[(number - 1) * 100:number * 100]
+        headers = {}
+        if number < pages:
+            host = self.headers.get("Host")
+            next_ = f"http://{host}{REPO}/labels?per_page=100&page={number + 1}"
+            headers["Link"] = f'<{next_}>; rel="next"'
+        return self.reply(200, rows, headers)
+
     def label_item(self, number):
         for row in ISSUES + PULLS:
             if row["number"] == number:
@@ -294,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
             existing.update((name, LABELS[name]) for name in names)
             item["labels"] = list(existing.values())
             current = item["labels"]
+        if number == 7 and not await_gate(state["hold_issue_labels"]):
+            return self.reply(504, {"message": "issue labels gate expired"})
         return self.reply(200, current)
 
     def do_DELETE(self):
@@ -316,12 +339,22 @@ def main():
     parser.add_argument("--slow", type=float, default=0.0, help="seconds the attempt 1 log waits")
     parser.add_argument("--lag", type=float, default=0.0, help="seconds before a new comment is listed")
     parser.add_argument("--drop", action="store_true", help="lose the reply of the first comment created")
+    parser.add_argument("--hold-issue-labels", type=Path, help="hold the issue label write's reply")
+    parser.add_argument("--hold-label-page", type=Path, help="hold the second label catalog page")
+    parser.add_argument("--label-pages", type=int, default=1, help="serve extra full label catalog pages")
     parser.add_argument("--reject-pull-labels-once", action="store_true",
                         help="refuse the first label write to a newly created pull request")
     parser.add_argument("--hold-counts", type=Path, help="wait for this file before returning open counts")
     args = parser.parse_args()
     state["slow"], state["lag"], state["drop"] = args.slow, args.lag, args.drop
     state["hold_counts"] = args.hold_counts
+    state["hold_issue_labels"] = args.hold_issue_labels
+    state["hold_label_page"] = args.hold_label_page
+    state["label_pages"] = max(1, args.label_pages)
+    if args.label_pages > 1:
+        for n in range(args.label_pages * 100 - len(LABELS)):
+            name = f"profile-{n:04}"
+            LABELS[name] = {"name": name, "color": "5469bf", "description": "Fixture label"}
     state["reject_pull_labels_once"] = args.reject_pull_labels_once
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"fixture GitHub on http://127.0.0.1:{args.port}", flush=True)
