@@ -15,10 +15,26 @@ fn a_finished_profile_needs_one_listing() {
 }
 
 #[test]
-fn an_exited_job_is_skipped_even_if_its_group_still_exists() {
-    let own = std::process::id();
-    assert_eq!(processes(&format!("{own} {own} Z+")).count(), 0);
-    assert_eq!(processes(&format!("{own} {own} S+")).count(), 1);
+fn a_stale_listing_cannot_signal_another_sessions_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sentinel = Command::new("/bin/sleep")
+        .arg("10")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    // pair the private refresh PID with the test's separate sentinel group.
+    let ps = script(
+        dir.path(),
+        "ps",
+        &format!("echo \"$PPID {} S\"", sentinel.id()),
+    );
+    let shell = shell(dir.path(), &answer("/go/bin"));
+    let path = in_session(&shell, &ps, AMPLE);
+    let survived = sentinel.try_wait().unwrap().is_none();
+    let _ = sentinel.kill();
+    let _ = sentinel.wait();
+    assert_eq!(path.as_deref(), Some("/go/bin"));
+    assert!(survived);
 }
 
 #[test]

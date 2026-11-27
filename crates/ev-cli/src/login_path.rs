@@ -226,11 +226,12 @@ fn end_jobs(ps: &Path, listing: Duration) {
     if rustix::process::getsid(None) != Ok(own) {
         return;
     }
-    let start = Instant::now();
+    let deadline = Instant::now() + listing;
     for _ in 0..4 {
-        let Some(remaining) = listing.checked_sub(start.elapsed()) else {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             break;
-        };
+        }
         let mut groups = HashSet::new();
         for (pid, group) in processes(&listed(ps, remaining)) {
             if group != own
@@ -244,19 +245,30 @@ fn end_jobs(ps: &Path, listing: Duration) {
             break;
         }
         for group in groups {
-            if start.elapsed() >= listing {
+            if Instant::now() >= deadline {
                 return;
             }
-            // joining the group pins its identity. the kernel refuses to join
-            // a group that disappeared or whose ID now belongs to another session.
-            let _ = Command::new("/bin/sh")
-                .args(["-c", "kill -s KILL 0"])
-                .process_group(group.as_raw_pid())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            kill_job(group, deadline);
         }
+    }
+}
+
+// joining the group pins its identity. the kernel refuses to join a group
+// that disappeared or whose ID now belongs to another session.
+fn kill_job(group: Pid, deadline: Instant) {
+    let Ok((done, held)) = io::pipe() else { return };
+    let helper = Command::new("/bin/kill")
+        .args(["-KILL", "0"])
+        .env_clear()
+        .process_group(group.as_raw_pid())
+        .stdin(Stdio::null())
+        .stdout(held)
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut helper) = helper {
+        finished(done, deadline.saturating_duration_since(Instant::now()));
+        let _ = helper.kill();
+        let _ = helper.wait();
     }
 }
 
