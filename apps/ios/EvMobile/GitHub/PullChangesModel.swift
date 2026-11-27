@@ -115,7 +115,7 @@ final class PullChangesModel {
     private var placedGeneration: Int?
 
     var placementTicket: Int? {
-        guard !refreshing, threadsHidden == nil, placedGeneration == generation,
+        guard !stale, !refreshing, threadsHidden == nil, placedGeneration == generation,
               let placedReceipt, placedReceipt == shared?.eligibleRevision else { return nil }
         return shown
     }
@@ -126,6 +126,10 @@ final class PullChangesModel {
             detail: { try await client.githubDetail(repository, kind: .pull, number: number) }
         )
         self.shared = shared
+    }
+
+    func open() async {
+        if !loaded, !refreshing { await load() }
     }
 
     func load() async {
@@ -156,6 +160,7 @@ final class PullChangesModel {
             snapshot += 1
             let committed = snapshot
             first = got
+            loaded = true
             files = got.items
             next = got.next
             rows = [:]
@@ -171,19 +176,21 @@ final class PullChangesModel {
             }
             let read: Result<GitHub.Detail, any Error>
             do {
-                if let detail = try await discussion { read = .success(detail) }
-                else { await projectShared(); return }
+                guard let detail = try await discussion else {
+                    if asked == generation { await projectShared() }
+                    return
+                }
+                read = .success(detail)
             } catch {
                 read = .failure(error)
             }
-            if shared != nil { await projectShared() }
-            else { await place(read, generation: asked, order: order) }
+            await place(read, generation: asked, order: order)
         } catch {
             // a load given up on says nothing, and leaves the page as it was.
             guard asked == generation, let text = ErrorText(error) else { return }
             self.error = text
+            loaded = true
         }
-        loaded = true
     }
 
     /// The next page, if it was read at the first page's pair.

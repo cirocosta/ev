@@ -135,11 +135,7 @@ struct PullChangesPage: View {
                 }
             }
         }
-        .task {
-            if !model.loaded {
-                await model.load()
-            }
-        }
+        .task { await model.open() }
         // a line chosen at the old pair is of another revision now.
         .onChange(of: model.first.map { "\($0.headSha) \($0.baseSha)" }) { chosen = nil }
         .onChange(of: chosen) { copied = false }
