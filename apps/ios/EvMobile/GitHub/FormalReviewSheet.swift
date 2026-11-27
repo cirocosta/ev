@@ -186,31 +186,10 @@ struct FormalReviewSheet: View {
         busy = true
         defer { busy = false }
         do {
-            let live = try await client.githubDetail(repository, kind: .pull, number: number)
-            guard live.headSha == pinned else {
-                reportedHead = live.headSha
-                needsFreshChanges = true
-                notice = "The reviewed head could not be verified. Refresh Changes before submitting."
-                return
-            }
-        } catch {
-            needsFreshChanges = true
-            notice = "Could not check the live head. Refresh Changes before submitting."
-            return
-        }
-        guard isOwner(), capabilities.contains(.formalReview) else {
-            notice = "The owner changed. Nothing was sent."
-            return
-        }
-        guard drafts.all[target] == draft, !frozen else {
-            notice = "The draft changed. Check it before submitting again."
-            return
-        }
-        do {
             try await drafts.submit(target, base: nil, make: { id in
                 var operation = GitHub.Operation(id: id, kind: "review.create")
                 operation.number = number
-                operation.commitId = draft.reviewHead
+                operation.commitId = pinned
                 operation.event = draft.reviewEvent ?? "COMMENT"
                 operation.reviewLogin = target.account
                 operation.body = draft.body
@@ -222,7 +201,7 @@ struct FormalReviewSheet: View {
                     notice = failure.message
                     return
                 }
-                do { await settle(target, try await client.githubSubmit(repository, operation)) }
+                do { settle(target, try await client.githubSubmit(repository, operation)) }
                 catch { uncertain(target, operation.id, error) }
             })
         } catch {
@@ -234,19 +213,23 @@ struct FormalReviewSheet: View {
         guard !busy, isOwner() else { return }
         busy = true
         defer { busy = false }
-        do { await settle(target, try await client.githubOperation(id)) }
+        do { settle(target, try await client.githubOperation(id)) }
         catch { uncertain(target, id, error) }
     }
 
-    private func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) async {
+    private func settle(_ target: GitHub.DraftTarget, _ status: GitHub.OperationStatus) {
         guard let operation = drafts.all[target]?.submission?.operation,
               operation.id.caseInsensitiveCompare(status.id) == .orderedSame else { return }
         let sha = operation.commitId ?? head
         if drafts.settle(target, status) {
             if self.target == target { postedHead = sha }
             notice = "Review submitted for \(sha.prefix(12))."
-            let current = await refreshDiscussion()
-            if self.target == target, isOwner() { currentHeadAfterPost = current }
+            // conversation may be slow even after the owner confirmed the write.
+            Task {
+                guard isOwner() else { return }
+                let current = await refreshDiscussion()
+                if self.target == target, postedHead == sha, isOwner() { currentHeadAfterPost = current }
+            }
         } else {
             if self.target == target, let sha = status.current?.headSha, !sha.isEmpty {
                 reportedHead = sha
