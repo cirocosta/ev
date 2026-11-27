@@ -23,7 +23,7 @@ extension GitHubTests {
         XCTAssertTrue(changes.waitForExistence(timeout: 10))
         let gate = URL(fileURLWithPath: path)
         try Data().write(to: gate, options: .withoutOverwriting)
-        defer { try? FileManager.default.removeItem(at: gate) }
+        addTeardownBlock { try FileManager.default.removeItem(at: gate) }
         changes.tap()
         let heading = NSPredicate(format: "label BEGINSWITH 'Code-heavy latest reply.'")
         let latest = app.staticTexts.matching(heading).firstMatch
@@ -35,8 +35,10 @@ extension GitHubTests {
 
         let reply = app.buttons["reply-to-thread-71"]
         XCTAssertTrue(reply.exists)
-        if !reply.isHittable {
+        for _ in 0 ..< 3 where !reply.isHittable {
             app.scrollViews.firstMatch.swipeUp(velocity: .slow)
+        }
+        if size != nil {
             keep("dense-thread-largest-reply", of: app)
         }
         XCTAssertTrue(reply.isHittable)
