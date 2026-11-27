@@ -77,11 +77,26 @@ final class SessionModel {
         let sequence: UInt64
     }
 
-    private(set) var planningCursor: UInt64 = 0
+    @ObservationIgnored private var watchedPlanningReceipt: PlanningReceipt?
+    private(set) var planningReceiptReached = false
+
+    func watchPlanningReceipt(_ receipt: PlanningReceipt?) {
+        watchedPlanningReceipt = receipt
+        updatePlanningReceipt()
+    }
+
+    private func updatePlanningReceipt() {
+        let reached = watchedPlanningReceipt.map {
+            lineage == $0.lineage && transcript.cursor >= $0.sequence
+        } ?? false
+        if reached != planningReceiptReached { planningReceiptReached = reached }
+    }
+
+    var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planning }
     private(set) var planningFeedGeneration = 0
 
     func confirmsPlanning(_ receipt: PlanningReceipt) -> Bool {
-        caughtUp && lineage == receipt.lineage && planningCursor >= receipt.sequence && state.planning
+        caughtUp && lineage == receipt.lineage && transcript.cursor >= receipt.sequence && state.planning
     }
 
     struct Outgoing: Identifiable, Equatable {
@@ -205,7 +220,7 @@ final class SessionModel {
     private func apply(_ e: Event) {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         let change = transcript.apply(e)
-        if planningCursor != transcript.cursor { planningCursor = transcript.cursor }
+        updatePlanningReceipt()
         if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
             // fold per replayed record made opening a long session cost
@@ -492,6 +507,7 @@ extension SessionModel {
         case let .named(named):
             if lineage != named { caughtUp = false }
             lineage = named // another life: the held draft and its banner go now (#1718).
+            updatePlanningReceipt()
             if draftLineage.map({ $0 != named }) == true {
                 (questionDraft, draftLineage) = (nil, nil)
             }
@@ -500,7 +516,7 @@ extension SessionModel {
             (transcript, lineage, spoken) = (Transcript(), nil, LiveRoom.Tail()) // its captions too (#1562).
             // the log starts over, and may lack what the last replay recorded: those sends stay until it does.
             recorded = []
-            planningCursor = 0
+            updatePlanningReceipt()
             preparation?.cancel()
             caughtUp = false
             ToolSummaries.shared.startedOver(phraseScope)

@@ -38,7 +38,7 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        aim == nil && (planDraft == nil || proof.map(model.confirmsPlanning) == true)
+        aim == nil && (planDraft == nil || (model.canSendPlanningDraft && proof.map(model.confirmsPlanning) == true))
     }
 
     private var status: String? {
@@ -159,6 +159,7 @@ struct Composer: View {
             }
             card(state: model.state)
         }
+        .onChange(of: proof, initial: true) { _, receipt in model.watchPlanningReceipt(receipt) }
         .onChange(of: focused) { _, now in typing = now }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
