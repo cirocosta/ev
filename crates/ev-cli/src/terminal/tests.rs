@@ -520,6 +520,39 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
 }
 
 #[test]
+fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("next task");
+    let (sender, queue) = mpsc::sync_channel(2);
+    for code in [KeyCode::Enter, KeyCode::Tab] {
+        sender
+            .send(Envelope {
+                generation: ANY_GENERATION,
+                update: Update::Terminal(TerminalEvent::Key(code.into())),
+            })
+            .unwrap();
+    }
+    let question = serde_json::from_value(serde_json::json!({
+        "type":"question","time":"2026-11-13T00:00:00Z",
+        "question":{"id":"q","questions":[{"question":"Which directory?"}]}
+    }))
+    .unwrap();
+    ui.batch(
+        Envelope {
+            generation: ui.generation,
+            update: Update::Follow(Signal::Event(Box::new(question))),
+        },
+        &queue,
+    )
+    .unwrap();
+    assert_eq!(&*ui.draft, "next task");
+    assert_eq!(ui.replies, Vec::<Reply>::new());
+}
+
+#[test]
 fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();
