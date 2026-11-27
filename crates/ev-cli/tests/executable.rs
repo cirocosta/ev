@@ -176,18 +176,28 @@ fn root_help_fits_one_screen_and_links_to_the_complete_offline_reference() {
     assert!(flags.contains("--input NAME="));
     assert!(flags.contains("--permissions"));
     assert!(!flags.contains("ev serve"));
-    for line in reference
+    let groups = overview
+        .split_once("\nCommands:\n")
+        .unwrap()
+        .1
+        .split_once("\n\n")
+        .unwrap()
+        .0;
+    let mut indexed: Vec<_> = groups
         .lines()
-        .filter_map(|line| line.strip_prefix("  ev "))
-    {
-        let name = line.split_whitespace().next().unwrap();
-        if !name.starts_with('[') {
-            assert!(
-                overview.split_whitespace().any(|word| word == name),
-                "{name} missing from overview"
-            );
-        }
-    }
+        .flat_map(|row| row.split_whitespace().skip(1))
+        .collect();
+    indexed.sort_unstable();
+    let mut public: Vec<_> = reference
+        .lines()
+        .filter_map(|row| row.strip_prefix("  ev ")?.split_whitespace().next())
+        .filter(|name| !name.starts_with('['))
+        // help has a footer of its own in the full reference.
+        .chain(["help"])
+        .collect();
+    public.sort_unstable();
+    public.dedup();
+    assert_eq!(indexed, public);
     assert!(!dir.path().join("state").exists());
 }
 
