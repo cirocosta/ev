@@ -15,6 +15,8 @@ pub(super) enum Recovery {
 pub(super) struct Draft {
     text: String,
     cursor: usize,
+    // vertical motion through a short line keeps the original column.
+    preferred_column: Option<usize>,
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
 }
@@ -43,16 +45,19 @@ impl Draft {
         Self {
             text: text[window].to_owned(),
             cursor,
+            preferred_column: None,
             recovery: None,
         }
     }
     pub fn clear(&mut self) {
         self.recovery = None;
+        self.preferred_column = None;
         self.text.clear();
         self.cursor = 0;
     }
     pub fn set(&mut self, text: &str) {
         self.recovery = None;
+        self.preferred_column = None;
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();
     }
@@ -66,6 +71,7 @@ impl Draft {
     fn insert_exact(&mut self, text: &str) {
         if !text.is_empty() {
             self.recovery = None;
+            self.preferred_column = None;
         }
         self.text.insert_str(self.cursor, text);
         self.cursor = self.at_or_after(self.cursor + text.len());
@@ -114,6 +120,49 @@ impl Draft {
         let at = self.cursor + offset;
         at - usize::from(self.text[..at].ends_with('\r'))
     }
+    fn move_line(&mut self, previous: bool) {
+        let start = if previous {
+            let Some(lf) = self.text[..self.cursor].rfind('\n') else {
+                return;
+            };
+            self.text[..lf].rfind('\n').map_or(0, |at| at + 1)
+        } else {
+            let Some(offset) = self.text[self.cursor..].find('\n') else {
+                return;
+            };
+            self.cursor + offset + 1
+        };
+
+        let column = self.preferred_column.unwrap_or_else(|| {
+            let line = &self.text[self.line_start()..self.cursor];
+            if printable_ascii(line.as_bytes()) {
+                line.len()
+            } else {
+                line.graphemes(true).map(logical_width).sum()
+            }
+        });
+        self.preferred_column = Some(column);
+        let destination = &self.text[start..];
+        let bytes = destination.as_bytes();
+        let end = column.min(bytes.len());
+        // the next byte can start a combining mark or another zero-width unit.
+        if bytes.get(end).is_none_or(u8::is_ascii) && printable_ascii(&bytes[..end]) {
+            self.cursor = start + end;
+            return;
+        }
+        let mut remaining = column;
+        self.cursor = start;
+        for grapheme in destination.graphemes(true) {
+            if matches!(grapheme, "\n" | "\r\n") {
+                break;
+            }
+            let Some(next) = remaining.checked_sub(logical_width(grapheme)) else {
+                break;
+            };
+            remaining = next;
+            self.cursor += grapheme.len();
+        }
+    }
     fn word_left(&self) -> usize {
         let mut at = self.cursor;
         let mut seen_word = false;
@@ -141,6 +190,7 @@ impl Draft {
     fn erase(&mut self, start: usize, end: usize) {
         if start != end {
             self.recovery = None;
+            self.preferred_column = None;
         }
         self.text.replace_range(start..end, "");
         self.cursor = self.at_or_after(start);
@@ -169,6 +219,10 @@ impl Draft {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
+            KeyCode::Char(ch @ ('p' | 'n')) if key.modifiers == KeyModifiers::CONTROL => {
+                self.move_line(ch == 'p');
+                return None;
+            }
             KeyCode::Left if ctrl || alt => self.cursor = self.word_left(),
             KeyCode::Right if ctrl || alt => self.cursor = self.word_right(),
             KeyCode::Left | KeyCode::Char('b') if ctrl || key.code == KeyCode::Left => {
@@ -219,8 +273,9 @@ impl Draft {
                 self.insert("\n");
             }
             KeyCode::Char(character) if !ctrl && !alt => self.insert(&character.to_string()),
-            _ => {}
+            _ => return None,
         }
+        self.preferred_column = None;
         None
     }
 
@@ -345,6 +400,21 @@ fn escape(text: &str) -> String {
     out
 }
 
+fn logical_width(grapheme: &str) -> usize {
+    match grapheme.chars().next().expect("nonempty grapheme") {
+        '\t' => 4,
+        // escape writes C0 and C1 controls as \u{h} or \u{hh}.
+        ch if ch.is_control() => {
+            if u32::from(ch) < 16 {
+                5
+            } else {
+                6
+            }
+        }
+        _ => grapheme.width(),
+    }
+}
+
 // retain the hard-ended logical lines so resize accounting includes wide glyphs.
 #[derive(Clone, Debug)]
 pub(super) struct Footprint {
@@ -376,13 +446,17 @@ struct WidthUnit {
     width: usize,
 }
 
+fn printable_ascii(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| (b' '..=b'~').contains(byte))
+}
+
 // Unicode width can contract across grapheme boundaries (e.g. Tifinagh).
 // Merge backwards until the units' independent widths equal the full prefix.
 // No provisional width is exposed to clipping, wrapping, or cursor placement.
 // Quadratic prefix measurements are restricted to bounded render windows.
 fn width_units(text: &str) -> Vec<WidthUnit> {
     debug_assert!(text.len() <= WINDOW_SIDE_BYTES * 32);
-    if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+    if printable_ascii(text.as_bytes()) {
         return (0..text.len())
             .map(|start| WidthUnit {
                 start,
@@ -1157,6 +1231,76 @@ mod tests {
         draft.edit(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(&*draft, "");
     }
+    #[test]
+    fn vertical_motion_keeps_the_column_through_a_short_line() {
+        let mut draft = Draft::default();
+        draft.set("first\nx\nlast");
+        for (ch, before) in [
+            ('p', "first\nx"),
+            ('p', "firs"),
+            ('n', "first\nx"),
+            ('n', "first\nx\nlast"),
+        ] {
+            draft.edit(key(KeyCode::Char(ch), KeyModifiers::CONTROL));
+            assert_eq!(&draft[..draft.cursor], before);
+        }
+    }
+
+    #[test]
+    fn vertical_motion_counts_escaped_cells_and_stops_between_graphemes() {
+        for (source, target, before) in [
+            ("abc", "\tX", ""),
+            ("\t", "e\u{301}界!z", "e\u{301}界!"),
+            ("ab", "a橋z", "a"),
+            ("a", "e\u{301}z", "e\u{301}"),
+            ("a", "a\u{200b}z", "a\u{200b}"),
+            ("12345", "\x07Z", "\x07"),
+            ("\rZ", "1234567", "123456"),
+            ("a", "👩‍🔧z", ""),
+            ("ab", "👩‍🔧z", "👩‍🔧"),
+            ("", "\u{200b}x", "\u{200b}"),
+            ("abcdef", "", ""),
+        ] {
+            let mut draft = Draft::default();
+            draft.set(&format!("{source}\r\n{target}\r\nend"));
+            draft.edit(key(KeyCode::Home, KeyModifiers::CONTROL));
+            draft.edit(KeyCode::End.into());
+            let down = key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+            draft.edit(down);
+            assert_eq!(&draft[source.len() + 2..draft.cursor], before);
+        }
+    }
+
+    #[test]
+    fn vertical_motion_at_the_edges_keeps_the_column_until_an_edit_or_horizontal_move() {
+        let mut draft = Draft::default();
+        let ctrl = |ch| key(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        let mut cut = String::from("ab");
+        for (change, expected) in [
+            (None, "last"),
+            (Some(KeyCode::End.into()), ""),
+            (Some(ctrl('y')), "la"),
+        ] {
+            draft.set("last\n");
+            draft.edit(key(KeyCode::Home, KeyModifiers::CONTROL));
+            draft.edit(KeyCode::End.into());
+            draft.edit(ctrl('n'));
+            draft.edit(ctrl('n')); // the trailing empty line has no next line.
+            if let Some(key) = change {
+                draft.edit_with_cut(key, &mut cut);
+            }
+            draft.edit(ctrl('p'));
+            assert_eq!(&draft[..draft.cursor], expected);
+            draft.edit(ctrl('p')); // the first line has no previous line.
+            assert_eq!(&draft[..draft.cursor], expected);
+        }
+        draft.set("first\nx\nlast");
+        draft.edit(ctrl('p'));
+        draft.insert("Z");
+        draft.edit(ctrl('p'));
+        assert_eq!(&draft[..draft.cursor], "fi");
+    }
+
     #[test]
     fn line_keys_edit_one_pasted_line_at_a_time() {
         let mut draft = Draft::default();
