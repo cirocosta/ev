@@ -2955,7 +2955,9 @@ fn stored_blob_rechecks_after_delete_while_reserved() {
         let deleted = manager.delete(&id);
         resume.wait();
         deleted.unwrap();
-        assert_eq!(read.join().unwrap().unwrap_err().code, ErrorCode::NotFound);
+        let error = read.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, SessionError::not_found().message);
     });
     *lock(&manager.dormancy.hook) = None;
     assert!(manager.loaded(&id).is_none());
