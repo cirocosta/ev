@@ -69,9 +69,17 @@ async fn github_pull_discussion_checks_revision() {
                 if query["variables"]["number"] == 2 {
                     moved.store(true, Ordering::Relaxed);
                 }
+                let page_info = match number {
+                    6 => json!({}),
+                    7 => json!({"hasNextPage":"false"}),
+                    8 => json!({"hasNextPage":true,"endCursor":42}),
+                    9 => json!({"hasNextPage":true,"endCursor":"repeat"}),
+                    10 => json!({"hasNextPage":true,"endCursor":" "}),
+                    _ => json!({"hasNextPage":number == 5,"endCursor":reads.load(Ordering::Relaxed).to_string()}),
+                };
                 Json(json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
                     "nodes": [node],
-                    "pageInfo": {"hasNextPage": number == 5, "endCursor": reads.load(Ordering::Relaxed).to_string()}
+                    "pageInfo": page_info
                 }}}}}))
                 }
             }
@@ -113,6 +121,11 @@ async fn github_pull_discussion_checks_revision() {
         (3, 2, json!(true)),
         (4, 1, Value::Null),
         (5, 10, Value::Null),
+        (6, 1, Value::Null),
+        (7, 1, Value::Null),
+        (8, 1, Value::Null),
+        (9, 2, Value::Null),
+        (10, 1, Value::Null),
     ] {
         resolution_reads.store(0, Ordering::Relaxed);
         let response = request(

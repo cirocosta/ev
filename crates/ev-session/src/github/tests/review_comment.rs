@@ -333,3 +333,51 @@ fn review_thread_distinguishes_validation_from_ambiguity() {
         );
     }
 }
+
+#[test]
+fn expired_queued_review_thread_cannot_dispatch_before_recover() {
+    for entry in ["GET", "POST", "recover"] {
+        let fixture = Fixture::start(resolution_fixture);
+        let home = home();
+        let first = service(&fixture, home.path(), "t1");
+        let id = "e1".repeat(16);
+        let request = resolution_request(&id, true, ROOT);
+        // Seed a real fingerprint and credential without sending a mutation.
+        fixture.world.lock().unwrap().next_id = 1;
+        assert_eq!(
+            run(first.submit(OWNER, REPO, "ios", request.clone())).unwrap()["phase"],
+            "applied"
+        );
+        let path = home
+            .path()
+            .join("state/operations")
+            .join(format!("{id}.json"));
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["phase"] = json!("queued");
+        record["receipt"] = Value::Null;
+        record["finished"] = json!("");
+        record["created"] = json!((chrono::Utc::now() - chrono::TimeDelta::hours(2)).to_rfc3339());
+        ev_store::fs::replace(&path, record.to_string().as_bytes()).unwrap();
+        fixture.world.lock().unwrap().next_id = 0;
+        let restarted = service(&fixture, home.path(), "t1");
+        let status = match entry {
+            "POST" => run(restarted.submit(OWNER, REPO, "ios", request)).unwrap(),
+            "recover" => {
+                assert_eq!(run(restarted.recover()), 1);
+                run(restarted.operation(&id)).unwrap()
+            }
+            _ => run(restarted.operation(&id)).unwrap(),
+        };
+        assert_eq!(status["phase"], "rejected", "{entry}: {status}");
+        assert_eq!(
+            fixture.count("POST", "/graphql"),
+            1,
+            "{entry}: only seed read"
+        );
+        assert_eq!(
+            fixture.world.lock().unwrap().next_id,
+            0,
+            "{entry}: no mutation"
+        );
+    }
+}
