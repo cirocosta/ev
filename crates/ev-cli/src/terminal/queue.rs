@@ -61,10 +61,18 @@ fn label(input: &Input) -> Cow<'_, str> {
     if input.compact {
         return ev_protocol::COMPACT_LABEL.into();
     }
-    if let Some(voice) = &input.voice
-        && !voice.human.is_empty()
-    {
-        return voice.human.as_str().into();
+    let has_preview = |text: &str| {
+        !text[..text.floor_char_boundary(PREVIEW_BYTES)]
+            .trim()
+            .is_empty()
+    };
+    if let Some(voice) = &input.voice {
+        return if has_preview(&voice.human) {
+            voice.human.as_str()
+        } else {
+            "Voice input"
+        }
+        .into();
     }
     if let Some(review) = &input.review {
         let n = review.comments.len();
@@ -80,7 +88,7 @@ fn label(input: &Input) -> Cow<'_, str> {
         ev_protocol::INPUT_FROM_HUMAN_SHELL => "Shell command".into(),
         ev_protocol::INPUT_FROM_VOICE => "Voice input".into(),
         ev_protocol::INPUT_FROM_NOTIFICATION => "Notification".into(),
-        "" if !input.text.is_empty() => input.text.as_str().into(),
+        "" if has_preview(&input.text) => input.text.as_str().into(),
         "" if input.attachments.len() == 1 => "1 image".into(),
         "" if !input.attachments.is_empty() => format!("{} images", input.attachments.len()).into(),
         _ => "Session input".into(),
@@ -145,6 +153,27 @@ mod tests {
                 "5 recorded inputs\nqueue  check the build\nqueue  Shell command\nqueue  Goal continuation\nqueue  {}\nqueue  1 image",
                 ev_protocol::COMPACT_LABEL
             )
+        );
+    }
+
+    #[test]
+    fn a_legacy_voice_wrapper_and_a_blank_image_caption_get_labels() {
+        let voice = Input {
+            text: "private voice wrapper".into(),
+            voice: Some(VoiceInput {
+                request: "request".into(),
+                ..VoiceInput::default()
+            }),
+            ..Input::default()
+        };
+        let image = Input {
+            text: " \n\t".into(),
+            attachments: vec![Attachment::default()],
+            ..Input::default()
+        };
+        assert_eq!(
+            snapshot(&[voice, image], false, 80),
+            "2 recorded inputs\nqueue  Voice input\nqueue  1 image"
         );
     }
 
