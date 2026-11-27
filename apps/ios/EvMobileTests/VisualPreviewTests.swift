@@ -11,7 +11,7 @@ func lateVisualResultBelongsOnlyToItsServer(size: VisualPreviewLocator.Size) asy
     let locator = VisualPreviewLocator(session: "same", sequence: 42, offset: 0, size: size, theme: .light)
     let requestA = VisualPreviewIdentity(client: a, locator: locator)
     let requestB = VisualPreviewIdentity(client: b, locator: locator)
-    #expect(requestA.locator == requestB.locator)
+    #expect(requestA.request == requestB.request)
     #expect(requestA != requestB) // an unchanged wire locator still restarts the task
 
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
