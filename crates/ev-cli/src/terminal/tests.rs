@@ -259,6 +259,21 @@ fn an_observer_reads_locally_whatever_is_pending() {
 }
 
 #[test]
+fn an_observer_can_look_up_close_without_claiming_or_closing() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.controller = "other".into();
+    ui.draft.set("/help close");
+    ui.send_line("/help close".into(), "steer").unwrap();
+    assert!(ui.draft.is_empty(), "the help request was handled locally");
+    assert_eq!(ui.history, vec!["/help close"]);
+    assert_eq!(ui.controller, "other");
+    assert!(!ui.done);
+    assert!(!ui.transition);
+}
+
+#[test]
 fn detaching_names_lines_the_server_has_not_confirmed() {
     let app = test_app();
     let mut ui = test_ui(&app);
