@@ -12,6 +12,38 @@ import Testing
         #expect(first === alias)
     }
 
+    @Test func anotherBoardsMenuCannotSendAfterTerminalSettlement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = Endpoint(baseURL: URL(string: "http://boards.test")!, token: "fixture")
+        var posts = 0
+        func board() -> PullDiscussion {
+            let discussion = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+            discussion.configureWrites(
+                client: EvClient(endpoint: endpoint), repository: .init(owner: "o", name: "r"),
+                number: 3, directory: directory, submit: { operation in
+                    posts += 1
+                    return .init(id: operation.id, phase: "rejected")
+                }
+            )
+            return discussion
+        }
+        let a = board()
+        let b = board()
+        await a.open()
+        await b.open()
+        let target = try #require(a.shown.value?.threads?.first?.resolutionTarget)
+        let first = try #require(a.intent(root: 9, target: target))
+        let held = try #require(b.intent(root: 9, target: target))
+        await a.send(first, placementIsCurrent: { true })
+        #expect(a.record(root: 9, node: "node") == nil)
+        await b.send(held, placementIsCurrent: { true })
+        #expect(posts == 1)
+        #expect(b.intent(root: 9, target: target) == nil)
+        await b.refresh()
+        #expect(b.intent(root: 9, target: target) != nil)
+    }
+
     @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
