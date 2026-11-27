@@ -36,8 +36,8 @@ pub enum Status {
 #[derive(Clone, Deserialize)]
 pub struct Snapshot {
     attempt: String,
-    pub room: String,
-    pub generation: u64,
+    room: String,
+    generation: u64,
     pub state: Status,
     pub muted: bool,
     pub epoch: u64,
@@ -46,6 +46,15 @@ pub struct Snapshot {
     pub error: Option<String>,
     pub cause: Option<String>,
     pub transcripts: Vec<VoiceLine>,
+}
+
+impl Snapshot {
+    pub fn room(&self) -> &str {
+        &self.room
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// The attempt and attachment stay pinned through release, even if discovery changes.
@@ -116,6 +125,16 @@ impl Attempt {
         Ok(s)
     }
 
+    fn owns(&self, room: &Snapshot) -> Result<(), Error> {
+        if room.attempt == self.attempt {
+            Ok(())
+        } else {
+            Err(Error::Invalid(
+                "Voice room belongs to another attempt.".into(),
+            ))
+        }
+    }
+
     pub async fn open(&self) -> Result<Snapshot, Error> {
         let r = self
             .exchange(
@@ -131,6 +150,7 @@ impl Attempt {
     }
 
     pub async fn status(&self, prior: &Snapshot) -> Result<Option<Snapshot>, Error> {
+        self.owns(prior)?;
         let mut suffix = format!("/{}", escape(&prior.room));
         if let Some(revision) = prior.revision {
             use std::fmt::Write as _;
@@ -153,6 +173,7 @@ impl Attempt {
     }
 
     pub async fn control(&self, prior: &Snapshot, action: Control) -> Result<Snapshot, Error> {
+        self.owns(prior)?;
         let suffix = format!("/{}/control", escape(&prior.room));
         let r = self
             .exchange(
@@ -168,6 +189,9 @@ impl Attempt {
     }
 
     pub async fn release(&self, room: Option<&Snapshot>) -> Result<(), Error> {
+        if let Some(snapshot) = room {
+            self.owns(snapshot)?;
+        }
         let suffix = room.map_or_else(String::new, |r| {
             format!("/{}?generation={}", escape(&r.room), r.generation)
         });
@@ -180,6 +204,7 @@ impl Attempt {
     }
 
     pub async fn media(&self, room: &Snapshot) -> Result<Media, Error> {
+        self.owns(room)?;
         let path = format!(
             "{}/{}/media?generation={}",
             self.base,
