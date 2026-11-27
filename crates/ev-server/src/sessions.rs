@@ -138,6 +138,13 @@ pub(crate) fn show(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn volume_witness(call: &Call) -> Reply {
+    let info = call.app.sessions.listed(call.param(0))?;
+    Ok(json_response(
+        json!({"status": call.app.sessions.volume_witness_status(&info)}),
+    ))
+}
+
 /// Runs one command on the session, which resolves first, so an unknown
 /// one answers 404 before the body is decoded. `seq` is read afterwards
 /// from the session that ran the command.

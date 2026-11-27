@@ -231,11 +231,8 @@ pub(crate) fn row(app: &App, id: &str) -> Result<Result<(Bytes, String), String>
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
     let now = chrono::Utc::now().fixed_offset();
     let entry = decorate(app, &info, repo, decisions, now, Instant::now())?;
-    let status = app.sessions.volume_witness_status(&info);
-    let mut body: Value = serde_json::from_slice(&entry.bytes).expect("encoded session row");
-    body["volume_witness_status"] = json!(status);
-    let tag = format!("\"{:016x}-{status}\"", entry.hash);
-    Ok(Ok((Bytes::from(body.to_string()), tag)))
+    let tag = format!("\"{:016x}\"", entry.hash);
+    Ok(Ok((Bytes::from(entry.bytes), tag)))
 }
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
@@ -683,6 +680,41 @@ mod tests {
         listed(&app);
         assert_eq!(decorated(), 2);
         app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_session_row_keeps_witness_inspection_separate() {
+        use axum::http::{StatusCode, header::ETAG};
+        let (_root, app) = finished(1);
+        let path = format!("/v1/sessions/{}", finished_id(0));
+        let row = get(&app, &path).await.unwrap();
+        let tag = row.headers()[ETAG].to_str().unwrap().to_owned();
+        assert_eq!(tag.len(), 18);
+        let body = axum::body::to_bytes(row.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            serde_json::from_slice::<Value>(&body)
+                .unwrap()
+                .get("volume_witness_status")
+                .is_none()
+        );
+        let inspection = get(&app, &format!("{path}/volume-witness")).await.unwrap();
+        assert_eq!(inspection.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(inspection.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"status":"unwitnessed"})
+        );
+        assert_eq!(
+            get_with_tag(&app, &path, Some(&tag))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_MODIFIED
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

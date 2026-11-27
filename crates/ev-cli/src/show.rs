@@ -46,11 +46,8 @@ impl App {
             if args.flag("answer") || args.flag("transcript") || args.flag("json") {
                 return Err(Error::Usage("--workspace is a separate view".into()));
             }
-            let info = client.session(&session.id)?;
-            say!(
-                "volume witness: {}",
-                info.volume_witness_status.as_deref().unwrap_or("unknown")
-            );
+            let status = client.volume_witness_status(&session.id)?;
+            say!("volume witness: {}", status.as_deref().unwrap_or("unknown"));
             return Ok(());
         }
         let history = History::read(&client, &session.id)?;

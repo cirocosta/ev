@@ -516,6 +516,19 @@ impl Client {
         self.get_json(&format!("{SESSIONS}/{}", escape(id)))
     }
 
+    /// Explicit provenance inspection; older servers have no such route.
+    pub fn volume_witness_status(&self, id: &str) -> Result<Option<String>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Inspection {
+            status: String,
+        }
+        match self.get_json::<Inspection>(&format!("{SESSIONS}/{}/volume-witness", escape(id))) {
+            Ok(inspection) => Ok(Some(inspection.status)),
+            Err(Error::Refused { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Lists the sessions like `list`, keeping the answer in `last`, and
     /// answers `last` again when the server says nothing changed since:
     /// the same allocation, so a reader can tell it apart by its address.

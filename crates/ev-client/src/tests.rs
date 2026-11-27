@@ -504,6 +504,20 @@ fn create_leaves_out_empty_settings() {
 }
 
 #[test]
+fn explicit_volume_witness_route_is_optional_on_old_servers() {
+    let (client, task) = raw_server(vec![
+        (404, "not found".into()),
+        (200, r#"{"status":"witnessed"}"#.into()),
+    ]);
+    assert_eq!(client.volume_witness_status("old").unwrap(), None);
+    assert_eq!(
+        client.volume_witness_status("new").unwrap().as_deref(),
+        Some("witnessed")
+    );
+    task.join().unwrap();
+}
+
+#[test]
 fn volume_witness_status_is_additive_on_the_wire() {
     #[derive(serde::Deserialize)]
     struct LegacyRow {
