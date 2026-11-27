@@ -199,6 +199,11 @@ impl Draft {
             after += units[end].width;
             end += 1;
         }
+        // near the end of a draft the suffix may need less than half the row.
+        while start > 0 && before + after + units[start - 1].width <= budget {
+            start -= 1;
+            before += units[start].width;
+        }
         let start = units.get(start).map_or(text.len(), |unit| unit.start);
         let end = units.get(end).map_or(text.len(), |unit| unit.start);
         let visible = text[start..end].to_owned();
@@ -1088,6 +1093,18 @@ mod tests {
                 draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
             }
         }
+    }
+
+    #[test]
+    fn a_long_draft_fills_spare_cells_before_the_caret() {
+        let mut draft = Draft::default();
+        draft.set("0123456789abcdef");
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(draft.display(10), ("789abcdef".to_owned(), 2));
+        draft.set("012345橋漢字");
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(draft.display(8), ("5橋漢字".to_owned(), 2));
     }
 
     #[test]
