@@ -178,10 +178,9 @@ public extension EvClient {
         let lineage = position.lineage
         let decoder = JSONDecoder()
         defer { log?.keep(key, unkept, in: generation, lineage: lineage) }
-        for try await line in bytes.lines where !line.isEmpty {
+        for try await encoded in bytes.ndjsonRecords {
             // an unreadable line may be a record: stop here rather than let
             // the next record's seq skip it. unknown types decode as .other.
-            let encoded = Data(line.utf8)
             guard let event = try? decoder.decode(Event.self, from: encoded) else {
                 position.undecodable += 1
                 throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")

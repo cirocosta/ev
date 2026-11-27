@@ -145,7 +145,7 @@ public extension EvClient {
                         try Self.check(response, data)
                     }
                     var created = false
-                    for try await line in bytes.lines {
+                    for try await line in bytes.ndjsonRecords {
                         if let step = try Self.preparation(line, id: id) {
                             if case .created = step {
                                 created = true
@@ -186,7 +186,7 @@ public extension EvClient {
     /// The last frame must be the session that was asked for, in a filled
     /// volume: the caller opens it and sends its first message there, so
     /// any other session is refused, as the Rust client refuses it.
-    static func preparation(_ line: String, id: String) throws -> Preparation? {
+    static func preparation(_ line: Data, id: String) throws -> Preparation? {
         struct Frame: Decodable {
             var type: String
             var message: String?
@@ -194,7 +194,7 @@ public extension EvClient {
             var status: Int?
             var result: SessionInfo?
         }
-        guard let frame = try? JSONDecoder().decode(Frame.self, from: Data(line.utf8)) else { return nil }
+        guard let frame = try? JSONDecoder().decode(Frame.self, from: line) else { return nil }
         switch frame.type {
         case "progress": return frame.message.map(Preparation.progress)
         case "result":
