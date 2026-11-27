@@ -4,6 +4,9 @@ use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;
 fn test_ui(app: &App) -> Ui<'_> {
+    test_ui_with_prompt(app, "")
+}
+fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
     let (sender, _receiver) = mpsc::sync_channel(64);
     Ui::new(
         app,
@@ -13,7 +16,7 @@ fn test_ui(app: &App) -> Ui<'_> {
         ),
         serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap(),
         Args::default(),
-        String::new(),
+        prompt.into(),
         sender,
     )
 }
@@ -356,11 +359,15 @@ fn a_retried_or_refused_line_is_named_once_or_not_at_all() {
 }
 
 #[test]
-fn detaching_from_a_lost_server_claims_nothing_keeps_running() {
+fn detaching_reports_running_work_only_from_a_live_snapshot() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.turn = "turn".into();
+    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
+    ui.live = true;
     assert!(ui.departure().contains("keeps running"));
+    ui.reconnect = Reconnect::Replaying;
+    assert_eq!(ui.departure(), "ev: detached; ev resume abc returns");
     ui.reconnect = Reconnect::Disconnected;
     let departure = ui.departure();
     assert!(departure.contains("unreachable"), "{departure}");
@@ -649,6 +656,74 @@ fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     ui.key(plain(KeyCode::Down)).unwrap();
     ui.key(plain(KeyCode::Down)).unwrap();
     assert_eq!(&*ui.draft, "original draft");
+}
+
+#[test]
+fn the_initial_prompt_keeps_a_followup_typed_during_replay() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui_with_prompt(&app, "first request");
+    let before = ui.departure();
+    ui.send_line("/help close".into(), "queue").unwrap();
+    ui.draft.set("followup");
+    ui.key(KeyCode::Left.into()).unwrap();
+    ui.go_live(None).unwrap();
+    ui.go_live(None).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 1);
+    assert_eq!(ui.unconfirmed[0].1, "first request");
+    assert!(!ui.departure().contains("initial prompt was not sent"));
+    ui.draft.insert("!");
+    assert_eq!(&*ui.draft, "followu!p");
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "/help close");
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "first request");
+    ui.key(KeyCode::Down.into()).unwrap();
+    ui.key(KeyCode::Down.into()).unwrap();
+    assert_eq!(&*ui.draft, "followu!p");
+    assert!(before.contains("initial prompt was not sent"));
+}
+
+#[test]
+fn historical_control_changes_keep_local_loading_commands_available() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let loading = ui.paint_prompt();
+    ui.draft.set("/exit");
+    ui.controller = "previous controller".into();
+    ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+    assert!(ui.done);
+}
+
+#[test]
+fn a_loading_prompt_cannot_send_or_claim_after_the_session_goes_live() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    for (observing, approval) in [(false, false), (true, false), (false, true)] {
+        let mut ui = test_ui(&app);
+        if observing {
+            ui.controller = "other".into();
+        }
+        ui.draft.set("yes");
+        ui.key(KeyCode::Left.into()).unwrap();
+        let loading = ui.paint_prompt();
+        if approval {
+            ui.approval = Some(Approval::default());
+        }
+        ui.go_live(None).unwrap();
+        ui.key_read(KeyCode::Enter.into(), loading).unwrap();
+        let live = ui.paint_prompt();
+        assert_ne!(loading, live);
+        for code in [KeyCode::Enter, KeyCode::Tab] {
+            ui.key_read(code.into(), loading).unwrap();
+        }
+        assert_eq!(&*ui.draft, "yes");
+        assert!(ui.deciding.is_none());
+        assert_eq!(ui.unconfirmed.len(), 0);
+        ui.key_read(KeyCode::Char('!').into(), live).unwrap();
+        assert_eq!(&*ui.draft, "ye!s");
+    }
 }
 
 #[test]
@@ -1423,6 +1498,13 @@ fn local_commands_preserve_replay_transition_and_attention_precedence() {
                 }
                 ui.draft.set(text);
                 ui.send_line(text.into(), "queue").unwrap();
+                if guard == "replay" && matches!(text, "/help" | "/help close" | "/quit" | "/exit")
+                {
+                    assert_eq!(&*ui.draft, "");
+                    assert_eq!(ui.history, vec![text]);
+                    assert_eq!(ui.done, matches!(text, "/quit" | "/exit"));
+                    continue;
+                }
                 assert_eq!(&*ui.draft, text, "{guard}, observing={observing}");
                 assert!(ui.history.is_empty(), "{guard}, observing={observing}");
                 assert_eq!(ui.replies, Vec::<Reply>::new());

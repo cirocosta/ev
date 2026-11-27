@@ -51,6 +51,14 @@ fn an_approval_retry_keeps_its_choice_and_the_newer_draft() {
 }
 
 #[test]
+fn static_help_and_quit_work_before_the_first_live_frame() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "loading-help"],
+    );
+}
+
+#[test]
 fn ask_shows_live_wake_progress_only_on_plain_tty_stderr() {
     pty_script(ASK_WAKE, &[&ev_protocol::API.to_string()]);
 }

@@ -232,12 +232,21 @@ fn settled(change: &command::Configure, models: &ev_client::Models, provider: &s
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
+        if self.queue_message(text, mode)? {
+            self.draft.clear();
+            self.remember(text);
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue_message(&mut self, text: &str, mode: &str) -> Result<bool> {
         // far enough over this, the server's answer is lost to a transport error.
         if text.len() > ev_protocol::MAX_INPUT_TEXT {
             if self.draft.is_empty() {
                 self.draft.set(text);
             }
-            return self.print("ev: a message must fit within 1 MB; draft kept");
+            self.print("ev: a message must fit within 1 MB; draft kept")?;
+            return Ok(false);
         }
         if self.implementation_pending
             || self
@@ -245,7 +254,8 @@ impl Ui<'_> {
                 .as_ref()
                 .is_some_and(|input| input.implementation.is_some())
         {
-            return self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept");
+            self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept")?;
+            return Ok(false);
         }
         let input = match self
             .retry_input
@@ -263,21 +273,18 @@ impl Ui<'_> {
         let request = input.clone();
         let sent = input.id.clone();
         let failure = Failure::Input(Box::new(input));
-        match self.schedule(Lane::Normal, failure, move |client, id| {
+        if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
             no_session(client.submit(&id, &request))
         }) {
-            Ok(()) => {
-                self.draft.clear();
-                self.remember(text);
-                let state = &self.state;
-                // a retry keeps its input id, so it stays one line.
-                self.unconfirmed
-                    .retain(|(id, _)| !state.seen(id) && *id != sent);
-                self.unconfirmed.push((sent, text.to_owned()));
-            }
-            Err(failure) => self.queue_full("request queue is full; draft kept", failure)?,
+            self.queue_full("request queue is full; draft kept", failure)?;
+            return Ok(false);
         }
-        Ok(())
+        let state = &self.state;
+        // a retry keeps its input id, so it stays one line.
+        self.unconfirmed
+            .retain(|(id, _)| !state.seen(id) && *id != sent);
+        self.unconfirmed.push((sent, text.to_owned()));
+        Ok(true)
     }
 
     fn implement_plan(&mut self) -> Result<()> {
@@ -355,26 +362,25 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn loading_command(&mut self, text: &str, words: &[&str]) -> Result<()> {
+        let pending = match words {
+            ["/help", ..] | ["/quit" | "/exit"] => return self.command(text),
+            ["/status"] => "full session status",
+            ["/queue"] | ["/queue", "--all"] => "input queue",
+            _ => return self.print("ev: waiting for session replay; draft kept"),
+        };
+        let phase = if self.reconnect == Reconnect::Disconnected {
+            "disconnected"
+        } else {
+            "replaying"
+        };
+        self.print(&format!("ev: {phase}; {pending} pending; draft kept"))
+    }
+
     pub(super) fn send_line(&mut self, text: String, mode: &str) -> Result<()> {
         if self.transition {
             return self
                 .print("ev: changing sessions; your draft is kept until the target is confirmed");
-        }
-        if !self.live {
-            if matches!(text.trim_end(), "/status" | "/queue" | "/queue --all") {
-                let phase = if self.reconnect == Reconnect::Disconnected {
-                    "disconnected"
-                } else {
-                    "replaying"
-                };
-                let what = if text.trim_end() == "/status" {
-                    "full session status"
-                } else {
-                    "input queue"
-                };
-                return self.print(&format!("ev: {phase}; {what} pending; draft kept"));
-            }
-            return self.print("ev: waiting for session replay; draft kept");
         }
         // only a slash in the first column opens a command; preserve literal
         // input even when an observer would otherwise run a local command.
@@ -384,6 +390,9 @@ impl Ui<'_> {
         } else {
             Vec::new()
         };
+        if !self.live {
+            return self.loading_command(&text, &words);
+        }
         let local_command = matches!(
             words.as_slice(),
             ["/model" | "/provider" | "/effort" | "/quit" | "/exit"]
