@@ -2368,9 +2368,9 @@ fn matching_answer_clears_only_the_automatically_restored_draft() {
     ] {
         let app = test_app();
         let mut ui = test_ui(&app);
-        let failed = submit_question(&mut ui, "last reply");
+        let failed = submit_question(&mut ui, "=2");
         if typed == "before failure" {
-            ui.paste("last reply");
+            ui.paste("=2");
         }
         ui.receive(failed).unwrap();
         if matches!(typed, "after failure" | "new text" | "cleared") {
@@ -2380,18 +2380,18 @@ fn matching_answer_clears_only_the_automatically_restored_draft() {
                 ui.paste(if typed == "new text" {
                     "new text"
                 } else {
-                    "last reply"
+                    "=2"
                 });
             }
         }
         recorded_answer(
             &mut ui,
-            serde_json::json!({"answers":[{"options":[0]},{"text":"last reply"}]}),
+            serde_json::json!({"answers":[{"options":[0]},{"text":"2"}]}),
         );
         let expected = match typed {
             "unchanged" | "cleared" => "",
             "new text" => "new text",
-            _ => "last reply",
+            _ => "=2",
         };
         assert_eq!(&*ui.draft, expected, "{typed}");
     }

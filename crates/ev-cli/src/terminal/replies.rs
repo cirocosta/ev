@@ -75,8 +75,11 @@ pub(super) fn prompt(query: &Query) -> String {
         }
         lines.push(line);
     }
-    if query.multiple {
-        lines.push("Enter option numbers separated by commas, or answer in your own words.".into());
+    if !query.options.is_empty() {
+        if query.multiple {
+            lines.push("Use 1,2 or answer in words.".into());
+        }
+        lines.push("=TEXT sends literal text.".into());
     }
     lines.join("\n")
 }
@@ -254,7 +257,7 @@ mod tests {
         assert_eq!(
             prompt(&query),
             "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large\n\
-             Enter option numbers separated by commas, or answer in your own words."
+             Use 1,2 or answer in words.\n=TEXT sends literal text."
         );
         let blank = Query {
             question: "Why?".into(),
@@ -262,6 +265,16 @@ mod tests {
             ..Query::default()
         };
         assert_eq!(prompt(&blank), "Why?");
+    }
+
+    #[test]
+    fn numbered_questions_show_one_literal_hint_after_the_options() {
+        for multiple in [false, true] {
+            let prompt = prompt(&query(multiple));
+            assert!(prompt.ends_with("\n=TEXT sends literal text."), "{prompt}");
+            assert_eq!(prompt.matches("=TEXT").count(), 1);
+            assert!(prompt.find("2. b").unwrap() < prompt.find("=TEXT").unwrap());
+        }
     }
 
     #[test]
