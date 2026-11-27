@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -83,6 +83,7 @@ impl Default for Showcase {
 pub enum Command {
     /// A command that opens the window.
     Window(Launch),
+    IsolatedWindow(Launch),
     /// The same window on generated sessions; it needs no server.
     Showcase(Showcase),
     /// Hidden: open the window on the server, show the first listed
@@ -139,6 +140,12 @@ pub fn is_full_id(id: &str) -> bool {
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     match args.as_slice() {
+        ["--isolated-workbench", rest @ ..] if !rest.contains(&"--isolated-workbench") => {
+            match parse(rest)? {
+                Command::Window(launch) => Ok(Command::IsolatedWindow(launch)),
+                _ => Err(Error::Usage),
+            }
+        }
         [] => Ok(Command::Window(Launch::Activate)),
         ["open", session] if !session.starts_with('-') => {
             Ok(Command::Window(Launch::Cluster((*session).to_owned())))
@@ -271,6 +278,15 @@ mod tests {
 
     #[test]
     fn window_commands() {
+        assert_eq!(
+            ok(&["--isolated-workbench"]),
+            Command::IsolatedWindow(Launch::Activate)
+        );
+        assert_eq!(
+            ok(&["--isolated-workbench", "settings"]),
+            Command::IsolatedWindow(Launch::Settings)
+        );
+        assert!(parse(&["--isolated-workbench", "sessions"]).is_err());
         assert_eq!(ok(&[]), Command::Window(Launch::Activate));
         assert_eq!(ok(&["settings"]), Command::Window(Launch::Settings));
         assert_eq!(

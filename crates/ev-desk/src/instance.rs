@@ -86,6 +86,7 @@ pub struct Identity {
     settings: PathBuf,
     codex: PathBuf,
     home: PathBuf,
+    isolated: bool,
 }
 
 impl Identity {
@@ -97,6 +98,7 @@ impl Identity {
             settings: resolve(settings)?,
             codex: resolve(codex)?,
             home: resolve(home)?,
+            isolated: false,
         })
     }
 
@@ -104,6 +106,11 @@ impl Identity {
     pub fn from_env(env: &Env) -> io::Result<Self> {
         let paths = env.paths();
         Self::new(&paths.socket, &paths.settings, &env.codex, &env.home)
+    }
+
+    pub(crate) fn isolated(mut self) -> Self {
+        self.isolated = true;
+        self
     }
 
     /// A stable name for files, not an authority.
@@ -116,7 +123,11 @@ impl Identity {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
             }
         }
-        format!("{hash:016x}")
+        if self.isolated {
+            format!("v2-{hash:016x}")
+        } else {
+            format!("{hash:016x}")
+        }
     }
 
     fn state(&self) -> io::Result<&Path> {
