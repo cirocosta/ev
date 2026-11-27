@@ -189,7 +189,10 @@ an expected record. Older servers report `unknown` through this CLI view.
 V1 accepts only supported standalone HTTPS Git checkouts. Trees with
 symlinks, hard-linked files, or more than 64 MiB of files, 16,384 entries,
 or 64 directory levels may remain unwitnessed.
-A witness does not mean the workspace is clean or safe to remove. Close,
+The witness records locally composed bytes and the requested source and
+commit. The acquisition cache can be imported, so a witness does not
+establish source trust or prove that those bytes came from that remote.
+It also does not mean the workspace is clean or safe to remove. Close,
 Archive, and Delete keep their existing behavior.
 
 ## Lifetime
