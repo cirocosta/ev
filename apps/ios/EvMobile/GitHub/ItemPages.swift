@@ -452,7 +452,10 @@ struct ThreadRow: View {
                     Text("Resolved").font(.caption2.weight(.semibold)).foregroundStyle(Theme.running)
                 }
                 Spacer()
-                Button("Reply", action: reply).font(.footnote).buttonStyle(.borderless)
+                Button("Reply", action: reply)
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("reply-to-thread-\(thread.id)")
             }
             ForEach(thread.comments) { comment in
                 VStack(alignment: .leading, spacing: Space.close) {
