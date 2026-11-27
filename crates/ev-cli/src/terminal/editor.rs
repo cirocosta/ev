@@ -785,6 +785,28 @@ mod tests {
         assert_eq!(&*draft, "");
     }
     #[test]
+    fn line_keys_edit_one_pasted_line_at_a_time() {
+        let mut draft = Draft::default();
+        draft.insert("first\r\n界é\r\nlast");
+        draft.edit(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert_eq!(&draft[..draft.cursor], "first\n界é\n");
+        draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+        draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+        assert_eq!(&draft[..draft.cursor], "first\n");
+        draft.edit(key(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(&draft[..draft.cursor], "first\n界é");
+        draft.edit(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(&*draft, "first\n\nlast");
+        draft.edit(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(&*draft, "first\nlast");
+        draft.edit(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(&*draft, "firstlast");
+        draft.insert("\n");
+        draft.edit(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(&*draft, "first\n");
+    }
+
+    #[test]
     fn paste_normalizes_newlines_and_the_viewport_does_not_overflow() {
         let mut draft = Draft::default();
         draft.insert("first\r\nsecond\rthird");
