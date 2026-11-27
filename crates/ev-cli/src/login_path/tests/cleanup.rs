@@ -55,31 +55,23 @@ fn the_first_launch_can_return_while_profile_cleanup_is_held() {
 
 #[test]
 fn a_stopped_signal_helper_is_reaped_at_the_cleanup_deadline() {
-    let dir = tempfile::tempdir().unwrap();
-    let pid_file = dir.path().join("pid");
-    let utility = script(
-        dir.path(),
-        "kill",
-        &format!("echo $$ > '{}'; kill -STOP $$", pid_file.display()),
-    );
-    let mut job = Command::new("/bin/sleep")
+    use rustix::process::{WaitOptions, kill_process, waitpid};
+    let (done, held) = io::pipe().unwrap();
+    let helper = Command::new("/bin/sleep")
         .arg("10")
-        .process_group(0)
+        .stdout(held)
         .spawn()
         .unwrap();
+    let pid = Pid::from_child(&helper);
+    kill_process(pid, Signal::STOP).unwrap();
+    let (_, status) = waitpid(Some(pid), WaitOptions::UNTRACED).unwrap().unwrap();
+    assert!(status.stopped());
+    // the fixture is already stopped when its cleanup budget begins.
     let start = Instant::now();
-    kill_job(
-        Pid::from_child(&job),
-        start + Duration::from_millis(500),
-        &utility,
-    );
-    let elapsed = start.elapsed();
-    let _ = job.kill();
-    let _ = job.wait();
-    let pid = fs::read_to_string(pid_file).unwrap();
-    let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    let budget = Duration::from_millis(100);
+    reap_helper(helper, done, start + budget);
+    assert!(start.elapsed() >= budget);
     assert!(rustix::process::getpgid(Some(pid)).is_err());
-    assert!(elapsed < Duration::from_secs(3));
 }
 
 #[test]
