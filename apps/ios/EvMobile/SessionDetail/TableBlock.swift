@@ -44,6 +44,7 @@ struct TableBlock: View {
     /// How the whole table is laid out, of which this may be a part:
     /// decided where the table was parsed, not here from the rows at hand.
     let plan: TablePlan
+    var gitHub: GitHubMarkdown?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Whether a first cell is a row's number or mark, under a header
@@ -70,7 +71,7 @@ struct TableBlock: View {
             if first {
                 TableColumns(plan: plan) {
                     ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                        Text(inlineMarkdown(cell)).font(.eyebrow).foregroundStyle(Theme.inkDim)
+                        Text(styled(cell)).font(.eyebrow).foregroundStyle(Theme.inkDim)
                     }
                 }
                 Divider()
@@ -80,11 +81,15 @@ struct TableBlock: View {
                     // a row written short of the header is blank from
                     // there: a grid has few columns, so this stays small.
                     ForEach(header.indices, id: \.self) { i in
-                        Text(i < row.count ? inlineMarkdown(row[i]) : AttributedString())
+                        Text(i < row.count ? styled(row[i]) : AttributedString())
                     }
                 }
             }
         }
+    }
+
+    private func styled(_ text: String) -> AttributedString {
+        gitHub == nil ? inlineMarkdown(text) : MarkdownText.styled(text, gitHub: gitHub)
     }
 
     private var records: some View {
@@ -95,21 +100,24 @@ struct TableBlock: View {
                 }
                 VStack(alignment: .leading, spacing: Space.close) {
                     ForEach(Array(row.enumerated()), id: \.offset) { i, cell in
-                        if i == 0, Self.isIndex(header: header.first ?? "", cell: cell) {
+                        if i == 0, gitHub == nil || cell.allSatisfy(\.isNumber), Self.isIndex(
+                            header: header.first ?? "",
+                            cell: cell
+                        ) {
                             // a row's number needs no name over it.
                             Text(cell).font(.eyebrow).foregroundStyle(Theme.inkDim).monospacedDigit()
                         } else if !cell.isEmpty {
                             VStack(alignment: .leading, spacing: Space.hair) {
                                 if i < header.count, !header[i].isEmpty {
-                                    Text(inlineMarkdown(header[i])).font(.eyebrow).foregroundStyle(Theme.inkDim)
+                                    Text(styled(header[i])).font(.eyebrow).foregroundStyle(Theme.inkDim)
                                 }
-                                Text(inlineMarkdown(cell))
+                                Text(styled(cell))
                             }
                         }
                     }
                 }
                 // a row is read as one thing: its column, then its value.
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: gitHub == nil ? .combine : .contain)
             }
         }
     }

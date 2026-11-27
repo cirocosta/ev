@@ -11,6 +11,7 @@ struct MarkdownText: View {
     /// Numbers a streaming text that only grows (see `GrowingMarkdown`).
     var stream: Int?
     var selectable = false
+    var gitHub: GitHubMarkdown?
     var comment: ((String) -> Void)?
     /// The parse of a streaming text, kept across tokens so that each one
     /// parses only what is not yet settled.
@@ -39,8 +40,11 @@ struct MarkdownText: View {
     /// out whole in the frame it scrolls into view, which a frame has no
     /// room for; block by block, the work per frame stays small however
     /// long the answer.
-    static func row(_ block: MarkdownBlock, selectable: Bool = false, comment: ((String) -> Void)? = nil) -> some View {
-        MarkdownText(source: "", selectable: selectable, comment: comment).view(block, settled: true)
+    static func row(
+        _ block: MarkdownBlock, selectable: Bool = false, gitHub: GitHubMarkdown? = nil,
+        comment: ((String) -> Void)? = nil
+    ) -> some View {
+        MarkdownText(source: "", selectable: selectable, gitHub: gitHub, comment: comment).view(block, settled: true)
     }
 
     @ViewBuilder
@@ -57,10 +61,18 @@ struct MarkdownText: View {
             VStack(alignment: .leading, spacing: Space.item) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: selectable ? .top : .firstTextBaseline, spacing: 8) {
-                        Text(item.marker)
-                            .foregroundStyle(Theme.inkDim)
-                            .monospacedDigit()
-                        prose(item.text, settled: settled)
+                        if gitHub != nil, let task = GitHubMarkdown.task(item.text) {
+                            Image(systemName: task.checked ? "checkmark.square.fill" : "square")
+                                .font(.subheadline)
+                                .foregroundStyle(task.checked ? Theme.running : Theme.inkDim)
+                                .accessibilityLabel(task.checked ? "Checked" : "Unchecked")
+                            prose(task.label, settled: settled)
+                        } else {
+                            Text(item.marker)
+                                .foregroundStyle(Theme.inkDim)
+                                .monospacedDigit()
+                            prose(item.text, settled: settled)
+                        }
                     }
                     .padding(.leading, CGFloat(item.depth) * 16)
                 }
@@ -77,13 +89,13 @@ struct MarkdownText: View {
         case .rule:
             Divider()
         case let .table(header, rows, first, plan):
-            TableBlock(header: header, rows: rows, first: first, plan: plan)
+            TableBlock(header: header, rows: rows, first: first, plan: plan, gitHub: gitHub)
         }
     }
 
     /// Inline Markdown as styled text, as a paragraph of an answer shows.
-    static func styled(_ text: String) -> AttributedString {
-        Inline.styled(text, cache: true)
+    nonisolated static func styled(_ text: String, gitHub: GitHubMarkdown? = nil) -> AttributedString {
+        Inline.styled(text, cache: true, gitHub: gitHub)
     }
 
     /// Prose, its new words easing in while it streams.
@@ -99,7 +111,8 @@ struct MarkdownText: View {
                     }
                 }
         } else {
-            Text(Inline.styled(text, cache: true))
+            Text(Self.styled(text, gitHub: gitHub))
+                .lineSpacing(gitHub == nil ? 0 : Space.hair)
         }
     }
 }
@@ -108,7 +121,7 @@ extension MarkdownText {
     /// Parses and styles messages ahead of their rows, off the main actor:
     /// newest first, as a person scrolls back from the end. A row that is
     /// built later finds its text ready, so scrolling parses nothing.
-    nonisolated static func prepare(_ sources: [String]) async {
+    nonisolated static func prepare(_ sources: [String], gitHub: GitHubMarkdown? = nil) async {
         for source in sources {
             if Task.isCancelled {
                 return
@@ -116,14 +129,15 @@ extension MarkdownText {
             for block in MarkdownBlock.cached(source) {
                 switch block {
                 case let .heading(_, text), let .paragraph(text), let .quote(text):
-                    _ = Inline.styled(text, cache: true)
+                    _ = styled(text, gitHub: gitHub)
                 case let .list(items):
                     for item in items {
-                        _ = Inline.styled(item.text, cache: true)
+                        let task = gitHub.flatMap { _ in GitHubMarkdown.task(item.text) }
+                        _ = styled(task?.label ?? item.text, gitHub: gitHub)
                     }
                 case let .table(header, rows, _, _):
                     for cell in header + rows.flatMap(\.self) {
-                        _ = inlineMarkdown(cell)
+                        _ = gitHub == nil ? inlineMarkdown(cell) : styled(cell, gitHub: gitHub)
                     }
                 case .code, .visual, .rule:
                     break
@@ -151,14 +165,22 @@ private enum Inline {
         return cache
     }()
 
+    private nonisolated(unsafe) static let discussionCache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.totalCostLimit = 4 << 20
+        return cache
+    }()
+
     /// `cache` is off for text still streaming, whose passing states
     /// would push finished messages out.
-    static func styled(_ text: String, cache useCache: Bool) -> AttributedString {
-        if useCache, let hit = cache.object(forKey: text as NSString) {
+    static func styled(_ text: String, cache useCache: Bool, gitHub: GitHubMarkdown? = nil) -> AttributedString {
+        let store = gitHub == nil ? cache : discussionCache
+        let key = (gitHub.map { ($0.page?.absoluteString ?? "") + "\0" + text } ?? text) as NSString
+        if useCache, let hit = store.object(forKey: key) {
             return hit.value
         }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var attributed = try? AttributedString(markdown: text, options: options) else {
+        guard var attributed = try? AttributedString(markdown: text, options: options, baseURL: gitHub?.page) else {
             return AttributedString(text)
         }
         for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
@@ -167,8 +189,19 @@ private enum Inline {
             attributed[run.range].font = .callout.monospaced()
             attributed[run.range].backgroundColor = Theme.fill
         }
+        if let gitHub {
+            gitHub.addReferences(to: &attributed)
+            for run in attributed.runs {
+                guard let url = run.link else { continue }
+                if GitHubMarkdown.isWebURL(url) {
+                    attributed[run.range].underlineStyle = .single
+                } else {
+                    attributed[run.range].link = nil
+                }
+            }
+        }
         if useCache {
-            cache.setObject(Box(attributed), forKey: text as NSString, cost: text.utf8.count)
+            store.setObject(Box(attributed), forKey: key, cost: text.utf8.count)
         }
         return attributed
     }
