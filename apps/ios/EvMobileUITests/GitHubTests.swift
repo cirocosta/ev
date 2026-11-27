@@ -343,6 +343,58 @@ final class GitHubTests: XCTestCase {
 }
 
 extension GitHubTests {
+    func testReplyFromChangesSharesDraftAndShowsTheLatestReply() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_FIXTURE", name: "inline reply fixture")
+        open(app, repository: "app")
+        app.buttons["github-pulls"].tap()
+        app.buttons["item-42"].tap()
+        let changes = app.buttons["changes-row"]
+        XCTAssertTrue(changes.waitForExistence(timeout: 10))
+        changes.tap()
+        let changesBar = app.navigationBars["Changes"]
+        XCTAssertTrue(changesBar.waitForExistence(timeout: 10))
+
+        let reply = app.buttons["reply-to-thread-71"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        keep("inline-reply-under-the-diff", of: app)
+        reply.tap()
+        let editor = app.textViews["composer-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let message = "The new parser owns the import."
+        editor.tap()
+        editor.typeText(message)
+        app.buttons["Close"].firstMatch.tap()
+        changesBar.buttons.firstMatch.tap()
+
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        reply.tap()
+        XCTAssertEqual(editor.value as? String, message)
+        app.buttons["Close"].firstMatch.tap()
+
+        // reopen from the list so the Files Changed row is visible.
+        app.navigationBars["#42"].buttons.firstMatch.tap()
+        let pull = app.buttons["item-42"]
+        XCTAssertTrue(pull.waitForExistence(timeout: 10))
+        pull.tap()
+        XCTAssertTrue(changes.waitForExistence(timeout: 10))
+        changes.tap()
+        XCTAssertTrue(changesBar.waitForExistence(timeout: 10))
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        reply.tap()
+        XCTAssertEqual(editor.value as? String, message)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(changesBar.exists)
+        let posted = app.staticTexts[message]
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["1 earlier reply"].exists)
+        keep("inline-reply-confirmed", of: app)
+    }
+
     func testRepositoryCapabilitiesFollowTheirPairedOwner() throws {
         let env = ProcessInfo.processInfo.environment
         guard let legacy = env["EV_GITHUB_LEGACY"], let current = env["EV_GITHUB_FIXTURE"],

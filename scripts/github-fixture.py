@@ -63,6 +63,7 @@ PULL = {
     "body": "Defers header parsing until a field is read.\n\nFixes #7.", "user": user("maria"),
     "created_at": "2026-11-21T12:00:00Z", "updated_at": "2026-11-23T08:30:00Z",
     "html_url": "https://github.com/fixture/app/pull/42", "comments": 1, "labels": [],
+    "changed_files": 1, "additions": 1, "deletions": 1,
     "head": {"ref": "lazy-headers", "sha": HEAD, "label": "maria:lazy-headers", "repo": {"full_name": "maria/app"}},
     "base": {"ref": "main", "sha": BASE, "label": "fixture:main", "repo": {"full_name": "fixture/app", "clone_url": "https://github.com/fixture/app.git"}},
     "mergeable_state": "unstable",
@@ -81,6 +82,7 @@ INLINE = [
     {"id": 71, "path": "src/parse.rs", "line": 41, "original_line": 41, "side": "RIGHT", "commit_id": HEAD, "original_commit_id": HEAD,
      "body": "Is this import still used?", "user": user("dev"), "diff_hunk": "@@ -38,6 +38,7 @@"},
     {"id": 72, "in_reply_to_id": 71, "body": "No, removing it.", "user": user("maria")},
+    {"id": 74, "in_reply_to_id": 71, "body": "I checked the remaining call sites.", "user": user("dev")},
     {"id": 73, "path": "src/header.rs", "line": None, "original_line": 12, "side": "RIGHT", "commit_id": BASE, "original_commit_id": BASE,
      "body": "This anchor moved in a later push.", "user": user("dev")},
 ]
@@ -185,7 +187,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == REPO + "/pulls/42/reviews":
             return self.reply(200, REVIEWS)
         if path == REPO + "/pulls/42/comments":
-            return self.reply(200, INLINE)
+            with lock:
+                comments = list(INLINE)
+            return self.reply(200, comments)
+        if path == REPO + "/pulls/42/files":
+            return self.reply(200, [{
+                "filename": "src/parse.rs", "status": "modified", "additions": 1, "deletions": 1,
+                "patch": "@@ -41 +41 @@\n-use crate::headers;\n+use crate::parser;",
+            }])
         m = re.fullmatch(REPO + r"/pulls/(\d+)(?:/(reviews|comments))?", path)
         if m:
             with lock:
@@ -236,6 +245,15 @@ class Handler(BaseHTTPRequestHandler):
         label_target = re.fullmatch(REPO + r"/issues/(\d+)/labels", path)
         if label_target:
             return self.add_labels(int(label_target.group(1)), body.get("labels", []))
+        if path == REPO + "/pulls/42/comments/71/replies":
+            with lock:
+                state["next"] += 1
+                comment = {
+                    "id": state["next"], "in_reply_to_id": 71, "body": body["body"], "user": user("fixture-bot"),
+                    "html_url": f"https://github.com/fixture/app/pull/42#discussion_r{state['next']}",
+                }
+                INLINE.append(comment)
+            return self.reply(201, comment)
         if path == REPO + "/pulls":
             if not all(body.get(key) for key in ("head", "base", "title")):
                 return self.reply(422, {"message": "A title, head and base are required"})
