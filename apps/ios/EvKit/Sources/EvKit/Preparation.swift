@@ -14,8 +14,17 @@ public extension EvClient {
         public var pullRequest: String?
 
         public init(url: String, branch: String) {
-            self.url = url
             self.branch = branch
+            // issue-derived GitHub URLs end in a slash even for the same checkout.
+            if url.hasSuffix("/"), let address = URL(string: url),
+               address.scheme == "https", address.host() == "github.com", address.port == nil,
+               address.user() == nil, address.password() == nil, address.query() == nil, address.fragment() == nil,
+               address.path().split(separator: "/").count == 2
+            {
+                self.url = String(url.dropLast())
+            } else {
+                self.url = url
+            }
         }
 
         public init(pullRequest: String) {
