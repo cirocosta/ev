@@ -83,3 +83,73 @@ func mermaidPreviewIdentityUsesTheOwnerAndExactSourceBytes() throws {
     #expect(identity != VisualPreviewIdentity(client: first, request: .mermaid(original, .feed, .dark)))
     #expect(identity != VisualPreviewIdentity(client: first, request: .mermaid(original, .detail, .light)))
 }
+
+#if DEBUG
+    @MainActor
+    @Test
+    func identicalVisibleMermaidPreviewsShareOneRequest() async throws {
+        let endpoint = try Endpoint(baseURL: #require(URL(string: "https://preview.example")), token: "fixture")
+        let client = EvClient(endpoint: endpoint)
+        let request = VisualPreviewIdentity(
+            client: client,
+            request: .mermaid(Data("flowchart LR; A --> B".utf8), .feed, .light)
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let pixel = try #require(UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { draw in
+            UIColor.red.setFill()
+            draw.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }.cgImage)
+        let renderer = HeldMermaid(gate: gate, pixel: pixel)
+        let cache = PreviewImages { _, _ in try await renderer.render() }
+        let first = Task { try await cache.image(request, from: client) }
+        let second = Task { try await cache.image(request, from: client) }
+        defer {
+            first.cancel()
+            second.cancel()
+            release.finish()
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await cache.subscriberCount(for: request) != 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await #require(cache.subscriberCount(for: request) == 2)
+        var cancelled: Bool?
+        let observation = Task { @MainActor in
+            switch await first.result {
+            case .success: cancelled = false
+            case let .failure(error): cancelled = error is CancellationError
+            }
+        }
+        defer { observation.cancel() }
+        first.cancel()
+        let cancellationDeadline = ContinuousClock.now + .seconds(2)
+        while cancelled == nil, ContinuousClock.now < cancellationDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(cancelled == true, "the reader must leave before the renderer answers")
+
+        release.finish()
+        #expect(try await second.value === pixel)
+        #expect(try await cache.image(request, from: client) === pixel)
+        #expect(await renderer.calls == 1)
+    }
+
+    private actor HeldMermaid {
+        let gate: AsyncStream<Void>
+        let pixel: CGImage
+        private(set) var calls = 0
+
+        init(gate: AsyncStream<Void>, pixel: CGImage) {
+            self.gate = gate
+            self.pixel = pixel
+        }
+
+        func render() async throws -> CGImage {
+            calls += 1
+            for await _ in gate {}
+            try Task.checkCancellation()
+            return pixel
+        }
+    }
+#endif
