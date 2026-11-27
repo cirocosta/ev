@@ -234,7 +234,12 @@ final class PullDiscussion {
                     continue
                 }
                 guard journalAtStart == journalRevision?.value else {
-                    if retriedJournalChange { break }
+                    if retriedJournalChange {
+                        shown.apply(revision, .failure(EvError(
+                            status: 0, code: "", message: "Review threads changed during the refresh. Try again."
+                        )))
+                        break
+                    }
                     retriedJournalChange = true
                     continue
                 }
