@@ -326,9 +326,6 @@ its `project` acknowledgement and the high-water mark sampled under the
 manager's session lock, not necessarily the original association record's
 sequence on replay. See [command responses](http-api-commands.md).
 
-After an ambiguous `input.submit` response, [recover by input ID, not
-response `seq`](http-api-commands.md#recover-a-submitted-input).
-
 Two other shapes report slow work:
 
 - `POST /v1/ssh/operations` answers `202` with an operation that you poll
@@ -339,6 +336,24 @@ Two other shapes report slow work:
   and the `status` an ordinary response would have had). The HTTP status
   cannot report a failure because it was sent before the work began.
   Disconnecting cancels the work.
+
+### Recover a submitted input
+
+1. Before sending `input.submit`, keep the client-generated input `id` and
+   exact request, including attachment refs. Pin the owner, session ID,
+   and [journal lineage](#event-streams).
+2. After an ambiguous response, replay or follow that journal from a
+   verified cursor that covers the submission, or replay from zero.
+   Match the durable `input` by `input.id`. Do not look it up at response
+   `seq` or advance the replay cursor to it. If you retry, send the frozen
+   request to the same owner, session, and lineage. Do not automatically
+   resubmit if the lineage changed or identity is uncertain.
+3. The matching `input` proves admission, not delivery. Follow the linked
+   user message and its turn, or a matching `discard`. Delivery does not
+   prove completion; follow the turn to `turn.end`. A valid, intentionally
+   blank non-compaction input without attachments is a successful no-op:
+   on `200`, do not wait for an input record. Attachment-only messages
+   and explicit compaction are not blank no-ops.
 
 ## Event streams
 
