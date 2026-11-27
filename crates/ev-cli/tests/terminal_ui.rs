@@ -62,15 +62,30 @@ fn passive_resume_observes_an_approval_without_claiming_or_answering() {
 fn observing_a_missing_local_server_leaves_the_state_directory_absent() {
     pty_script(
         r"
-import pty, subprocess, sys
+import pty, socket, subprocess, sys
 binary, root = sys.argv[1:]
 master, slave = pty.openpty()
-env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', TERM='xterm-256color')
-for remote in ('local', 'unknown-machine'):
-    result = subprocess.run([binary, 'resume', '--observe', '--remote', remote, 'last'],
+state = root+'/state'
+env = dict(os.environ, HOME=root, EV_STATE=state, EV_HOME=root+'/home', TERM='xterm-256color')
+def observe(*flags):
+    result = subprocess.run([binary, 'resume', '--observe', *flags, 'last'],
                             cwd=root, env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE, timeout=10)
-    assert result.returncode == 1 and b'terminal' not in result.stderr, result
-    assert not os.path.exists(root+'/state'), result
+    assert result.returncode == 1, result
+    return result.stderr
+for flags in ([], ['--remote', 'local']):
+    error = observe(*flags)
+    assert b'no local server is listening' in error and b'ev serve' in error and b'--remote NAME' in error, error
+    assert not os.path.exists(state)
+assert b'no local server is listening' not in observe('--remote', 'unknown-machine')
+assert not os.path.exists(state)
+os.mkdir(state)
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.bind(state+'/ev.sock')
+error = observe()
+assert b'no local server is listening' in error, error
+assert os.listdir(state) == ['ev.sock']
+os.close(master)
+os.close(slave)
 ",
         &[],
     );
