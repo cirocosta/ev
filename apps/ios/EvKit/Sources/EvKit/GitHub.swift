@@ -194,7 +194,13 @@ public enum GitHub {
         }
     }
 
+    public struct ReadyEligibility: Decodable, Sendable {
+        public var pullNodeId: String
+        public var viewerNodeId: String
+    }
+
     public struct Detail: Decodable, Sendable {
+        public var ready: ReadyEligibility?
         public var repository: String
         public var viewer: Viewer
         public var previewGeneration: String?
@@ -366,6 +372,17 @@ public enum GitHub {
         public var threadId: String?
         public var resolved: Bool?
 
+        public var pullNodeId: String?
+        public var viewerNodeId: String?
+
+        public static func markReady(number: Int, eligibility: ReadyEligibility) -> Self {
+            var operation = Self(kind: "pull.mark_ready")
+            operation.number = number
+            operation.pullNodeId = eligibility.pullNodeId
+            operation.viewerNodeId = eligibility.viewerNodeId
+            return operation
+        }
+
         public static func setResolution(number: Int, root: Int, target: ResolutionTarget, resolved: Bool) -> Self {
             var result = Self(kind: "review_thread.set_resolution")
             result.number = number
@@ -427,6 +444,9 @@ public enum GitHub {
         public var userId: Int?
         public var commitId: String?
         public var state: String?
+        public var pullNodeId: String?
+        public var viewerNodeId: String?
+        public var readyOutcome: String?
     }
 
     public struct Failure: Hashable, Codable, Sendable {
@@ -658,6 +678,11 @@ public extension EvClient {
         return try await github(
             Self.repo(repository) + "/operations", method: "POST", body: body, as: GitHub.OperationStatus.self
         )
+    }
+
+    /// Inspect a Ready operation without dispatching a queued write.
+    func githubReadyStatus(_ id: String) async throws -> GitHub.OperationStatus {
+        try await github("/operations/\(id)/ready-status", as: GitHub.OperationStatus.self)
     }
 
     /// What became of a write; an unknown outcome is looked for again.

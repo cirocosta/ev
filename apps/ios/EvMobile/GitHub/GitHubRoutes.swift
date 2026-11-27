@@ -41,6 +41,7 @@ enum GitHubCapability: String {
     case mermaidPreviews = "github-mermaid-previews-v1"
     case labelSelection = "github-label-selection-v1"
     case formalReview = "github-formal-review-v1"
+    case pullReady = "github-pull-ready-v1"
 }
 
 extension EnvironmentValues {
