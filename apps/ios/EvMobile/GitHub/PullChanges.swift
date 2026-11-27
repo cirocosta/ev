@@ -101,10 +101,7 @@ struct PullChangesPage: View {
             .navigationTitle("Changes")
             .navigationSubtitle("\(repository.fullName) #\(String(number))")
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable {
-                if let shared = model.shared { await shared.refresh() }
-                await model.load()
-            }
+            .refreshable { await model.load() }
             .task(id: model.shared?.receipt) { await model.projectShared() }
             .toolbar {
                 if choosing {
