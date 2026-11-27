@@ -72,6 +72,12 @@ pub(crate) fn choices(state: &State, key: &SessionKey) -> VoiceChoices {
     }
 }
 
+fn rejoin_muted(state: &State, key: &SessionKey) -> bool {
+    state.muted
+        && state.key.as_ref() == Some(key)
+        && matches!(state.phase, Phase::Interrupted | Phase::Error)
+}
+
 fn attached(phase: Phase) -> bool {
     matches!(
         phase,
@@ -385,10 +391,7 @@ impl Desk {
                     self.voice_ui.next = Some(start);
                     self.voice.end();
                 } else {
-                    self.start_voice(
-                        start,
-                        here && state.phase == Phase::Interrupted && state.muted,
-                    );
+                    self.start_voice(start, rejoin_muted(&state, key));
                 }
                 return;
             }
@@ -531,5 +534,28 @@ impl Desk {
             self.start_voice(start, false);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_rejoin_preserves_mute_after_an_error_or_interruption() {
+        let key = SessionKey::new("this machine", "session");
+        let other = SessionKey::new("different machine", "session");
+        for phase in [Phase::Error, Phase::Interrupted] {
+            let mut state = State {
+                key: Some(key.clone()),
+                phase,
+                muted: true,
+                ..State::default()
+            };
+            assert!(rejoin_muted(&state, &key));
+            assert!(!rejoin_muted(&state, &other));
+            state.muted = false;
+            assert!(!rejoin_muted(&state, &key));
+        }
     }
 }
