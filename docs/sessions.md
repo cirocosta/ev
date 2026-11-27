@@ -182,27 +182,26 @@ stateDiagram-v2
 
 ## Resume a session
 
-`ev resume [flags] [ID|last]` opens a session in the terminal client and
-takes control of it. It needs a terminal. The client replays the
-session's history, shows an approval or a question that is still pending,
-and then follows live events.
+`ev resume` replays history and pending questions or approvals, then follows live events.
+It needs a terminal and takes control by default.
 
 ```sh
-ev resume            # the same as: ev resume last
-ev resume 3f9a       # a unique ID prefix
-ev resume --model ID # change the model from the next turn
+ev resume                 # the same as ev resume last
+ev resume --observe 3f9a  # watch a unique prefix without taking control
+ev resume --model ID      # change the model from the next turn
 ```
 
-`last` means the most recently updated session that is open, is not a
-subagent, and works in the current directory. `--cwd DIR` selects another
-directory for `last`. When you give an ID that the local server does not
-have and no `--remote`, ev also looks on the other machines your server
-knows.
+`last` selects the latest updated open, non-subagent session in the current directory
+or `--cwd DIR`. Without `--remote`, ev also searches known machines for an ID absent locally.
 
-`--provider`, `--model`, and `--effort` change the setting from the next
-turn. `--permissions`, `--input`, `--id`, and the pod flags are refused:
-an existing session keeps its permission mode and its directory. A closed
-session cannot be resumed.
+Use `--observe` on an existing server to read `/status`, `/files`, or `/edits`.
+This terminal stays passive across reconnects and `/resume ID` switches, in any
+session permission mode. To take control, detach with Ctrl-D at an empty prompt
+and run ordinary `ev resume ID`.
+
+Ordinary resume accepts `--provider`, `--model`, and `--effort` for the next turn.
+Existing sessions keep their permissions and directory. Resume refuses `--permissions`,
+`--input`, `--id`, and pod flags. Closed sessions accept no more input.
 
 When a fork begins its own work or provider, model, or effort settings change,
 the next turn receives a harness boundary notice before its input. The notice
@@ -211,8 +210,7 @@ states which configured settings apply to that turn. Changes made during a
 running turn apply to the next turn. The notice remains available after
 conversation compaction; it does not resolve provider-selected `auto` effort.
 
-Resuming does not stop a running turn. Press Esc in the client to
-interrupt it.
+Resuming leaves a running turn active. The controlling client can interrupt it with Esc.
 
 ## Ask about piped text
 

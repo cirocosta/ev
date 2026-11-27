@@ -235,6 +235,8 @@ struct Ui<'a> {
     sender: mpsc::SyncSender<Envelope>,
     requests: Requests,
     current_generation: Arc<AtomicU64>,
+    passive: bool,
+    passive_hint_shown: bool,
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
@@ -326,7 +328,9 @@ pub fn run(
     args: Args,
     prompt: String,
 ) -> Result<()> {
-    client.claim(&session.id)?;
+    if !args.flag("observe") {
+        client.claim(&session.id)?;
+    }
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
@@ -390,7 +394,12 @@ impl<'a> Ui<'a> {
         let current_generation = Arc::new(AtomicU64::new(0));
         let requests = Requests::new(sender.clone(), current_generation.clone());
         let stream = stream::Stream::new(sender.clone());
-        let controller = client.id().to_owned();
+        let passive = args.flag("observe");
+        let controller = if passive {
+            session.controller.clone()
+        } else {
+            client.id().to_owned()
+        };
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
@@ -432,11 +441,13 @@ impl<'a> Ui<'a> {
             sender,
             requests,
             current_generation,
+            passive,
+            passive_hint_shown: false,
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
             shell: None,
-            shell_control: true,
+            shell_control: !passive,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
             queue_edit: None,
@@ -502,8 +513,13 @@ impl<'a> Ui<'a> {
             && self.reconnect == Reconnect::None
             && (!self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty())
         {
+            let interrupt = if self.passive {
+                ""
+            } else {
+                ", then Esc interrupts"
+            };
             format!(
-                "ev: detached; session {id} keeps running; {resume} returns, then Esc interrupts{}",
+                "ev: detached; session {id} keeps running; {resume} returns{interrupt}{}",
                 self.unconfirmed_note()
             )
         } else {
@@ -592,10 +608,11 @@ impl<'a> Ui<'a> {
     ) -> std::result::Result<(), Failure> {
         let client = self.client.clone();
         let id = self.session.id.clone();
+        let passive = self.passive;
         self.requests
             .enqueue(self.generation, lane, failure, move || {
                 let session = action(client.clone(), id)?;
-                if let Some(session) = &session {
+                if !passive && let Some(session) = &session {
                     client.claim(&session.id)?;
                 }
                 Ok(session)
@@ -808,7 +825,7 @@ impl<'a> Ui<'a> {
             Update::Voice(signal) => match *signal {
                 ev_client::VoiceSignal::Frame(frame) => {
                     self.voice_disconnected = false;
-                    if let Some(line) = self.voice.apply(frame, &self.session.id) {
+                    if let Some(line) = self.voice.apply(frame, &self.session.id, self.passive) {
                         self.print(&format!("ev: {line}"))?;
                     }
                 }
@@ -943,7 +960,11 @@ impl<'a> Ui<'a> {
         self.shell_control(true);
         self.retry_input = None;
         self.implementation_pending = false;
-        self.controller = self.client.id().to_owned();
+        self.controller = if self.passive {
+            session.controller.clone()
+        } else {
+            self.client.id().to_owned()
+        };
         self.turn.clone_from(&session.turn);
         self.session = session;
         self.settings_notices.clear();
@@ -1078,6 +1099,19 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn controls(&self) -> bool {
+        !self.passive && self.controller == self.client.id()
+    }
+
+    fn refuse_passive_action(&mut self) -> Result<()> {
+        if !std::mem::replace(&mut self.passive_hint_shown, true) {
+            self.print(
+                "ev: draft kept. To take control, detach and run ev resume without --observe.",
+            )?;
+        }
+        Ok(())
+    }
+
     fn observe_controller(&mut self, client: &str) {
         if self.live && self.reconnect == Reconnect::None {
             self.shell_control(client == self.client.id());
@@ -1122,7 +1156,7 @@ impl<'a> Ui<'a> {
             self.print_question()?;
         }
         if let Some(text) = self.recover_after_replay.take()
-            && self.controller == self.client.id()
+            && self.controls()
             && self.can_restore_input()
         {
             self.recover_draft(&commands::message_spelling(&text));
@@ -1178,7 +1212,7 @@ impl<'a> Ui<'a> {
                 if let Some(control) = event.control {
                     self.observe_controller(&control.client);
                 }
-                if self.live && self.controller != self.client.id() {
+                if self.live && !self.passive && self.controller != self.client.id() {
                     self.print(OBSERVING)?;
                 }
             }
@@ -1251,7 +1285,7 @@ impl<'a> Ui<'a> {
         if self.reconnect != Reconnect::None && !self.transition && self.draft.is_empty() {
             // the live frame identifies who controls the session after a gap.
             self.recover_after_replay.get_or_insert(text);
-        } else if self.controller == self.client.id() && self.can_restore_input() {
+        } else if self.controls() && self.can_restore_input() {
             self.recover_draft(&commands::message_spelling(&text));
         }
         Ok(())
@@ -1464,7 +1498,7 @@ impl<'a> Ui<'a> {
             .as_ref()
             .and_then(|question| question.questions.get(self.replies.len()))
         {
-            self.print(&replies::prompt(question))?;
+            self.print(&replies::prompt(question, !self.passive))?;
         }
         Ok(())
     }

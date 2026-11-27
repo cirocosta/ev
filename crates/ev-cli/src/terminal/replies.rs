@@ -45,7 +45,7 @@ pub(super) fn approval(text: &str) -> Option<bool> {
 }
 
 /// One part of a question as the person reads it.
-pub(super) fn prompt(query: &Query) -> String {
+pub(super) fn prompt(query: &Query, can_answer: bool) -> String {
     let mut lines = vec![query.question.clone()];
     if !query.hint.trim().is_empty() {
         lines.push(query.hint.trim().to_owned());
@@ -61,7 +61,7 @@ pub(super) fn prompt(query: &Query) -> String {
         }
         lines.push(line);
     }
-    if !query.options.is_empty() {
+    if can_answer && !query.options.is_empty() {
         if query.multiple {
             lines.push("Use 1,2 or answer in words.".into());
         }
@@ -241,7 +241,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            prompt(&query),
+            prompt(&query, true),
             "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large\n\
              Use 1,2 or answer in words.\n=TEXT sends literal text."
         );
@@ -250,13 +250,17 @@ mod tests {
             hint: " \n".into(),
             ..Query::default()
         };
-        assert_eq!(prompt(&blank), "Why?");
+        assert_eq!(prompt(&blank, true), "Why?");
+        assert_eq!(
+            prompt(&query, false),
+            "Which scope?\nit matters\nsecond line\n1. small (recommended): bounded\n2. large"
+        );
     }
 
     #[test]
     fn numbered_questions_show_one_literal_hint_after_the_options() {
         for multiple in [false, true] {
-            let prompt = prompt(&query(multiple));
+            let prompt = prompt(&query(multiple), true);
             assert!(prompt.ends_with("\n=TEXT sends literal text."), "{prompt}");
             assert_eq!(prompt.matches("=TEXT").count(), 1);
             assert!(prompt.find("2. b").unwrap() < prompt.find("=TEXT").unwrap());

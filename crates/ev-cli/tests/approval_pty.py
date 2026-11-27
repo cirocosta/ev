@@ -61,6 +61,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     stop.wait()
                     return
                 self.event("live", live={})
+                if scenario == "observe":
+                    if advance.wait(10):
+                        self.event("control", control={"client": self.headers["X-Ev-Client"]})
+                        self.event("status", status={"activity": "owner updated"})
+                    stop.wait(10)
+                    return
                 if not advance.wait(15) or scenario != "refused":
                     return
             elif not replay.wait(15):
@@ -103,7 +109,10 @@ def wait(text):
         assert time.monotonic() < end, (text, bytes(raw[-1200:]), decisions)
         if select.select([master], [], [], .05)[0]:
             raw.extend(os.read(master, 65536))
-    del raw[:raw.index(marker) + len(marker)]
+    end = raw.index(marker) + len(marker)
+    seen = bytes(raw[:end])
+    del raw[:end]
+    return seen
 
 
 def exercise(proc):
@@ -111,8 +120,15 @@ def exercise(proc):
         wait("[observing")
         os.write(master, b"y\r")
         wait("draft kept")
-        os.write(master, b"\x03/quit\r")
-        wait("ev resume --observe " + sid)
+        # Even a frame naming this client can't turn a watcher into a controller.
+        advance.set()
+        wait("owner updated")
+        os.write(master, b"\r\t\x03/status\r")
+        preceding = wait("Reported tokens")
+        assert b"draft kept" not in preceding, preceding
+        os.write(master, b"/quit\r")
+        wait("ev resume --observe " + sid + " returns")
+        assert b"Esc interrupts" not in raw, bytes(raw)
         assert proc.wait(timeout=5) == 0
         assert commands == [], commands
         return

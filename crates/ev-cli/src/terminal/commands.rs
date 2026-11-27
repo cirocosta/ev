@@ -428,10 +428,11 @@ impl Ui<'_> {
         }
         let local_command = matches!(
             words.as_slice(),
-            ["/model" | "/provider" | "/effort" | "/quit" | "/exit"]
-                | ["/status" | "/help" | "/queue", ..]
-        );
-        let observing = self.controller != self.client.id();
+            ["/model" | "/provider" | "/effort" | "/quit" | "/exit" | "/queue"]
+                | ["/status" | "/help", ..]
+                | ["/queue", "--all"]
+        ) || !self.passive && words.first() == Some(&"/queue");
+        let observing = !self.controls();
         // At a retry prompt the saved choice owns Enter, even when the
         // user has since typed a different answer or a slash command.
         if !observing
@@ -456,6 +457,12 @@ impl Ui<'_> {
                 ["/resume"] | ["/files" | "/edits", ..] | ["/voice", "status"]
             )
             || matches!(words.as_slice(), ["/resume", flag, ..] if flag.starts_with("--"));
+        if self.passive {
+            if reads || matches!(words.as_slice(), ["/resume", _]) {
+                return self.command(&text);
+            }
+            return self.refuse_passive_action();
+        }
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
         if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
@@ -670,17 +677,20 @@ impl Ui<'_> {
         if action == "start" && self.voice.here(&self.session.id)
             || action == "status" && self.voice_following
         {
-            let _ = self.print(&format!("ev: {}", self.voice.status(&self.session.id)));
+            let _ = self.print(&format!(
+                "ev: {}",
+                self.voice.status(&self.session.id, self.passive)
+            ));
             return;
         }
-        let paths = self.app.paths.clone();
-        let client_id = self.app.client_id.clone();
+        let app = self.app.clone();
         let machine = self.args.get("remote").to_owned();
         let session = self.session.id.clone();
         let action = action.to_owned();
         let report = self.reporter();
+        let passive = self.passive;
         self.action(Lane::Normal, move |_, _| {
-            let local = paths.local(&client_id, true)?;
+            let local = app.local_for_attach(passive)?;
             let state: ev_client::VoiceState = match action.as_str() {
                 "status" => {
                     serde_json::from_value(local.request_json("GET", "/v1/voice", None)?)?
@@ -791,6 +801,9 @@ impl Ui<'_> {
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
+            ["/help"] if self.passive => self.print(
+                "Observing this session.\n/status   /queue   /files TEXT   /edits   /voice status\n/model    /provider   /effort   /resume [ID]\n/help COMMAND describes a command. Ctrl-D on an empty draft detaches."
+            )?,
             ["/help", topics @ ..] => match help(topics) {
                 Ok(text) => self.print(&text)?,
                 Err(reason) => return self.print(&reason),
@@ -843,7 +856,9 @@ impl Ui<'_> {
                 let report = self.reporter();
                 self.navigate(move |_, _| {
                     let (client, session, machine) = app.locate(&args, &prefix)?;
-                    client.claim(&session.id)?;
+                    if !args.flag("observe") {
+                        client.claim(&session.id)?;
+                    }
                     report(Update::Located(Box::new((client, session, machine))));
                     Ok(None)
                 })?;
