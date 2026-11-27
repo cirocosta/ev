@@ -208,6 +208,7 @@ pub struct SessionSnap {
     pub id: Arc<str>,
     pub rows: Tree<Row>,
     pub status: Status,
+    pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
     /// The session's journal holds a `close`; separate from `status`.
     pub closed: bool,
     /// The last persisted sequence folded.
@@ -310,6 +311,16 @@ pub fn diffs_here() -> u64 {
 }
 
 impl SessionSnap {
+    /// The endpoint of the live session displayed by this snapshot.
+    pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
+        if self.closed || self.status != Status::Live {
+            return None;
+        }
+        self.follow_origin
+            .as_deref()
+            .filter(|origin| origin.is_current())
+    }
+
     /// Latest recorded user or assistant message in this session's journal.
     /// Streaming text and tool results are not fork boundaries for the composer.
     pub fn fork_seq(&self) -> Option<u64> {
@@ -342,6 +353,7 @@ impl SessionSnap {
             id,
             rows: Tree::new(),
             status: Status::Connecting,
+            follow_origin: None,
             closed: false,
             seq: 0,
             fork_seq: None,
@@ -409,6 +421,7 @@ pub struct Folder {
     rows: Tree<Row>,
     index: EntryIndex,
     status: Status,
+    follow_origin: Option<Arc<crate::DirectoryRoute>>,
     closed: bool,
     seq: u64,
     fork_seq: Option<u64>,
@@ -504,6 +517,7 @@ impl Folder {
             rows: Tree::new(),
             index: EntryIndex::default(),
             status: Status::Connecting,
+            follow_origin: None,
             closed: false,
             seq: 0,
             fork_seq: None,
@@ -577,9 +591,11 @@ impl Folder {
         for signal in signals {
             match signal {
                 Signal::Connected => {
+                    self.follow_origin = None;
                     self.replay_complete = false;
                     self.set_status(Status::Replaying, false);
                 }
+                Signal::FollowOrigin(origin) => self.follow_origin = Some(origin),
                 Signal::Lost(why) => self.set_status(Status::Lost(why), true),
                 Signal::Missing => self.set_status(Status::Missing, true),
                 Signal::MissingReason(why) => self.set_status(Status::MissingReason(why), true),
@@ -1176,6 +1192,7 @@ impl Folder {
             id: Arc::clone(&self.id),
             rows,
             status: self.status.clone(),
+            follow_origin: self.follow_origin.clone(),
             closed: self.closed,
             seq: self.seq,
             fork_seq: self.fork_seq,

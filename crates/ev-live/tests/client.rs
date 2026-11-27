@@ -861,18 +861,41 @@ fn an_open_follow_moves_with_its_machine_to_a_new_endpoint_and_keeps_its_cursor(
         machine("ssh:beta", false, Some(old.path())),
     ]);
     let rig = rig(config(&alpha));
-    let slot = rig.hub.open(key("ssh:beta", &id(1)));
-    assert_eq!(live(&slot).seq, last_seq(&lines[..9]));
+    let session = key("ssh:beta", &id(1));
+    let slot = rig.hub.open(session.clone());
+    let shown = live(&slot);
+    assert_eq!(shown.seq, last_seq(&lines[..9]));
+    let (_, old_route) = rig.hub.voice_route(&session, &shown).expect("old session");
+    let mut replacement = new.hold_next_live(&session.id);
     wait_for("the stream is open", WAIT, || old.open_streams() == 1);
     // discovery moves the machine.
     alpha.set_machines(vec![
         machine("alpha", true, None),
         machine("ssh:beta", false, Some(new.path())),
     ]);
+    wait_for("replacement replay held before live", WAIT, || {
+        replacement.entered.try_recv().is_ok()
+    });
+    assert!(!old_route.is_current());
+    assert!(rig.hub.voice_route(&session, &shown).is_none());
+    assert!(rig.hub.voice_route(&session, &slot.load()).is_none());
+    let _ = replacement.release.send(());
     wait_for("the follow reaches the end", WAIT, || {
         slot.load().seq == last_seq(&lines)
     });
     let snap = live(&slot);
+    assert!(
+        rig.hub.voice_route(&session, &shown).is_none(),
+        "a click from the old snapshot cannot open a room on the replacement"
+    );
+    let (client, _) = rig
+        .hub
+        .voice_route(&session, &snap)
+        .expect("replacement live");
+    assert_eq!(
+        client.endpoint(),
+        &ev_client::Endpoint::Socket(new.path().into())
+    );
     let reference = rig.hub.open(key("alpha", &id(2)));
     assert_eq!(bodies(&snap), bodies(&live(&reference)), "the same rows");
     assert_eq!(snap.reset_epoch, 0, "no reset");
@@ -913,8 +936,10 @@ fn a_machine_that_goes_and_returns_at_the_same_endpoint_does_not_restart_its_fol
     let mut config = config(&alpha);
     config.forget_after = Duration::from_millis(300);
     let rig = rig(config);
-    let slot = rig.hub.open(key("ssh:beta", &id(1)));
-    live(&slot);
+    let session = key("ssh:beta", &id(1));
+    let slot = rig.hub.open(session.clone());
+    let shown = live(&slot);
+    let (_, original) = rig.hub.voice_route(&session, &shown).unwrap();
     wait_for("beta lists", WAIT, || directory(&rig).total == 2);
     wait_for("the stream is open", WAIT, || beta.open_streams() == 1);
     let streams = beta
@@ -923,14 +948,19 @@ fn a_machine_that_goes_and_returns_at_the_same_endpoint_does_not_restart_its_fol
     // beta is dropped and forgotten, then returns where it was.
     alpha.set_machines(vec![machine("alpha", true, None)]);
     wait_for("beta is forgotten", WAIT, || directory(&rig).total == 0);
+    assert!(rig.hub.voice_route(&session, &shown).is_none());
+    assert!(!original.is_current());
     alpha.set_machines(both);
     wait_for("beta is back", WAIT, || directory(&rig).total == 2);
     std::thread::sleep(Duration::from_millis(500));
     let after = beta
         .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
         .len();
+    assert!(rig.hub.voice_route(&session, &shown).is_some());
     assert_eq!(after, streams, "the open follow was left alone");
     assert_eq!(beta.open_streams(), 1);
+    rig.hub.close(&session);
+    assert!(rig.hub.voice_route(&session, &shown).is_none());
     rig.hub.shutdown();
 }
 
