@@ -230,16 +230,14 @@ impl Manager {
     pub(crate) fn open_managed_journal(
         &self,
         id: &str,
-        refuse_reclaim: bool,
     ) -> Result<(Journal, crate::AuthoritativeState)> {
-        let (mut journal, state) =
-            crate::open_journal_with_reclaim_policy(&self.path(id), refuse_reclaim, || {
-                // invalidate even if the sync after truncation fails.
-                if let Some(parked) = lock(&self.dormancy.parked).get_mut(id) {
-                    parked.synced = None;
-                }
-                self.signal_changed(id);
-            })?;
+        let (mut journal, state) = crate::open_journal(&self.path(id), || {
+            // invalidate even if the sync after truncation fails.
+            if let Some(parked) = lock(&self.dormancy.parked).get_mut(id) {
+                parked.synced = None;
+            }
+            self.signal_changed(id);
+        })?;
         self.reconcile_lineage(id, &mut journal);
         Ok((journal, state))
     }
