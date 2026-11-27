@@ -9,6 +9,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     let placeholder: String
     @Binding var text: String
     let focused: FocusState<Bool>.Binding
+    var selection: Binding<TextSelection?> = .constant(nil)
     var lines: ClosedRange<Int> = 1 ... 8
     /// At rest the card is one line: the controls with the field between
     /// them. It opens into the field over a row of controls when it is
@@ -31,7 +32,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
 
     var body: some View {
         ComposerLayout(compact: compact, singleRow: singleRow) {
-            TextField(placeholder, text: $text, axis: .vertical)
+            TextField(placeholder, text: $text, selection: selection, axis: .vertical)
                 .lineLimit(compact ? 1 ... 1 : shownLines)
                 .focused(focused)
                 .accessibilityIdentifier("composer")

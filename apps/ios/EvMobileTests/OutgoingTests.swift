@@ -80,6 +80,56 @@ func recordedInput(_ id: String, seq: UInt64) throws -> EvClient.StreamElement {
     return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
 }
 
+private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.StreamElement {
+    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"planning","planning":{"enabled":\#(enabled)}}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
+@MainActor
+@Test func planningConfirmationNeedsCurrentFeedAndReceipt() throws {
+    let model = session(Receipts())
+    let receipt = SessionModel.PlanningReceipt(lineage: "one", sequence: 2)
+    model.receive(.named("one"))
+    model.receive(try planningFrame(true, seq: 1))
+    model.receive(liveFrame())
+    #expect(!model.confirmsPlanning(receipt))
+    model.receive(try planningFrame(true, seq: 2))
+    #expect(model.confirmsPlanning(receipt))
+    model.receive(.disconnected)
+    #expect(!model.confirmsPlanning(receipt))
+    model.receive(liveFrame())
+    #expect(model.confirmsPlanning(receipt))
+    model.receive(.reset)
+    model.receive(.named("two"))
+    model.receive(try planningFrame(true, seq: 3))
+    model.receive(liveFrame())
+    #expect(!model.confirmsPlanning(receipt))
+}
+
+@MainActor
+@Test func planningOutgoingRechecksBeforeDispatchAndRetry() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.receive(.named("one"))
+    model.receive(try planningFrame(true, seq: 1))
+    model.receive(liveFrame())
+    let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
+    #expect(model.confirmsPlanning(proof))
+    let id = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
+    model.receive(try planningFrame(false, seq: 2))
+    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    let blocked = try #require(model.outgoing.first)
+    #expect(blocked.rejected)
+    #expect(receipts.posted.isEmpty)
+    model.retry(blocked)
+    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
+    #expect(receipts.posted.isEmpty)
+    let restored = try #require(model.takeBack(blocked))
+    #expect(restored.id == id)
+    #expect(restored.text == "plan this")
+    #expect(restored.planningReceipt == proof)
+}
+
 @MainActor
 func userRows(_ model: SessionModel) -> [String] {
     model.blocks.compactMap {

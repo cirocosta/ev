@@ -373,6 +373,9 @@ pub struct Accepted {
     /// `project.move` samples the mark under the manager's session lock;
     /// on replay it need not equal the original association sequence.
     pub seq: u64,
+    /// Journal that accepted `planning.set`, sampled with `seq` under the owner lock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<String>,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.
     #[serde(skip_serializing_if = "Option::is_none")]

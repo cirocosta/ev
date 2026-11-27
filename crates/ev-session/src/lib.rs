@@ -2489,6 +2489,10 @@ impl Session {
         Ok(owner.controller != client)
     }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
+        self.planning_receipt(client, enabled).map(|_| ())
+    }
+
+    pub fn planning_receipt(&self, client: &str, enabled: bool) -> Result<(u64, String)> {
         self.verify_workspace()?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -2509,7 +2513,7 @@ impl Session {
             .as_ref()
             .is_some_and(|mode| mode.enabled == enabled)
         {
-            return Ok(());
+            return Ok((owner.state.last_seq, owner.journal.lineage.clone()));
         }
         self.append(
             &mut owner,
@@ -2517,7 +2521,8 @@ impl Session {
             "planning",
             json!({"enabled":enabled,"client":client}),
             AppendClass::Normal,
-        )
+        )?;
+        Ok((owner.state.last_seq, owner.journal.lineage.clone()))
     }
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);

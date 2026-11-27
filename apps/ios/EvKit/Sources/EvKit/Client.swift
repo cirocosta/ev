@@ -295,10 +295,18 @@ public final class EvClient: Sendable {
     /// return a later sequence than the original association on replay.
     @discardableResult
     public func command(_ session: String, _ command: Command) async throws -> UInt64 {
-        struct Receipt: Decodable { var seq: UInt64? }
+        try await commandReceipt(session, command).seq ?? 0
+    }
+
+    public struct CommandReceipt: Decodable, Sendable {
+        public let seq: UInt64?
+        public let lineage: String?
+    }
+
+    private func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
         let data = try JSONEncoder().encode(command)
         let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
-        return try await send(r, as: Receipt.self).seq ?? 0
+        return try await send(r, as: CommandReceipt.self)
     }
 
     /// Takes control first when another client holds it, then runs the
@@ -316,8 +324,12 @@ public final class EvClient: Sendable {
     /// claim, as before: there a stale stop can still move control.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
+        try await commandReceiptClaiming(session, command).seq ?? 0
+    }
+
+    public func commandReceiptClaiming(_ session: String, _ command: Command) async throws -> CommandReceipt {
         do {
-            return try await self.command(session, command)
+            return try await commandReceipt(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
             if command.takesControl {
                 throw e
@@ -325,13 +337,13 @@ public final class EvClient: Sendable {
             if let (guarded, capability) = command.takingControl,
                try await info().capabilities.contains(capability)
             {
-                return try await self.command(session, guarded)
+                return try await commandReceipt(session, guarded)
             }
             if command.isDecision {
                 throw e
             }
             try await self.command(session, .claimControl)
-            return try await self.command(session, command)
+            return try await commandReceipt(session, command)
         }
     }
 
