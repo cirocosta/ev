@@ -1,3 +1,4 @@
+mod file_picker;
 mod queue_edit;
 mod resume_search;
 
