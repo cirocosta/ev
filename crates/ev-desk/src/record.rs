@@ -50,6 +50,13 @@ pub use seen::Seen;
 pub use small::{Drafts, ForkIntent, Placement};
 pub use workbench::WorkbenchFile;
 
+pub(crate) struct OpenWorkbench {
+    pub loaded: workbench::Loaded,
+    pub layout: Layout,
+    pub seen: Seen,
+    pub writer_lock: Option<std::fs::File>,
+}
+
 /// The record files under one state directory.
 #[derive(Clone, Debug)]
 pub struct Records {
@@ -71,14 +78,17 @@ impl Records {
         self
     }
 
-    pub(crate) fn open_workbench(
-        &self,
-    ) -> std::io::Result<(workbench::Loaded, Option<std::fs::File>)> {
+    pub(crate) fn open_workbench(&self) -> std::io::Result<OpenWorkbench> {
         use rustix::fs::{Mode, OFlags, open, openat};
         use std::os::unix::fs::MetadataExt;
 
         if !self.isolated {
-            return Ok((workbench::WorkbenchFile::load(&self.workbench()), None));
+            return Ok(OpenWorkbench {
+                loaded: WorkbenchFile::load(&self.workbench()),
+                layout: Layout::load(&self.layout()),
+                seen: Seen::load(&self.seen()),
+                writer_lock: None,
+            });
         }
         let path = self.workbench_directory();
         let lock = || -> std::io::Result<_> {
@@ -125,19 +135,35 @@ impl Records {
             let loaded = workbench::WorkbenchFile::load_isolated(&dir).map_err(|error| {
                 std::io::Error::new(error.kind(), format!("workbench.json: {error}"))
             })?;
-            Ok((loaded, Some(file)))
+            Ok(OpenWorkbench {
+                loaded,
+                layout: atomic::read_json_at::<Layout>(&dir, &self.layout())?
+                    .unwrap_or_default()
+                    .clamped(),
+                seen: atomic::read_json_at(&dir, &self.seen())?
+                    .unwrap_or_else(|| Seen::new(chrono::Utc::now().fixed_offset())),
+                writer_lock: Some(file),
+            })
         };
         lock().map_err(|err| std::io::Error::new(err.kind(), format!("{}: {err}", path.display())))
     }
 
     /// `view-layout.json`.
     pub fn layout(&self) -> PathBuf {
-        self.state.join("view-layout.json")
+        self.viewer_state_record("view-layout.json")
     }
 
     /// `view-seen.json`.
     pub fn seen(&self) -> PathBuf {
-        self.state.join("view-seen.json")
+        self.viewer_state_record("view-seen.json")
+    }
+
+    fn viewer_state_record(&self, name: &str) -> PathBuf {
+        if self.isolated {
+            self.workbench_directory().join(name)
+        } else {
+            self.state.join(name)
+        }
     }
 
     /// `view-placement.json`.
