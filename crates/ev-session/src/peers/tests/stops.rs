@@ -1019,25 +1019,30 @@ fn repaired_remote_start_is_refilled_without_resubmission() {
 }
 
 #[test]
-fn accepted_launch_retries_after_worker_start_failure_without_enqueue() {
+fn accepted_launch_retries_after_consecutive_spawn_failures_without_enqueue() {
     let (failed, failure) = std::sync::mpsc::channel();
     let (entered, entry) = std::sync::mpsc::channel();
     let fixture = Fixture::with(|config| {
         config.machine = Some(Arc::new(|| "near".into()));
         config.remote_children = Some(Arc::new(crate::RemotePool::new(
             Arc::new(move |route| {
-                entered.send(route.to_owned()).unwrap();
+                entered.send((route.to_owned(), Instant::now())).unwrap();
                 Err(SessionError::unavailable("fixture offline"))
             }),
             Arc::new(|_| Ok(json!([]))),
         )));
     });
     let parent = fixture.session("root", &new_id(), None);
+    fixture.manager.launches.fail_next_spawn(failed.clone());
     fixture.manager.launches.fail_next_spawn(failed);
     let result = delegate(&parent, "retry", json!({"task":"wait","machine":"far"}));
     assert!(!result.failed, "{}", result.text);
-    failure.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
+    let first = failure.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second = failure.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(second.duration_since(first) >= Duration::from_millis(100));
+    let (route, resolved) = entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(route, "far");
+    assert!(resolved.duration_since(second) >= Duration::from_millis(100));
     wait(|| fixture.manager.launches.counts() == (0, 0));
     fixture.manager.shutdown().unwrap();
 }

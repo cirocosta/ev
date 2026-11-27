@@ -1490,6 +1490,7 @@ pub struct Session {
     observer_cancel: Arc<Signal>,
     recovered_remote_stops: Mutex<std::collections::HashSet<String>>,
     remote_refill: AtomicBool,
+    remote_retry: Mutex<Option<Instant>>,
     /// Listing row version, including watcher membership changes.
     summary_version: AtomicU64,
     /// Version of the cached state, independent of watcher membership.
@@ -1735,6 +1736,7 @@ impl Session {
             observer_cancel: Arc::default(),
             recovered_remote_stops: Mutex::default(),
             remote_refill: AtomicBool::new(false),
+            remote_retry: Mutex::default(),
             summary_version: AtomicU64::new(0),
             state_version: AtomicU64::new(0),
             #[cfg(feature = "test-support")]

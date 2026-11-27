@@ -80,16 +80,44 @@ impl Manager {
                         offset = offset.wrapping_add(1);
                     }
                     drop(manager);
-                    let mut failed = false;
+                    let mut retry = None::<Instant>;
+                    let mut deferred = |session: &Session, delay: bool| {
+                        let mut deadline = lock(&session.remote_retry);
+                        let now = Instant::now();
+                        if delay {
+                            *deadline = Some(now + Duration::from_millis(100));
+                        }
+                        if let Some(at) = *deadline
+                            && at > now
+                        {
+                            retry = Some(retry.map_or(at, |old| old.min(at)));
+                            true
+                        } else {
+                            *deadline = None;
+                            false
+                        }
+                    };
                     let mut jobs = std::mem::take(&mut *lock(&launches.ready));
                     for session in sessions {
-                        failed |= session.refill_remote_launches(&launches, &mut jobs);
+                        if !deferred(&session, false)
+                            && session.refill_remote_launches(&launches, &mut jobs)
+                        {
+                            deferred(&session, true);
+                        }
                     }
                     let mut waiting = Vec::new();
                     for job in jobs {
                         let Some(session) = job.session.upgrade() else {
                             continue;
                         };
+                        if deferred(&session, false) {
+                            if job.claim.waiting() {
+                                waiting.push(job);
+                            } else {
+                                session.remote_refill.store(true, Ordering::Release);
+                            }
+                            continue;
+                        }
                         let valid = match session.inner.try_lock() {
                             Ok(owner) => Some(
                                 !owner.ending()
@@ -109,7 +137,7 @@ impl Manager {
                                 } else {
                                     session.remote_refill.store(true, Ordering::Release);
                                 }
-                                failed = true;
+                                deferred(&session, true);
                             }
                             continue;
                         }
@@ -120,7 +148,7 @@ impl Manager {
                             .is_err()
                         {
                             session.remote_refill.store(true, Ordering::Release);
-                            failed = true;
+                            deferred(&session, true);
                         }
                     }
                     {
@@ -130,7 +158,10 @@ impl Manager {
                             *ready = waiting;
                         }
                     }
-                    launches.wait(generation, failed.then_some(Duration::from_millis(100)));
+                    launches.wait(
+                        generation,
+                        retry.map(|at| at.saturating_duration_since(Instant::now())),
+                    );
                 }
             })?;
         *started = true;

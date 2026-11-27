@@ -40,7 +40,7 @@ pub(crate) struct Launches {
     pub(super) started: Mutex<bool>,
     pub(super) ready: Mutex<Vec<Job>>,
     #[cfg(test)]
-    spawn_failure: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    spawn_failure: Mutex<Vec<std::sync::mpsc::Sender<std::time::Instant>>>,
 }
 
 pub(super) struct Job {
@@ -134,15 +134,15 @@ impl Launches {
     }
 
     #[cfg(test)]
-    pub(crate) fn fail_next_spawn(&self, failed: std::sync::mpsc::Sender<()>) {
-        *lock(&self.spawn_failure) = Some(failed);
+    pub(crate) fn fail_next_spawn(&self, failed: std::sync::mpsc::Sender<std::time::Instant>) {
+        lock(&self.spawn_failure).push(failed);
     }
 
     pub(super) fn spawn(&self, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
         #[cfg(test)]
-        if let Some(failed) = lock(&self.spawn_failure).take() {
+        if let Some(failed) = lock(&self.spawn_failure).pop() {
             drop(work);
-            let _ = failed.send(());
+            let _ = failed.send(std::time::Instant::now());
             return Err(std::io::Error::other(
                 "injected remote worker startup failure",
             ));
