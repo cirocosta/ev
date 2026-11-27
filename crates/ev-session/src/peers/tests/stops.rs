@@ -969,6 +969,16 @@ fn durable_launch_overflow_refills_after_restart() {
         }),
         Arc::new(|_| Ok(json!([]))),
     )));
+    crate::delegation::FAIL_REFILL_START.set(true);
+    let error = Manager::open(restarted.clone())
+        .err()
+        .expect("coordinator failure must surface");
+    assert!(
+        error
+            .to_string()
+            .contains("injected coordinator startup failure")
+    );
+    assert!(entry.try_recv().is_err());
     let manager = Manager::open(restarted).unwrap();
     let parent = manager.get(&id).unwrap();
     for _ in 0..2 {
@@ -1050,11 +1060,16 @@ fn accepted_launch_retries_after_consecutive_spawn_failures_without_enqueue() {
 #[test]
 fn held_recovered_launch_remains_charged_after_stop_and_shutdown() {
     for shutdown_before_release in [false, true] {
-        stop_held_recovered_launch(shutdown_before_release);
+        stop_held_recovered_launch(shutdown_before_release, true);
     }
 }
 
-fn stop_held_recovered_launch(shutdown_before_release: bool) {
+#[test]
+fn manager_shutdown_fences_held_resolver_without_child_stop() {
+    stop_held_recovered_launch(true, false);
+}
+
+fn stop_held_recovered_launch(shutdown_before_release: bool, stop_child: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1073,14 +1088,43 @@ fn stop_held_recovered_launch(shutdown_before_release: bool) {
         )));
     });
     let parent = fixture.session("root", &new_id(), None);
-    let child = admitted_remote_fixture(&parent, true);
-    parent.resume_delegations();
+    let child = if stop_child {
+        let child = admitted_remote_fixture(&parent, true);
+        parent.resume_delegations();
+        child
+    } else {
+        assert!(!delegate(&parent, "shutdown", json!({"task":"wait","machine":"far"})).failed);
+        ev_protocol::child_id(&id_of(&parent), "shutdown")
+    };
     assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
-    let result = parent
-        .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
-        .unwrap();
-    assert!(result.text.contains("cancelled before remote dispatch"));
-    assert_eq!(status_of(&parent, &child), "interrupted");
+    if stop_child {
+        let result = parent
+            .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+            .unwrap();
+        assert!(result.text.contains("cancelled before remote dispatch"));
+        assert_eq!(status_of(&parent, &child), "interrupted");
+    } else {
+        // hold session cancellation behind the manager's launch fence.
+        fixture.manager.launches.stop();
+        assert!(!parent.observer_cancel.is_set());
+        release.send(()).unwrap();
+        wait(|| fixture.manager.launches.counts() == (0, 0));
+        let owner = lock(&parent.inner);
+        assert!(owner.state.view.subagent_budget.reservations.is_empty());
+        let delegation = &owner.state.view.delegations()[0];
+        assert!(!delegation.remote_reservation_ready);
+        assert_eq!(
+            delegation.remote_launch,
+            Some(ev_protocol::RemoteLaunch::Pending)
+        );
+        drop(owner);
+        fixture.manager.shutdown().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        return;
+    }
     assert_eq!(fixture.manager.launches.counts(), (1, 0));
     if shutdown_before_release {
         fixture.manager.shutdown().unwrap();

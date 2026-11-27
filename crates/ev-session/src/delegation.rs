@@ -57,11 +57,20 @@ pub(crate) const SCOPE_EXCLUDES: &str = "Leave these alone:";
 /// child is asked to repeat it.
 pub(crate) const SCOPE_REPORT: &str = "Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.";
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_REFILL_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Manager {
     pub(crate) fn start_remote_launches(&self) -> Result<()> {
         let mut started = lock(&self.launches.started);
         if *started {
             return Ok(());
+        }
+        #[cfg(test)]
+        if FAIL_REFILL_START.replace(false) {
+            return Err(std::io::Error::other("injected coordinator startup failure").into());
         }
         let manager = Arc::downgrade(&self.0);
         let launches = self.launches.clone();
