@@ -251,7 +251,14 @@ impl Desk {
         self.cx.waker.wake();
     }
 
-    pub(crate) fn voice_meter_woke(&self) -> bool {
+    pub(crate) fn wake_voice(&mut self) -> bool {
+        let changed = self.sync_voice();
+        #[cfg(target_os = "macos")]
+        self.handle_voice_menu();
+        changed || self.voice_meter_woke()
+    }
+
+    fn voice_meter_woke(&self) -> bool {
         if !self.window_active || self.covered() {
             return false;
         }
@@ -355,67 +362,15 @@ impl Desk {
                 if self.tabs.get(at).unwrap().data.slot().load().closed {
                     return;
                 }
-                if here && attached(state.phase) {
-                    if matches!(
-                        state.phase,
-                        Phase::Speaking | Phase::Muted | Phase::Listening
-                    ) {
-                        self.consume_voice_draft(key, draft);
-                    }
-                    return;
-                }
-                let moving = attached(state.phase);
-                let confirmed = action == Act::Confirm
-                    && self
-                        .voice_ui
-                        .prompt
-                        .as_ref()
-                        .is_some_and(|p| p.start.key == *key && p.attempt == state.attempt);
-                if action == Act::Confirm && !confirmed {
-                    return;
-                }
-                if !confirmed && (moving || !self.voice_ui.explained) {
-                    let name = self.voice_name(key);
-                    let text = if let Some(old) = state.key.as_ref().filter(|_| moving) {
-                        format!(
-                            "End Live Voice in {} and start in {name}?",
-                            self.voice_name(old)
-                        )
-                    } else {
-                        format!(
-                            "Start Live Voice in {name}? This Mac sends microphone audio to {}, which relays it to Codex. Final voice lines are saved in this session.",
-                            key.machine
-                        )
-                    };
-                    self.voice_ui.prompt = Some(Prompt {
-                        start: Start {
-                            key: key.clone(),
-                            shown,
-                            draft,
-                        },
-                        attempt: state.attempt,
-                        text,
-                    });
-                    return;
-                }
-                let start = self
-                    .voice_ui
-                    .prompt
-                    .take()
-                    .filter(|p| confirmed && p.start.key == *key)
-                    .map(|p| p.start)
-                    .unwrap_or_else(|| Start {
+                self.request_voice(
+                    Start {
                         key: key.clone(),
                         shown,
                         draft,
-                    });
-                self.voice_ui.explained = true;
-                if moving {
-                    self.voice_ui.next = Some(start);
-                    self.voice.end();
-                } else {
-                    self.start_voice(start, rejoin_muted(&state, key));
-                }
+                    },
+                    &state,
+                    action == Act::Confirm,
+                );
                 return;
             }
             Act::Cancel => {
@@ -454,12 +409,67 @@ impl Desk {
         });
     }
 
+    fn request_voice(&mut self, start: Start, state: &State, confirm: bool) {
+        let moving = attached(state.phase);
+        if moving && state.key.as_ref() == Some(&start.key) {
+            if matches!(
+                state.phase,
+                Phase::Speaking | Phase::Muted | Phase::Listening
+            ) {
+                self.consume_voice_draft(&start.key, start.draft);
+            }
+            return;
+        }
+        let start = if confirm {
+            let Some(prompt) = self
+                .voice_ui
+                .prompt
+                .take()
+                .filter(|p| p.start.key == start.key && p.attempt == state.attempt)
+            else {
+                return;
+            };
+            prompt.start
+        } else {
+            if moving || !self.voice_ui.explained {
+                let name = self.voice_name(&start.key);
+                let text = if let Some(old) = state.key.as_ref().filter(|_| moving) {
+                    format!(
+                        "End Live Voice in {} and start in {name}?",
+                        self.voice_name(old)
+                    )
+                } else {
+                    format!(
+                        "Start Live Voice in {name}? This Mac sends microphone audio to {}, which relays it to Codex. Final voice lines are saved in this session.",
+                        start.key.machine
+                    )
+                };
+                self.voice_ui.prompt = Some(Prompt {
+                    start,
+                    attempt: state.attempt,
+                    text,
+                });
+                return;
+            }
+            self.voice_ui.prompt = None;
+            start
+        };
+        self.voice_ui.explained = true;
+        if moving {
+            self.voice_ui.next = Some(start);
+            self.voice.end();
+        } else {
+            let muted = rejoin_muted(state, &start.key);
+            self.start_voice(start, muted);
+        }
+    }
+
     fn start_voice(&mut self, start: Start, muted: bool) {
         let Start { key, shown, draft } = start;
         let wake = self.cx.waker.clone();
         self.voice
             .start(self.wiring.hub(), key.clone(), &shown, muted, move || {
-                wake.wake()
+                wake.wake();
             });
         self.voice_ui.receipt = draft.map(|draft| Receipt {
             key,

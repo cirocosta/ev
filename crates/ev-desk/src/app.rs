@@ -2075,9 +2075,7 @@ impl App for Desk {
 
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
-        let voice_changed = self.sync_voice();
-        #[cfg(target_os = "macos")]
-        self.handle_voice_menu();
+        let voice_changed = self.wake_voice();
         let expanded = self.observe_expansion();
         let canvas_image = self.canvas.as_mut().is_some_and(|canvas| {
             let photo = canvas.sync_photo(&self.pictures);
@@ -2133,7 +2131,7 @@ impl App for Desk {
                 why = Some(name);
             }
         };
-        note(voice_changed || self.voice_meter_woke(), "voice");
+        note(voice_changed, "voice");
         note(self.again, "changed");
         note(expanded, "expanded-diagram");
         note(canvas_image, "canvas-image");
