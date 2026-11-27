@@ -3,6 +3,7 @@
 //! then drop or hold its reply. Every test here is fixture evidence.
 use super::*;
 
+mod formal_review;
 mod labels;
 mod review_comment;
 mod warm;

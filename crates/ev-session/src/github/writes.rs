@@ -43,6 +43,10 @@ pub struct OperationRequest {
     /// `review_comment.reply`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_login: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_id: Option<u64>,
@@ -119,6 +123,8 @@ struct Record {
     /// and token it was submitted under: the write is sent, and looked
     /// for, only under the same.
     login: String,
+    #[serde(default)]
+    review_user_id: u64,
     credential: String,
     client: String,
     phase: Phase,
@@ -171,7 +177,10 @@ impl OperationRequest {
     fn uses_startup_admission(&self) -> bool {
         self.explicit_labels()
             || self.labeled_create()
-            || self.kind == "review_thread.set_resolution"
+            || matches!(
+                self.kind.as_str(),
+                "review_thread.set_resolution" | "review.create"
+            )
     }
 
     fn explicit_labels(&self) -> bool {
@@ -253,6 +262,7 @@ impl Service {
                 request,
                 fingerprint,
                 login: access.login.clone(),
+                review_user_id: 0,
                 credential: access.credential.clone(),
                 client: client.into(),
                 phase: Phase::Queued,
@@ -533,11 +543,16 @@ impl Service {
                         );
                         return self.reject(record, &error).await;
                     }
+                    if record.request.kind == "review.create" {
+                        if let Err(error) = self.prepare_review(&access, &mut record).await {
+                            return self.reject(record, &error).await;
+                        }
+                    }
                     record.phase = Phase::Claimed;
                     record.claimed = now();
                     // the claim is durable before anything leaves.
                     self.save(&record).await?;
-                    match self.dispatch(&access, &record.request).await {
+                    match self.dispatch(&access, &record).await {
                         Outcome::Applied(receipt) => {
                             record.phase = Phase::Applied;
                             record.receipt = receipt;
@@ -884,9 +899,50 @@ impl Service {
         }
     }
 
+    async fn prepare_review(&self, access: &Access, record: &mut Record) -> Result<()> {
+        record.review_user_id = self
+            .request(&access.settings, Method::GET, "/user", &[], None)
+            .await
+            .ok()
+            .filter(|answer| answer.status.is_success())
+            .filter(|answer| {
+                record
+                    .request
+                    .review_login
+                    .as_ref()
+                    .is_some_and(|login| text(&answer.body, "login").eq_ignore_ascii_case(login))
+            })
+            .and_then(|answer| answer.body["id"].as_u64())
+            .filter(|id| *id > 0)
+            .ok_or_else(|| {
+                SessionError::unavailable("could not verify the GitHub account; nothing was sent")
+            })?;
+        let number = record.request.number.unwrap_or_default();
+        let path = format!("/pulls/{number}");
+        let pull = self.get(access, &path, &[], "pull request").await?;
+        if positive_number(&pull.body) != Some(number)
+            || !text(&pull.body["base"]["repo"], "full_name")
+                .eq_ignore_ascii_case(&record.repository)
+        {
+            return Err(SessionError::unavailable(
+                "could not verify the GitHub pull request; nothing was sent",
+            ));
+        }
+        let head = text(&pull.body["head"], "sha");
+        if text(&pull.body, "state") != "open" || Some(head) != record.request.commit_id.as_deref()
+        {
+            record.current = json!({"head_sha": head});
+            return Err(SessionError::conflict(
+                "pull request is closed or its reviewed head changed; nothing was sent",
+            ));
+        }
+        Ok(())
+    }
+
     /// The one request of a write. It is never repeated here: a reply that
     /// does not arrive leaves the outcome unknown.
-    async fn dispatch(&self, access: &Access, request: &OperationRequest) -> Outcome {
+    async fn dispatch(&self, access: &Access, record: &Record) -> Outcome {
+        let request = &record.request;
         if request.kind == "review_thread.set_resolution" {
             return self.dispatch_thread(access, request).await;
         }
@@ -907,6 +963,15 @@ impl Service {
             Err(Transport::Lost(message)) => Outcome::Unknown(format!(
                 "the reply from GitHub was lost ({message}); the write may have been applied"
             )),
+            Ok(answer) if request.kind == "review.create" => match answer.status.as_u16() {
+                200 if review_matches(access, record, &answer.body).is_some() => {
+                    Outcome::Applied(review_receipt(record, &answer.body))
+                }
+                403 | 422 if answer.body["message"].is_string() => {
+                    Outcome::Rejected(refusal(&answer, "the review"))
+                }
+                _ => Outcome::Unknown("GitHub did not return a verified review receipt".into()),
+            },
             Ok(answer) if answer.status.is_success() => {
                 if request.labeled_create() && positive_number(&answer.body).is_none() {
                     Outcome::Unknown("GitHub did not return a usable pull request number".into())
@@ -935,6 +1000,41 @@ impl Service {
             let desired = request.resolved?;
             let target = self.review_thread(&access, request).await.ok()?;
             return (target["isResolved"] == desired).then(|| thread_receipt(request, desired));
+        }
+        if request.kind == "review.create" {
+            let path = format!("/pulls/{}/reviews", request.number?);
+            let mut found = None;
+            let mut last = None;
+            let mut page = 1;
+            for _ in 0..RECONCILE_PAGES {
+                let query = [("per_page", "100".into()), ("page", page.to_string())];
+                let answer = self.get(&access, &path, &query, "reviews").await.ok()?;
+                for row in answer.body.as_array()? {
+                    if let Some(id) = review_matches(&access, record, row) {
+                        match found {
+                            Some((prior, _)) if prior != id => return None,
+                            Some(_) => (),
+                            None => found = Some((id, row.clone())),
+                        }
+                    }
+                }
+                let (next, reported_last) = review_pages(&answer.headers).ok()?;
+                if let (Some(prior), Some(reported)) = (last, reported_last)
+                    && prior != reported
+                {
+                    return None;
+                }
+                last = reported_last.or(last);
+                if last.is_some_and(|end| end < page || (end > page) != next.is_some()) {
+                    return None;
+                }
+                match next {
+                    Some(next) if next == page + 1 => page = next,
+                    Some(_) => return None,
+                    None => return found.map(|(_, row)| review_receipt(record, &row)),
+                }
+            }
+            return None;
         }
         let since = chrono::DateTime::parse_from_rfc3339(&record.claimed)
             .ok()
@@ -1092,6 +1192,74 @@ fn definitive(answer: &Answer) -> bool {
 }
 
 /// What GitHub accepted, kept even if the item is edited again later.
+fn review_state(event: Option<&str>) -> Option<&'static str> {
+    match event? {
+        "COMMENT" => Some("COMMENTED"),
+        "APPROVE" => Some("APPROVED"),
+        "REQUEST_CHANGES" => Some("CHANGES_REQUESTED"),
+        _ => None,
+    }
+}
+
+fn review_pages(
+    headers: &reqwest::header::HeaderMap,
+) -> std::result::Result<(Option<u32>, Option<u32>), ()> {
+    let mut next = None;
+    let mut last = None;
+    for header in headers.get_all("link") {
+        for part in header.to_str().map_err(|_| ())?.split(',') {
+            let (target, relation) = part
+                .trim()
+                .strip_prefix('<')
+                .ok_or(())?
+                .split_once('>')
+                .ok_or(())?;
+            let url = reqwest::Url::parse(target).map_err(|_| ())?;
+            let destination = match relation.trim() {
+                "; rel=\"next\"" => &mut next,
+                "; rel=\"last\"" => &mut last,
+                "; rel=\"prev\"" | "; rel=\"first\"" => continue,
+                _ => return Err(()),
+            };
+            let mut pages = url.query_pairs().filter(|(key, _)| key == "page");
+            let page = pages.next().ok_or(())?.1.parse::<u32>().map_err(|_| ())?;
+            if page == 0 || pages.next().is_some() || destination.replace(page).is_some() {
+                return Err(());
+            }
+        }
+    }
+    Ok((next, last))
+}
+
+fn review_receipt(record: &Record, row: &Value) -> Value {
+    let mut receipt = super::review(row);
+    receipt["number"] = json!(record.request.number);
+    receipt["repository"] = json!(record.repository);
+    receipt["user_id"] = row["user"]["id"].clone();
+    receipt
+}
+
+fn review_matches(access: &Access, record: &Record, row: &Value) -> Option<u64> {
+    let id = row["id"].as_u64().filter(|id| *id > 0)?;
+    let target = reqwest::Url::parse(text(row, "pull_request_url")).ok()?;
+    let expected = reqwest::Url::parse(&format!(
+        "{}{}",
+        access.settings.api_url.trim_end_matches('/'),
+        access.repo_path(&format!("/pulls/{}", record.request.number?))
+    ))
+    .ok()?;
+    (target.origin() == expected.origin()
+        && target.path().eq_ignore_ascii_case(expected.path())
+        && target.query().is_none()
+        && target.fragment().is_none()
+        && record.review_user_id > 0
+        && row["user"]["id"].as_u64() == Some(record.review_user_id)
+        && row["commit_id"].as_str() == record.request.commit_id.as_deref()
+        && row["state"].as_str() == review_state(record.request.event.as_deref())
+        && super::review_wrapper(text(row, "body")).is_some_and(|(id, _)| id == record.request.id))
+    .then_some(id)
+}
+
 fn receipt(body: &Value) -> Value {
     json!({
         "id": body["id"],
@@ -1119,6 +1287,19 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
     let number = request.number.unwrap_or_default();
     let comment = request.comment_id.unwrap_or_default();
     let (method, path) = match request.kind.as_str() {
+        "review.create" => {
+            put(
+                "body",
+                Some(json!(format!(
+                    "{}\n\n{}",
+                    marker(&request.id),
+                    request.body.as_deref().unwrap_or_default()
+                ))),
+            );
+            put("commit_id", request.commit_id.clone().map(Value::from));
+            put("event", request.event.clone().map(Value::from));
+            (Method::POST, format!("/pulls/{number}/reviews"))
+        }
         "comment.create" => {
             put("body", Some(json!(marked(&request.body))));
             (Method::POST, format!("/issues/{number}/comments"))
@@ -1254,6 +1435,10 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         }
         "comment.create" => (&["number", "body"], &["number", "body"]),
         "comment.update" => (&["comment_id", "body", "expect"], &["comment_id", "body"]),
+        "review.create" => (
+            &["number", "commit_id", "event", "body", "review_login"],
+            &["number", "commit_id", "event", "review_login"],
+        ),
         "review_comment.create" => {
             let anchor = &["number", "body", "path", "side", "line", "commit_id"];
             (anchor, anchor)
@@ -1268,6 +1453,12 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         }
         _ => return Err(SessionError::invalid("unknown write kind")),
     };
+    if r.kind == "review.create"
+        && r.event.as_deref() != Some("APPROVE")
+        && r.body.as_deref().is_none_or(|body| body.trim().is_empty())
+    {
+        return Err(SessionError::invalid("a review summary is required"));
+    }
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
     let fields = [
         (
@@ -1291,7 +1482,21 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         ),
         ("resolved", r.resolved.is_some(), r.resolved.is_some()),
         ("title", r.title.is_some(), filled(&r.title)),
-        ("body", r.body.is_some(), filled(&r.body)),
+        (
+            "body",
+            r.body.is_some(),
+            filled(&r.body) || r.event.as_deref() == Some("APPROVE"),
+        ),
+        (
+            "event",
+            r.event.is_some(),
+            review_state(r.event.as_deref()).is_some(),
+        ),
+        (
+            "review_login",
+            r.review_login.is_some(),
+            filled(&r.review_login),
+        ),
         ("state", r.state.is_some(), r.state.is_some()),
         ("head", r.head.is_some(), filled(&r.head)),
         ("base", r.base.is_some(), filled(&r.base)),
@@ -1396,6 +1601,38 @@ mod tests {
         assert!(sent.starts_with("hello\n\n"));
         assert!(sent.ends_with(&marker(&id)));
         assert_eq!(super::super::strip_marker(sent), "hello");
+    }
+
+    #[test]
+    fn formal_review_wrapper_preserves_blank_and_open_fences() {
+        let sha = "a".repeat(40);
+        for summary in [
+            "",
+            "```rust\nfn unfinished() {",
+            "summary\n\n<!-- ev-operation:keep -->",
+        ] {
+            let request = OperationRequest {
+                id: "b".repeat(32),
+                kind: "review.create".into(),
+                number: Some(7),
+                commit_id: Some(sha.clone()),
+                event: Some("APPROVE".into()),
+                review_login: Some("reviewer".into()),
+                body: Some(summary.into()),
+                ..OperationRequest::default()
+            };
+            assert!(validate(&request).is_ok());
+            let (method, path, payload) = upstream(&request);
+            assert_eq!((method, path.as_str()), (Method::POST, "/pulls/7/reviews"));
+            assert_eq!(payload["commit_id"], sha);
+            assert_eq!(payload["event"], "APPROVE");
+            assert_eq!(
+                payload["body"],
+                format!("{}\n\n{summary}", marker(&request.id))
+            );
+            assert_eq!(super::super::review(&payload)["body"], summary);
+            assert!(payload.get("comments").is_none());
+        }
     }
 
     #[test]

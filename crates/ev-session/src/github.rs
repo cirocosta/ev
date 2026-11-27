@@ -1067,7 +1067,7 @@ fn review(value: &Value) -> Value {
         "id": value["id"],
         "author": user(&value["user"]),
         "state": value["state"],
-        "body": text(value, "body"),
+        "body": strip_review_wrapper(text(value, "body")),
         "preview_revision": preview_revision(value),
         "commit_id": value["commit_id"],
         "submitted_at": value["submitted_at"],
@@ -1084,6 +1084,26 @@ pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(crate) fn marker(id: &str) -> String {
     format!("<!-- ev-operation:{id} -->")
 }
+fn review_wrapper(body: &str) -> Option<(&str, &str)> {
+    let (line, summary) = body
+        .split_once("\r\n\r\n")
+        .filter(|(line, _)| !line.contains('\n'))
+        .or_else(|| body.split_once("\n\n"))
+        .unwrap_or((body, ""));
+    let id = line
+        .strip_prefix("<!-- ev-operation:")?
+        .strip_suffix(" -->")?;
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some((id, summary))
+}
+
+fn strip_review_wrapper(body: &str) -> &str {
+    review_wrapper(body).map_or(body, |(_, summary)| summary)
+}
+
 pub(crate) fn strip_marker(body: &str) -> String {
     let Some(start) = body.rfind("<!-- ev-operation:") else {
         return body.to_owned();
