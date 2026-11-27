@@ -12,6 +12,7 @@ struct PullChangesPage: View {
     let repository: GitHub.Repository
     let number: Int
     @State private var model: PullChangesModel
+    @Environment(\.githubCapabilities) private var capabilities
     @State private var folded: Set<String> = []
     /// A new comment or a thread reply, being written.
     @State private var writing: CommentSheet?
@@ -71,6 +72,8 @@ struct PullChangesPage: View {
                                     file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
                                     reply: reply(to:), resolution: resolution(for:),
+                                    gitHub: GitHubMarkdown(address: nil, repository: repository, kind: .pull,
+                                                           number: number, imagePreviews: capabilities.contains(.imagePreviews) ? client : nil),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
@@ -362,6 +365,7 @@ struct DiffFileBody: View {
     var comment: ((Diff.Row) -> Void)?
     var reply: ((Int) -> Void)?
     var resolution: ((PullChangesModel.ThreadPreview) -> ThreadResolutionControl?)?
+    var gitHub: GitHubMarkdown?
     /// The id of the row chosen in this file, if one is.
     var chosen: Int?
     /// Chooses a line by tap; nil while lines are not being chosen.
@@ -383,7 +387,7 @@ struct DiffFileBody: View {
                     chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
                 )
                 ForEach(threads(at: row)) { thread in
-                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } }, resolution: resolution?(thread))
+                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } }, resolution: resolution?(thread), gitHub: gitHub)
                 }
             }
         } else {
@@ -531,6 +535,7 @@ struct DiffThread: View {
     let thread: PullChangesModel.ThreadPreview
     var reply: (() -> Void)?
     var resolution: ThreadResolutionControl?
+    var gitHub: GitHubMarkdown?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -585,10 +590,16 @@ struct DiffThread: View {
             Text(comment.author)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.ink)
-            Text(comment.text)
-                .font(.footnote)
-                .foregroundStyle(Theme.ink)
-                .lineLimit(4)
+            if let gitHub {
+                gitHub.photos("", source: .init(.inline, id: comment.id), excerpt: comment.text) {
+                    GitHubPhotoProse(text: comment.text)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(4)
+                }
+            } else {
+                Text(MarkdownText.imageLinks(comment.text)).font(.footnote).lineLimit(4)
+            }
         }
     }
 }

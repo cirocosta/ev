@@ -5,6 +5,7 @@ struct GitHubDisclosureRow: View {
     let source: String
     let initiallyExpanded: Bool
     let gitHub: GitHubMarkdown
+    @Environment(\.githubPhotoRendering) private var photos
     @State private var manualExpansion: Bool?
     @State private var prepared: Preparation?
 
@@ -41,8 +42,17 @@ struct GitHubDisclosureRow: View {
         return Group {
             // Keep nested disclosure views mounted until the new source is ready.
             if let prepared, prepared.page == request.page {
-                MarkdownText(source: prepared.source, gitHub: gitHub)
-                    .padding(.top, Space.close)
+                Group {
+                    if prepared == request, let photos {
+                        gitHub.photos(prepared.source, source: photos.target) {
+                            MarkdownText(source: prepared.source, gitHub: gitHub)
+                        }
+                    } else {
+                        MarkdownText(source: prepared.source, gitHub: gitHub)
+                            .environment(\.githubPhotoRendering, nil)
+                    }
+                }
+                .padding(.top, Space.close)
             } else {
                 Color.clear.frame(height: 0).accessibilityHidden(true)
             }

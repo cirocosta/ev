@@ -32,6 +32,13 @@ struct GitHubDescription {
         var expanded: Bool?
     }
 
+    static func expandedSources(_ rows: [Row]) -> [String] {
+        rows.compactMap { row in
+            guard row.expanded == true, case let .disclosure(_, source, _) = row.markdown.block else { return nil }
+            return source
+        }
+    }
+
     private struct Section {
         var expanded: Bool?
         var request: Request?

@@ -6,13 +6,19 @@ import Foundation
 struct GitHubMarkdown: Sendable {
     let page: URL?
     let previews: EvClient?
-    private let repository: GitHub.Repository
+    let repository: GitHub.Repository
+    let kind: GitHub.Kind
+    let number: Int
+    let imagePreviews: EvClient?
 
     init(
         address: String?, repository: GitHub.Repository, kind: GitHub.Kind, number: Int,
-        previews: EvClient? = nil
+        previews: EvClient? = nil, imagePreviews: EvClient? = nil
     ) {
         self.repository = repository
+        self.kind = kind
+        self.number = number
+        self.imagePreviews = imagePreviews
         self.previews = previews
         let segment = kind == .issue ? "issues" : "pull"
         if let url = address.flatMap({ URL(string: $0) }), Self.isWebURL(url),

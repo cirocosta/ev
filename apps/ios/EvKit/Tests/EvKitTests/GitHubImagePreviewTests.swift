@@ -1,0 +1,71 @@
+import Foundation
+import Testing
+@testable import EvKit
+
+@Test func githubPreviewRecognizesOnlyCanonicalHTMLImageTokens() throws {
+    let src = "https://github.com/user-attachments/assets/A"
+    let tag = "<img width=\"464\" height=\"120\" alt=\"image\" src=\"\(src)\" />"
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    func parts(_ source: String) throws -> [GitHubImagePart] {
+        GitHubImagePart.split(GitHubImageAsset.recognizingHTML(in: try AttributedString(markdown: source, options: options)))
+    }
+    let url = try #require(URL(string: src))
+    #expect(try parts(tag) == [.image(url, label: "image")])
+    #expect(try parts("<img src=\"\(src)\">") == [.image(url, label: "")])
+    for inert in ["`\(tag)`", "\\\(tag)", "<!-- \(tag) -->", "<img src=\"\(src)?x\">",
+                  "<img src=\"https://example.com/a\">", "<img src=\"\(src)\" onerror=\"x\">",
+                  "<img src=\"\(src)\" src=\"\(src)\">", "<img src=\"\(src)\" width=\"50%\">"] {
+        #expect(try GitHubImagePart.selectors(in: parts(inert)).isEmpty)
+    }
+}
+
+@Test func githubPreviewPreservesProseOnBothSides() throws {
+    let url = try #require(URL(string: "https://github.com/user-attachments/assets/A"))
+    let text = try AttributedString(markdown: "before ![Photo](\(url)) after")
+    let parts = GitHubImagePart.split(text)
+    guard parts.count == 3, case let .prose(before) = parts[0],
+          case let .image(destination, label) = parts[1], case let .prose(after) = parts[2] else {
+        Issue.record("Expected prose, image, prose")
+        return
+    }
+    #expect(String(before.characters) == "before ")
+    #expect(String(after.characters) == " after")
+    #expect(destination == url)
+    #expect(label == "Photo")
+}
+
+@Test func githubClosedDisclosureProducesNoPreviewSelectors() throws {
+    let source = "<details>\n<summary>Hidden</summary>\n\n![Photo](https://github.com/user-attachments/assets/A)\n\n</details>"
+    let blocks = GitHubMarkdownBlock.cached(source)
+    let parts = try GitHubImagePart.visibleProse(in: blocks).flatMap {
+        GitHubImagePart.split(try AttributedString(markdown: $0))
+    }
+    #expect(GitHubImagePart.selectors(in: parts).isEmpty)
+    guard case let .disclosure(_, child, false)? = blocks.first else {
+        Issue.record("Expected a closed disclosure")
+        return
+    }
+    let opened = try GitHubImagePart.visibleProse(in: GitHubMarkdownBlock.cached(child)).flatMap {
+        GitHubImagePart.split(try AttributedString(markdown: $0))
+    }
+    #expect(GitHubImagePart.selectors(in: opened + opened) == ["A"], "Child: \(child); parts: \(opened)")
+}
+
+@Test func githubPreviewSelectorsUseTheAttributedDiffExcerpt() throws {
+    let root = "https://github.com/user-attachments/assets/"
+    let body = (["![Shown](\(root)A)"] + Array(repeating: "context", count: 14) + ["![Hidden](\(root)B)"])
+        .joined(separator: "\n")
+    let excerpt = try #require(Excerpt.head(of: body, lines: 12, bytes: 1021))
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    let shown = try AttributedString(markdown: excerpt, options: options)
+    let full = try AttributedString(markdown: body, options: options)
+    #expect(GitHubImagePart.selectors(in: GitHubImagePart.split(shown)) == ["A"])
+    #expect(GitHubImagePart.selectors(in: GitHubImagePart.split(full)) == ["A", "B"])
+}
+
+@Test func githubPreviewSelectorsRejectNoncanonicalDestinations() throws {
+    for suffix in ["A-123", "A%2FB", "A/B", "A?query", "A#fragment", "-A"] {
+        let url = try #require(URL(string: "https://github.com/user-attachments/assets/" + suffix))
+        #expect(GitHubImageAsset.id(for: url) == (suffix == "A-123" ? suffix : nil))
+    }
+}

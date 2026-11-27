@@ -535,6 +535,33 @@ public extension EvClient {
         )
     }
 
+    /// Reads one bounded image batch from the current GitHub discussion source.
+    func githubImagePreviews(
+        _ repository: GitHub.Repository, kind: GitHub.Kind, number: Int,
+        source: GitHubImageSource, assets: [String]
+    ) async throws -> GitHubImageBatch {
+        struct Request: Encodable {
+            let pull: Bool
+            let number: Int
+            let source: GitHubImageSource.Kind
+            let sourceId: Int?
+            let assets: [String]
+
+            enum CodingKeys: String, CodingKey {
+                case pull, number, source, assets
+                case sourceId = "source_id"
+            }
+        }
+        let bytes = try JSONEncoder().encode(Request(
+            pull: kind == .pull, number: number, source: source.kind, sourceId: source.id, assets: assets
+        ))
+        let path = "/v1/github" + Self.repo(repository) + "/image-previews"
+        return try await send(
+            request(path, method: "POST", body: bytes, contentType: "application/json"),
+            as: GitHubImageBatch.self, decoder: GitHub.decoder
+        )
+    }
+
     /// Uploads image bytes and returns the repository-scoped GitHub asset.
     func githubUploadImage(_ repository: GitHub.Repository, bytes: Data) async throws -> GitHub.ImageUpload {
         let path = "/v1/github" + Self.repo(repository) + "/images"

@@ -26,7 +26,7 @@ final class PullChangesModel {
                 id = comment.id
                 author = comment.author?.login ?? "someone"
                 let excerpt = Excerpt.head(of: comment.body, lines: 12, bytes: 1021) ?? comment.body
-                text = inlineMarkdown(excerpt)
+                text = GitHubImageAsset.recognizingHTML(in: inlineMarkdown(excerpt))
             }
         }
 

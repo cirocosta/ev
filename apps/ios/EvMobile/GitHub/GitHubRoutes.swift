@@ -36,6 +36,7 @@ enum GitHubCapability: String {
     case repositoryViews = "github-repository-views-v1"
     case warmPulls = "github-warm-pulls-v1"
     case imageUploads = "github-image-uploads-v1"
+    case imagePreviews = "github-image-previews-v1"
     case issueInputs = "github-issue-input-v1"
     case mermaidPreviews = "github-mermaid-previews-v1"
     case labelSelection = "github-label-selection-v1"
