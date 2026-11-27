@@ -79,24 +79,31 @@ pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
         }
         check_handle(&binding.handle).ok()?;
         let root = stdfs::canonicalize(root).ok()?;
-        let lock = fs::open_file(
-            &root.join("locks").join(&binding.handle),
-            fs::OpenMode::ReadOnly,
-        )
-        .ok()?;
-        lock.lock_shared().ok()?;
-        let live = root.join("live").join(&binding.handle);
-        let data = live.join("data");
-        if data != binding.path {
+        if root.join("live").join(&binding.handle).join("data") != binding.path {
             return None;
         }
-        let bytes = fs::read(&live.join(METADATA), 1 << 20).ok()?;
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let dir = read | OFlags::DIRECTORY;
+        let mode = Mode::empty();
+        let root = open(&root, dir, mode).ok()?;
+        let locks = openat(&root, "locks", dir, mode).ok()?;
+        let lock = File::from(openat(&locks, binding.handle.as_str(), read, mode).ok()?);
+        fs::check_file(&lock, Path::new(&binding.handle)).ok()?;
+        // Busy is unproven for this passive check, not a reason to wait.
+        lock.try_lock_shared().ok()?;
+        let live = openat(&root, "live", dir, mode).ok()?;
+        let handle = openat(&live, binding.handle.as_str(), dir, mode).ok()?;
+        let header = File::from(openat(&handle, METADATA, read, mode).ok()?);
+        fs::check_file(&header, Path::new(METADATA)).ok()?;
+        let bytes = fs::read_from_file(header, 1 << 20).ok()?;
         let header: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let stored: CreationOwnership =
             serde_json::from_value(header.get("creation_ownership")?.clone()).ok()?;
         if &stored != binding || header["handle"].as_str()? != binding.handle {
             return None;
         }
+        let data = openat(&handle, "data", dir, mode).ok()?;
         nonce_matches(&data, &binding.generation).then_some(())
     }
     inspect(root, binding).is_some()
@@ -113,15 +120,14 @@ fn data_fd(path: &Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn nonce_matches(path: &Path, generation: &str) -> bool {
+fn nonce_matches(fd: &std::os::fd::OwnedFd, generation: &str) -> bool {
     let mut bytes = [0; 32];
-    data_fd(path)
-        .and_then(|fd| rustix::fs::fgetxattr(fd, CREATION_XATTR, &mut bytes[..]))
+    rustix::fs::fgetxattr(fd, CREATION_XATTR, &mut bytes[..])
         .is_ok_and(|len| len == bytes.len() && bytes == generation.as_bytes())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn nonce_matches(_: &Path, _: &str) -> bool {
+fn nonce_matches(_: &std::os::fd::OwnedFd, _: &str) -> bool {
     false
 }
 

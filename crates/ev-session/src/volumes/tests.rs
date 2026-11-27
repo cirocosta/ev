@@ -72,6 +72,23 @@ fn creation_ownership_survives_reopening_a_non_git_workspace() {
         .create(&id, &json!([{"name":"plain","directory":input}]))
         .unwrap();
     assert!(fixture.manager.confirms_volume_creation(&session));
+    let mut info = session.event(1).unwrap()["session"].clone();
+    let mut ready = session
+        .events()
+        .into_iter()
+        .find(|event| event["type"] == "workspace_ready")
+        .unwrap()["workspace_ready"]
+        .clone();
+    let binding = serde_json::from_value(ready["creation_ownership"].clone()).unwrap();
+    assert!(creation_matches_session(&binding, &info, &ready));
+    let original_cwd = info["cwd"].clone();
+    info["cwd"] = json!("/other");
+    assert!(!creation_matches_session(&binding, &info, &ready));
+    info["cwd"] = original_cwd;
+    ready["path"] = json!("/other");
+    assert!(!creation_matches_session(&binding, &info, &ready));
+    info["cwd"] = ready["path"].clone();
+    assert!(!creation_matches_session(&binding, &info, &ready));
     assert_eq!(
         fs::metadata(cwd(&session).join("plain/large"))
             .unwrap()

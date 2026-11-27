@@ -58,12 +58,15 @@ fn creation_ownership_does_not_follow_transfers_or_replacements() {
             .any(|bytes| bytes == METADATA.as_bytes())
     );
     let imported = volumes.import(&spec(), archive.as_slice()).unwrap();
-    assert!(!nonce_matches(&imported.path, &binding.generation));
+    assert!(!nonce_matches(
+        &data_fd(&imported.path).unwrap(),
+        &binding.generation
+    ));
     let mut copied = staged(&volumes);
     copy(&mut copied, &volumes, &binding.handle, "", "nested").unwrap();
     let copied = copied.publish().unwrap();
     assert!(!nonce_matches(
-        &copied.path.join("nested"),
+        &data_fd(&copied.path.join("nested")).unwrap(),
         &binding.generation
     ));
     let header = binding.path.parent().unwrap().join(METADATA);
@@ -108,7 +111,7 @@ fn creation_ownership_does_not_follow_transfers_or_replacements() {
     injected.extend_from_slice(END);
     let imported = volumes.import(&spec(), injected.as_slice()).unwrap();
     assert!(!nonce_matches(
-        &imported.path.join("nested"),
+        &data_fd(&imported.path.join("nested")).unwrap(),
         &binding.generation
     ));
     for _ in 0..2 {
@@ -163,6 +166,53 @@ fn failed_nonce_write_still_publishes() {
             .is_none()
     );
     assert!(volumes.reader(&handle).is_ok());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn creation_inspection_rejects_store_aliases() {
+    for component in ["handle", "live", "locks"] {
+        let (dir, volumes) = store();
+        let binding = staged(&volumes)
+            .publish_session(&"a".repeat(32), &"b".repeat(32))
+            .unwrap()
+            .unwrap();
+        assert!(confirms_creation(&volumes.root, &binding));
+        let original = match component {
+            "handle" => binding.path.parent().unwrap().to_owned(),
+            _ => volumes.root.join(component),
+        };
+        let moved = dir.path().join("moved");
+        stdfs::rename(&original, &moved).unwrap();
+        symlink(moved, original).unwrap();
+        assert!(
+            !confirms_creation(&volumes.root, &binding),
+            "followed {component} alias"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn creation_inspection_shares_readers_but_does_not_wait_for_writers() {
+    let (_dir, volumes) = store();
+    let binding = staged(&volumes)
+        .publish_session(&"a".repeat(32), &"b".repeat(32))
+        .unwrap()
+        .unwrap();
+    let header = binding.path.parent().unwrap().join(METADATA);
+    let before = stdfs::read(&header).unwrap();
+    let reader = volumes.reader(&binding.handle).unwrap();
+    assert!(confirms_creation(&volumes.root, &binding));
+    drop(reader);
+    let writer = volumes.hold(&binding.handle).unwrap().unwrap();
+    assert!(!confirms_creation(&volumes.root, &binding));
+    drop(writer);
+    assert!(confirms_creation(&volumes.root, &binding));
+    assert_eq!(stdfs::read(&header).unwrap(), before);
+    stdfs::rename(&binding.path, binding.path.with_extension("saved")).unwrap();
+    stdfs::write(&binding.path, b"not a directory").unwrap();
+    assert!(!confirms_creation(&volumes.root, &binding));
 }
 
 fn mode(path: &Path) -> u32 {

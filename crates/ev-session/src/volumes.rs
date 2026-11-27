@@ -738,11 +738,7 @@ impl Manager {
         ) else {
             return false;
         };
-        binding.session_id == text(&info, "id")
-            && binding.session_id == text(ready, "id")
-            && binding.incarnation == text(&info, "incarnation")
-            && binding.handle == text(&info["volume"], "handle")
-            && text(ready, "path") == text(&info, "cwd")
+        creation_matches_session(&binding, info, ready)
             && ev_store::volume::confirms_creation(&root.join("volumes"), &binding)
     }
 
@@ -1012,6 +1008,19 @@ mod tests;
 #[cfg(test)]
 thread_local! {
     static BEFORE_WORKING_REPLAY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn creation_matches_session(
+    binding: &ev_store::volume::CreationOwnership,
+    info: &Value,
+    ready: &Value,
+) -> bool {
+    binding.session_id == text(info, "id")
+        && binding.session_id == text(ready, "id")
+        && binding.incarnation == text(info, "incarnation")
+        && binding.handle == text(&info["volume"], "handle")
+        && binding.path.as_os_str() == text(info, "cwd")
+        && binding.path.as_os_str() == text(ready, "path")
 }
 
 fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {
