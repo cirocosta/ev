@@ -74,15 +74,31 @@ fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
     let alias = root.join("dir 12/./same name.rs");
     let edit = ev_tools::files::edit_summary(&alias, "selected 12\n", "latest\n", false);
     fs::write(&absolute, "latest\n").unwrap();
-    session
-        .append(
-            &mut lock(&session.inner),
-            "file.edit",
-            "file_edit",
-            json!({"client":"editor","edit":edit}),
-            AppendClass::Normal,
-        )
-        .unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"legacy"})),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"legacy-edit","name":"edit_file","arguments":{}}]}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"legacy-edit","text":"ok","facts":{"edit":edit}}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"legacy","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
     let row = &session.file_change(relative)["files"][0];
     assert_eq!(row["edits"], 2);
     assert_eq!(
