@@ -1790,6 +1790,23 @@ fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
     }
 }
 #[test]
+fn an_identical_message_from_another_client_stays_out_of_the_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("same words");
+    ui.send_line("same words".into(), "queue").unwrap();
+    assert_ne!(ui.unconfirmed[0].0, "stable");
+    accepted_input(&mut ui, "same words");
+    ui.event(event(serde_json::json!({
+        "seq":3, "time":"2026-10-23T00:00:00Z", "type":"discard",
+        "discard":{"input":"stable", "reason":"the server restarted before this input ran"}
+    })))
+    .unwrap();
+    assert!(ui.draft.is_empty(), "recovered another client's input");
+}
+
+#[test]
 fn a_discarded_input_is_said_and_only_its_sender_gets_it_back() {
     let app = test_app();
     // live, sent here, controlling, what the draft held, what it holds after.
