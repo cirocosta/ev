@@ -30,8 +30,33 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(), String> {
 #[derive(Deserialize)]
 struct ArchiveClose {
     expected_turn: String,
-    keep_workspace: bool,
+    keep_workspace: ArchiveChoice,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ArchiveChoice {
+    Legacy(bool),
+    Reclaim(ReclaimReceipt),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReclaimReceipt {
+    version: u8,
+    binding: Binding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    version: u8,
+    generation: String,
+    session_id: String,
+    incarnation: String,
+    handle: String,
+    path: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Archive {
