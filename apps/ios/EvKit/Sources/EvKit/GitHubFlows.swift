@@ -104,6 +104,10 @@ public extension GitHub {
         public var pullHead: String?
         public var pullBase: String?
         public var pullIsDraft: Bool?
+        public var pullLabels: [String]?
+        /// A verified pull request whose requested labels did not all land.
+        public var createdPull: Receipt?
+        public var pullLabelNotice: String?
         public var revision = 0
         /// For an edit: the values it began from.
         public var base: Expect?
@@ -168,7 +172,9 @@ public extension GitHub {
             attachedPhotos = photos.isEmpty ? nil : photos
         }
 
-        public mutating func editPull(head: String? = nil, base: String? = nil, isDraft: Bool? = nil) {
+        public mutating func editPull(
+            head: String? = nil, base: String? = nil, isDraft: Bool? = nil, labels: Set<String>? = nil
+        ) {
             if let head, head != pullHead {
                 pullHead = head
                 revision += 1
@@ -180,6 +186,13 @@ public extension GitHub {
             if let isDraft, isDraft != pullIsDraft {
                 pullIsDraft = isDraft
                 revision += 1
+            }
+            if let labels {
+                let names = labels.isEmpty ? nil : labels.sorted()
+                if names != pullLabels {
+                    pullLabels = names
+                    revision += 1
+                }
             }
         }
 
@@ -217,8 +230,32 @@ public extension GitHub {
         @discardableResult
         public mutating func settle(_ status: OperationStatus) -> Bool {
             guard let submission, submission.operation.id == status.id else { return false }
+            let labelSteps = status.receipt?.labelSteps ?? []
+            if labelSteps.contains(where: { $0.phase == "queued" || $0.phase == "claimed" }) {
+                return false
+            }
+            if submission.operation.kind == "pull.labels.add", createdPull != nil,
+               ["applied", "unknown", "rejected"].contains(status.phase)
+            {
+                self.submission = nil
+                pullLabelNotice = status.phase == "applied"
+                    ? nil : status.error?.message ?? "Check the pull request before trying again."
+                return status.phase == "applied"
+            }
             switch status.phase {
             case "applied":
+                if submission.operation.kind == "pull.create", submission.operation.labels?.isEmpty == false {
+                    guard let receipt = status.receipt, let number = receipt.number, number > 0 else { return false }
+                    if labelSteps.isEmpty || labelSteps.contains(where: { $0.phase != "applied" }) {
+                        createdPull = receipt
+                        pullLabelNotice = labelSteps.compactMap(\.error).first?.message
+                            ?? "Check which labels were added on GitHub."
+                        self.submission = nil
+                        return false
+                    }
+                    self.submission = nil
+                    return true
+                }
                 self.submission = nil
                 return revision == submission.revision
             case "rejected":

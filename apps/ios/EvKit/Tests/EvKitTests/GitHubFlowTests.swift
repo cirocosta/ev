@@ -198,6 +198,80 @@ struct DraftTests {
         return operation
     }
 
+    @Test func pullLabelsSurviveADraftRelaunchAndCanBeCleared() throws {
+        let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "new-pull", kind: .pull)
+        var draft = GitHub.Draft(target: target, title: "A draft", body: "Details")
+        let saved = try JSONEncoder().encode(draft)
+        draft = try JSONDecoder().decode(GitHub.Draft.self, from: saved)
+        #expect(draft.pullLabels == nil)
+        draft.editPull(labels: ["review", "area:ios"])
+        draft.editPull(labels: ["area:ios", "review"])
+        #expect(draft.revision == 1)
+
+        let selected = try JSONEncoder().encode(draft)
+        var reopened = try JSONDecoder().decode(GitHub.Draft.self, from: selected)
+        #expect(reopened.pullLabels == ["area:ios", "review"])
+        reopened.editPull(labels: [])
+        #expect(reopened.pullLabels == nil)
+        #expect(reopened.title == "A draft" && reopened.body == "Details")
+        #expect(reopened.revision == 2)
+    }
+
+    @Test func partialPullLabelsKeepTheCreatedNumberAcrossRelaunch() throws {
+        let target = GitHub.DraftTarget(server: server, repository: repo, purpose: "new-pull", kind: .pull)
+        var draft = GitHub.Draft(target: target, title: "Labeled change")
+        draft.editPull(labels: ["area:ios"])
+        let create = draft.send { id in
+            var operation = GitHub.Operation(id: id, kind: "pull.create")
+            operation.labels = draftLabels
+            return operation
+        }
+        #expect(create.requiresLabelSelection)
+        let queued = try pullStatus(create.id, phase: "queued")
+        let clearedByQueued = draft.settle(queued)
+        #expect(!clearedByQueued)
+        #expect(draft.submission?.operation.id == create.id)
+        #expect(draft.createdPull == nil)
+
+        let clearedByUnknown = try draft.settle(pullStatus(create.id, phase: "unknown"))
+        #expect(!clearedByUnknown)
+        #expect(draft.createdPull?.number == 81)
+        let encoded = try JSONEncoder().encode(draft)
+        draft = try JSONDecoder().decode(GitHub.Draft.self, from: encoded)
+        #expect(draft.createdPull?.number == 81)
+        #expect(draft.pullLabels == draftLabels)
+        #expect(draft.submission == nil)
+
+        let repair = draft.send { id in
+            var operation = GitHub.Operation(id: id, kind: "pull.labels.add")
+            operation.number = 81
+            operation.add = draftLabels
+            return operation
+        }
+        #expect(repair.id != create.id)
+        let clearedByOriginal = draft.settle(queued)
+        #expect(!clearedByOriginal)
+        #expect(draft.submission?.operation == repair)
+        let clearedByRepair = try draft.settle(pullStatus(repair.id, phase: "applied"))
+        #expect(clearedByRepair)
+        #expect(draft.createdPull?.number == 81)
+    }
+
+    private let draftLabels = ["area:ios"]
+
+    private func pullStatus(_ id: String, phase: String) throws -> GitHub.OperationStatus {
+        try GitHub.decoder.decode(GitHub.OperationStatus.self, from: Data("""
+        {
+          "id": "\(id)",
+          "phase": "applied",
+          "receipt": {
+            "number": 81,
+            "label_steps": [{"action":"add","names":["area:ios"],"phase":"\(phase)","error":null}]
+          }
+        }
+        """.utf8))
+    }
+
     @Test func nativePhotosKeepThePreviousClientBodyAndAuthoredMarkdown() throws {
         let imageLink = "![Photo](<\(photo.absoluteString)>)"
         let authored = "Typed link \(imageLink)\n\r"

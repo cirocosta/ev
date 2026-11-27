@@ -95,6 +95,10 @@ public enum GitHub {
         public var login: String
         public var permission: String
         public var defaultBranch: String?
+
+        public var canEditLabels: Bool {
+            ["triage", "write", "maintain", "admin"].contains(permission)
+        }
     }
 
     public struct Comment: Identifiable, Hashable, Codable, Sendable {
@@ -273,7 +277,7 @@ public enum GitHub {
         public var id: String
         /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
         /// `comment.create`, `comment.update`, `review_comment.reply` or
-        /// `review_comment.create`.
+        /// `review_comment.create`, `issue.labels.update` or `pull.labels.add`.
         public var kind: String
         public var number: Int?
         public var commentId: Int?
@@ -283,6 +287,9 @@ public enum GitHub {
         public var head: String?
         public var base: String?
         public var draft: Bool?
+        public var labels: [String]?
+        public var add: [String]?
+        public var remove: [String]?
         public var expect: Expect?
         /// A new review comment's line: its file, side (`LEFT` or
         /// `RIGHT`), line, and the head commit of the diff it was read on.
@@ -290,6 +297,10 @@ public enum GitHub {
         public var side: String?
         public var line: Int?
         public var commitId: String?
+
+        public var requiresLabelSelection: Bool {
+            labels?.isEmpty == false || kind == "issue.labels.update" || kind == "pull.labels.add"
+        }
 
         public init(id: String = EvID.make(), kind: String) {
             self.id = id
@@ -326,13 +337,14 @@ public enum GitHub {
         }
     }
 
-    public struct Receipt: Hashable, Decodable, Sendable {
+    public struct Receipt: Hashable, Codable, Sendable {
         public var id: Int?
         public var number: Int?
         public var htmlUrl: String?
+        public var labelSteps: [LabelStep]?
     }
 
-    public struct Failure: Hashable, Decodable, Sendable {
+    public struct Failure: Hashable, Codable, Sendable {
         public var code: String
         public var message: String
 
@@ -357,6 +369,34 @@ public enum GitHub {
 }
 
 public extension GitHub {
+    struct Label: Codable, Equatable, Identifiable, Sendable {
+        public var name: String
+        public var color: String?
+        public var description: String?
+
+        public var id: String {
+            name
+        }
+
+        public init(name: String, color: String? = nil, description: String? = nil) {
+            self.name = name
+            self.color = color
+            self.description = description
+        }
+    }
+
+    struct LabelPage: Decodable, Sendable {
+        public let labels: [Label]
+        public let nextPage: Int?
+    }
+
+    struct LabelStep: Hashable, Codable, Sendable {
+        public var action: String
+        public var names: [String]
+        public var phase: String
+        public var error: Failure?
+    }
+
     struct Page: Decodable, Sendable {
         public var repository: String
         public var kind: Kind
@@ -425,6 +465,14 @@ public extension EvClient {
     ) async throws -> GitHub.RepositoryInfo {
         let query = view.map { [URLQueryItem(name: "view", value: $0.rawValue)] } ?? []
         return try await github(Self.repo(repository), query: query, as: GitHub.RepositoryInfo.self)
+    }
+
+    /// Reads one page from the paired server's repository label catalog.
+    func githubLabels(_ repository: GitHub.Repository, page: Int) async throws -> GitHub.LabelPage {
+        try await github(
+            Self.repo(repository) + "/labels", query: [URLQueryItem(name: "page", value: String(page))],
+            as: GitHub.LabelPage.self
+        )
     }
 
     /// Uploads image bytes and returns the repository-scoped GitHub asset.
