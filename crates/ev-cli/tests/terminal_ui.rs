@@ -339,7 +339,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
             ask_requested.set()
             assert show_question.wait(15)
             args = {'questions':[{'question':'Which directory?','options':[{'title':'src'},{'title':'tests'}]},
-                                 {'question':'Which branch?','options':[{'title':'main'},{'title':'topic'}]}]}
+                                 {'question':'Which branch?','multiple':True,'options':[{'title':'main'},{'title':'topic'}]}]}
             self.stream({'tool_calls':[{'index':0,'id':'questions','type':'function','function':{'name':'ask','arguments':json.dumps(args)}}]}, 'tool_calls')
         elif 'ASK-TWO-PARTS' in text:
             received_replies.extend(m.get('content', '') for m in body['messages'] if m.get('role') == 'tool')
@@ -507,13 +507,15 @@ def control():
     ended(process, 'quit')
 
 def prompt_input():
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 36, 0, 0))
     process = client('ASK-TWO-PARTS')
     wait(lambda: ask_requested.is_set() and 'ev session' in text(), 'turn waiting to ask')
-    os.write(master, b'workspace')
-    wait(lambda: '> workspace' in text(), 'ordinary draft')
+    os.write(master, b'2')
+    wait(lambda: '> 2' in text(), 'ordinary draft')
     mark = len(raw)
     show_question.set()
-    wait(lambda: 'Which directory?' in text(mark) and 'answer [blank skips]> workspace' in text(mark), 'first displayed question kept the draft')
+    wait(lambda: 'Which directory?' in text(mark) and '?> 2' in text(mark), 'first displayed question kept the draft')
+    assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
     mark = len(raw)
     # Hold the second question's output while the reader takes both action keys.
     # Use another open file description so nonblocking writes do not affect ev.
@@ -552,10 +554,14 @@ def prompt_input():
     finally:
         termios.tcflow(slave, termios.TCOON)
         os.close(writer)
-    wait(lambda: 'Which branch?' in text(mark) and 'answer [blank skips]> ' in text(mark), 'second displayed question')
-    os.write(master, b'main\r')
+    wait(lambda: 'Which branch?' in text(mark) and '?> ' in text(mark), 'second displayed question')
+    assert text(mark).count('=TEXT sends literal text.') == 1, text(mark)
+    os.write(master, b'=2\r')
     wait(lambda: 'fixture-answer' in text(mark) and received_replies, 'finished answers')
-    assert len(received_replies) == 1 and 'workspace' in str(received_replies[0]) and 'main' in str(received_replies[0]), received_replies
+    assert len(received_replies) == 1 and 'tests' in str(received_replies[0]), received_replies
+    with open(root+'/state/sessions/'+session_id()+'.jsonl') as journal:
+        answers = [e['answer']['answers'] for e in map(json.loads, journal) if e['type'] == 'answer']
+    assert answers == [[{'options':[1]}, {'text':'2'}]], answers
     os.write(master, b'/quit\r')
     ended(process, 'quit after answering')
 
