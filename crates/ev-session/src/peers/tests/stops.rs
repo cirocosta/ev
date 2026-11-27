@@ -939,6 +939,69 @@ fn blocked_launch_admission_xps() {
 }
 
 #[test]
+fn recovered_route_progresses_while_promoted_waiter_is_held() {
+    let fixture = Fixture::with(|_| {});
+    let (a, b) = (new_id(), new_id());
+    for (id, route, total) in [(&a, "far", 34), (&b, "other", 1)] {
+        let parent = fixture.session("root", id, None);
+        for i in 0..total {
+            let call = format!("queued-{i}");
+            let child = ev_protocol::child_id(id, &call);
+            parent.append(&mut lock(&parent.inner), "delegation", "delegation",
+                json!({"action":"start","child":child,"call":call,"task":"wait","machine":route,"source_machine":"near","permissions":"full-access","remote_launch":"pending","tree_budget":true,"status":"starting"}), AppendClass::Normal).unwrap();
+        }
+    }
+    fixture.manager.shutdown().unwrap();
+
+    let (entered, entry) = std::sync::mpsc::channel();
+    let mut restarted = config(&fixture.root, fixture.router.clone());
+    restarted.machine = Some(Arc::new(|| "near".into()));
+    restarted.remote_children = Some(Arc::new(crate::RemotePool::new(
+        Arc::new(move |route| {
+            let (release, gate) = std::sync::mpsc::channel();
+            entered.send((route.to_owned(), release)).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            Err(SessionError::unavailable("fixture offline"))
+        }),
+        Arc::new(|_| Ok(json!([]))),
+    )));
+    let manager = Manager::open(restarted).unwrap();
+    let a = manager.get(&a).unwrap();
+    let next = || entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (first_route, first) = next();
+    let (second_route, second) = next();
+    assert_eq!(
+        (first_route.as_str(), second_route.as_str()),
+        ("far", "far")
+    );
+    assert_eq!(manager.launches.counts(), (2, 32));
+
+    // stage the recovered owner without a load notification: the only wake
+    // after staging it comes from the first A worker returning its claim.
+    let recovered = manager.load_locked(&b).unwrap();
+    recovered.remote_refill.store(true, Ordering::Release);
+    manager.insert_loaded(&b, &recovered);
+    first.send(()).unwrap();
+    let (route1, release1) = next();
+    let (route2, release2) = next();
+    assert!(matches!(
+        (route1.as_str(), route2.as_str()),
+        ("far", "other") | ("other", "far")
+    ));
+    assert_eq!(manager.launches.counts(), (3, 31));
+    assert!(entry.try_recv().is_err());
+    assert_eq!(lock(&a.inner).state.view.delegations().len(), 34);
+    assert_eq!(lock(&recovered.inner).state.view.delegations().len(), 1);
+
+    manager.shutdown().unwrap();
+    for release in [second, release1, release2] {
+        release.send(()).unwrap();
+    }
+    wait(|| manager.launches.counts() == (0, 0));
+    assert!(entry.try_recv().is_err());
+}
+
+#[test]
 fn durable_launch_overflow_refills_after_restart() {
     let fixture = Fixture::with(|_| {});
     let id = new_id();
