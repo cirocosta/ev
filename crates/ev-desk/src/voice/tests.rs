@@ -353,7 +353,7 @@ fn normal_server_close_before_status_ends_the_call() {
 }
 
 #[test]
-fn quit_waits_for_release_of_an_unanswered_admission() {
+fn quit_returns_while_the_pinned_release_is_still_pending() {
     exercise(async |hub| {
         let target = Target::new("machine", "s").await;
         let mut voice = Voice::default();
@@ -361,6 +361,8 @@ fn quit_waits_for_release_of_an_unanswered_admission() {
             Endpoint::Tcp(target.server.local_addr().unwrap().to_string()),
             "desk",
         );
+        let wake = Arc::new(Notify::new());
+        let signal = wake.clone();
         voice.start_on(
             hub,
             target.key.clone(),
@@ -370,18 +372,17 @@ fn quit_waits_for_release_of_an_unanswered_admission() {
                 ..Default::default()
             }),
             false,
-            || {},
+            move || signal.notify_one(),
         );
         let open = admission(&target.server, &target.base).await;
-        let quitting = tokio::task::spawn_blocking(move || {
-            voice.shutdown();
-            voice.state().phase
-        });
+        voice.shutdown();
+        assert!(voice.releasing());
         let release = Request::next(&target.server, "DELETE", &target.base).await;
         assert_eq!(release.attempt, open.attempt);
-        assert!(!quitting.is_finished());
+        assert!(voice.releasing());
+        assert!(!ev_voice::audio::room_owns_microphone());
         release.reply("204 No Content", "").await;
-        assert_eq!(quitting.await.unwrap(), Phase::Off);
+        wait_for(&voice, &wake, |s| s.phase == Phase::Off).await;
     });
 }
 

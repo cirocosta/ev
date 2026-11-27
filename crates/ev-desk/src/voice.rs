@@ -43,11 +43,11 @@ pub struct Voice {
     call: Option<Arc<Call>>,
     serial: u64,
     idle: Arc<State>,
+    shutting_down: bool,
 }
 
 struct Call {
     state: Mutex<Arc<State>>,
-    changed: parking_lot::Condvar,
     gates: Mutex<Gates>,
     wake: Box<dyn Fn() + Send + Sync>,
     stop: CancellationToken,
@@ -108,7 +108,6 @@ impl Call {
         change(&mut next);
         if next != **state {
             *state = Arc::new(next);
-            self.changed.notify_all();
             drop(state);
             (self.wake)();
         }
@@ -182,6 +181,7 @@ impl Voice {
         Self {
             serial: state.attempt,
             idle: Arc::new(state),
+            shutting_down: false,
             call: None,
         }
     }
@@ -220,10 +220,12 @@ impl Voice {
         muted: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
-        if !matches!(
-            self.state().phase,
-            Phase::Off | Phase::Error | Phase::Interrupted
-        ) {
+        if self.shutting_down
+            || !matches!(
+                self.state().phase,
+                Phase::Off | Phase::Error | Phase::Interrupted
+            )
+        {
             return;
         }
         self.serial += 1;
@@ -237,7 +239,6 @@ impl Voice {
                 message: String::new(),
             })),
             wake: Box::new(wake),
-            changed: parking_lot::Condvar::new(),
             gates: Mutex::new(Gates {
                 mute: MuteGate {
                     rejoin_muted: muted,
@@ -278,18 +279,19 @@ impl Voice {
         }
     }
 
-    /// `AppKit` quits as soon as its delegate returns. Give the pinned release
-    /// one bounded opportunity to finish before its runtime disappears.
+    /// Gate the devices now. The host waits for the pinned release asynchronously.
     pub fn shutdown(&mut self) {
-        let Some(c) = &self.call else { return };
-        c.stop();
-        c.retry.notify_one();
-        let mut state = c.state.lock();
-        c.changed.wait_while_for(
-            &mut state,
-            |s| s.phase == Phase::Ending && s.message.is_empty(),
-            Duration::from_secs(2),
-        );
+        self.shutting_down = true;
+        if let Some(c) = &self.call {
+            c.stop();
+            c.retry.notify_one();
+        }
+    }
+
+    pub(crate) fn releasing(&self) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|c| c.state.lock().phase == Phase::Ending)
     }
 
     pub fn control(&self, action: Control) {

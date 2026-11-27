@@ -372,6 +372,7 @@ pub struct Desk {
         u64,
         std::sync::mpsc::Receiver<(u64, Result<(), crate::record::FlushError>)>,
     )>,
+    quit_deadline: Option<Time>,
     /// A second launch or a reopen asked to bring the window forward and
     /// the host has not been reached yet (see `Desk::reach_host`).
     pub(crate) activate: bool,
@@ -827,6 +828,7 @@ impl Desk {
             local_quit: false,
             quit_serial: 0,
             quit_save: None,
+            quit_deadline: None,
             activate: false,
             minimize: false,
             sidebar_held: false,
@@ -1583,6 +1585,24 @@ impl Desk {
         }
     }
 
+    /// The host drives the release deadline even when no window draws.
+    fn drive_quit(&mut self, host: &mut dyn ev_host::Host) {
+        let Some(deadline) = self.quit_deadline else {
+            return;
+        };
+        if self.voice.releasing() && host.now() < deadline {
+            return;
+        }
+        self.quit_deadline = None;
+        host.cancel_timer(VOICE_QUIT_TIMER);
+        self.owner = None;
+        if let Some(token) = self.native_quit.take() {
+            host.resolve_quit(token, true);
+        } else {
+            host.quit();
+        }
+    }
+
     fn held_generation(&self, generation: u64) -> Option<u64> {
         (generation != self.dir_taken
             && self.holds_order()
@@ -1964,16 +1984,19 @@ impl Desk {
         if let Some(persist) = self.persist.take() {
             persist.retire_saved();
         }
+        let deadline = host.now() + Duration::from_secs(2);
         self.finish_shutdown();
         self.quit_requested = true;
-        if let Some(token) = self.native_quit.take() {
-            host.resolve_quit(token, true);
-        } else {
-            host.quit();
+        self.quit_deadline = Some(deadline);
+        if self.voice.releasing() {
+            host.set_timer(deadline, VOICE_QUIT_TIMER);
         }
+        self.drive_quit(host);
         true
     }
 }
+
+const VOICE_QUIT_TIMER: u64 = 0x6576_7175_6974;
 
 impl App for Desk {
     fn drain_input_before_wake(&self) -> bool {
@@ -1981,6 +2004,10 @@ impl App for Desk {
     }
 
     fn host_wake(&mut self, host: &mut dyn ev_host::Host) -> bool {
+        if self.quit_requested {
+            self.drive_quit(host);
+            return false;
+        }
         let frame = self.wake();
         self.poll_system_quit(host) || frame
     }
@@ -2285,9 +2312,6 @@ impl App for Desk {
                     if action != Action::Search || !self.start_split_find(cx.geometry(), target) {
                         self.run(action);
                     }
-                    if self.quit_requested {
-                        cx.host().quit();
-                    }
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
                     && self.tab_menu.is_some()
@@ -2351,6 +2375,16 @@ impl App for Desk {
     }
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
+        if self.quit_requested {
+            if self.quit_deadline.is_some()
+                && matches!(command, Command::QuitRequested)
+                && let Some(token) = cx.host().defer_quit()
+            {
+                self.native_quit = Some(token);
+            }
+            self.drive_quit(cx.host());
+            return;
+        }
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if matches!(
             command,
@@ -2368,9 +2402,6 @@ impl App for Desk {
                     && (self.canvas.is_none() || matches!(action, Action::Quit))
                 {
                     self.run(action);
-                    if self.quit_requested {
-                        cx.host().quit();
-                    }
                 }
             }
             // a system quit (Cmd-Q from the application menu, the Dock, a
