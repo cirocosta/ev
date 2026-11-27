@@ -63,9 +63,10 @@ impl Search {
 
 impl Ui<'_> {
     fn search_blocked(&self) -> Option<&'static str> {
-        if self.approval.is_some() {
+        let controls = self.controller == self.client.id();
+        if controls && self.approval.is_some() {
             Some("approval pending")
-        } else if self.question.is_some() {
+        } else if controls && self.question.is_some() {
             Some("answer pending")
         } else if self.transition {
             Some("changing sessions")
@@ -95,9 +96,7 @@ impl Ui<'_> {
         }
         // a key intended for search must never answer an intervening approval.
         if self.search_blocked().is_some() {
-            if key.code != KeyCode::Enter {
-                self.search = Some(search);
-            }
+            self.search = Some(search);
             return true;
         }
         let index = search.hit.as_ref().map(|(index, _)| *index);

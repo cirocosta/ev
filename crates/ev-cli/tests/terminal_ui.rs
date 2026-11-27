@@ -900,6 +900,12 @@ try:
     wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        start = len(raw)
+        os.write(master, b'\x12second\r again')
+        wait_for(lambda: line().strip() == '> second test prompt again', 'edit selected input')
+        os.write(master, b'\r')
+        wait_for(lambda: b'> second test prompt again\r\n' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'send edited input deliberately')
     if detach != 'ctrl-d':
         request('POST', '/v1/sessions/'+session_id+'/commands', {'type':'control.claim'})
         wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe before '+detach)
