@@ -14,9 +14,12 @@ final class WarmPullsTests: XCTestCase {
         XCUIDevice.shared.appearance = .light
     }
 
-    private func open(_ section: String, size: String? = nil) -> XCUIApplication {
+    private func open(_ section: String, size: String? = nil, scrollChange: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_GALLERY": section]
+        if let scrollChange {
+            app.launchEnvironment["EV_GALLERY_WARM_SCROLL_CHANGE"] = scrollChange
+        }
         if let size {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
         }
@@ -134,6 +137,51 @@ final class WarmPullsTests: XCTestCase {
         XCTAssertTrue(row.label.contains("Updated"), row.label)
         XCTAssertEqual(row.frame.minY, position, accuracy: 1)
         keep("github-warm-scroll-metadata-light", of: app)
+    }
+
+    func testCountRefreshKeepsThePartlyVisibleRow() {
+        checkPartialRow(change: "count", size: nil)
+    }
+
+    func testARowWrappingAboveKeepsThePartlyVisibleRowAtLargestType() {
+        checkPartialRow(change: "wrap", size: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    private func checkPartialRow(change: String, size: String?) {
+        let app = open("github-warm-scroll-metadata", size: size, scrollChange: change)
+        let list = app.collectionViews.firstMatch
+        let row = app.buttons["item-1659"]
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0 ..< 3 where !row.isHittable {
+            let visible = list.frame.intersection(app.frame)
+            let lower = origin.withOffset(CGVector(dx: visible.midX, dy: visible.maxY - 32))
+            let middle = origin.withOffset(CGVector(dx: visible.midX, dy: visible.midY - 16))
+            lower.press(forDuration: 0.1, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable)
+        let visible = list.frame.intersection(app.frame)
+        let start = origin.withOffset(CGVector(dx: visible.midX, dy: visible.maxY - 40))
+        let distance = row.frame.minY - visible.minY + row.frame.height * 0.3
+        start.press(
+            forDuration: 0.1,
+            thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.3
+        )
+        let before = row.frame
+        XCTAssertLessThan(before.minY, visible.minY)
+        XCTAssertGreaterThan(before.maxY, visible.minY)
+        keep("github-partial-row-\(change)-before", of: app)
+
+        let format = Date.RelativeFormatStyle(presentation: .numeric, unitsStyle: .abbreviated)
+        let updated = Date(timeIntervalSinceNow: -180).formatted(format)
+        let newer = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", updated), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [newer], timeout: 25), .completed)
+        if change == "count" {
+            XCTAssertTrue(row.label.contains("12 comments"), row.label)
+        }
+        XCTAssertEqual(row.frame.minY, before.minY, accuracy: 1)
+        keep("github-partial-row-\(change)-after", of: app)
     }
 
     func testTheUpdatedTimeIsReadableAtLargestTextSize() {
