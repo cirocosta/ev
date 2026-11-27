@@ -17,20 +17,20 @@ func changingOnePairingDoesNotReadTheOtherCatalogAgain() async throws {
     let machineB = Machine(client: b)
     let replacement = Machine(client: newB)
 
-    await catalog.load([machineA])
-    await catalog.load([machineA, machineB])
+    await catalog.loadAndWait([machineA])
+    await catalog.loadAndWait([machineA, machineB])
     #expect(await reads.byOwner == [first: 1, second: 1])
 
-    await catalog.load([machineA, replacement])
+    await catalog.loadAndWait([machineA, replacement])
     #expect(await reads.byOwner == [first: 1, second: 2])
 
-    await catalog.load([machineA])
+    await catalog.loadAndWait([machineA])
     #expect(await reads.byOwner == [first: 1, second: 2])
-    #expect(catalog.found[second] == nil)
+    #expect(catalog.repositories(for: replacement).isEmpty)
 
-    await catalog.load([machineA])
+    await catalog.loadAndWait([machineA])
     #expect(await reads.byOwner == [first: 2, second: 2], "an unchanged library visit may refresh an expired catalog")
-    #expect(catalog.found[first]?.count == 1)
+    #expect(catalog.repositories(for: machineA).count == 1)
 }
 
 private actor CatalogReads {
@@ -53,18 +53,18 @@ func addingAPairingKeepsTheOtherReadInFlight() async throws {
     let reads = HeldCatalogReads(held: ["original"])
     let catalog = GitHubCatalog(refreshAfter: .zero) { await reads.get($0) }
 
-    let original = Task { await catalog.load([a]) }
-    await reads.waitForStart("original")
+    let original = Task { await catalog.loadAndWait([a]) }
+    try await reads.waitForStart("original")
     original.cancel()
-    let adding = Task { await catalog.load([a, b]) }
-    await reads.waitForStart("added")
+    let adding = Task { await catalog.loadAndWait([a, b]) }
+    try await reads.waitForStart("added")
     await reads.release("original")
     await original.value
     await adding.value
 
     #expect(await reads.counts == ["original": 1, "added": 1])
-    #expect(catalog.found[first]?.first?.name == "original")
-    #expect(catalog.found[second]?.first?.name == "added")
+    #expect(catalog.repositories(for: a).first?.name == "original")
+    #expect(catalog.repositories(for: b).first?.name == "added")
 }
 
 @MainActor
@@ -76,21 +76,63 @@ func replacingAPairingIgnoresItsLateResponse() async throws {
     let reads = HeldCatalogReads(held: ["original"])
     let catalog = GitHubCatalog { await reads.get($0) }
 
-    let original = Task { await catalog.load([a]) }
-    await reads.waitForStart("original")
-    await catalog.load([b])
-    #expect(catalog.found[owner]?.first?.name == "replacement")
+    let original = Task { await catalog.loadAndWait([a]) }
+    try await reads.waitForStart("original")
+    await catalog.loadAndWait([b])
+    #expect(catalog.repositories(for: b).first?.name == "replacement")
 
     await reads.release("original")
     await original.value
     #expect(await reads.counts == ["original": 1, "replacement": 1])
-    #expect(catalog.found[owner]?.first?.name == "replacement")
+    #expect(await reads.cancelled == ["original"])
+    #expect(catalog.repositories(for: b).first?.name == "replacement")
+}
+
+@MainActor
+@Test
+func theCatalogScopesCachedRowsToCredentialsBeforeReload() async throws {
+    let owner = try #require(URL(string: "http://owner.test:7448"))
+    let a = Machine(client: EvClient(endpoint: Endpoint(baseURL: owner, token: "original")))
+    let b = Machine(client: EvClient(endpoint: Endpoint(baseURL: owner, token: "replacement")))
+    let reads = HeldCatalogReads(held: [])
+    let catalog = GitHubCatalog { await reads.get($0) }
+
+    await catalog.loadAndWait([a])
+    #expect(catalog.repositories(for: a).first?.name == "original")
+    #expect(catalog.repositories(for: b).isEmpty)
+    await catalog.loadAndWait([b])
+    #expect(catalog.repositories(for: a).isEmpty)
+    #expect(catalog.repositories(for: b).first?.name == "replacement")
+}
+
+@MainActor
+@Test
+func releasingTheCatalogCancelsItsHeldRead() async throws {
+    let owner = try #require(URL(string: "http://owner.test:7448"))
+    let a = Machine(client: EvClient(endpoint: Endpoint(baseURL: owner, token: "original")))
+    let reads = HeldCatalogReads(held: ["original"])
+    var catalog: GitHubCatalog? = GitHubCatalog { await reads.get($0) }
+
+    let pending = try #require(catalog?.load([a]).first)
+    try await reads.waitForStart("original")
+    catalog = nil
+    await reads.release("original")
+    await pending.value
+    #expect(await reads.cancelled == ["original"])
+}
+
+private extension GitHubCatalog {
+    func loadAndWait(_ machines: [Machine]) async {
+        for read in load(machines) {
+            await read.value
+        }
+    }
 }
 
 private actor HeldCatalogReads {
     private var held: Set<String>
     private(set) var counts: [String: Int] = [:]
-    private var starting: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private(set) var cancelled = Set<String>()
     private var completing: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     init(held: Set<String>) {
@@ -100,16 +142,26 @@ private actor HeldCatalogReads {
     func get(_ client: EvClient) async -> [GitHub.Repository] {
         let token = client.endpoint.token
         counts[token, default: 0] += 1
-        starting.removeValue(forKey: token)?.forEach { $0.resume() }
         if held.contains(token) {
             await withCheckedContinuation { completing[token, default: []].append($0) }
+        }
+        if Task.isCancelled {
+            cancelled.insert(token)
         }
         return [GitHub.Repository(owner: "fixture", name: token)]
     }
 
-    func waitForStart(_ token: String) async {
-        guard counts[token] == nil else { return }
-        await withCheckedContinuation { starting[token, default: []].append($0) }
+    func waitForStart(_ token: String) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while counts[token] == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if counts[token] == nil {
+            for heldToken in held {
+                release(heldToken)
+            }
+        }
+        try #require(counts[token] != nil, "read did not start for \(token)")
     }
 
     func release(_ token: String) {
