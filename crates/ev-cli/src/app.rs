@@ -432,8 +432,9 @@ impl App {
         {
             return self.delete_session(rest);
         }
-        let args = Args::plain(input, &["remote", "status"], &["top-level"])?;
+        let args = Args::plain(input, &["remote", "status", "search"], &["top-level"])?;
         no_words(&args)?;
+        let search = args.get("search").trim().to_lowercase();
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
@@ -489,6 +490,14 @@ impl App {
                 {
                     continue;
                 }
+                let title = single_line(session.display_title());
+                let directory = single_line(&session.cwd);
+                if !search.is_empty()
+                    && !title.to_lowercase().contains(&search)
+                    && !directory.to_lowercase().contains(&search)
+                {
+                    continue;
+                }
                 // a pod session runs on its machine's cluster context.
                 let machine = session.pod.as_ref().map_or_else(
                     || server.machine.clone(),
@@ -512,8 +521,8 @@ impl App {
                         .map_or("-", |parent| parent.session.as_str()),
                     single_line(&session.status),
                     crate::time::session(&session.updated),
-                    single_line(&session.cwd),
-                    single_line(session.display_title()),
+                    directory,
+                    title,
                     single_line(permissions)
                 )?;
             }

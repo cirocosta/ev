@@ -135,12 +135,14 @@ the columns before it keep their positions.
 
 | Flag | Effect |
 | --- | --- |
+| `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, ignoring case. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
 | `--top-level` | Leaves out subagent sessions. |
 | `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote work](remote.md). |
 
 ```sh
 ev sessions --status approval,question --top-level
+ev sessions --search "release notes"
 ```
 
 ### Statuses
