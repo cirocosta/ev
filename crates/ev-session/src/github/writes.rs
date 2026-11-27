@@ -55,6 +55,10 @@ pub struct OperationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -254,6 +258,9 @@ impl Service {
                     "operation id belongs to a different write",
                 ));
             }
+            if record.request.kind == "pull.mark_ready" && record.phase != Phase::Queued {
+                return self.inspect_ready(record, false).await;
+            }
             record
         } else {
             let access = self.access(owner, name).await?;
@@ -283,7 +290,15 @@ impl Service {
     }
 
     /// The status of an operation. An unknown outcome is looked for again.
+    pub async fn ready_status(&self, id: &str) -> Result<Value> {
+        self.read_operation(id, true).await
+    }
+
     pub async fn operation(&self, id: &str) -> Result<Value> {
+        self.read_operation(id, false).await
+    }
+
+    async fn read_operation(&self, id: &str, ready_only: bool) -> Result<Value> {
         if !valid_id(id) {
             return Err(SessionError::invalid(
                 "operation ids are 32 lowercase hex characters",
@@ -294,6 +309,16 @@ impl Service {
         let record = self
             .load(id)?
             .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such operation"))?;
+        if record.request.kind == "pull.mark_ready" {
+            self.authorized(&record).await.map_err(retryable)?;
+            return self.inspect_ready(record, true).await;
+        }
+        if ready_only {
+            return Err(SessionError::new(
+                ErrorCode::NotFound,
+                "no such ready operation",
+            ));
+        }
         let record = self.retained(record).await?;
         let record = self.drive(record).await?;
         Ok(status(&record))
@@ -436,6 +461,9 @@ impl Service {
                 Phase::Applied | Phase::Rejected => return Ok(record),
                 Phase::Claimed => record = self.interrupted(record).await?,
                 Phase::Unknown => {
+                    if record.request.kind == "pull.mark_ready" {
+                        return Ok(record);
+                    }
                     if let Some(receipt) = self.reconcile(&record).await {
                         record.phase = Phase::Applied;
                         record.receipt = receipt;
@@ -493,6 +521,30 @@ impl Service {
                             record.label_steps = record.request.label_steps();
                             self.save(&record).await?;
                             continue;
+                        }
+                    }
+                    if record.request.kind == "pull.mark_ready" {
+                        let target = match self.ready_target(&access, &record.request).await {
+                            Ok(target) => target,
+                            Err(error) => return self.reject(record, &error).await,
+                        };
+                        if target["state"] != "OPEN" || target["viewerCanUpdate"] != true {
+                            let error = SessionError::new(
+                                ErrorCode::Forbidden,
+                                format!(
+                                    "Cannot mark this pull request ready (GitHub state: {})",
+                                    target["state"]
+                                ),
+                            );
+                            return self.reject(record, &error).await;
+                        }
+                        if target["isDraft"] == false {
+                            record.receipt = ready_receipt(&record.request, "already_ready");
+                            record.phase = Phase::Applied;
+                            record.finished = now();
+                            self.save(&record).await?;
+                            self.fence_ready_pull_list(&record.repository);
+                            return Ok(record);
                         }
                     }
                     if record.request.kind == "review_thread.set_resolution" {
@@ -576,6 +628,9 @@ impl Service {
                                 continue;
                             }
                         }
+                        return Ok(record);
+                    }
+                    if record.request.kind == "pull.mark_ready" {
                         return Ok(record);
                     }
                     // a lost reply is looked for once at once; GitHub may
@@ -779,7 +834,9 @@ impl Service {
     }
 
     fn invalidate_after_write(&self, record: &Record) {
-        if matches!(
+        if record.request.kind == "pull.mark_ready" {
+            self.fence_ready_pull_list(&record.repository);
+        } else if matches!(
             record.request.kind.as_str(),
             "pull.create" | "pull.update" | "comment.create"
         ) {
@@ -857,6 +914,109 @@ impl Service {
         Ok(node.clone())
     }
 
+    async fn inspect_ready(&self, mut record: Record, reconcile: bool) -> Result<Value> {
+        if record.phase == Phase::Claimed {
+            record = self.interrupted(record).await?;
+        }
+        let (owner, name) = record.repository.split_once('/').unwrap_or_default();
+        let access = self.access(owner, name).await.map_err(retryable)?;
+        if access.credential != record.credential {
+            return Err(SessionError::unavailable(
+                "GitHub account changed; status withheld",
+            ));
+        }
+        let observation = self
+            .ready_observation(&access, record.request.number.unwrap_or_default())
+            .await
+            .map_err(|_| {
+                SessionError::unavailable("Could not verify GitHub viewer; status withheld")
+            })?;
+        if observation["viewer"]["id"].as_str() != record.request.viewer_node_id.as_deref() {
+            return Err(SessionError::unavailable(
+                "GitHub account changed; status withheld",
+            ));
+        }
+        let target = &observation["repository"]["pullRequest"];
+        if target["id"].as_str() != record.request.pull_node_id.as_deref() {
+            return Err(SessionError::unavailable(
+                "GitHub pull request changed; status withheld",
+            ));
+        }
+        if record.phase == Phase::Queued || (!reconcile && record.phase == Phase::Unknown) {
+            return Ok(status(&record));
+        }
+        if record.phase != Phase::Unknown {
+            let mut result = status(&record);
+            result["historical"] = json!(true);
+            return Ok(result);
+        }
+        if target["state"] == "OPEN" && target["isDraft"] == false {
+            record.phase = Phase::Applied;
+            record.receipt = ready_receipt(&record.request, "ready_on_github");
+            record.reconciled = true;
+            record.finished = now();
+            record.error = Value::Null;
+            self.save(&record).await?;
+            self.fence_ready_pull_list(&record.repository);
+        }
+        let mut result = status(&record);
+        result["ready_observation"] = json!(match target["state"].as_str() {
+            Some("CLOSED") => "closed",
+            Some("MERGED") => "merged",
+            _ if target["isDraft"] == true => "still_draft",
+            _ => "ready",
+        });
+        Ok(result)
+    }
+
+    async fn ready_target(&self, access: &Access, request: &OperationRequest) -> Result<Value> {
+        let data = self
+            .ready_observation(access, request.number.unwrap_or_default())
+            .await?;
+        let pull = &data["repository"]["pullRequest"];
+        if data["viewer"]["id"].as_str() != request.viewer_node_id.as_deref()
+            || pull["id"].as_str() != request.pull_node_id.as_deref()
+        {
+            return Err(SessionError::unavailable(
+                "GitHub viewer or pull request changed",
+            ));
+        }
+        Ok(pull.clone())
+    }
+
+    pub(super) async fn ready_observation(&self, access: &Access, number: u64) -> Result<Value> {
+        let (owner, name) = (&access.owner, &access.name);
+        let body = json!({"query":"query($owner:String!,$name:String!,$number:Int!){viewer{id} repository(owner:$owner,name:$name){pullRequest(number:$number){id state isDraft viewerCanUpdate}}}","variables":{"owner":owner,"name":name,"number":number}});
+        let answer = self
+            .request(
+                &access.settings,
+                Method::POST,
+                super::graphql_path(&access.settings),
+                &[],
+                Some(&body),
+            )
+            .await
+            .map_err(|_| SessionError::unavailable("GitHub readiness check failed"))?;
+        let data = &answer.body["data"];
+        let pull = &data["repository"]["pullRequest"];
+        if !answer.status.is_success()
+            || answer.body.get("errors").is_some()
+            || !data["viewer"]["id"]
+                .as_str()
+                .is_some_and(super::capture::valid_thread_id)
+            || !pull["id"]
+                .as_str()
+                .is_some_and(super::capture::valid_thread_id)
+            || pull["isDraft"].as_bool().is_none()
+            || !matches!(pull["state"].as_str(), Some("OPEN" | "CLOSED" | "MERGED"))
+        {
+            return Err(SessionError::unavailable(
+                "Could not verify GitHub viewer and pull request",
+            ));
+        }
+        Ok(data.clone())
+    }
+
     async fn dispatch_thread(&self, access: &Access, request: &OperationRequest) -> Outcome {
         let desired = request.resolved.unwrap();
         let (field, input) = if desired {
@@ -868,16 +1028,7 @@ impl Service {
             "mutation($input:{input}!){{{field}(input:$input){{thread{{id isResolved}}}}}}"
         );
         let body = json!({"query":query,"variables":{"input":{"threadId":request.thread_id}}});
-        match self
-            .request(
-                &access.settings,
-                Method::POST,
-                super::graphql_path(&access.settings),
-                &[],
-                Some(&body),
-            )
-            .await
-        {
+        match self.graphql_mutation(&access.settings, &body).await {
             Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
                 "GitHub was not reachable; nothing was sent",
             )),
@@ -943,6 +1094,26 @@ impl Service {
     /// does not arrive leaves the outcome unknown.
     async fn dispatch(&self, access: &Access, record: &Record) -> Outcome {
         let request = &record.request;
+        if request.kind == "pull.mark_ready" {
+            let body = json!({"query":"mutation($input:MarkPullRequestReadyForReviewInput!){markPullRequestReadyForReview(input:$input){pullRequest{id isDraft state}}}","variables":{"input":{"pullRequestId":request.pull_node_id,"clientMutationId":request.id}}});
+            return match self.graphql_mutation(&access.settings, &body).await {
+                Ok(answer) if answer.status.is_success() && answer.body.get("errors").is_none() => {
+                    let pull = &answer.body["data"]["markPullRequestReadyForReview"]["pullRequest"];
+                    if pull["id"].as_str() == request.pull_node_id.as_deref()
+                        && pull["isDraft"] == false
+                        && pull["state"] == "OPEN"
+                    {
+                        Outcome::Applied(ready_receipt(request, "marked_ready"))
+                    } else {
+                        Outcome::Unknown("GitHub returned an unusable ready receipt".into())
+                    }
+                }
+                Err(Transport::NotSent) => Outcome::Rejected(SessionError::unavailable(
+                    "GitHub was not reachable; nothing was sent",
+                )),
+                _ => Outcome::Unknown("GitHub did not confirm the ready mutation".into()),
+            };
+        }
         if request.kind == "review_thread.set_resolution" {
             return self.dispatch_thread(access, request).await;
         }
@@ -1416,6 +1587,10 @@ fn validate(request: &OperationRequest) -> Result<()> {
     Ok(())
 }
 
+fn ready_receipt(request: &OperationRequest, outcome: &str) -> Value {
+    json!({"number":request.number,"pull_node_id":request.pull_node_id,"viewer_node_id":request.viewer_node_id,"ready_outcome":outcome})
+}
+
 fn thread_receipt(request: &OperationRequest, resolved: bool) -> Value {
     json!({"number": request.number, "comment_id": request.comment_id, "thread_id": request.thread_id, "resolved": resolved})
 }
@@ -1447,6 +1622,10 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             &["number", "comment_id", "body"],
             &["number", "comment_id", "body"],
         ),
+        "pull.mark_ready" => {
+            let fields = &["number", "pull_node_id", "viewer_node_id"];
+            (fields, fields)
+        }
         "review_thread.set_resolution" => {
             let fields = &["number", "comment_id", "thread_id", "resolved"];
             (fields, fields)
@@ -1481,6 +1660,20 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
                 .is_some_and(super::capture::valid_thread_id),
         ),
         ("resolved", r.resolved.is_some(), r.resolved.is_some()),
+        (
+            "pull_node_id",
+            r.pull_node_id.is_some(),
+            r.pull_node_id
+                .as_deref()
+                .is_some_and(super::capture::valid_thread_id),
+        ),
+        (
+            "viewer_node_id",
+            r.viewer_node_id.is_some(),
+            r.viewer_node_id
+                .as_deref()
+                .is_some_and(super::capture::valid_thread_id),
+        ),
         ("title", r.title.is_some(), filled(&r.title)),
         (
             "body",

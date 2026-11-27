@@ -250,6 +250,17 @@ pub(crate) fn submit(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn ready_status(call: Call) -> Pending {
+    Box::pin(async move {
+        let github = call.app.github.clone();
+        let id = call.param(0).to_owned();
+        let status = tokio::spawn(async move { github.ready_status(&id).await })
+            .await
+            .map_err(|_| ServerError::internal("the GitHub ready status task failed"))??;
+        Ok(json_response(status))
+    })
+}
+
 pub(crate) fn operation(call: Call) -> Pending {
     Box::pin(async move {
         let github = call.app.github.clone();

@@ -5,6 +5,7 @@ use super::*;
 
 mod formal_review;
 mod labels;
+mod ready;
 mod review_comment;
 mod warm;
 use std::io::{BufRead, BufReader, Read, Write};
