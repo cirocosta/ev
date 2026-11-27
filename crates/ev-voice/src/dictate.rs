@@ -161,23 +161,6 @@ fn emit(out: &mut impl Output, event: &Event<'_>) -> Result<(), Error> {
     out.event(event)
 }
 
-/// Only one dictation attempt may own capture, across windows and frontends.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-struct Lease;
-impl Lease {
-    fn acquire() -> Result<Self, Error> {
-        ACTIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "dictation is already active; finish it and try again")?;
-        Ok(Self)
-    }
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
-    }
-}
-
 /// Drop only signals cancellation. Native teardown always stays on workers.
 pub struct Session {
     control: Control,
@@ -199,7 +182,7 @@ impl Session {
         mut update: impl FnMut(Update) + Send + 'static,
         waveform: Option<Box<dyn FnMut(Waveform) + Send>>,
     ) -> Result<Self, Error> {
-        let lease = Lease::acquire()?;
+        let lease = audio::MicrophoneLease::for_dictation()?;
         let (control, controls) = channel();
         thread::Builder::new()
             .name("dictation".into())
@@ -449,7 +432,7 @@ pub fn run_with_io(
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let controls = commands(input);
-    let _lease = Lease::acquire()?;
+    let _lease = audio::MicrophoneLease::for_dictation()?;
     run(config, controls, out)
 }
 fn run(config: Config, controls: Controls, out: &mut impl Output) -> Result<(), Error> {
@@ -1193,7 +1176,7 @@ mod session_tests {
         let _serial = SERIAL.lock().unwrap();
         // synchronize with the stdio frontend's lease without opening any device.
         let until = Instant::now() + Duration::from_secs(2);
-        while ACTIVE.load(Ordering::Acquire) {
+        while audio::MicrophoneLease::for_dictation().is_err() {
             assert!(Instant::now() < until);
             thread::yield_now();
         }
@@ -1213,6 +1196,7 @@ mod session_tests {
         )
         .unwrap();
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(audio::MicrophoneLease::for_room().is_err());
         let second = Session::start_with_waveform(
             || panic!("busy frontend must not evaluate policy or open capture"),
             |_| {},
@@ -1235,10 +1219,17 @@ mod session_tests {
             Update::Stopped
         );
         let until = Instant::now() + Duration::from_secs(2);
-        while ACTIVE.load(Ordering::Acquire) {
+        let room = loop {
+            if let Ok(room) = audio::MicrophoneLease::for_room() {
+                break room;
+            }
             assert!(Instant::now() < until);
             thread::yield_now();
-        }
+        };
+        assert!(audio::room_owns_microphone());
+        assert!(audio::MicrophoneLease::for_dictation().is_err());
+        drop(room);
+        assert!(!audio::room_owns_microphone());
     }
 
     #[tokio::test]
