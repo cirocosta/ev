@@ -173,6 +173,22 @@ fn invalid_command(name: &str) -> String {
     }
 }
 
+fn resume_search<'a>(text: &'a str, args: &[&str]) -> std::result::Result<&'a str, String> {
+    let rest = args.strip_prefix(&["--all"]).unwrap_or(args);
+    if !rest
+        .first()
+        .is_some_and(|s| *s == "--search" || s.starts_with("--search="))
+    {
+        return Err(invalid_command("/resume"));
+    }
+    let (_, tail) = text.split_once("--search").expect("matched search flag");
+    let phrase = tail.strip_prefix('=').unwrap_or(tail).trim();
+    if phrase.is_empty() {
+        return Err("usage: /resume [--all] --search TEXT; draft kept".into());
+    }
+    Ok(phrase)
+}
+
 fn displayed(value: &str, fallback: &str) -> String {
     single_line(if value.is_empty() { fallback } else { value })
 }
@@ -777,20 +793,10 @@ impl Ui<'_> {
             }
             ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
             ["/resume", flag, ..] if flag.starts_with("--") => {
-                let args = &words[1..];
-                let rest = args.strip_prefix(&["--all"]).unwrap_or(args);
-                if !rest
-                    .first()
-                    .is_some_and(|s| *s == "--search" || s.starts_with("--search="))
-                {
-                    return self.print(&invalid_command("/resume"));
+                match resume_search(text, &words[1..]) {
+                    Ok(phrase) => self.list_sessions(*flag == "--all", Some(phrase.to_owned())),
+                    Err(reason) => return self.print(&reason),
                 }
-                let (_, tail) = text.split_once("--search").expect("matched search flag");
-                let phrase = tail.strip_prefix('=').unwrap_or(tail).trim();
-                if phrase.is_empty() {
-                    return self.print("usage: /resume [--all] --search TEXT; draft kept");
-                }
-                self.list_sessions(words[1] == "--all", Some(phrase.to_owned()));
             }
             ["/resume", prefix] => {
                 let app = self.app.clone();

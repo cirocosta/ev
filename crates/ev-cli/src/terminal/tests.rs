@@ -1,3 +1,5 @@
+mod resume_search;
+
 use super::composer::stream_preview;
 use super::*;
 use ev_protocol::TYPE_SESSION;

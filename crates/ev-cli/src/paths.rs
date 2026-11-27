@@ -263,8 +263,9 @@ fn busy(session: &ev_client::SessionInfo) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use crate::test_http::accept;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
 
     enum Progress {
@@ -278,37 +279,6 @@ mod tests {
             config: root.join("home"),
             codex: root.join("codex"),
             path: None,
-        }
-    }
-
-    fn accept(listener: &UnixListener, expected: &str) -> BufReader<UnixStream> {
-        let until = Instant::now() + Duration::from_secs(3);
-        let socket = loop {
-            match listener.accept() {
-                Ok((socket, _)) => break socket,
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
-                {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => panic!("private shutdown fixture accept: {error}"),
-            }
-        };
-        // macOS inherits the listener's nonblocking mode on accepted sockets.
-        socket.set_nonblocking(false).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut request = BufReader::new(socket);
-        let mut line = String::new();
-        request.read_line(&mut line).unwrap();
-        assert_eq!(line, format!("{expected} HTTP/1.1\r\n"));
-        loop {
-            let mut line = String::new();
-            assert!(request.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                return request;
-            }
         }
     }
 
