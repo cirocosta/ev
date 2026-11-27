@@ -585,6 +585,35 @@ mod tests {
         assert!(!history.running());
     }
 
+    #[test]
+    fn reading_an_answer_releases_tool_output() {
+        let output = "x".repeat(16 << 10);
+        let shell = json!({"id":"proc","running":false,"exit_code":0,"output":output}).to_string();
+        let history = history(&[
+            start("t1"),
+            message(&json!({"role":"assistant","tool_calls":[
+                {"id":"s","name":"shell","arguments":{"command":"cat log"}}
+            ]})),
+            message(&json!({"role":"tool","tool_call_id":"s","text":shell})),
+            calls("p", "codemode"),
+            json!({"type":"codemode.call","codemode_call":{
+                "parent":"p","call":{"id":"r","name":"read","arguments":{"path":"log"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"r","text":output}}),
+            result("p", ""),
+            says("done"),
+            end("t1", "done", ""),
+        ]);
+        assert_eq!(history.last_answer().unwrap().printed(), Some("done"));
+        for seq in [4, 7] {
+            let at = history.transcript.source(seq).unwrap();
+            let tool = history.transcript.tool(at.0, at.1).unwrap();
+            let result = tool.result.as_ref().unwrap();
+            assert_eq!(result.seq, seq);
+            assert_eq!(result.text.capacity(), 0, "retained output at event {seq}");
+            assert!(history.transcript.shells.process(at).is_none());
+        }
+    }
+
     /// A reader's `/compact` is a turn of its own that says nothing.
     #[test]
     fn a_compaction_is_a_turn_but_has_no_answer() {
