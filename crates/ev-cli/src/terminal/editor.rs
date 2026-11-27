@@ -330,6 +330,23 @@ fn fit(text: &str, budget: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Fits the newest visible text in a bounded stream preview.
+pub(super) fn fit_tail(text: &str, budget: usize) -> &str {
+    if text.width() <= budget {
+        return text;
+    }
+    let mut start = text.len();
+    let mut remaining = budget;
+    for unit in width_units(text).into_iter().rev() {
+        if unit.width > remaining {
+            break;
+        }
+        remaining -= unit.width;
+        start = unit.start;
+    }
+    &text[start..]
+}
+
 impl Layout {
     pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize) -> Self {
         use unicode_width::UnicodeWidthStr as _;
