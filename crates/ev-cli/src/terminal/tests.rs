@@ -390,6 +390,12 @@ fn right_completes_a_unique_command_without_running_it() {
     let app = test_app();
     let mut ui = test_ui(&app);
     ui.live = true;
+    for literal in ["/c", " /clo", "/clo extra", "/clo\n"] {
+        ui.draft.set(literal);
+        let visible = ui.paint_prompt();
+        ui.key_read(KeyCode::Right.into(), visible).unwrap();
+        assert_eq!(&*ui.draft, literal);
+    }
     ui.draft.set("/clo");
     assert!(ui.status(40).contains("/close"));
     let token = ui.paint_prompt();
