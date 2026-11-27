@@ -201,6 +201,9 @@ impl Ui<'_> {
             if observing {
                 parts.push("observing".to_owned());
             }
+            if let Some(edit) = &self.queue_edit {
+                parts.push(edit.status().into());
+            }
             if !self.state.queue().is_empty() {
                 parts.push(format!("{} queued", self.state.queue().len()));
             }

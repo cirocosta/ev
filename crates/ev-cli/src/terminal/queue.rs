@@ -1,15 +1,121 @@
-//! A snapshot of undelivered inputs already recorded by the server.
+//! Inspect or withdraw undelivered inputs already recorded by the session.
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::{Arc, Weak};
 
 use ev_protocol::Input;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::editor;
+use super::{Failure, Lane, Reconnect, Ui, editor};
 use crate::selection::single_line;
+use crate::{Error, Result};
 
 const RECENT: usize = 8;
 const PREVIEW_BYTES: usize = 512;
+
+pub(super) struct Edit {
+    pub(super) id: Arc<str>,
+    retry: bool,
+}
+
+impl Edit {
+    pub(super) fn status(&self) -> &'static str {
+        if self.retry {
+            "withdrawal unconfirmed"
+        } else {
+            "withdrawing input"
+        }
+    }
+}
+
+impl Ui<'_> {
+    pub(super) fn edit_queue(&mut self, requested: Option<&str>) -> Result<()> {
+        if !self.live || self.reconnect != Reconnect::None || self.transition {
+            return self
+                .print("ev: wait for the live session before editing the queue; draft kept");
+        }
+        if self.controller != self.client.id() || self.approval.is_some() || self.question.is_some()
+        {
+            return self.print("ev: editing the queue needs the control prompt; draft kept");
+        }
+        if let Some(edit) = &self.queue_edit {
+            if requested.is_some_and(|id| id != &*edit.id) {
+                return self.print("ev: another withdrawal is pending; draft kept");
+            }
+            if !edit.retry || requested.is_none() {
+                let note = if edit.retry {
+                    format!(
+                        "ev: withdrawal unconfirmed; retry with /queue edit {}",
+                        edit.id
+                    )
+                } else {
+                    "ev: waiting for the recorded withdrawal".into()
+                };
+                self.draft.clear();
+                return self.print(&note);
+            }
+        }
+
+        // only ordinary messages submitted by this client enter queued_here.
+        let Some(input) = self.state.queue().iter().rev().find(|input| {
+            self.queued_here.contains(&input.id) && requested.is_none_or(|id| input.id == id)
+        }) else {
+            return self.print("ev: no matching message from this terminal is waiting; draft kept");
+        };
+        let original = super::commands::message_spelling(&input.text).into_owned();
+        let id: Arc<str> = Arc::from(input.id.as_str());
+        let canonical = format!("/queue edit {id}");
+        let ticket = Arc::downgrade(&id);
+        let failure = Failure::QueueEdit(ticket.clone());
+        if self
+            .schedule(Lane::Normal, failure, move |client, session| {
+                // a reset, delivery, or controller handoff can retire a queued job.
+                if let Some(id) = ticket.upgrade() {
+                    client.discard(&session, &id)?;
+                }
+                Ok(None)
+            })
+            .is_err()
+        {
+            return self.print("ev: request queue is full; draft kept");
+        }
+        self.queue_edit = Some(Edit { id, retry: false });
+        self.draft.clear();
+        // Up retries this ID even if it has since left the queue.
+        self.remember(&original);
+        self.remember(&canonical);
+        Ok(())
+    }
+
+    pub(super) fn queue_edit_failed(&mut self, ticket: &Weak<str>, error: &Error) -> Result<()> {
+        let Some(edit) = self
+            .queue_edit
+            .as_mut()
+            .filter(|edit| ticket.ptr_eq(&Arc::downgrade(&edit.id)))
+        else {
+            return Ok(());
+        };
+        if matches!(
+            error,
+            Error::Client(refusal @ ev_client::Error::Refused {
+                status: 400..=499,
+                ..
+            }) if !refusal.transient()
+        ) {
+            self.queue_edit = None;
+            if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
+                self.observe_controller("");
+            }
+            return self.print(&format!("ev: withdrawal refused: {error}"));
+        }
+        edit.retry = true;
+        let notice = format!(
+            "ev: withdrawal unconfirmed: {error}; retry with /queue edit {}",
+            edit.id
+        );
+        self.print(&notice)
+    }
+}
 
 pub(super) fn snapshot(inputs: &[Input], all: bool, columns: u16) -> String {
     if inputs.is_empty() {

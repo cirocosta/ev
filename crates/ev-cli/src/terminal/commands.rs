@@ -108,8 +108,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Finds workspace paths containing TEXT, ignoring case. Shows up to eight complete paths. For pods, searches the server copy.",
             ),
             (
-                "/queue [--all]",
-                "Shows recorded inputs still waiting, oldest first. Use --all to show more than eight.",
+                "/queue [--all | edit [ID]]",
+                "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
                 "/voice [status|mute|unmute|off]",
@@ -793,6 +793,8 @@ impl Ui<'_> {
             },
             ["/files", _, ..] => return self.search_files(text),
             ["/edits"] | ["/edits", "--all"] => return self.list_edits(text, words.len() == 2),
+            ["/queue", "edit"] => return self.edit_queue(None),
+            ["/queue", "edit", id] => return self.edit_queue(Some(id)),
             ["/queue"] | ["/queue", "--all"] => {
                 let list =
                     super::queue::snapshot(self.state.queue(), words.len() == 2, self.columns());

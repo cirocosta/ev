@@ -239,6 +239,7 @@ struct Ui<'a> {
     unconfirmed: Vec<(String, String)>,
     /// Input sent by this terminal in the current journal, until settled.
     queued_here: HashSet<String>,
+    queue_edit: Option<queue::Edit>,
     recover_after_replay: Option<String>,
     implementation_pending: bool,
     transition: bool,
@@ -428,6 +429,7 @@ impl<'a> Ui<'a> {
             retry_input: None,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
+            queue_edit: None,
             recover_after_replay: None,
             implementation_pending: false,
             transition: false,
@@ -601,6 +603,9 @@ impl<'a> Ui<'a> {
         }
     }
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
+        if let Failure::QueueEdit(ticket) = &failure {
+            return self.queue_edit_failed(ticket, error);
+        }
         if let Failure::Decision(decision) = failure {
             if self
                 .deciding
@@ -610,7 +615,7 @@ impl<'a> Ui<'a> {
                 return Ok(());
             }
             if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
-                self.controller.clear();
+                self.observe_controller("");
                 return self.print(&format!("ev: {error}"));
             }
             if !self.live
@@ -640,7 +645,7 @@ impl<'a> Ui<'a> {
         }
         self.print(&format!("ev: {error}"))?;
         if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
-            self.controller.clear();
+            self.observe_controller("");
         }
         match failure {
             Failure::Implementation => {
@@ -868,6 +873,7 @@ impl<'a> Ui<'a> {
     fn forget_history(&mut self) {
         // a full replay cannot prove which journal accepted an earlier request.
         self.queued_here.clear();
+        self.queue_edit = None;
         self.recover_after_replay = None;
         self.live = false;
         self.last_message = 0;
@@ -983,6 +989,16 @@ impl<'a> Ui<'a> {
             && let Some(message) = &event.message
         {
             self.queued_here.remove(&message.input);
+            if self
+                .queue_edit
+                .take_if(|edit| *edit.id == *message.input)
+                .is_some()
+            {
+                self.print("ev: the queued message was already delivered")?;
+            }
+        }
+        if let Some(discard) = discard {
+            self.queue_edit.take_if(|edit| *edit.id == *discard.input);
         }
         let sent_here = discard.is_some_and(|d| self.queued_here.remove(&d.input));
         match (discard, discarded) {
@@ -1017,13 +1033,20 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn observe_controller(&mut self, client: &str) {
+        if client != self.client.id() {
+            self.queue_edit = None;
+        }
+        client.clone_into(&mut self.controller);
+    }
+
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
         self.reconnect = Reconnect::None;
         if let Some(live) = live {
             // a restarted server names no controller and takes anyone's action,
             // so an observer stays one, and does not act for whoever held control.
             if !live.controller.is_empty() {
-                self.controller.clone_from(&live.controller);
+                self.observe_controller(&live.controller);
             }
             self.activity.clone_from(&live.status.activity);
         }
@@ -1049,6 +1072,8 @@ impl<'a> Ui<'a> {
         if let Some(text) = self.recover_after_replay.take()
             && self.controller == self.client.id()
             && self.draft.is_empty()
+            && self.approval.is_none()
+            && self.question.is_none()
         {
             self.recover_draft(&commands::message_spelling(&text));
         }
@@ -1101,7 +1126,7 @@ impl<'a> Ui<'a> {
             }
             TYPE_CONTROL => {
                 if let Some(control) = event.control {
-                    self.controller = control.client;
+                    self.observe_controller(&control.client);
                 }
                 if self.live && self.controller != self.client.id() {
                     self.print(OBSERVING)?;
@@ -1152,7 +1177,10 @@ impl<'a> Ui<'a> {
             if self.reconnect != Reconnect::None {
                 // the live frame identifies who controls the session after a gap.
                 self.recover_after_replay.get_or_insert(text);
-            } else if self.controller == self.client.id() {
+            } else if self.controller == self.client.id()
+                && self.approval.is_none()
+                && self.question.is_none()
+            {
                 self.recover_draft(&commands::message_spelling(&text));
             }
         }

@@ -239,6 +239,7 @@ it. Enter runs the command.
 | `/files TEXT` | Searches paths in the attached session's workspace, ignoring case. For example, `/files build script` finds paths containing those words together. Copy a path into your next prompt. For a pod, the search uses the server copy. |
 | `/edits [--all]` | Lists up to eight files with recorded edits in this session, in first-edit order. Each row shows the edit count and net lines added and removed when available. Observers can read the list. Use `--all` for every file. |
 | `/queue [--all]` | Shows recorded inputs that are still waiting, oldest first. Use `--all` to see more than eight. |
+| `/queue edit [ID]` | Withdraws the latest waiting message sent by this terminal, or one with the given full input ID. The recorded withdrawal returns the message to an empty input prompt. Submitting it again gives it a new queue position. |
 | `/status` | Shows the session ID, server, workspace, model settings, permissions, and token counts reported by ended turns. Observers can read it while another client works. |
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
