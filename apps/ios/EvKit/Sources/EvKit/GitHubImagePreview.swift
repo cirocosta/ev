@@ -154,5 +154,12 @@ public struct GitHubImageBatch: Decodable, Sendable {
     }
 
     public let revision: String?
+    public let viewerLogin: String?
     public let images: [Entry]
+
+    public static func retryDate(after seconds: UInt64, now: Date) -> Date? {
+        // An unsupported Retry-After is represented by UInt64.max by the owner.
+        guard seconds <= 86_400 else { return nil }
+        return now.addingTimeInterval(Double(seconds))
+    }
 }

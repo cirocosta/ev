@@ -20,11 +20,7 @@ extension GitHubMarkdown {
 struct GitHubPhotoRendering {
     let enabled: Bool
     let target: GitHubImageSource
-    let retryIDs: Set<String>
-    let pictures: [String: PreviewPicture]
-    let retry: Date?
-    let retryAction: () -> Void
-    let open: (PreviewPicture) -> Void
+    let input: PhotoInput?
 }
 
 extension EnvironmentValues {
@@ -53,35 +49,8 @@ struct GitHubPhotoProse: View {
 
     @ViewBuilder private func photo(_ url: URL, label: String) -> some View {
         if let id = GitHubImageAsset.id(for: url) {
-            HStack {
-                if let rendering, let picture = rendering.pictures[id] {
-                    Button { rendering.open(picture) } label: {
-                        HStack {
-                            Text(label).lineLimit(1)
-                            Spacer(minLength: 8)
-                            Image(decorative: picture.image, scale: 1).resizable().scaledToFit()
-                                .frame(width: 56, height: 36)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(label)
-                    .accessibilityHint("Opens the zoomable image")
-                } else {
-                    fallback(url, label: label).lineLimit(1)
-                    Spacer(minLength: 8)
-                    if let rendering, rendering.retryIDs.contains(id), let retry = rendering.retry {
-                        TimelineView(.periodic(from: .now, by: 1)) { time in
-                            Button(action: rendering.retryAction) { Image(systemName: "arrow.clockwise") }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Retry preview for \(label)")
-                                .disabled(time.date < retry)
-                        }
-                        .frame(width: 44)
-                    }
-                }
-            }
-            .frame(height: rowHeight)
+            GitHubPhotoTile(url: url, label: label, asset: id, input: rendering?.input)
+                .frame(height: rowHeight)
         } else {
             fallback(url, label: label)
         }
@@ -104,91 +73,183 @@ struct GitHubPhotos<Content: View>: View {
     let target: GitHubImageSource
     let context: GitHubMarkdown
     let content: Content
-    @State private var pictures: [String: PreviewPicture] = [:]
-    @State private var retry: Date?
-    @State private var retried: Input?
-    @State private var selected: PreviewPicture?
-
-    @State private var selectors: [String] = []
-    @State private var retryIDs: Set<String> = []
-    @State private var preparedInput: Input?
-
-    private struct Input: Equatable {
-        let source: String
-        let expanded: [String]
-        let excerpt: AttributedString?
+    var body: some View {
+        content.environment(\.githubPhotoRendering, GitHubPhotoRendering(
+            enabled: enabled, target: target,
+            input: enabled ? PhotoInput(context: context, target: target, body: source, excerpt: excerpt) : nil
+        ))
     }
+}
 
-    private struct Request: Equatable {
-        let input: Input
+private struct TileKey: Hashable, Sendable {
+    let owner: UUID
+    let viewer: String
+    let repository: GitHub.Repository
+    let kind: GitHub.Kind
+    let number: Int
+    let target: GitHubImageSource
+    let projection: String
+    let asset: String
+}
+
+struct PhotoInput {
+    let context: GitHubMarkdown
+    let target: GitHubImageSource
+    let body: String
+    let excerpt: AttributedString?
+
+    fileprivate func key(_ asset: String) -> TileKey? {
+        guard let client = context.imagePreviews, let viewer = context.imageViewer else { return nil }
+        return TileKey(owner: client.cacheScope, viewer: viewer, repository: context.repository,
+                       kind: context.kind, number: context.number, target: target,
+                       projection: body + "\0" + (excerpt.map { String($0.characters) } ?? ""), asset: asset)
+    }
+}
+
+private struct GitHubPhotoTile: View {
+    let url: URL
+    let label: String
+    let asset: String
+    let input: PhotoInput?
+    @State private var visible = false
+    @State private var result: (TileKey, PreviewPicture)?
+    @State private var selected = false
+    @State private var temporary: (TileKey, Date)?
+    @State private var retried: TileKey?
+    @State private var finishedRetry: TileKey?
+
+    private struct Attempt: Equatable {
+        let key: TileKey
         let retried: Bool
-        let enabled: Bool
     }
 
     var body: some View {
-        let input = Input(source: source, expanded: expanded, excerpt: excerpt)
-        let current = enabled && preparedInput == input
-        let didRetry = retried == input
-        content
-            .environment(\.githubPhotoRendering, GitHubPhotoRendering(
-                enabled: enabled, target: target, retryIDs: current ? retryIDs : [], pictures: current ? pictures : [:],
-                retry: current && !didRetry ? retry : nil, retryAction: { retried = input }, open: { selected = $0 }
-            ))
-        .task(id: Request(input: input, retried: didRetry, enabled: enabled)) {
-            guard enabled, let client = context.imagePreviews else { return }
-            let prepared: [String]
-            if current {
-                prepared = selectors
-            } else if let excerpt {
-                prepared = GitHubImagePart.selectors(in: GitHubImagePart.split(excerpt))
-            } else {
-                prepared = await MarkdownText.prepareImageSelectors([source] + expanded, gitHub: context)
-            }
-            guard !Task.isCancelled else { return }
-            if !current {
-                pictures = [:]
-                selected = nil
-            }
-            preparedInput = input
-            selectors = prepared
-            pictures = pictures.filter { prepared.contains($0.key) }
-            retry = nil
-            retryIDs = []
-            guard !prepared.isEmpty else { return }
-            do {
-                let result = try await client.githubImagePreviews(
-                    context.repository, kind: context.kind, number: context.number,
-                    source: target, assets: prepared
-                )
-                var decoded: [String: PreviewPicture] = [:]
-                for entry in result.images {
-                    try Task.checkCancellation()
-                    guard let bytes = entry.data else { continue }
-                    decoded[entry.id] = await Task.detached { Self.decode(bytes) }.value
-                }
-                try Task.checkCancellation()
-                pictures = decoded
-                retryIDs = Set(result.images.filter { $0.retryAfter != nil }.map(\.id))
-                if let seconds = result.images.compactMap(\.retryAfter).max(), seconds <= 86_400 {
-                    retry = .now.addingTimeInterval(Double(seconds))
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                if let error = error as? EvError, error.status == 503 {
-                    retryIDs = Set(prepared)
-                    retry = .now
-                }
-            }
-        }
-        .fullScreenCover(isPresented: Binding(get: { current && selected != nil }, set: { if !$0 { selected = nil } })) {
-            if let selected {
-                ZoomPreview(image: selected.image)
-                    .overlay(alignment: .topTrailing) {
-                        Button("Done") { self.selected = nil }.padding()
+        let key = input?.key(asset)
+        let picture = result.flatMap { $0.0 == key ? $0.1 : nil }
+        let attempt = key.map { Attempt(key: $0, retried: retried == $0) }
+        HStack(spacing: 8) {
+            if let picture {
+                Button { selected = true } label: {
+                    HStack {
+                        Text(label).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Image(decorative: picture.image, scale: 1).resizable().scaledToFit().frame(width: 56, height: 36)
                     }
+                    .frame(maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the zoomable image")
+            } else {
+                Link(destination: url) {
+                    HStack {
+                        Text("Open \(label) on GitHub").lineLimit(1)
+                        Spacer(minLength: 8)
+                        Image(systemName: "arrow.up.right.square").accessibilityHidden(true)
+                    }
+                    .frame(maxHeight: .infinity).contentShape(Rectangle())
+                }
+                if let temporary, temporary.0 == key, retried != key {
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        Button { retried = temporary.0 } label: { Image(systemName: "arrow.clockwise") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Retry preview for \(label)")
+                            .disabled(clock.date < temporary.1)
+                            .frame(width: 44)
+                    }
+                }
             }
         }
-        .onDisappear { pictures = [:]; selected = nil }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .task(id: visible ? attempt : nil) {
+            guard visible, let key, let client = input?.context.imagePreviews, picture == nil else { return }
+            if finishedRetry == key || (temporary?.0 == key && retried != key) { return }
+            temporary = nil
+            let outcome = await TileFlights.shared.load(key, client: client)
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .ready(let picture): result = (key, picture)
+            case .temporary(let seconds):
+                if retried == key { finishedRetry = key }
+                if retried != key, let date = GitHubImageBatch.retryDate(after: seconds, now: .now) {
+                    temporary = (key, date)
+                }
+            case .unavailable:
+                if retried == key { finishedRetry = key }
+            }
+        }
+        .onChange(of: key) { _, _ in result = nil; selected = false; temporary = nil; retried = nil; finishedRetry = nil }
+        .onChange(of: visible) { _, visible in if !visible && !selected { result = nil } }
+        .fullScreenCover(isPresented: $selected) {
+            if let picture {
+                ZoomPreview(image: picture.image).overlay(alignment: .topTrailing) {
+                    Button("Done") { selected = false }.padding()
+                }
+            }
+        }
+    }
+}
+
+private enum TileOutcome: Sendable {
+    case ready(PreviewPicture)
+    case temporary(UInt64)
+    case unavailable
+}
+
+private actor TileFlights {
+    static let shared = TileFlights()
+
+    private struct Flight {
+        let id: UUID
+        let task: Task<TileOutcome, Never>
+        var readers: Set<UUID>
+    }
+    private var flights: [TileKey: Flight] = [:]
+
+    func load(_ key: TileKey, client: EvClient) async -> TileOutcome {
+        guard !Task.isCancelled else { return .unavailable }
+        let reader = UUID()
+        let flight: Flight
+        if var existing = flights[key] {
+            existing.readers.insert(reader)
+            flight = existing
+        } else {
+            guard flights.count < 8 else { return .temporary(0) }
+            flight = Flight(id: UUID(), task: Task {
+                do {
+                    let batch = try await client.githubImagePreviews(
+                        key.repository, kind: key.kind, number: key.number, source: key.target, assets: [key.asset]
+                    )
+                    guard !Task.isCancelled, batch.viewerLogin == key.viewer, batch.revision != nil,
+                          let entry = batch.images.first(where: { $0.id == key.asset }) else { return .unavailable }
+                    if let seconds = entry.retryAfter { return .temporary(seconds) }
+                    guard let bytes = entry.data, let picture = Self.decode(bytes) else { return .unavailable }
+                    return .ready(picture)
+                } catch let error as EvError where error.status == 503 {
+                    return .temporary(0)
+                } catch {
+                    return .unavailable
+                }
+            }, readers: [reader])
+        }
+        flights[key] = flight
+        return await withTaskCancellationHandler {
+            let result = await flight.task.value
+            release(key, flight: flight.id, reader: reader)
+            return Task.isCancelled ? .unavailable : result
+        } onCancel: {
+            Task { await self.release(key, flight: flight.id, reader: reader) }
+        }
+    }
+
+    private func release(_ key: TileKey, flight id: UUID, reader: UUID) {
+        guard var flight = flights[key], flight.id == id else { return }
+        flight.readers.remove(reader)
+        if flight.readers.isEmpty {
+            flights.removeValue(forKey: key)
+            flight.task.cancel()
+        } else {
+            flights[key] = flight
+        }
     }
 
     private nonisolated static func decode(_ bytes: Data) -> PreviewPicture? {
