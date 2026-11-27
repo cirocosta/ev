@@ -1140,16 +1140,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_short_draft_keeps_the_byte_bound_in_a_wide_pane() {
+    fn a_wide_pane_keeps_the_byte_bound_even_when_the_draft_fits() {
         let cluster = "e\u{301}\u{302}";
         let text = cluster.repeat(130);
         let mut draft = Draft::default();
         draft.set(&text);
         assert_eq!(text.width(), 130);
         let (visible, after) = draft.display(200);
-        assert!(visible.len() <= WINDOW_SIDE_BYTES);
-        assert!(text.ends_with(&visible));
-        assert!(visible.ends_with(cluster));
+        assert_eq!(visible, cluster.repeat(WINDOW_SIDE_BYTES / cluster.len()));
         assert_eq!(after, 0);
         assert_eq!(draft.text, text);
     }
