@@ -2021,6 +2021,34 @@ fn matching_decision_after_failure_preserves_even_identical_new_text() {
     }
 }
 #[test]
+fn another_clients_multipart_answer_preserves_the_recovered_draft() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    let (sender, updates) = mpsc::sync_channel(4);
+    ui.requests = Requests::new(sender, ui.current_generation.clone());
+    ui.live = true;
+    ui.question = Some(serde_json::from_value(serde_json::json!({
+        "id": "q", "questions": [
+            {"question":"Which service?", "options":[{"title":"web"},{"title":"api"}]},
+            {"question":"Which port?", "options":[{"title":"default"},{"title":"automatic"}]}
+        ]
+    })).unwrap());
+    ui.send_line("1".into(), "queue").unwrap();
+    ui.send_line("port from my notes".into(), "queue").unwrap();
+    let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.receive(failed).unwrap();
+    assert_eq!(&*ui.draft, "port from my notes");
+
+    let recorded = serde_json::from_value(serde_json::json!({
+        "type":"answer", "time":"2026-10-23T00:00:00Z",
+        "answer":{"question":"q", "answers":[{"options":[1]},{"text":"port from my notes"}]}
+    })).unwrap();
+    ui.event(recorded).unwrap();
+    assert!(ui.question.is_none());
+    assert_eq!(&*ui.draft, "port from my notes");
+}
+
+#[test]
 fn matching_answer_after_failure_clears_only_unchanged_recovered_reply_text() {
     for edited in [false, true] {
         let app = test_app();
