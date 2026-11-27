@@ -37,7 +37,14 @@ pub(crate) fn device(config: Config, stop: &CancellationToken) -> Result<Opened,
     let receiver = device.take_capture()?;
     Ok(Opened {
         capture: Box::pin(stream::unfold(receiver, |mut rx| async {
-            rx.recv().await.map(|frame| (frame, rx))
+            let frame = rx.recv().await?;
+            Some((
+                Captured {
+                    pcm: frame.pcm,
+                    generation: frame.generation,
+                },
+                rx,
+            ))
         })),
         port: Box::new(device),
     })

@@ -40,7 +40,7 @@ workspace = true
 version = "1"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal", "process"] }
+nix = { version = "0.31", features = ["signal", "process", "time"] }
 
 [dependencies.ev-protocol]
 path = "../ev-protocol"

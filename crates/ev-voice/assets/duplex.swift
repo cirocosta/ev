@@ -15,14 +15,20 @@ final class AudioState {
         defer { gate.unlock() }
         return muted ? nil : generation
     }
-    func captured(_ bytes:Data, generation capturedGeneration: UInt64){
+    func captured(_ bytes: Data, generation capturedGeneration: UInt64, began: UInt64) {
         gate.lock()
         if muted || generation != capturedGeneration {gate.unlock();return}
+        var samples = (960 - partial.count) / 2
         partial.append(bytes)
-        while partial.count>=960 {
+        while partial.count >= 960 {
             var epoch=generation.littleEndian
             var packet=withUnsafeBytes(of:&epoch){Data($0)}
-            packet.append(partial.prefix(960));partial.removeFirst(960)
+            // stamp the last sample, including when a hardware buffer yields several packets.
+            var capturedAt = (began + UInt64(samples) * 1_000_000_000 / 24_000).littleEndian
+            withUnsafeBytes(of: &capturedAt) { packet.append(contentsOf: $0) }
+            packet.append(partial.prefix(960))
+            partial.removeFirst(960)
+            samples += 480
             if capture.count>=8 {capture.removeFirst()}
             capture.append(packet)
         }
@@ -70,8 +76,10 @@ let output=AVAudioSourceNode(format:format){_,_,count,buffers in state.render(Un
 engine.attach(output);engine.connect(output,to:engine.mainMixerNode,format:format)
 var convertedGeneration: UInt64?
 var scratch: AVAudioPCMBuffer?
-input.installTap(onBus:0,bufferSize:1024,format:source){buffer,_ in
+input.installTap(onBus:0,bufferSize:1024,format:source){buffer,when in
     guard let generation = state.captureGeneration() else { return }
+    guard !room || when.isHostTimeValid else { return }
+    let began = room ? UInt64(AVAudioTime.seconds(forHostTime: when.hostTime) * 1_000_000_000) : 0
     if convertedGeneration != generation {
         converter.reset()
         convertedGeneration = generation
@@ -86,7 +94,7 @@ input.installTap(onBus:0,bufferSize:1024,format:source){buffer,_ in
     var supplied=false;var error:NSError?
     let status=converter.convert(to:converted,error:&error){_,status in if supplied{status.pointee = .noDataNow;return nil};supplied=true;status.pointee = .haveData;return buffer}
     if error != nil || status == .error{state.fail("voice microphone conversion failed")}
-    if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2), generation: generation)}
+    if let pointer=converted.int16ChannelData,converted.frameLength>0{state.captured(Data(bytes:pointer[0],count:Int(converted.frameLength)*2), generation: generation, began: began)}
 }
 do{try engine.start()}catch{state.fail("voice audio devices failed; check System Settings")}
 if room {

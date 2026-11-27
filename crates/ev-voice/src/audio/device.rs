@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -59,7 +59,20 @@ pub struct Config {
     pub output: Option<PathBuf>,
     pub discard_output: bool,
 }
-pub use crate::media::Captured;
+/// One 20 ms device frame. Check its age immediately before network submission.
+pub struct Captured {
+    pub generation: u64,
+    pub pcm: Vec<u8>,
+    /// When the newest samples of this frame reached the microphone.
+    pub captured_at: Instant,
+}
+
+impl Captured {
+    /// Drop accumulated room speech after the transport or task stalls.
+    pub fn is_fresh(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.captured_at) < Duration::from_millis(100)
+    }
+}
 enum Command {
     Play(Vec<u8>, u64),
     Interrupt,
@@ -266,6 +279,7 @@ impl Device {
             let mut offset = 0;
             while !owner.closed.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(20));
+                let captured_at = Instant::now();
                 let generation = owner.generation.load(Ordering::Acquire);
                 let mut frame = vec![0; FRAME_BYTES];
                 let end = (offset + FRAME_BYTES).min(pcm.len());
@@ -279,6 +293,7 @@ impl Device {
                 let _ = capture_tx.try_send(Captured {
                     pcm: frame,
                     generation,
+                    captured_at,
                 });
             }
         }));
@@ -453,16 +468,32 @@ fn read_capture(
         }
         owner.ready.store(true, Ordering::Release);
     }
-    let mut bytes = [0; FRAME_BYTES + 8];
+    let mut bytes = [0; FRAME_BYTES + 16];
     while output.read_exact(&mut bytes).is_ok() {
         owner.ready.store(true, Ordering::Release);
         let generation = u64::from_le_bytes(bytes[..8].try_into().expect("generation width"));
         if generation == owner.generation.load(Ordering::Acquire)
             && !owner.muted.load(Ordering::Acquire)
         {
+            let stamp = u64::from_le_bytes(bytes[8..16].try_into().expect("timestamp width"));
+            let now = Instant::now();
+            let captured_at = if room {
+                let Ok(uptime) = nix::time::ClockId::from_raw(nix::libc::CLOCK_UPTIME_RAW).now()
+                else {
+                    owner.fail("voice capture clock is unavailable");
+                    return;
+                };
+                let Some(captured_at) = capture_instant(now, uptime.into(), stamp) else {
+                    continue;
+                };
+                captured_at
+            } else {
+                now
+            };
             let _ = capture_tx.try_send(Captured {
-                pcm: bytes[8..].to_vec(),
+                pcm: bytes[16..].to_vec(),
                 generation,
+                captured_at,
             });
         }
     }
@@ -470,6 +501,14 @@ fn read_capture(
         owner.fail("voice lost its microphone or speakers; check devices and microphone permission in System Settings");
     }
 }
+// Darwin's CLOCK_UPTIME_RAW and AVAudioTime host time measure the same uptime.
+// Keep the hardware sample time through conversion, helper IPC, and the Rust queue.
+#[cfg(any(target_os = "macos", test))]
+fn capture_instant(now: Instant, uptime: Duration, stamp: u64) -> Option<Instant> {
+    let age = uptime.checked_sub(Duration::from_nanos(stamp))?;
+    now.checked_sub(age)
+}
+
 #[cfg(target_os = "macos")]
 fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![kind];
@@ -484,6 +523,21 @@ fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn helper_backlog_counts_against_capture_age() {
+        let now = Instant::now();
+        let uptime = Duration::from_secs(5);
+        let stamp = 4_920_000_000;
+        let frame = Captured {
+            pcm: Vec::new(),
+            generation: 0,
+            captured_at: capture_instant(now, uptime, stamp).unwrap(),
+        };
+        assert!(frame.is_fresh(now + Duration::from_millis(19)));
+        assert!(!frame.is_fresh(now + Duration::from_millis(20)));
+        assert!(capture_instant(now, uptime, 5_100_000_000).is_none());
+    }
+
     #[test]
     fn wav_device_owns_capture_and_finalizes_output() {
         let directory = crate::private_tempdir().unwrap();
@@ -628,6 +682,48 @@ mod readiness_tests {
         );
         assert!(device.close().is_err());
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn close_reaps_a_stalled_helper_before_joining_its_pipe_workers() {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command as ProcessCommand, Stdio};
+
+        let mut device = Device::open_room(
+            Config {
+                discard_output: true,
+                ..Config::default()
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        // Keep both pipes open without reading or writing PCM.
+        let mut helper = ProcessCommand::new("/bin/sleep")
+            .arg("10")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = helper.stdout.take().unwrap();
+        let mut input = helper.stdin.take().unwrap();
+        device.process = Some(helper);
+        let started = Arc::new(std::sync::Barrier::new(3));
+        let read = started.clone();
+        device.workers.push(thread::spawn(move || {
+            read.wait();
+            assert!(output.read_exact(&mut [0]).is_err());
+        }));
+        let write = started.clone();
+        device.workers.push(thread::spawn(move || {
+            write.wait();
+            while input.write_all(&[0; FRAME_BYTES]).is_ok() {}
+        }));
+        started.wait();
+        let before = Instant::now();
+        device.close().unwrap();
+        assert!(before.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
     fn closing_holds_the_queue_so_the_playback_worker_cannot_miss_it() {
         let mut device = Device::open(Config {
