@@ -192,6 +192,7 @@ transport error or a `408`, `429`, `502`, `503`, or `504`, on the
 assumption that a proxy produced those during a cut.
 
 ## Warm GitHub pull requests
+See also `github-label-selection-v1`: [catalog and durable label writes](github.md#selecting-labels).
 
 `github-warm-pulls-v1` in `/v1/info` advertises this wire contract, not local
 GitHub configuration or access. On the selected EV server, add `warm=1` to

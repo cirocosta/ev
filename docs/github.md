@@ -147,7 +147,9 @@ curl -H "Authorization: Bearer $token" -H 'X-Ev-Client: me' \
 | `kind` | Fields |
 | --- | --- |
 | `issue.create` | `title`, optional `body` |
-| `pull.create` | `title`, `head`, `base`, optional `body`, `draft` |
+| `pull.create` | `title`, `head`, `base`, optional `body`, `draft`, `labels` (string array) |
+| `issue.labels.update` | `number`, `add`, `remove` (both string arrays, at least one nonempty) |
+| `pull.labels.add` | `number`, nonempty `add` (string array); repair an existing PR |
 | `issue.update`, `pull.update` | `number`, and any of `title`, `body`, `state` (`open` or `closed`), optional `expect` |
 | `comment.create` | `number`, `body`: a comment on an issue or pull request |
 | `comment.update` | `comment_id`, `body`, optional `expect` |
@@ -204,6 +206,51 @@ An edit's `expect` holds the values it was made from. If GitHub's copy
 differs, the edit is rejected with `error.code` `conflict` and `current`.
 GitHub has no compare-and-swap for these edits: the check runs just before
 the request, so a change in between can still be replaced.
+
+## Selecting labels
+
+Read-only viewers can browse; mutations require `triage`, `write`,
+`maintain`, or `admin`. GitHub can still refuse a write.
+
+`github-label-selection-v1` in `/v1/info` advertises this protocol, not
+repository access. `GET /v1/github/repos/{owner}/{name}/labels?page=N`
+reads one catalog page (up to 100 labels). `page` defaults to 1 and must
+be a positive `u32`. The response is `{labels, next_page}`: each label
+has `name`, six hex digits `color` without `#`, and `description` (string
+or null). Pass the numeric `next_page` back as `page`; null ends the list.
+
+Send writes to `POST /v1/github/repos/{owner}/{name}/operations`:
+
+| `kind` | Fields in addition to `id` and `kind` |
+| --- | --- |
+| `pull.create` | `title`, `head`, `base`, optional `body`, `draft`, `labels` (string array) |
+| `issue.labels.update` | Positive `number`, `add` and `remove` string arrays, at least one nonempty |
+| `pull.labels.add` | Positive `number`, nonempty `add` string array; existing PR only |
+
+Use a 32-character lowercase hex operation ID. Each request takes up to
+20 names total, each nonblank and at most 256 UTF-8 bytes with no control
+characters. Names must be distinct across arrays by Unicode lowercase
+comparison. Issue triage applies only the specified delta.
+
+The normal operation status envelope is unchanged. Explicit label writes
+return `receipt: {number, label_steps}` once the target is verified, and
+null before then. A labeled create adds `label_steps` to the usual PR
+receipt after ev verifies its positive `number`. Omitted or empty `labels`
+leave the create receipt unchanged. Each step has `action` (`add` or
+`remove`), `names` (one batch for add, one name per remove), `phase`
+(`queued`, `claimed`, `applied`, `rejected`, `unknown`, or `skipped`),
+and `error` (null or `{code, message}`). These are write outcomes, not a
+snapshot of item labels.
+
+A verified PR create stays `applied` even while its label step is `queued`
+or `claimed`, or if it settles as `rejected` or `unknown`. `finished` is
+empty until the step settles. Explicit label operations are `applied`
+only if all steps succeed; earlier successes remain in partial receipts.
+Poll `GET /v1/github/operations/{id}` or replay the identical request to
+recover status. An uncertain dispatch is never repeated. Before a repair
+or fresh Apply, read the item's current labels again and submit only the
+confirmed remaining delta under a new ID. Never create another PR to fix
+its labels.
 
 ## GitHub issues as session inputs
 
