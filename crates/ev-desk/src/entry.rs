@@ -237,17 +237,23 @@ fn open_workbench(
 #[cfg(target_os = "macos")]
 fn workbench_startup_failure(error: &std::io::Error) -> u8 {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSAlert, NSApplication};
+    use objc2_app_kit::{
+        NSAlert, NSApplication, NSApplicationActivationPolicy, NSModalPanelWindowLevel,
+    };
     use objc2_foundation::NSString;
     use std::io::IsTerminal;
 
     if !std::io::stderr().is_terminal()
         && let Some(mtm) = MainThreadMarker::new()
     {
-        let _app = NSApplication::sharedApplication(mtm);
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str("Cannot open isolated workbench"));
         alert.setInformativeText(&NSString::from_str(&error.to_string()));
+        // the other viewer can still be frontmost.
+        alert.window().setLevel(NSModalPanelWindowLevel);
         alert.runModal();
     }
     fail(error)
