@@ -911,11 +911,10 @@ try:
         assert time.monotonic() < deadline and process.poll() is None, ('no held reading', bytes(raw))
         drain(0.05)
     os.write(master, b'q' if key == 'q' else b'\x03')
-    deadline = time.monotonic() + 3
-    while process.poll() is None and time.monotonic() < deadline:
-        drain(0.05)
-    assert process.poll() == 0, (key, process.poll(), bytes(raw))
-    drain(0.2)
+    assert process.wait(timeout=3) == 0, (key, process.returncode, bytes(raw))
+    # the child has exited, but its final writes can still be queued at the master.
+    while select.select([master], [], [], 0)[0]:
+        raw.extend(os.read(master, 65536))
     assert b'\x1b[?1049l' in raw, ('the alternate screen was left', bytes(raw))
     after = termios.tcgetattr(slave)
     assert after[3] & termios.ICANON and after[3] & termios.ECHO, ('the terminal was restored', after)
