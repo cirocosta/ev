@@ -109,22 +109,28 @@ pub(super) fn usage(command: &str) -> Option<&'static str> {
 }
 
 /// A single status row for a slash command while its name is being typed.
-pub(super) fn hint(draft: &str) -> String {
+pub(super) fn hint(draft: &str, at_end: bool) -> (String, Option<&'static str>) {
     if draft == "/" {
-        return "/help lists commands".into();
+        return ("/help lists commands".into(), None);
     }
     if !draft.starts_with('/') {
-        return String::new();
+        return (String::new(), None);
     }
-    entries()
+    let matches = entries()
         .map(|(syntax, _)| syntax)
         .filter(|usage| {
             let name = name(usage);
             (name.starts_with(draft) && draft != *usage)
                 || (name != *usage && draft.strip_suffix(' ') == Some(name))
         })
-        .collect::<Vec<_>>()
-        .join("  ")
+        .collect::<Vec<_>>();
+    if at_end && let [syntax] = matches.as_slice() {
+        let command = name(syntax);
+        if command.len() > draft.len() {
+            return (format!("Right: {syntax}"), Some(command));
+        }
+    }
+    (matches.join("  "), None)
 }
 
 fn help_index() -> String {
@@ -825,6 +831,37 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_unique_missing_command_name_has_a_completion() {
+        let names: Vec<_> = entries().map(|(syntax, _)| name(syntax)).collect();
+        for command in &names {
+            for end in 1..=command.len() {
+                let prefix = &command[..end];
+                let matches: Vec<_> = names
+                    .iter()
+                    .copied()
+                    .filter(|n| n.starts_with(prefix))
+                    .collect();
+                let target = match matches.as_slice() {
+                    [one] if prefix.len() > 1 && *one != prefix => Some(*one),
+                    _ => None,
+                };
+                assert_eq!(hint(prefix, true).1, target, "{prefix}");
+                assert_eq!(hint(prefix, false).1, None);
+            }
+        }
+        for draft in [
+            " /clo",
+            "/clo ",
+            "/resu arg",
+            "/resu\n",
+            "/resu\t",
+            "/unknown",
+        ] {
+            assert_eq!(hint(draft, true).1, None, "{draft:?}");
+        }
+    }
 
     #[test]
     fn command_index_fits_a_split_pane_and_every_topic_has_help() {
