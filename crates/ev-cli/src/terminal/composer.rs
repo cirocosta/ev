@@ -59,6 +59,39 @@ impl Pacer {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Prompt {
+    #[default]
+    Message,
+    Observing,
+    Search,
+    Waiting,
+    Approval(String),
+    Answer {
+        id: String,
+        part: usize,
+    },
+}
+
+impl Prompt {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Message | Self::Observing => "> ",
+            Self::Search => "find> ",
+            Self::Waiting => "waiting> ",
+            Self::Approval(_) => "approve [y/N]> ",
+            Self::Answer { .. } => "answer [blank skips]> ",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PaintedPrompt {
+    session: u64,
+    prompt: Prompt,
+    since: Option<Instant>,
+}
+
 impl Ui<'_> {
     /// The terminal width, as `crossterm::terminal::size` measures it.
     pub(super) fn columns(&self) -> u16 {
@@ -171,20 +204,74 @@ impl Ui<'_> {
         preview
     }
 
-    pub(super) fn redraw(&self) -> Result<()> {
+    fn prompt_destination(&self) -> Prompt {
+        if self.search.is_some() {
+            return Prompt::Search;
+        }
+        if self.controller != self.client.id() {
+            return Prompt::Observing;
+        }
+        if (self.approval.is_some() || self.question.is_some())
+            && (!self.live || self.transition || self.reconnect != super::Reconnect::None)
+        {
+            return Prompt::Waiting;
+        }
+        if let Some(approval) = &self.approval {
+            return Prompt::Approval(approval.id.clone());
+        }
+        if let Some(question) = &self.question {
+            return Prompt::Answer {
+                id: question.id.clone(),
+                part: self.replies.len(),
+            };
+        }
+        Prompt::Message
+    }
+
+    pub(super) fn prompt_painted(&mut self, now: Instant) {
+        let prompt = self.prompt_destination();
+        if self.generation != self.painted_prompt.session || prompt != self.painted_prompt.prompt {
+            self.painted_prompt = PaintedPrompt {
+                session: self.generation,
+                prompt,
+                since: Some(now),
+            };
+        }
+    }
+
+    pub(super) fn key_read(&mut self, key: KeyEvent, read_at: Instant) -> Result<()> {
+        // search handles its own local selection and cancellation. modified Enter
+        // inserts a newline in whichever text is being edited.
+        let action = match key.code {
+            KeyCode::Enter => !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT),
+            KeyCode::Tab | KeyCode::Esc => true,
+            _ => false,
+        };
+        if action && self.search.is_none() {
+            let prompt = self.prompt_destination();
+            if self.generation != self.painted_prompt.session
+                || prompt != self.painted_prompt.prompt
+                || self
+                    .painted_prompt
+                    .since
+                    .is_some_and(|painted| read_at <= painted)
+                || prompt == Prompt::Waiting
+                    && (key.code == KeyCode::Esc || self.live && !self.transition)
+            {
+                return Ok(());
+            }
+        }
+        self.key(key)
+    }
+
+    pub(super) fn redraw(&mut self) -> Result<()> {
         if !self.tty {
             return Ok(());
         }
         let mut out = self.output.lock();
-        let prompt = if self.search.is_some() {
-            "find> "
-        } else if self.approval.is_some() {
-            "approve [y/N]> "
-        } else if self.question.is_some() {
-            "answer [blank skips]> "
-        } else {
-            "> "
-        };
+        let prompt = self.prompt_destination().label();
         let columns = usize::from(self.columns());
         self.erase_composer(&mut out)?;
         let draft = self
@@ -213,6 +300,7 @@ impl Ui<'_> {
         }
         self.composer.replace(Some(layout.footprint(columns)));
         out.flush()?;
+        self.prompt_painted(Instant::now());
         Ok(())
     }
 

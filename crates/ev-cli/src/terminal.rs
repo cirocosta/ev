@@ -10,7 +10,7 @@ mod replies;
 mod requests;
 mod stream;
 mod voice;
-use composer::{Pacer, Paint};
+use composer::{Pacer, Paint, PaintedPrompt};
 use editor::Draft;
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, Requests, RetryDraft};
@@ -65,7 +65,7 @@ impl Drop for Raw {
 }
 
 enum Update {
-    Terminal(TerminalEvent),
+    Terminal(TerminalEvent, Instant),
     ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
@@ -132,7 +132,13 @@ impl Reader {
             while !stopped.load(Ordering::Acquire) {
                 let update = match event::poll(READ_POLL) {
                     Ok(false) => continue,
-                    Ok(true) => event::read().map_or_else(Update::ReadFailed, Update::Terminal),
+                    Ok(true) => {
+                        // keep the time of the read even if the queue is full afterwards.
+                        let read_at = Instant::now();
+                        event::read().map_or_else(Update::ReadFailed, |event| {
+                            Update::Terminal(event, read_at)
+                        })
+                    }
                     Err(error) => Update::ReadFailed(error),
                 };
                 let failed = matches!(update, Update::ReadFailed(_));
@@ -244,6 +250,7 @@ struct Ui<'a> {
     // without a terminal crossterm asks tput, a process per question.
     fallback_columns: std::cell::OnceCell<u16>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
+    painted_prompt: PaintedPrompt,
     tools: compact::Tools,
     grouping: std::cell::RefCell<feed::Grouping>,
     compact: bool,
@@ -425,6 +432,7 @@ impl<'a> Ui<'a> {
             window: std::fs::File::open("/dev/tty").ok(),
             fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
+            painted_prompt: PaintedPrompt::default(),
             tools: compact::Tools::new(compact),
             grouping: std::cell::RefCell::new(feed::Grouping::default()),
             compact,
@@ -669,20 +677,22 @@ impl<'a> Ui<'a> {
 
     fn update(&mut self, update: Update) -> Result<Paint> {
         match update {
-            Update::Terminal(TerminalEvent::Key(key)) if key.kind != KeyEventKind::Release => {
-                self.key(key)?;
+            Update::Terminal(TerminalEvent::Key(key), read_at)
+                if key.kind != KeyEventKind::Release =>
+            {
+                self.key_read(key, read_at)?;
                 return Ok(Paint::Now);
             }
-            Update::Terminal(TerminalEvent::Paste(text)) => {
+            Update::Terminal(TerminalEvent::Paste(text), _) => {
                 self.paste(&text);
                 return Ok(Paint::Now);
             }
-            Update::Terminal(TerminalEvent::Resize(_, _)) => return Ok(Paint::Now),
+            Update::Terminal(TerminalEvent::Resize(_, _), _) => return Ok(Paint::Now),
             Update::Follow(Signal::Connected) if self.reconnect == Reconnect::Disconnected => {
                 self.reconnect = Reconnect::Replaying;
                 self.print("ev: reconnected")?;
             }
-            Update::Terminal(_) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
+            Update::Terminal(_, _) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
                 return Ok(Paint::Unchanged);
             }
             Update::ReadFailed(error) => return Err(error.into()),

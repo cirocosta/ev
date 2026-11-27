@@ -531,7 +531,7 @@ fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
         sender
             .send(Envelope {
                 generation: ANY_GENERATION,
-                update: Update::Terminal(TerminalEvent::Key(code.into())),
+                update: Update::Terminal(TerminalEvent::Key(code.into()), Instant::now()),
             })
             .unwrap();
     }
@@ -550,6 +550,80 @@ fn a_new_question_cannot_take_enter_queued_for_the_ordinary_draft() {
     .unwrap();
     assert_eq!(&*ui.draft, "next task");
     assert_eq!(ui.replies, Vec::<Reply>::new());
+}
+
+#[test]
+fn each_question_part_accepts_only_keys_read_after_it_was_shown() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.question = Some(Question {
+        id: "q".into(),
+        questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
+        ..Question::default()
+    });
+    let earlier = Instant::now();
+    let shown = earlier + Duration::from_millis(1);
+    let fresh = shown + Duration::from_millis(1);
+    ui.prompt_painted(shown);
+    ui.draft.set("first answer");
+    ui.key_read(KeyCode::Enter.into(), earlier).unwrap();
+    assert_eq!(&*ui.draft, "first answer");
+    assert_eq!(ui.replies.len(), 0);
+    // A second paint of the same destination is just a new frame.
+    ui.prompt_painted(fresh + Duration::from_millis(1));
+    ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+    assert_eq!(ui.replies.len(), 1);
+    ui.key_read(KeyCode::Enter.into(), fresh).unwrap();
+    assert_eq!(
+        ui.replies.len(),
+        1,
+        "the second question has not appeared yet"
+    );
+    let second = fresh + Duration::from_millis(2);
+    ui.prompt_painted(second);
+    ui.key_read(KeyCode::Tab.into(), fresh).unwrap();
+    assert_eq!(
+        ui.replies.len(),
+        1,
+        "an older read can arrive after repaint"
+    );
+    ui.key_read(KeyCode::Tab.into(), second + Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(ui.replies.len(), 2);
+}
+
+#[test]
+fn withdrawing_or_replacing_a_request_keeps_its_queued_action_local() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.approval = Some(Approval {
+        id: "first".into(),
+        ..Approval::default()
+    });
+    let first = Instant::now();
+    ui.prompt_painted(first);
+    ui.draft.set("y");
+    let read_at = first + Duration::from_millis(1);
+    ui.approval.as_mut().unwrap().id = "replacement".into();
+    ui.key_read(KeyCode::Enter.into(), read_at).unwrap();
+    assert_eq!(&*ui.draft, "y");
+    ui.prompt_painted(read_at + Duration::from_millis(1));
+    ui.key_read(KeyCode::Enter.into(), read_at).unwrap();
+    assert_eq!(&*ui.draft, "y");
+    ui.approval = None;
+    ui.key_read(KeyCode::Tab.into(), read_at).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 0);
+    let ordinary = read_at + Duration::from_millis(2);
+    ui.prompt_painted(ordinary);
+    ui.key_read(KeyCode::Tab.into(), read_at).unwrap();
+    assert_eq!(ui.unconfirmed.len(), 0);
+    ui.key_read(KeyCode::Tab.into(), ordinary + Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(ui.unconfirmed[0].1, "y");
 }
 
 #[test]
@@ -577,7 +651,7 @@ fn history_search_keys_in_the_same_batch_as_an_approval_stay_local() {
         sender
             .send(Envelope {
                 generation: ANY_GENERATION,
-                update: Update::Terminal(input),
+                update: Update::Terminal(input, Instant::now()),
             })
             .unwrap();
     }
