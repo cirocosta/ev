@@ -1905,6 +1905,39 @@ fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
 /// Queued behind a turn, it would take the control that turn's own approval
 /// needs, and both would wait for good.
 #[test]
+fn an_oversized_piped_prompt_cannot_create_or_take_control_of_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let _guard = guard(root);
+    let id = human_session(root);
+    let client = human(root);
+    let journal_before = journal(root, &id);
+    let input = root.join("prompt");
+    fs::write(&input, vec![b'x'; ev_protocol::MAX_INPUT_TEXT + 1]).unwrap();
+    for args in [
+        vec!["ask", "--json", "--id", &id, "--effort", "high"],
+        vec!["ask", "--json"],
+        vec![],
+    ] {
+        let mut ev = command(root);
+        ev.args(&args).stdin(fs::File::open(&input).unwrap());
+        let output = bounded(ev);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            listed(&client, &id).controller,
+            "human",
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(client.list().unwrap().len(), 1, "{args:?}: {stderr}");
+        assert_eq!(journal(root, &id), journal_before, "{args:?}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains("1 MiB"), "{stderr}");
+    }
+}
+
+#[test]
 fn ask_with_an_id_refuses_a_running_session_before_claiming_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
