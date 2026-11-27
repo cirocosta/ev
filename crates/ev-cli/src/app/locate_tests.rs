@@ -303,3 +303,25 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
         format!("session prefix {prefix:?} is ambiguous across machines")
     );
 }
+
+
+#[test]
+fn an_ambiguous_peer_lists_matches_from_both_catalogues() {
+    let third = "aaaaaaaacccccccccccccccccccccccc";
+    let (a, wait_a) = script(vec![list(&json!([row(ID)]))]);
+    let (b, wait_b) = script(vec![list(&json!([row(OTHER), row(third)]))]);
+    let (client, local) = script(vec![
+        list(&json!([])),
+        info(),
+        machines(&[("alpha.one", &a), ("alpha.two", &b)]),
+    ]);
+    let error = App::locate_from(client, "", &ID[..8], None).unwrap_err();
+    local.join().unwrap();
+    wait_a.join().unwrap();
+    wait_b.join().unwrap();
+    assert!(matches!(error, Error::Usage(_)));
+    let message = error.to_string();
+    for (machine, id) in [("alpha.one", ID), ("alpha.two", OTHER), ("alpha.two", third)] {
+        assert!(message.lines().any(|line| line.contains(machine) && line.contains(id)), "{message}");
+    }
+}
