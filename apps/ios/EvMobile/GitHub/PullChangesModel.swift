@@ -99,9 +99,7 @@ final class PullChangesModel {
             }.value
         },
         prepareThreads: @escaping @Sendable ([GitHub.Thread]) async -> ThreadIndex = { threads in
-            await Task.detached(priority: .userInitiated) {
-                PullChangesModel.index(threads)
-            }.value
+            await PullChangesModel.index(threads)
         }
     ) {
         self.page = page
@@ -260,7 +258,8 @@ final class PullChangesModel {
     private func place(
         _ read: Result<GitHub.Detail, any Error>, generation asked: Int, order: Int, pair: Pair? = nil
     ) async {
-        guard asked == generation, order > shown, let pinned = currentPair, pair == nil || pair == pinned
+        guard !Task.isCancelled, asked == generation, order > shown,
+              let pinned = currentPair, pair == nil || pair == pinned
         else { return }
         switch read {
         case .failure(let error):
@@ -288,9 +287,10 @@ final class PullChangesModel {
     }
 
     /// Each file's current threads by side and line.
-    nonisolated static func index(_ threads: [GitHub.Thread]) -> ThreadIndex {
+    @concurrent nonisolated static func index(_ threads: [GitHub.Thread]) async -> ThreadIndex {
         var index: ThreadIndex = [:]
         for thread in threads where !thread.outdated {
+            if Task.isCancelled { return [:] }
             guard let path = thread.path, let line = thread.line else { continue }
             index[path, default: [:]][Place(side: thread.side ?? "RIGHT", line: line), default: []]
                 .append(ThreadPreview(thread))
