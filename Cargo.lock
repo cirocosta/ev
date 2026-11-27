@@ -1547,6 +1547,7 @@ dependencies = [
 name = "ev-session"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "ev-browser",
@@ -1560,10 +1561,12 @@ dependencies = [
  "ev-validate",
  "ev-vm",
  "flume 0.11.1",
+ "futures-util",
  "image",
  "libc",
  "memchr",
  "mimalloc",
+ "pulldown-cmark",
  "reqwest",
  "ring",
  "rustix",

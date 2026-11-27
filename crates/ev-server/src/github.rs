@@ -57,6 +57,23 @@ pub(crate) fn labels(call: Call) -> Pending {
     })
 }
 
+pub(crate) fn image_previews(call: Call) -> Pending {
+    Box::pin(async move {
+        let request = call.json()?;
+        let mut response = json_response(
+            call.app
+                .github
+                .image_previews(call.param(0), call.param(1), request)
+                .await?,
+        );
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, no-store"),
+        );
+        Ok(response)
+    })
+}
+
 pub(crate) fn upload_image(call: Call) -> Pending {
     Box::pin(async move {
         let (owner, name) = (call.param(0).to_owned(), call.param(1).to_owned());

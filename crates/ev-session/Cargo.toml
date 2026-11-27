@@ -15,8 +15,11 @@ ev-mcp = { path = "../ev-mcp" }
 ev-store = { path = "../ev-store" }
 ev-remote = { path = "../ev-remote" }
 ev-validate = { path = "../ev-validate" }
+base64 = "0.22"
 bytes = "1"
+pulldown-cmark.workspace = true
 flume = "0.11"
+futures-util = "0.3"
 memchr = "2"
 serde.workspace = true
 serde_json.workspace = true

@@ -1,3 +1,6 @@
+pub(super) mod previews;
+pub use previews::PreviewRequest;
+
 use super::{Answer, Service, check, read_bounded};
 use crate::{ErrorCode, Result, SessionError};
 use bytes::Bytes;
@@ -7,6 +10,22 @@ use serde_json::{Value, json};
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 impl Service {
+    async fn attachment_access(&self, owner: &str, name: &str) -> Result<super::Access> {
+        if !super::valid_segment(owner) || !super::valid_segment(name) {
+            return Err(SessionError::invalid("a repository is owner/name"));
+        }
+        let settings = self.settings()?;
+        // Access resolution itself may send a bearer token to /user.
+        if settings.api_url.trim_end_matches('/') != "https://api.github.com"
+            || settings.web_url.trim_end_matches('/') != "https://github.com"
+        {
+            return Err(SessionError::invalid(
+                "image attachments require a GitHub.com repository",
+            ));
+        }
+        self.access_configured(owner, name, settings).await
+    }
+
     /// Uploads an image to GitHub's repository-scoped asset host.
     pub async fn upload_image(&self, owner: &str, name: &str, bytes: Bytes) -> Result<Value> {
         if bytes.len() > MAX_IMAGE_BYTES {
@@ -14,16 +33,8 @@ impl Service {
                 "GitHub images must be 10 MiB or smaller",
             ));
         }
-        let access = self.access(owner, name).await?;
+        let access = self.attachment_access(owner, name).await?;
         let settings = &access.settings;
-        // The repository credential goes only to the canonical GitHub.com uploader.
-        if settings.api_url.trim_end_matches('/') != "https://api.github.com"
-            || settings.web_url.trim_end_matches('/') != "https://github.com"
-        {
-            return Err(SessionError::invalid(
-                "image uploads require a GitHub.com repository",
-            ));
-        }
         let image = crate::blobs::describe(&bytes)?;
         let mime = image["mime"].as_str().unwrap_or_default();
         let filename = match mime {

@@ -2956,6 +2956,7 @@ async fn info_advertises_route_capabilities() {
                     | "decision-take-control-v1"
                     | "github-warm-pulls-v1"
                     | "github-image-uploads-v1"
+                    | "github-image-previews-v1"
                     | "github-repository-views-v1"
                     | "github-issue-input-v1"
                     | ev_protocol::PLAN_FEEDBACK
@@ -4869,6 +4870,7 @@ async fn info_keeps_the_provider_row_schema() {
             "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
+            "github-image-previews-v1",
             "github-repository-views-v1",
             "github-issue-input-v1",
             ev_protocol::PLAN_FEEDBACK
@@ -4936,6 +4938,7 @@ async fn info_reads_credentials_on_every_request() {
             "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
+            "github-image-previews-v1",
             "github-repository-views-v1",
             "github-issue-input-v1",
             ev_protocol::PLAN_FEEDBACK
@@ -5007,6 +5010,7 @@ async fn info_applies_overrides_to_defaults_and_goals() {
             "decision-take-control-v1",
             "github-warm-pulls-v1",
             "github-image-uploads-v1",
+            "github-image-previews-v1",
             "github-repository-views-v1",
             "github-issue-input-v1",
             ev_protocol::PLAN_FEEDBACK
