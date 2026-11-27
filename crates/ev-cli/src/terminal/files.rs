@@ -158,9 +158,7 @@ fn matches(phrase: &str, listing: WorkspaceFiles, pod: bool) -> String {
 // marks and the backslash itself so distinct names stay distinct.
 pub(super) fn push_escaped(text: &mut String, value: &str) {
     for ch in value.chars() {
-        if ch.is_control()
-            || matches!(ch, '\\' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
+        if ch.is_control() || ch == '\\' || super::layout_control(ch) {
             text.extend(ch.escape_debug());
         } else {
             text.push(ch);

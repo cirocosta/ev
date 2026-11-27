@@ -92,10 +92,16 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
 }
 
 fn preview(text: &str, width: usize, lines: usize) -> String {
-    bounded_preview(text, width, lines, text.len())
+    bounded_preview(text, width, lines, text.len(), |_| false)
 }
 
-fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize) -> String {
+fn bounded_preview(
+    text: &str,
+    width: usize,
+    lines: usize,
+    bytes: usize,
+    extra_control: impl Fn(char) -> bool,
+) -> String {
     let end = text.floor_char_boundary(bytes.min(text.len()));
     let mut clipped = end < text.len();
     let text = &text[..end];
@@ -104,7 +110,7 @@ fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize) -> Stri
         .match_indices('\n')
         .nth(lines)
         .map_or(text, |(end, _)| &text[..=end]);
-    let plain = super::display_text(shown).replace('\t', "    ");
+    let plain = super::display_text_with(shown, extra_control).replace('\t', "    ");
     let mut result = Vec::new();
     for line in plain.lines() {
         if result.len() == lines {
@@ -135,7 +141,13 @@ fn bounded_preview(text: &str, width: usize, lines: usize, bytes: usize) -> Stri
 
 pub(super) fn compact_shell_preview(value: &serde_json::Value, width: usize) -> Option<String> {
     let (_, body) = shell_body(value)?;
-    Some(bounded_preview(body, width.saturating_sub(4), 4, 4096))
+    Some(bounded_preview(
+        body,
+        width.saturating_sub(4),
+        4,
+        4096,
+        super::layout_control,
+    ))
 }
 
 fn shell_body(value: &serde_json::Value) -> Option<(&str, &str)> {
@@ -490,6 +502,20 @@ mod tests {
         assert!(text.lines().take(3).all(|line| line.width() <= 12));
         assert!(!text.contains('\x1b'));
         assert!(text.ends_with("… preview truncated"));
+    }
+
+    #[test]
+    fn a_direct_shell_preview_escapes_direction_controls_before_measuring() {
+        let value =
+            serde_json::json!({"id":"sh1", "running":false, "output":"a\u{202e}界\u{202c}b\nnext"});
+        assert_eq!(
+            compact_shell_preview(&value, 40).unwrap(),
+            "a\\u{202e}界\\u{202c}b\nnext"
+        );
+        assert_eq!(
+            compact_shell_preview(&value, 16).unwrap(),
+            "a\\u{202e}界…\nnext\n… preview truncated"
+        );
     }
 
     #[test]
