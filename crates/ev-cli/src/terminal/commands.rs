@@ -112,16 +112,21 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Shows recorded inputs still waiting, oldest first. Use --all for every row. Use /queue edit to withdraw your latest waiting message for editing, or give its exact ID.",
             ),
             (
+                "/voice [status|mute|unmute|off]",
+                "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
+            ),
+        ],
+    ),
+    (
+        "Shell",
+        &[
+            (
                 "/output",
                 "Shows the last direct shell command's recorded output, including its exit status when known. Up to 64 KiB and 128 logical lines. Observers can read it.",
             ),
             (
                 "/shell COMMAND",
                 "Runs the literal command in this session's workspace. Press Enter while controlling an idle session. After an unconfirmed request, Enter on the same command retries its original ID. Bare /shell forgets an uncertain retry.",
-            ),
-            (
-                "/voice [status|mute|unmute|off]",
-                "Starts voice input, shows its status, mutes or unmutes it, or stops it with off or stop.",
             ),
         ],
     ),

@@ -746,7 +746,7 @@ fn output_never_retries_an_approval_or_claims_control_and_answers_stay_literal()
     });
     ui.draft.set("/output");
     press(&mut ui, KeyCode::Enter);
-    assert!(ui.replies.is_empty());
+    assert_eq!(ui.replies, Vec::<Reply>::new());
     ui.draft.set("=/output");
     press(&mut ui, KeyCode::Enter);
     assert_eq!(ui.replies[0].text, "/output");

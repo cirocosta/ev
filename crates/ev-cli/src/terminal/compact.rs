@@ -37,7 +37,7 @@ pub(super) struct Tools {
     expanded: feed::ShellOutput,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
 pub(super) struct Outcome<'a> {
     pub id: &'a str,
     pub text: &'a str,
@@ -46,9 +46,26 @@ pub(super) struct Outcome<'a> {
     pub skipped: bool,
     pub facts: Option<&'a Facts>,
     pub run: Option<&'a Run>,
+    pub parsed: std::cell::OnceCell<Option<serde_json::Value>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SHELL_DECODES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Outcome<'_> {
+    // The live feed and the recorded-output reader can inspect the same result.
+    pub(super) fn shell_value(&self) -> Option<&serde_json::Value> {
+        self.parsed
+            .get_or_init(|| {
+                #[cfg(test)]
+                SHELL_DECODES.set(SHELL_DECODES.get() + 1);
+                serde_json::from_str(self.text).ok()
+            })
+            .as_ref()
+    }
+
     fn failed_tests(&self) -> Option<&ev_protocol::TestFacts> {
         self.facts?
             .tests
@@ -145,21 +162,19 @@ impl Tools {
             .find(|call| call.parent.is_empty() && call.id == id)
     }
 
-    pub fn finish(&mut self, parent: &str, result: Outcome<'_>, width: usize) -> String {
+    pub fn finish(&mut self, parent: &str, result: &Outcome<'_>, width: usize) -> String {
         self.finish_from(parent, result, width, false)
     }
 
     pub fn finish_from(
         &mut self,
         parent: &str,
-        result: Outcome<'_>,
+        result: &Outcome<'_>,
         width: usize,
         human_shell: bool,
     ) -> String {
         if !self.compact {
-            return self
-                .expanded
-                .render(result.id, result.text, result.failed, width);
+            return self.expanded.render_outcome(result, width);
         }
         let call = self
             .pending
@@ -171,18 +186,18 @@ impl Tools {
             .as_ref()
             .map_or_else(|| one_line(result.id), Call::detail);
         let action = call.as_ref().map_or("", |call| call.action.as_str());
-        let mut summary = Summary::new(&result, detail);
+        let mut summary = Summary::new(result, detail);
         let shell = name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some());
         let output = if shell {
             let preview_width =
                 (human_shell && name == "shell" && matches!(action, "run" | "poll"))
                     .then_some(width);
-            summary.shell(&result, action, preview_width)
+            summary.shell(result, action, preview_width)
         } else {
             None
         };
         if let Some(facts) = result.facts {
-            summary.facts(facts, &result);
+            summary.facts(facts, result);
         }
         if summary.failed
             && let Some(program) = self.program(parent)
@@ -258,9 +273,9 @@ impl Summary {
         preview_width: Option<usize>,
     ) -> Option<String> {
         // interpret envelopes only after call metadata or facts prove shell provenance.
-        let value = serde_json::from_str::<serde_json::Value>(result.text).ok();
+        let value = result.shell_value();
         if action == "list" {
-            if let Some(processes) = value.as_ref().and_then(serde_json::Value::as_array) {
+            if let Some(processes) = value.and_then(serde_json::Value::as_array) {
                 self.detail = format!("{} processes", processes.len());
             }
             return None;
@@ -268,22 +283,19 @@ impl Summary {
         let shell = result.facts.and_then(|facts| facts.shell.as_ref());
         let exit = shell
             .and_then(|shell| shell.exit_code)
-            .or_else(|| value.as_ref().and_then(|value| value["exit_code"].as_i64()));
+            .or_else(|| value.and_then(|value| value["exit_code"].as_i64()));
         let id = shell
             .map(|shell| shell.id.as_str())
             .filter(|id| !id.is_empty())
-            .or_else(|| value.as_ref().and_then(|value| value["id"].as_str()))
+            .or_else(|| value.and_then(|value| value["id"].as_str()))
             .unwrap_or_default();
-        let running = value.as_ref().and_then(|value| value["running"].as_bool()) == Some(true)
+        let running = value.and_then(|value| value["running"].as_bool()) == Some(true)
             || shell.is_some_and(|shell| shell.background && shell.exit_code.is_none());
         let error = value
-            .as_ref()
             .and_then(|value| value["error"].as_str())
             .unwrap_or_default();
         let truncated = shell.is_some_and(|shell| shell.truncated)
-            || value
-                .as_ref()
-                .is_some_and(|value| value["truncated"] == true);
+            || value.is_some_and(|value| value["truncated"] == true);
         // a stop's own signal is the outcome it asked for.
         let stopped = action == "stop" && !result.failed && exit.is_some_and(|exit| exit < 0);
         if !result.skipped && !result.interrupted {
@@ -331,15 +343,14 @@ impl Summary {
         {
             self.duration = Some(shell.duration_ms);
         }
-        let output =
-            preview_width.and_then(|width| feed::compact_shell_preview(value.as_ref()?, width));
+        let output = preview_width.and_then(|width| feed::compact_shell_preview(value?, width));
         if output.is_none()
             && self.reason.is_empty()
             && (result.failed
                 || !stopped && exit.is_some_and(|e| e != 0)
                 || result.failed_tests().is_some())
         {
-            let output = value.as_ref().map_or(result.text, |value| {
+            let output = value.map_or(result.text, |value| {
                 value["output"].as_str().unwrap_or_default()
             });
             self.reason = first_line(output);

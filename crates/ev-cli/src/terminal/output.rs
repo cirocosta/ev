@@ -10,6 +10,11 @@ use super::{Reconnect, Ui};
 const BYTES: usize = 64 << 10;
 const LINES: usize = 128;
 
+// Match shell lifecycle's call ID budget without relying on a writer's ID spelling.
+fn trackable(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 1024
+}
+
 #[derive(Default)]
 enum Status {
     #[default]
@@ -18,6 +23,7 @@ enum Status {
     Running,
     Exited(i64),
     Interrupted(Option<i64>),
+    TurnInterrupted,
     Unknown,
     Incomplete,
 }
@@ -43,21 +49,23 @@ impl Output {
                 if let Some(input) = &event.input
                     && input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL
                 {
-                    *self = Self {
-                        status: Status::Pending,
-                        pending_input: input.id.clone(),
-                        ..Self::default()
-                    };
+                    *self = Self::default();
+                    if !trackable(&input.id) {
+                        return self.unconfirmed();
+                    }
+                    self.status = Status::Pending;
+                    self.pending_input.clone_from(&input.id);
                 }
             }
             ev_protocol::TYPE_TURN_START => {
                 if let Some(start) = &event.turn_start {
                     if start.human_shell {
-                        *self = Self {
-                            status: Status::Pending,
-                            turn: start.id.clone(),
-                            ..Self::default()
-                        };
+                        *self = Self::default();
+                        if !trackable(&start.id) {
+                            return self.unconfirmed();
+                        }
+                        self.status = Status::Pending;
+                        self.turn.clone_from(&start.id);
                     } else if matches!(self.status, Status::Pending | Status::Running) {
                         self.unconfirmed();
                     }
@@ -74,9 +82,10 @@ impl Output {
             ev_protocol::TYPE_MESSAGE => {
                 if let Some(message) = &event.message
                     && message.human_shell
+                    && message.role == "assistant"
                     && !self.turn.is_empty()
                 {
-                    self.message(message);
+                    self.call(message);
                 }
             }
             ev_protocol::TYPE_TURN_END => {
@@ -84,15 +93,12 @@ impl Output {
                     && !self.turn.is_empty()
                     && end.id == self.turn
                 {
-                    if end.human_shell && end.status == "interrupted" {
-                        let exit = match self.status {
-                            Status::Exited(code) => Some(code),
-                            Status::Interrupted(code) => code,
-                            _ => None,
+                    if matches!(self.status, Status::Pending | Status::Running) {
+                        self.status = if end.human_shell && end.status == "interrupted" {
+                            Status::TurnInterrupted
+                        } else {
+                            Status::Unknown
                         };
-                        self.status = Status::Interrupted(exit);
-                    } else if matches!(self.status, Status::Pending | Status::Running) {
-                        self.unconfirmed();
                     }
                     self.turn.clear();
                 }
@@ -115,55 +121,54 @@ impl Output {
         self.turn.clear();
     }
 
-    fn message(&mut self, message: &Message) {
-        if message.role == "assistant" {
-            let [call] = message.tool_calls.as_slice() else {
-                return self.unconfirmed();
-            };
-            if call.name != "shell" || call.id.is_empty() || !self.call.is_empty() {
-                return self.unconfirmed();
-            }
-            let action = call.arguments["action"].as_str();
-            let matches = match action {
-                Some("run") => matches!(self.status, Status::Pending) && self.process.is_empty(),
-                Some("poll" | "stop") => {
-                    matches!(self.status, Status::Running)
-                        && call.arguments["id"].as_str() == Some(&self.process)
-                }
-                _ => false,
-            };
-            if !matches {
-                return self.unconfirmed();
-            }
-            if action == Some("run")
-                && let Some(command) = call.arguments["command"].as_str()
-            {
-                let short = super::feed::grapheme_prefix(command, 96);
-                super::files::push_escaped(&mut self.command, short);
-                if short.len() < command.len() {
-                    self.command.push('…');
-                }
-            }
-            self.stopping = action == Some("stop");
-            self.call.clone_from(&call.id);
-        } else if message.role == "tool" {
-            if self.call.is_empty() || self.call != message.tool_call_id {
-                return self.unconfirmed();
-            }
-            self.call.clear();
-            self.result(message);
+    fn call(&mut self, message: &Message) {
+        let [call] = message.tool_calls.as_slice() else {
+            return self.unconfirmed();
+        };
+        if call.name != "shell" || !trackable(&call.id) || !self.call.is_empty() {
+            return self.unconfirmed();
         }
+        let action = call.arguments["action"].as_str();
+        let matches = match action {
+            Some("run") => matches!(self.status, Status::Pending) && self.process.is_empty(),
+            Some("poll" | "stop") => {
+                matches!(self.status, Status::Running)
+                    && call.arguments["id"].as_str() == Some(&self.process)
+            }
+            _ => false,
+        };
+        if !matches {
+            return self.unconfirmed();
+        }
+        if action == Some("run")
+            && let Some(command) = call.arguments["command"].as_str()
+        {
+            let short = super::feed::grapheme_prefix(command, 96);
+            super::files::push_escaped(&mut self.command, short);
+            if short.len() < command.len() {
+                self.command.push('…');
+            }
+        }
+        self.stopping = action == Some("stop");
+        self.call.clone_from(&call.id);
     }
 
-    fn result(&mut self, message: &Message) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&message.text) else {
+    pub(super) fn result(&mut self, message: &super::compact::Outcome<'_>) {
+        if self.turn.is_empty() {
+            return;
+        }
+        if self.call.is_empty() || self.call != message.id {
+            return self.unconfirmed();
+        }
+        self.call.clear();
+        let Some(value) = message.shell_value() else {
             return self.unconfirmed();
         };
-        let Some((id, output)) = super::feed::shell_body(&value) else {
+        let Some((id, output)) = super::feed::shell_body(value) else {
             return self.unconfirmed();
         };
-        let facts = message.facts.as_ref().and_then(|f| f.shell.as_ref());
-        if id.is_empty()
+        let facts = message.facts.and_then(|f| f.shell.as_ref());
+        if !trackable(id)
             || !self.process.is_empty() && self.process != id
             || facts.is_some_and(|f| !f.id.is_empty() && f.id != id)
         {
@@ -243,6 +248,7 @@ impl Output {
                     let _ = write!(text, " (exit {code})");
                 }
             }
+            Status::TurnInterrupted => text.push_str(" — turn interrupted; process exit unknown"),
             Status::Unknown => text.push_str(" — outcome unconfirmed"),
         }
         if !self.command.is_empty() {
@@ -321,12 +327,24 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn event(output: &mut Output, kind: &str, key: &str, body: Value) {
+    fn event(output: &mut Output, kind: &str, key: &str, body: &Value) {
         let event = serde_json::from_value(json!({
             "seq":1,"time":"2026-01-01T01:02:03Z","type":kind,key:body
         }))
         .unwrap();
         output.record(&event);
+        if let Some(message) = event.message
+            && message.human_shell
+            && message.role == "tool"
+        {
+            output.result(&super::super::compact::Outcome {
+                id: &message.tool_call_id,
+                text: &message.text,
+                failed: message.failed,
+                facts: message.facts.as_deref(),
+                ..Default::default()
+            });
+        }
     }
 
     fn turn(output: &mut Output) {
@@ -334,26 +352,26 @@ mod tests {
             output,
             "turn.start",
             "turn_start",
-            json!({"id":"human","human_shell":true}),
+            &json!({"id":"human","human_shell":true}),
         );
     }
 
-    fn call(output: &mut Output, id: &str, args: Value) {
+    fn call(output: &mut Output, id: &str, args: &Value) {
         event(
             output,
             "message",
             "message",
-            json!({"role":"assistant","human_shell":true,
+            &json!({"role":"assistant","human_shell":true,
             "tool_calls":[{"name":"shell","id":id,"arguments":args}]}),
         );
     }
 
-    fn result(output: &mut Output, id: &str, value: Value) {
+    fn result(output: &mut Output, id: &str, value: &Value) {
         event(
             output,
             "message",
             "message",
-            json!({"role":"tool","human_shell":true,
+            &json!({"role":"tool","human_shell":true,
             "tool_call_id":id,"text":value.to_string()}),
         );
     }
@@ -365,33 +383,33 @@ mod tests {
         call(
             &mut output,
             "human-shell-open",
-            json!({"action":"run","command":"echo\nX\u{202e}"}),
+            &json!({"action":"run","command":"echo\nX\u{202e}"}),
         );
         result(
             &mut output,
             "human-shell-open",
-            json!({"id":"sh7","running":true,"output":"par"}),
+            &json!({"id":"sh7","running":true,"output":"par"}),
         );
         assert!(output.display(true).contains("last recorded as running"));
         call(
             &mut output,
             "human-shell-poll",
-            json!({"action":"poll","id":"sh7"}),
+            &json!({"action":"poll","id":"sh7"}),
         );
         result(
             &mut output,
             "human-shell-poll",
-            json!({"id":"sh7","running":true,"output":"tial\n"}),
+            &json!({"id":"sh7","running":true,"output":"tial\n"}),
         );
         call(
             &mut output,
             "human-shell-stop",
-            json!({"action":"stop","id":"sh7"}),
+            &json!({"action":"stop","id":"sh7"}),
         );
         result(
             &mut output,
             "human-shell-stop",
-            json!({"id":"sh7","running":false,"exit_code":-9,"output":""}),
+            &json!({"id":"sh7","running":false,"exit_code":-9,"output":""}),
         );
         let text = output.display(false);
         assert!(text.contains("not live") && text.contains("interrupted (exit -9)"));
@@ -411,31 +429,31 @@ mod tests {
         call(
             &mut output,
             "human-shell-first",
-            json!({"action":"run","command":"first"}),
+            &json!({"action":"run","command":"first"}),
         );
         result(
             &mut output,
             "human-shell-first",
-            json!({"id":"sh1","running":false,"output":"old","exit_code":0}),
+            &json!({"id":"sh1","running":false,"output":"old","exit_code":0}),
         );
         event(
             &mut output,
             "turn.end",
             "turn_end",
-            json!({"id":"human","human_shell":true,"status":"done"}),
+            &json!({"id":"human","human_shell":true,"status":"done"}),
         );
         event(
             &mut output,
             "message",
             "message",
-            json!({"role":"tool","tool_call_id":"human-shell-first","text":"foreign"}),
+            &json!({"role":"tool","tool_call_id":"human-shell-first","text":"foreign"}),
         );
         assert!(output.display(true).contains("│ old"));
         event(
             &mut output,
             "input",
             "input",
-            json!({"id":"new","from":"human_shell","mode":"queue","text":"second"}),
+            &json!({"id":"new","from":"human_shell","mode":"queue","text":"second"}),
         );
         let pending = output.display(true);
         assert!(pending.contains("awaiting") && !pending.contains("old"));
@@ -443,22 +461,22 @@ mod tests {
         call(
             &mut output,
             "human-shell-second",
-            json!({"action":"run","command":"second"}),
+            &json!({"action":"run","command":"second"}),
         );
         result(
             &mut output,
             "human-shell-second",
-            json!({"id":"sh2","running":true,"output":"known"}),
+            &json!({"id":"sh2","running":true,"output":"known"}),
         );
         call(
             &mut output,
             "human-shell-wrong",
-            json!({"action":"poll","id":"sh1"}),
+            &json!({"action":"poll","id":"sh1"}),
         );
         result(
             &mut output,
             "human-shell-wrong",
-            json!({"id":"sh1","running":false,"output":"foreign","exit_code":0}),
+            &json!({"id":"sh1","running":false,"output":"foreign","exit_code":0}),
         );
         let text = output.display(true);
         assert!(
@@ -468,7 +486,130 @@ mod tests {
         );
         output.unreadable();
         assert!(output.display(true).contains("history is incomplete"));
-        assert!(!output.display(true).contains("known\n│ known"));
+        assert!(
+            !output
+                .display(true)
+                .lines()
+                .any(|line| line.starts_with("│ "))
+        );
+    }
+
+    #[test]
+    fn a_restarted_owner_cannot_confirm_a_process_exit_from_an_interrupted_turn() {
+        let mut output = Output::default();
+        turn(&mut output);
+        call(
+            &mut output,
+            "human-shell-direct",
+            &json!({"action":"run","command":"build"}),
+        );
+        result(
+            &mut output,
+            "human-shell-direct",
+            &json!({"id":"sh1","running":true,"output":"first\n"}),
+        );
+        event(
+            &mut output,
+            "shell.lifecycle",
+            "shell_lifecycle",
+            &json!({
+                "id":"sh1","time":"2026-01-01T01:03:00Z","phase":"tracking_lost",
+                "reason":"the server restarted; process exit is unknown"
+            }),
+        );
+        event(
+            &mut output,
+            "turn.end",
+            "turn_end",
+            &json!({"id":"human","human_shell":true,"status":"interrupted"}),
+        );
+        let text = output.display(true);
+        assert!(
+            text.contains("turn interrupted; process exit unknown") && text.contains("│ first")
+        );
+    }
+
+    #[test]
+    fn output_and_feed_share_one_shell_decode_and_other_tools_need_none() {
+        use super::super::compact::{Outcome, SHELL_DECODES, Tools};
+        for compact in [false, true] {
+            for (name, raw, expected) in [
+                (
+                    "shell",
+                    r#"{"id":"sh1","running":false,"exit_code":0,"output":"recorded"}"#,
+                    1,
+                ),
+                ("shell", "{unreadable", 1),
+                ("read", "{unrelated", 0),
+            ] {
+                let id = "human-shell-direct";
+                let mut tools = Tools::new(compact);
+                let mut output = Output::default();
+                let args = json!({"action":"run","command":"build"});
+                if name == "shell" {
+                    turn(&mut output);
+                    call(&mut output, id, &args);
+                }
+                tools.start(
+                    "",
+                    &ev_protocol::ToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        arguments: args,
+                    },
+                    80,
+                );
+                let result = Outcome {
+                    id,
+                    text: raw,
+                    ..Default::default()
+                };
+                let before = SHELL_DECODES.get();
+                output.result(&result);
+                tools.finish_from("", &result, 80, name == "shell");
+                assert_eq!(SHELL_DECODES.get() - before, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_ids_are_unconfirmed_without_retaining_them_or_their_output() {
+        let long = "x".repeat(1025);
+        let mut output = Output::default();
+        event(
+            &mut output,
+            "input",
+            "input",
+            &json!({"id":long,"from":"human_shell","mode":"queue","text":"test"}),
+        );
+        assert!(matches!(output.status, Status::Unknown) && output.pending_input.is_empty());
+        event(
+            &mut output,
+            "turn.start",
+            "turn_start",
+            &json!({"id":long,"human_shell":true}),
+        );
+        assert!(matches!(output.status, Status::Unknown) && output.turn.is_empty());
+        turn(&mut output);
+        call(
+            &mut output,
+            &long,
+            &json!({"action":"run","command":"test"}),
+        );
+        assert!(matches!(output.status, Status::Unknown) && output.call.is_empty());
+        turn(&mut output);
+        call(
+            &mut output,
+            "human-shell-test",
+            &json!({"action":"run","command":"test"}),
+        );
+        result(
+            &mut output,
+            "human-shell-test",
+            &json!({"id":long,"running":true,"output":"unconfirmed"}),
+        );
+        assert!(matches!(output.status, Status::Unknown) && output.process.is_empty());
+        assert_eq!(output.bytes.len(), 0);
     }
 
     #[test]
@@ -482,7 +623,10 @@ mod tests {
         output.append(&"c".repeat(26000));
         assert_eq!(output.bytes.len(), BYTES);
         assert!(output.bytes.capacity() <= BYTES);
-        let rows = (0..140).map(|i| format!("row-{i}\n")).collect::<String>();
+        let mut rows = String::new();
+        for i in 0..140 {
+            writeln!(rows, "row-{i}").unwrap();
+        }
         output.append(&rows);
         let view = output.display(true);
         assert_eq!(view.lines().filter(|l| l.starts_with("│ ")).count(), 128);

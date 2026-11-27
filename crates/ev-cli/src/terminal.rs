@@ -872,9 +872,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
-                self.state.skip(seq);
-                self.recorded_output.unreadable();
-                self.invalidate_settings_notices()?;
+                self.unreadable_history(seq)?;
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
             Update::Follow(Signal::Reset) => {
@@ -910,6 +908,12 @@ impl<'a> Ui<'a> {
             )?;
         }
         Ok(())
+    }
+
+    fn unreadable_history(&mut self, seq: u64) -> Result<()> {
+        self.state.skip(seq);
+        self.recorded_output.unreadable();
+        self.invalidate_settings_notices()
     }
 
     /// Drops what was folded from the event stream, which replays from the start.
@@ -1394,7 +1398,7 @@ impl<'a> Ui<'a> {
         } else if let Some(result) = event.codemode_result {
             let mut text = self.tools.finish(
                 &result.parent,
-                compact::Outcome {
+                &compact::Outcome {
                     id: &result.call,
                     text: &result.text,
                     failed: result.failed,
@@ -1402,6 +1406,7 @@ impl<'a> Ui<'a> {
                     skipped: false,
                     facts: result.facts.as_deref(),
                     run: result.run.as_ref(),
+                    parsed: std::cell::OnceCell::new(),
                 },
                 width,
             );
@@ -1423,22 +1428,23 @@ impl<'a> Ui<'a> {
         if let Some(message) = message {
             let width = usize::from(self.columns());
             let (kind, mut rendered) = if message.role == "tool" {
+                let result = compact::Outcome {
+                    id: &message.tool_call_id,
+                    text: &message.text,
+                    failed: message.failed,
+                    interrupted: message.interrupted,
+                    skipped: message.skipped,
+                    facts: message.facts.as_deref(),
+                    run: message.run.as_ref(),
+                    parsed: std::cell::OnceCell::new(),
+                };
+                if seq != 0 && message.human_shell {
+                    self.recorded_output.result(&result);
+                }
                 (
                     feed::Kind::Detail,
-                    self.tools.finish_from(
-                        "",
-                        compact::Outcome {
-                            id: &message.tool_call_id,
-                            text: &message.text,
-                            failed: message.failed,
-                            interrupted: message.interrupted,
-                            skipped: message.skipped,
-                            facts: message.facts.as_deref(),
-                            run: message.run.as_ref(),
-                        },
-                        width,
-                        message.human_shell,
-                    ),
+                    self.tools
+                        .finish_from("", &result, width, message.human_shell),
                 )
             } else {
                 let receipt = self.compact.then(|| context_receipt(&message)).flatten();

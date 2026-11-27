@@ -17,6 +17,7 @@ fn outcome(text: &str) -> Outcome<'_> {
         skipped: false,
         facts: None,
         run: None,
+        parsed: std::cell::OnceCell::new(),
     }
 }
 
@@ -67,7 +68,7 @@ fn successful_reads_hide_payloads_and_use_recorded_timing() {
     };
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             run: Some(&run),
             facts: Some(&facts),
             ..outcome("private file contents")
@@ -86,7 +87,7 @@ fn old_logs_do_not_invent_timing_or_expose_successful_payloads() {
         &call("c", "mcp_long_tool", json!({"query":"private argument"})),
         80,
     );
-    let row = tools.finish("", outcome("private payload"), 80);
+    let row = tools.finish("", &outcome("private payload"), 80);
     assert!(row.contains("mcp_long_tool"), "{row}");
     assert!(!row.contains("ms") && !row.contains("private"), "{row}");
 }
@@ -101,9 +102,9 @@ fn direct_and_nested_calls_with_identical_ids_do_not_collide() {
         &call("c", "write_file", json!({"path":"b"})),
         80,
     );
-    assert!(tools.finish("parent-b", outcome(""), 80).contains("write"));
-    assert!(tools.finish("", outcome(""), 80).contains("direct"));
-    assert!(tools.finish("parent-a", outcome(""), 80).contains("edit"));
+    assert!(tools.finish("parent-b", &outcome(""), 80).contains("write"));
+    assert!(tools.finish("", &outcome(""), 80).contains("direct"));
+    assert!(tools.finish("parent-a", &outcome(""), 80).contains("edit"));
     assert!(tools.pending.is_empty());
 }
 
@@ -118,7 +119,7 @@ fn exceptional_outcomes_and_errors_survive_payload_suppression() {
         tools.start("", &call("c", "read_file", json!({"path":"x"})), 80);
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 failed,
                 interrupted,
                 skipped,
@@ -185,7 +186,7 @@ fn only_proven_empty_running_polls_are_silent() {
         );
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 failed,
                 interrupted,
                 ..outcome(text)
@@ -195,7 +196,7 @@ fn only_proven_empty_running_polls_are_silent() {
         assert_eq!(row.is_empty(), silent, "{row:?} from {text}");
     }
     let mut tools = Tools::new(true);
-    let row = tools.finish("", outcome(r#"{"running":true,"output":""}"#), 80);
+    let row = tools.finish("", &outcome(r#"{"running":true,"output":""}"#), 80);
     assert_ne!(row, "");
 }
 
@@ -217,7 +218,7 @@ fn shell_exit_and_error_are_visible_even_without_failed_flag() {
             &call("c", "shell", json!({"command":"cargo test"})),
             100,
         );
-        let row = tools.finish("", outcome(text), 100);
+        let row = tools.finish("", &outcome(text), 100);
         assert!(row.contains(expected) && row.contains("sh1"), "{row}");
         assert!(!row.contains("private details"), "{row}");
     }
@@ -248,7 +249,7 @@ fn compact_test_failures_name_the_case_before_runner_output() {
             .to_string();
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 facts: Some(&facts),
                 ..outcome(&envelope)
             },
@@ -301,7 +302,7 @@ fn narrow_test_failures_keep_the_exit_counts_and_diagnostic() {
             let envelope = json!({"id":"sh1","exit_code":101,"output":output}).to_string();
             let row = tools.finish(
                 "",
-                Outcome {
+                &Outcome {
                     failed: true,
                     facts: Some(&facts),
                     ..outcome(&envelope)
@@ -341,7 +342,7 @@ fn a_long_test_command_keeps_its_counts_in_view() {
                 .unwrap();
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 facts: Some(&facts),
                 ..outcome(r#"{"exit_code":0}"#)
             },
@@ -369,7 +370,7 @@ fn partial_shell_facts_do_not_establish_success() {
     };
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             facts: Some(&facts),
             ..outcome("unknown")
         },
@@ -411,7 +412,7 @@ fn facts_show_changes_tests_search_limits_and_child_status() {
         let facts: Facts = serde_json::from_value(facts).unwrap();
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 facts: Some(&facts),
                 ..outcome("hidden")
             },
@@ -431,7 +432,7 @@ fn cache_bounds_and_reset_cannot_hide_unknown_failures() {
     assert!(tools.pending.iter().all(|call| call.name.len() < FIELD * 2));
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             id: "0",
             failed: true,
             ..outcome("lost result failed")
@@ -448,7 +449,7 @@ fn cache_bounds_and_reset_cannot_hide_unknown_failures() {
         tools
             .finish(
                 "",
-                Outcome {
+                &Outcome {
                     failed: true,
                     ..outcome("failed after reset")
                 },
@@ -465,7 +466,7 @@ fn row_fitting_escapes_controls_and_reserves_status() {
         tools.start("", &call("c", "mcp_界\x1b[2J", json!({})), width);
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 failed: true,
                 ..outcome("denied\x1b]52;x\x07\nprivate")
             },
@@ -496,7 +497,7 @@ fn expanded_mode_keeps_headings_and_tool_output() {
         tools
             .finish(
                 "",
-                outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":"hello"}"#),
+                &outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":"hello"}"#),
                 80
             )
             .contains("  │ hello")
@@ -508,7 +509,7 @@ fn long_path_hints_keep_the_filename() {
     let mut tools = Tools::new(true);
     let path = format!("/{}target.rs", "long-directory/".repeat(10));
     tools.start("", &call("c", "read_file", json!({"path":path})), 60);
-    let row = tools.finish("", outcome("private"), 60);
+    let row = tools.finish("", &outcome("private"), 60);
     assert!(row.contains("target.rs"), "{row}");
     assert!(row.width() < 60);
 }
@@ -526,7 +527,7 @@ fn structured_shell_failure_survives_evicted_provenance() {
     };
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             facts: Some(&facts),
             ..outcome("unknown call failed")
         },
@@ -548,7 +549,7 @@ fn a_stops_own_signal_is_no_failure() {
             80,
         );
         let text = json!({"id":"sh1","running":false,"exit_code":exit,"output":""}).to_string();
-        let row = tools.finish("", outcome(&text), 80);
+        let row = tools.finish("", &outcome(&text), 80);
         assert!(row.starts_with(marker) && row.contains(status), "{row}");
     }
 }
@@ -569,7 +570,7 @@ fn shell_actions_retain_their_meaning() {
             &call("c", "shell", json!({"action":action,"id":"sh1"})),
             80,
         );
-        let row = tools.finish("", outcome(text), 80);
+        let row = tools.finish("", &outcome(text), 80);
         assert!(
             row.starts_with(&format!("· {action}")) && row.contains(expected),
             "{row}"
@@ -584,7 +585,7 @@ fn long_dynamic_names_cannot_hide_failure_reasons() {
     tools.start("", &call("c", &"mcp_long_name_".repeat(8), json!({})), 80);
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             failed: true,
             ..outcome("permission denied\nprivate")
         },
@@ -607,7 +608,7 @@ fn failed_running_observations_do_not_erase_failure_status() {
     );
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             failed: true,
             ..outcome(r#"{"id":"sh1","running":true,"output":"pipe failed"}"#)
         },
@@ -626,7 +627,7 @@ fn healthy_shell_status_is_informational() {
         tools.start("", &call("c", "shell", arguments), 100);
         let row = tools.finish(
             "",
-            outcome(r#"{"id":"sh3","running":true,"output":"progress payload"}"#),
+            &outcome(r#"{"id":"sh3","running":true,"output":"progress payload"}"#),
             100,
         );
         assert!(
@@ -658,7 +659,7 @@ fn child_status_separates_normal_progress_from_attention() {
             .unwrap();
             let row = tools.finish(
                 "",
-                Outcome {
+                &Outcome {
                     failed,
                     facts: Some(&facts),
                     ..outcome("hidden payload")
@@ -690,7 +691,7 @@ fn starting_child_does_not_clear_exceptional_outcomes() {
         .unwrap();
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 failed,
                 skipped,
                 interrupted,
@@ -721,7 +722,7 @@ fn shell_ids_are_deduplicated_only_for_exact_id_hints() {
             tools.start("", &call("c", "shell", arguments.clone()), 160);
             let text =
                 json!({"id":"sh3","running":running,"exit_code":exit,"output":output}).to_string();
-            let row = tools.finish("", outcome(&text), 160);
+            let row = tools.finish("", &outcome(&text), 160);
             assert_eq!(row.matches("sh3").count(), count, "{row}");
             if running {
                 assert!(row.contains("running"), "{row}");
@@ -759,7 +760,7 @@ fn shell_attention_remains_visible_with_informational_status() {
             &call("c", "shell", json!({"action":"poll","id":"sh3"})),
             100,
         );
-        let row = tools.finish("", outcome(text), 100);
+        let row = tools.finish("", &outcome(text), 100);
         assert!(row.starts_with('!') && row.contains(explanation), "{row}");
     }
     let mut tools = Tools::new(true);
@@ -772,7 +773,7 @@ fn shell_attention_remains_visible_with_informational_status() {
         serde_json::from_value(json!({"tests":{"totals":{"tests":3,"failed":1}}})).unwrap();
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             facts: Some(&facts),
             ..outcome(r#"{"id":"sh3","running":true,"output":""}"#)
         },
@@ -796,7 +797,7 @@ fn shell_status_retains_one_process_id_in_narrow_rows() {
             );
             let text =
                 json!({"id":"sh3","running":running,"exit_code":exit,"output":output}).to_string();
-            let row = tools.finish("", outcome(&text), width);
+            let row = tools.finish("", &outcome(&text), width);
             assert_eq!(
                 row.replace('\n', "").matches("sh3").count(),
                 1,
@@ -838,7 +839,7 @@ fn plan_equal_title_updates_show_counts_and_current_step() {
             let facts = plan_facts("Ship CLI", &[("inspect", first), ("verify", second)]);
             tools.finish(
                 "",
-                Outcome {
+                &Outcome {
                     facts: Some(&facts),
                     ..outcome("private plan payload")
                 },
@@ -874,7 +875,7 @@ fn plan_current_step_prefers_in_progress_over_earlier_pending() {
     );
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             facts: Some(&facts),
             ..outcome("")
         },
@@ -908,7 +909,7 @@ fn plan_legacy_steps_do_not_invent_completion_or_a_current_step() {
         let facts = plan_facts("Legacy title", steps);
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 facts: Some(&facts),
                 ..outcome("")
             },
@@ -956,7 +957,7 @@ fn plan_progress_survives_unicode_and_control_text_clipping() {
             tools.start("", &call("c", "plan", json!({})), width);
             let row = tools.finish(
                 "",
-                Outcome {
+                &Outcome {
                     facts: Some(&facts),
                     ..outcome("")
                 },
@@ -997,7 +998,7 @@ fn plan_exceptional_outcomes_keep_title_reason_and_status_without_progress() {
                 tools.start("", &call("c", "plan", json!({})), 120);
                 let row = tools.finish(
                     "",
-                    Outcome {
+                    &Outcome {
                         failed,
                         skipped,
                         interrupted,
@@ -1045,7 +1046,7 @@ fn plan_without_structured_facts_keeps_the_existing_call_hint() {
         );
         let row = tools.finish(
             "",
-            Outcome {
+            &Outcome {
                 facts,
                 ..outcome(
                     r#"{"title":"body title","steps":[{"text":"body step","status":"done"}]}"#,
@@ -1073,7 +1074,7 @@ fn an_open_direct_call_shows_in_the_status_until_its_row_prints() {
     assert_eq!(tools.running().as_deref(), Some("run sleep 9"));
     tools.finish(
         "",
-        Outcome {
+        &Outcome {
             id: "a",
             ..outcome(r#"{"id":"sh1","running":true,"output":""}"#)
         },
@@ -1094,7 +1095,7 @@ fn the_status_names_the_call_at_work_not_one_still_to_start() {
     tools.start("", &shell, 80);
     tools.start("", &read, 80);
     assert_eq!(tools.running().as_deref(), Some("run sleep 4"));
-    tools.finish("", done("a"), 80);
+    tools.finish("", &done("a"), 80);
     assert_eq!(tools.running().as_deref(), Some("read sample.txt"));
 
     // a program runs ahead of the call after it, and through its own children.
@@ -1104,9 +1105,9 @@ fn the_status_names_the_call_at_work_not_one_still_to_start() {
     assert_eq!(tools.running(), None);
     tools.start("p", &shell, 80);
     assert_eq!(tools.running().as_deref(), Some("program: run sleep 4"));
-    tools.finish("p", done("a"), 80);
+    tools.finish("p", &done("a"), 80);
     assert_eq!(tools.running(), None);
-    tools.finish("", done("p"), 80);
+    tools.finish("", &done("p"), 80);
     assert_eq!(tools.running().as_deref(), Some("read sample.txt"));
 }
 
@@ -1123,7 +1124,7 @@ fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
     );
     let first = tools.finish(
         "p",
-        Outcome {
+        &Outcome {
             id: "a",
             ..outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":"x"}"#)
         },
@@ -1134,7 +1135,7 @@ fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
     tools.start("p", &call("b", "shell", json!({"command":"false"})), 80);
     let second = tools.finish(
         "p",
-        Outcome {
+        &Outcome {
             id: "b",
             ..outcome(r#"{"id":"sh2","running":false,"exit_code":1,"output":""}"#)
         },
@@ -1147,7 +1148,7 @@ fn program_opens_above_children_shows_the_live_child_and_closes_with_counts() {
     };
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             id: "p",
             run: Some(&run),
             ..outcome(r#"{"ok":true}"#)
@@ -1165,7 +1166,7 @@ fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
     tools.start("p", &call("a", "read_file", json!({"path":"gone"})), 120);
     tools.finish(
         "p",
-        Outcome {
+        &Outcome {
             id: "a",
             failed: true,
             ..outcome("no such file")
@@ -1174,7 +1175,7 @@ fn failed_program_row_gives_the_reason_and_counts_without_the_source() {
     );
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             id: "p",
             failed: true,
             ..outcome("error: line 1, column 9: read_file failed\nprivate detail")
@@ -1193,7 +1194,7 @@ fn program_without_calls_stays_bare_and_expanded_mode_keeps_the_source() {
     tools.start("", &program_call(), 80);
     let row = tools.finish(
         "",
-        Outcome {
+        &Outcome {
             id: "p",
             ..outcome("3")
         },
@@ -1217,7 +1218,7 @@ fn a_narrow_shell_preview_keeps_the_filename_grapheme() {
     let envelope = json!({
         "id":"sh1", "running":false, "exit_code":0, "output":"snapshots/workers/👩🏽‍💻.snap"
     });
-    let row = tools.finish_from("", outcome(&envelope.to_string()), 25, true);
+    let row = tools.finish_from("", &outcome(&envelope.to_string()), 25, true);
     let expected = if feed::classic_xterm() {
         "  │ snapshots/workers/…"
     } else {
@@ -1238,7 +1239,7 @@ fn direct_shell_runs_and_polls_preview_bounded_output_and_keep_the_exit() {
         let text = json!({"id":"sh1","running":running,"exit_code":exit,
             "output":"line one\n界\u{1b}[2J\nthird\nfourth\nnot previewed\n"})
         .to_string();
-        let shown = tools.finish_from("", outcome(&text), 40, true);
+        let shown = tools.finish_from("", &outcome(&text), 40, true);
         assert!(
             shown.contains(if running { "running" } else { "exit 7" }),
             "{shown}"
@@ -1261,7 +1262,7 @@ fn direct_shell_runs_and_polls_preview_bounded_output_and_keep_the_exit() {
         40,
     );
     let silent = r#"{"id":"sh1","running":true,"output":""}"#;
-    assert_eq!(tools.finish_from("", outcome(silent), 40, true), "");
+    assert_eq!(tools.finish_from("", &outcome(silent), 40, true), "");
 }
 
 #[test]
@@ -1282,7 +1283,7 @@ fn only_direct_shell_output_from_a_valid_run_or_poll_envelope_expands_in_compact
     ] {
         let mut tools = Tools::new(true);
         tools.start(parent, &call("c", name, json!({"action":action})), 80);
-        let row = tools.finish_from(parent, outcome(text), 80, human_shell);
+        let row = tools.finish_from(parent, &outcome(text), 80, human_shell);
         assert!(!row.is_empty() && !row.contains("kept private"), "{row}");
     }
 
@@ -1290,7 +1291,7 @@ fn only_direct_shell_output_from_a_valid_run_or_poll_envelope_expands_in_compact
         let mut tools = Tools::new(false);
         tools.start("", &call("c", "shell", json!({"action":"run"})), 80);
         assert_eq!(
-            tools.finish_from("", outcome(envelope), 80, human_shell),
+            tools.finish_from("", &outcome(envelope), 80, human_shell),
             "· shell sh1\n  │ kept private"
         );
     }
