@@ -23,6 +23,8 @@ mod remote;
 mod selection;
 mod show;
 mod terminal;
+#[cfg(test)]
+mod test_http;
 mod time;
 mod top;
 mod turn;

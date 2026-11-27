@@ -233,7 +233,7 @@ of a uniquely matching command name completes it. Enter runs the command.
 | `/quit`, `/exit` | Detaches. |
 | `/close` | Closes the session and exits. |
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
-| `/resume [ID\|--all]` | Lists up to eight recent open, top-level sessions on this server. Use `--all` for the complete list, including child and closed sessions. An ID or unique prefix switches to that session. |
+| `/resume [ID \| [--all] [--search TEXT]]` | Lists up to eight recent open, top-level sessions. An ID or unique prefix switches to an open session. `--search TEXT` matches titles and directories on this server, including child and closed sessions. Use `--all` alone for the full list or before `--search` for every match. |
 | `/provider [NAME [MODEL]]`, `/model [ID]`, `/effort [LEVEL]` | Shows the setting, or changes it from the next turn; see [Providers](providers.md). |
 | `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
 | `/plan [on\|off\|implement]` | Toggles plan mode, or starts the implementation of a presented plan. |

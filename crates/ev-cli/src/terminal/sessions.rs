@@ -10,11 +10,11 @@ use crate::selection::single_line;
 const RECENT: usize = 8;
 
 impl Ui<'_> {
-    pub(super) fn list_sessions(&self, all: bool) {
+    pub(super) fn list_sessions(&self, all: bool, phrase: Option<String>) {
         let report = self.reporter();
         self.action(Lane::Normal, move |client, current| {
             let sessions = client.list()?;
-            let listing = Listing::new(&sessions, &current, all);
+            let listing = Listing::new(&sessions, &current, all, phrase.as_deref());
             report(Update::Sessions(listing));
             Ok(None)
         });
@@ -24,6 +24,7 @@ impl Ui<'_> {
 pub(super) struct Listing {
     total: usize,
     all: bool,
+    searched: bool,
     rows: Vec<Row>,
 }
 
@@ -34,29 +35,48 @@ struct Row {
 }
 
 impl Listing {
-    fn new(sessions: &[SessionInfo], current: &str, all: bool) -> Self {
+    fn new(sessions: &[SessionInfo], current: &str, all: bool, phrase: Option<&str>) -> Self {
+        let matches = phrase.map(crate::selection::search_phrase);
         let mut selected = sessions
             .iter()
-            .filter(|s| all || s.parent.is_none() && s.status != "closed")
+            .filter_map(|session| {
+                if let Some(matches) = &matches {
+                    let title = single_line(session.display_title());
+                    if matches(&title) {
+                        return Some((session, Some(title)));
+                    }
+                    let directory = single_line(&session.cwd);
+                    return matches(&directory).then_some((session, Some(directory)));
+                }
+                (all || session.parent.is_none() && session.status != "closed")
+                    .then_some((session, None))
+            })
             .collect::<Vec<_>>();
-        selected.sort_unstable_by_key(|s| (Reverse(s.updated), &s.id));
+        selected.sort_unstable_by_key(|(s, _)| (Reverse(s.updated), &s.id));
+        let total = if matches.is_some() {
+            selected.len()
+        } else {
+            sessions.len()
+        };
         if !all {
             selected.truncate(RECENT);
         }
         let rows = selected
             .into_iter()
-            .map(|session| {
+            .map(|(session, matched)| {
                 let id = if all {
                     &session.id
                 } else {
                     prefix(session, sessions)
                 };
-                let title = single_line(session.display_title());
-                let title = if title.trim().is_empty() {
-                    single_line(&session.cwd)
-                } else {
-                    title
-                };
+                let title = matched.unwrap_or_else(|| {
+                    let title = single_line(session.display_title());
+                    if title.trim().is_empty() {
+                        single_line(&session.cwd)
+                    } else {
+                        title
+                    }
+                });
                 Row {
                     id: single_line(id),
                     here: session.id == current,
@@ -65,8 +85,9 @@ impl Listing {
             })
             .collect();
         Self {
-            total: sessions.len(),
+            total,
             all,
+            searched: matches.is_some(),
             rows,
         }
     }
@@ -74,11 +95,22 @@ impl Listing {
     pub(super) fn render(&self, columns: u16) -> String {
         let columns = usize::from(columns);
         if self.total == 0 {
-            return "No sessions on this server.".into();
+            return if self.searched {
+                "No matching sessions."
+            } else {
+                "No sessions on this server."
+            }
+            .into();
         }
         let mut lines = Vec::new();
         if !self.all {
-            lines.push(if self.rows.is_empty() {
+            lines.push(if self.searched {
+                format!(
+                    "{} matching session{}",
+                    self.total,
+                    if self.total == 1 { "" } else { "s" }
+                )
+            } else if self.rows.is_empty() {
                 "No open top-level sessions.".into()
             } else {
                 "Recent sessions · /resume ID".into()
@@ -111,7 +143,13 @@ impl Listing {
             }
             lines.push(line);
         }
-        if !self.all && self.rows.len() < self.total {
+        if self.searched && self.rows.len() < self.total {
+            lines.push(format!(
+                "{} of {} matches · add --all before --search",
+                self.rows.len(),
+                self.total
+            ));
+        } else if !self.all && self.rows.len() < self.total {
             let noun = if self.total == 1 {
                 "session"
             } else {
@@ -154,7 +192,7 @@ mod tests {
     use serde_json::json;
 
     fn listing(sessions: &[SessionInfo], current: &str, all: bool, columns: u16) -> String {
-        Listing::new(sessions, current, all).render(columns)
+        Listing::new(sessions, current, all, None).render(columns)
     }
 
     fn row(id: &str, second: u8, title: &str) -> SessionInfo {
@@ -238,7 +276,7 @@ mod tests {
         let first = "cccccccc000000000000000000000001";
         let second = "cccccccc000000000000000000000002";
         let mut rows = [row(second, 2, "second"), row(first, 2, "first")];
-        let response = Listing::new(&rows, second, false);
+        let response = Listing::new(&rows, second, false, None);
         let narrow = response.render(40);
         let wide = response.render(80);
         assert!(
@@ -255,7 +293,39 @@ mod tests {
                 .contains("(here)  idle  second")
         );
         rows.reverse();
-        assert_eq!(Listing::new(&rows, second, false).render(80), wide);
+        assert_eq!(Listing::new(&rows, second, false, None).render(80), wide);
+    }
+
+    #[test]
+    fn search_counts_matches_before_truncation_and_disambiguates_against_every_session() {
+        let here = "abcde001aaaa00000000000000000000";
+        let mut rows = vec![row(here, 40, "Straße  review")];
+        for n in 1..=8 {
+            rows.push(row(&format!("{n:032x}"), n, "Straße  review"));
+        }
+        rows[1].status = "closed".into();
+        rows[2].parent = Some(ev_protocol::Parent::default());
+        rows[2].title = "different name".into();
+        rows[2].cwd = "/repos/Straße  review".into();
+        rows.push(row("abcde001bbbb00000000000000000000", 45, "unrelated"));
+        let query = Some("STRASSE  review");
+        let brief = Listing::new(&rows, here, false, query).render(80);
+        assert!(brief.contains("abcde001a (here)  idle  Straße  review"));
+        assert!(brief.contains("idle  /repos/Straße  review"));
+        assert!(brief.ends_with("8 of 9 matches · add --all before --search"));
+        assert_eq!(brief.lines().count(), RECENT + 2);
+        let full = Listing::new(&rows, here, true, query).render(80);
+        assert_eq!(full.lines().count(), 9);
+        assert!(
+            full.lines()
+                .last()
+                .unwrap()
+                .ends_with("closed  Straße  review")
+        );
+        assert_eq!(
+            Listing::new(&rows, here, false, Some("strasse review")).render(80),
+            "No matching sessions."
+        );
     }
 
     #[test]

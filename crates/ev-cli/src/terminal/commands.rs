@@ -21,8 +21,8 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
                 "Starts a session in the same directory with the current settings.",
             ),
             (
-                "/resume [ID|--all]",
-                "Lists recent open sessions. Use --all for the full list, or an ID or unique prefix to switch.",
+                "/resume [ID | [--all] [--search TEXT]]",
+                "Lists recent open sessions. Search by title or directory with --search TEXT. Use --all for every row, or an ID or unique prefix to switch.",
             ),
             (
                 "/fork [PROMPT]",
@@ -171,6 +171,22 @@ fn invalid_command(name: &str) -> String {
         Some(usage) => format!("ev: usage: {usage}; draft kept"),
         None => "ev: unknown command; /help lists commands; a leading space sends it as text; draft kept".into(),
     }
+}
+
+fn resume_search<'a>(text: &'a str, args: &[&str]) -> std::result::Result<&'a str, String> {
+    let rest = args.strip_prefix(&["--all"]).unwrap_or(args);
+    if !rest
+        .first()
+        .is_some_and(|s| *s == "--search" || s.starts_with("--search="))
+    {
+        return Err(invalid_command("/resume"));
+    }
+    let (_, tail) = text.split_once("--search").expect("matched search flag");
+    let phrase = tail.strip_prefix('=').unwrap_or(tail).trim();
+    if phrase.is_empty() {
+        return Err("usage: /resume [--all] --search TEXT; draft kept".into());
+    }
+    Ok(phrase)
 }
 
 fn displayed(value: &str, fallback: &str) -> String {
@@ -402,12 +418,10 @@ impl Ui<'_> {
         let replying = !observing && self.question.is_some() && !slash;
         let held = replying || !observing && self.approval.is_some();
         let reads = local_command
-            || matches!(
-                words.as_slice(),
-                ["/resume"] | ["/resume", "--all", ..] | ["/voice", "status"]
-            );
+            || matches!(words.as_slice(), ["/resume"] | ["/voice", "status"])
+            || matches!(words.as_slice(), ["/resume", flag, ..] if flag.starts_with("--"));
         // these claim only where they go, which leaves the driver in control here.
-        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", _]);
+        let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
         if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
             return self.command(&text);
         }
@@ -786,7 +800,13 @@ impl Ui<'_> {
                 };
                 self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
             }
-            ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2),
+            ["/resume"] | ["/resume", "--all"] => self.list_sessions(words.len() == 2, None),
+            ["/resume", flag, ..] if flag.starts_with("--") => {
+                match resume_search(text, &words[1..]) {
+                    Ok(phrase) => self.list_sessions(*flag == "--all", Some(phrase.to_owned())),
+                    Err(reason) => return self.print(&reason),
+                }
+            }
             ["/resume", prefix] => {
                 let app = self.app.clone();
                 let args = self.args.clone();
