@@ -759,6 +759,31 @@ fn a_closed_session_leaves_the_unsent_draft_in_scrollback() {
 }
 
 #[test]
+fn history_parks_the_recovered_draft_with_its_preferred_line_column() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.remember("old input");
+    ui.draft.set("first\nx\nlast");
+    ui.draft.recovery = Some(Recovery::Input("id".into()));
+    let up = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    ui.key(up).unwrap();
+    ui.key(KeyCode::Up.into()).unwrap();
+    assert_eq!(&*ui.draft, "old input");
+    ui.key(KeyCode::Down.into()).unwrap();
+    ui.key(KeyEvent::new(
+        KeyCode::Char('n'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ))
+    .unwrap();
+    ui.key(up).unwrap();
+    assert!(matches!(&ui.draft.recovery, Some(Recovery::Input(id)) if id == "id"));
+    ui.paste("!");
+    assert_eq!(&*ui.draft, "firs!t\nx\nlast");
+    assert!(ui.draft.recovery.is_none());
+}
+
+#[test]
 fn history_search_traverses_edited_inputs_and_keeps_a_recovered_draft() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let app = test_app();

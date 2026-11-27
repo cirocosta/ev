@@ -203,12 +203,17 @@ session with `/close` or `ev close`; see [Sessions](sessions.md).
 | Ctrl-C | Clears the draft. On an empty draft, detaches. |
 | Ctrl-D | On an empty draft, detaches. |
 | Ctrl-Z | Suspends the client, as in a shell. |
+| Ctrl-P, Ctrl-N | Moves to the previous or next line in the draft. Crossing a shorter line preserves the original column. |
 | Home or Ctrl-A, End or Ctrl-E | Moves to the start or end of the current line in the draft. |
 | Ctrl-Home, Ctrl-End | Moves to the start or end of the whole draft. |
 | Ctrl-W or Alt-Backspace | Cuts the word before the cursor. |
 | Alt-D | Cuts the word after the cursor. |
 | Ctrl-U, Ctrl-K | Cuts to the start or end of the current line. At that boundary, cuts the adjacent newline to join the lines. |
 | Ctrl-Y | Inserts the last cut at the cursor. The draft and search queries share one cut buffer in this running client. |
+
+Ctrl-P and Ctrl-N count terminal cells one grapheme at a time. A tab counts
+as four cells. If the column falls inside a wide character or joined emoji,
+the cursor lands before it. Combining marks stay with their base character.
 
 The path picker shows up to eight matches. A `+` after the count means more
 paths matched. `partial` means the server returned an incomplete listing.
