@@ -2063,7 +2063,7 @@ fn an_uncertain_input_keeps_its_id_across_a_full_reset() {
         ui.submit("notes", "steer").unwrap();
         if recorded {
             assert!(ui.retry_input.is_none());
-            assert!(ui.unconfirmed.is_empty());
+            assert_eq!(ui.unconfirmed, Vec::<(String, String)>::new());
             assert!(ui.queued_here.is_empty());
         } else {
             assert_eq!(ui.unconfirmed, vec![(id.clone(), "notes".into())]);
