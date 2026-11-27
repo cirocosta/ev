@@ -289,6 +289,28 @@ struct PullChangesTests {
         #expect(shared.eligibleRevision == receipt)
     }
 
+    @Test func explicitReloadRetriesDiscussionAndRecoversAtTheNewPair() async throws {
+        let server = Server()
+        try server.answer(1, files(["a.swift"], head: "h2"))
+        var reads = 0
+        let shared = PullDiscussion(fetch: {
+            reads += 1
+            if reads == 2 { throw EvError(status: 503, code: "unavailable", message: "retry") }
+            return try detail(head: reads == 1 ? "h1" : "h2")
+        }, isOwner: { true })
+        let model = model(server)
+        model.shared = shared
+        await model.open()
+        #expect(model.threadsHidden == .moved)
+        await model.load()
+        #expect(model.loaded && model.placementTicket == nil)
+        #expect(model.files.map(\.path) == ["a.swift"])
+        await model.load()
+        #expect(reads == 3)
+        #expect(model.placementTicket != nil)
+        #expect(model.threadsHidden == nil)
+    }
+
     @Test func aLaterPageAtAnotherHeadIsNotAppended() async throws {
         let server = Server()
         try server.answer(1, files(["a.swift"], head: "h1", next: 2))

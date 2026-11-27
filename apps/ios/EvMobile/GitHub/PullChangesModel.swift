@@ -129,10 +129,10 @@ final class PullChangesModel {
     }
 
     func open() async {
-        if !loaded, !refreshing { await load() }
+        if !loaded, !refreshing { await load(refreshDiscussion: false) }
     }
 
-    func load() async {
+    func load(refreshDiscussion: Bool = true) async {
         generation += 1
         let asked = generation
         refreshing = true
@@ -145,7 +145,7 @@ final class PullChangesModel {
             async let firstPage = page(1)
             reads += 1
             let order = reads
-            async let discussion = discussionForLoad()
+            async let discussion = discussionForLoad(refresh: refreshDiscussion)
             let got = try await firstPage
             guard asked == generation else { return }
             // a new pair takes the old one's threads with it: they were
@@ -248,9 +248,10 @@ final class PullChangesModel {
     }
 
     /// The discussion again, after a comment was written.
-    private func discussionForLoad() async throws -> GitHub.Detail? {
+    private func discussionForLoad(refresh: Bool) async throws -> GitHub.Detail? {
         if let shared {
-            await shared.open()
+            if refresh { await shared.refresh() }
+            else { await shared.open() }
             return nil
         }
         return try await detail()
