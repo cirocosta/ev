@@ -157,6 +157,13 @@ impl Ui<'_> {
             }
             if !parts.is_empty() {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
+            } else if self.live
+                && !self.transition
+                && self.turn.is_empty()
+                && self.approval.is_none()
+                && self.question.is_none()
+            {
+                preview = super::commands::hint(&self.draft);
             }
         } else if observing {
             // inside the bracket, ahead of what the width may clip.

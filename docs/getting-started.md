@@ -205,7 +205,9 @@ message can hold at most 1 MB of text.
 ### Commands
 
 A line that starts with `/` is a command for the client, not text for the
-model. Start the line with a space to send it as text instead.
+model. When the status row is free, typing a command prefix shows matching
+commands there. For example, typing `/mo` shows `/model [ID]`. Start the line
+with a space to send it as text instead.
 
 | Command | Effect |
 | --- | --- |

@@ -762,6 +762,14 @@ try:
     # Deliver real typed memory on the next turn; never simulate it with a prefix.
     request('POST', '/v1/memory/facts', {'level':'machine', 'text':'MEMORY-PTY-HIDDEN use private fixtures', 'pinned':True})
     committed = [''.join(row) for row in rows[:max(0, y-1)]]
+    if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
+        os.write(master, b'/mo')
+        wait_for(lambda: line().strip() == '> /mo' and '/model [ID]' in ''.join(rows[y-2]), 'inline command usage')
+        assert_committed()
+        os.write(master, b'\x03')
+        wait_for(lambda: line().strip() == '>', 'clear command prefix')
+        assert '/model [ID]' not in '\n'.join(''.join(row) for row in rows[len(committed):])
+        assert_committed()
     start = len(raw)
     os.write(master, b'second test prompt\r')
     wait_for(lambda: b'> second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')

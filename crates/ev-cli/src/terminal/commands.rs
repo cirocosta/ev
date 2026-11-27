@@ -31,6 +31,26 @@ pub(super) fn usage(name: &str) -> Option<&'static str> {
         .find(|usage| usage.split_ascii_whitespace().next() == Some(name))
 }
 
+/// A single status row for a slash command while its name is being typed.
+pub(super) fn hint(draft: &str) -> String {
+    if draft == "/" {
+        return "/help lists commands".into();
+    }
+    if !draft.starts_with('/') {
+        return String::new();
+    }
+    USAGES
+        .iter()
+        .copied()
+        .filter(|usage| {
+            let name = usage.split_ascii_whitespace().next().unwrap_or_default();
+            (name.starts_with(draft) && draft != *usage)
+                || (name != *usage && draft.strip_suffix(' ') == Some(name))
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
 fn help() -> String {
     format!(
         "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears the draft; Ctrl-C or Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nDetaching stops nothing: the session keeps running, and ev resume returns to it.\nCommands: {}\nOmit arguments to /provider, /model, or /effort to show the current setting. A leading space sends a / line that runs nothing as text.",
