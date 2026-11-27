@@ -1,9 +1,114 @@
 use crate::{
-    AuthoritativeState, ErrorCode, Input, Journal, Manager, PathBuf, Result, Session, SessionError,
-    Value, fs, json, lock, new_id, text, validate_id,
+    AuthoritativeState, ErrorCode, Input, Manager, PathBuf, Result, Session, SessionError, Value,
+    fs, json, lock, new_id, text, validate_id,
 };
 use sha2::{Digest as _, Sha256};
-use std::io::{Read, Write};
+use std::{
+    collections::VecDeque,
+    io::{Read, Seek, Write},
+    os::unix::fs::MetadataExt as _,
+    path::Path,
+};
+
+const PROOF_CAP: usize = 64;
+const JOURNAL_LIMIT: u64 = crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM;
+
+#[derive(Default)]
+pub(crate) struct Proofs(VecDeque<Proof>);
+
+struct Proof {
+    id: [u8; 32],
+    file: (u64, u64),
+    digest: [u8; 32],
+    _incarnation: [u8; 32],
+}
+
+impl Proofs {
+    #[cfg(test)]
+    pub(crate) fn evict_for_test(&mut self) {
+        for n in 0..PROOF_CAP {
+            self.insert(Proof {
+                id: format!("{n:032x}").as_bytes().try_into().unwrap(),
+                file: (0, 0),
+                digest: [0; 32],
+                _incarnation: [0; 32],
+            });
+        }
+    }
+
+    fn hit(&mut self, id: &str, file: (u64, u64), digest: [u8; 32]) -> bool {
+        let Some(index) = self
+            .0
+            .iter()
+            .position(|p| p.id == id.as_bytes() && p.file == file && p.digest == digest)
+        else {
+            return false;
+        };
+        let proof = self.0.remove(index).expect("matching proof");
+        self.0.push_back(proof);
+        true
+    }
+
+    fn insert(&mut self, proof: Proof) {
+        self.0.retain(|p| p.id != proof.id);
+        if self.0.len() == PROOF_CAP {
+            self.0.pop_front();
+        }
+        self.0.push_back(proof);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn blob_proof_cache_is_bounded_and_touches_hits() {
+    let mut proofs = Proofs::default();
+    let proof = |n| Proof {
+        id: format!("{n:032x}").as_bytes().try_into().unwrap(),
+        file: (1, 2),
+        digest: [3; 32],
+        _incarnation: [4; 32],
+    };
+    for n in 0..PROOF_CAP {
+        proofs.insert(proof(n));
+    }
+    assert!(proofs.hit(&format!("{:032x}", 0), (1, 2), [3; 32]));
+    proofs.insert(proof(PROOF_CAP));
+    assert_eq!(proofs.0.len(), PROOF_CAP);
+    assert!(!proofs.hit(&format!("{:032x}", 1), (1, 2), [3; 32]));
+    assert!(proofs.hit(&format!("{:032x}", 0), (1, 2), [3; 32]));
+    assert!(!proofs.hit(&format!("{:032x}", 0), (1, 3), [3; 32]));
+}
+
+fn file_id(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+fn unchanged(path: &Path, file: &fs::File, before: &fs::Metadata, bytes: u64) -> Result<()> {
+    let after = file.metadata()?;
+    let matches = |m: &fs::Metadata| {
+        m.is_file()
+            && file_id(m) == file_id(before)
+            && m.len() == before.len()
+            && (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+                == (
+                    before.mtime(),
+                    before.mtime_nsec(),
+                    before.ctime(),
+                    before.ctime_nsec(),
+                )
+    };
+    if bytes != before.len()
+        || !matches(&after)
+        || !fs::symlink_metadata(path).is_ok_and(|m| matches(&m))
+    {
+        return Err(journal_moved());
+    }
+    Ok(())
+}
+
+fn journal_moved() -> SessionError {
+    SessionError::conflict("session journal changed during attachment classification")
+}
 
 /// The largest attachment a session stores, in bytes.
 pub const MAX_BLOB: usize = 16 << 20;
@@ -28,12 +133,89 @@ impl Manager {
                 && !state.session["companion"].is_object()
                 && state.session["volume"].is_null()
         });
-        if !legacy {
-            let mut state = AuthoritativeState::default();
-            let replay = Journal::fold(&path, |text, line| {
-                state.apply_text(text, &line)?;
-                Ok(())
-            });
+        if !legacy && let Some((journal, approved)) = self.fenced_blob_history(id, &path)? {
+            let bytes = read_blob_after_open(
+                &self.config.directory.join(format!("{id}.blobs")),
+                reference,
+                || self.dormancy.step(id, "fenced attachment opened"),
+            )?;
+            unchanged(&path, &journal, &approved, approved.len())?;
+            return Ok(bytes);
+        }
+        self.dormancy.step(id, "legacy blob classified");
+        self.open_and_publish(id)?.blob(reference)
+    }
+
+    fn fenced_blob_history(
+        &self,
+        id: &str,
+        path: &Path,
+    ) -> Result<Option<(fs::File, fs::Metadata)>> {
+        // Preserve legacy open errors and recovery for inputs we cannot open.
+        let Ok(mut file) = crate::journal::open_bounded(path) else {
+            return Ok(None);
+        };
+        let before = file.metadata()?;
+        let identity = file_id(&before);
+        let possible_hit = lock(&self.blob_proofs)
+            .0
+            .iter()
+            .any(|p| p.id == id.as_bytes() && p.file == identity);
+        let (bytes, digest, count) = if !possible_hit {
+            let mut bytes = Vec::new();
+            (&mut file)
+                .take(JOURNAL_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            let count = bytes.len() as u64;
+            if count > JOURNAL_LIMIT {
+                return Err(journal_moved());
+            }
+            let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 length");
+            self.dormancy.step(id, "blob proof hashed");
+            unchanged(path, &file, &before, count)?;
+            (bytes, digest, count)
+        } else {
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut reader = (&mut file).take(JOURNAL_LIMIT + 1);
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                let n = reader.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+            }
+            let count = JOURNAL_LIMIT + 1 - reader.limit();
+            if count > JOURNAL_LIMIT {
+                return Err(journal_moved());
+            }
+            let digest: [u8; 32] = hash.finish().as_ref().try_into().expect("SHA-256 length");
+            self.dormancy.step(id, "blob proof hashed");
+            unchanged(path, &file, &before, count)?;
+            if lock(&self.blob_proofs).hit(id, identity, digest) {
+                return Ok(Some((file, before)));
+            }
+            self.dormancy.step(id, "blob proof reread");
+            file.rewind()?;
+            let mut bytes = Vec::with_capacity(count as usize);
+            (&mut file).take(count + 1).read_to_end(&mut bytes)?;
+            unchanged(path, &file, &before, bytes.len() as u64)?;
+            if ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != digest {
+                return Err(journal_moved());
+            }
+            (bytes, digest, count)
+        };
+        self.dormancy.step(id, "blob proof fold");
+        let mut state = AuthoritativeState::default();
+        let replay = crate::journal::scan_captured(bytes, |text, line| {
+            state.apply_text(text, &line)?;
+            Ok(())
+        });
+        unchanged(path, &file, &before, count)?;
+        {
             if state.archive_reclaim.is_some() {
                 replay?;
                 if text(&state.session, "id") != id {
@@ -47,14 +229,19 @@ impl Manager {
                 if state.delete.is_some() {
                     return Err(SessionError::closed());
                 }
-                return read_blob(
-                    &self.config.directory.join(format!("{id}.blobs")),
-                    reference,
-                );
+                let incarnation = text(&state.session, "incarnation").as_bytes();
+                if let Ok(incarnation) = incarnation.try_into() {
+                    lock(&self.blob_proofs).insert(Proof {
+                        id: id.as_bytes().try_into().expect("validated session id"),
+                        file: identity,
+                        digest,
+                        _incarnation: incarnation,
+                    });
+                }
+                return Ok(Some((file, before)));
             }
         }
-        self.dormancy.step(id, "legacy blob classified");
-        self.open_and_publish(id)?.blob(reference)
+        Ok(None)
     }
 }
 
@@ -124,7 +311,15 @@ impl Session {
     }
 }
 
-fn read_blob(directory: &std::path::Path, reference: &str) -> Result<Vec<u8>> {
+fn read_blob(directory: &Path, reference: &str) -> Result<Vec<u8>> {
+    read_blob_after_open(directory, reference, || {})
+}
+
+fn read_blob_after_open(
+    directory: &Path,
+    reference: &str,
+    after_open: impl FnOnce(),
+) -> Result<Vec<u8>> {
     if !valid_reference(reference) {
         return Err(SessionError::invalid(
             "attachment reference must be a SHA-256 hash",
@@ -151,6 +346,7 @@ fn read_blob(directory: &std::path::Path, reference: &str) -> Result<Vec<u8>> {
             "attachment must be a bounded regular file",
         ));
     }
+    after_open();
     let mut data = Vec::new();
     Read::by_ref(&mut file)
         .take((MAX_BLOB + 1) as u64)
