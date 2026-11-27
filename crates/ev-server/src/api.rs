@@ -191,6 +191,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::DECISION_TAKE_CONTROL,
         ev_session::github::WARM_PULLS_CAPABILITY,
         "github-image-uploads-v1",
+        "github-mermaid-previews-v1",
         "github-repository-views-v1",
         ev_protocol::GITHUB_ISSUE_INPUT,
         ev_protocol::PLAN_FEEDBACK,

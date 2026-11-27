@@ -1,4 +1,4 @@
-//! On-demand previews of immutable, recorded message fences.
+//! On-demand previews of recorded message fences and raw Mermaid source.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,8 @@ pub(crate) struct Previews {
     admitted: Arc<Semaphore>,
     worker: Arc<Semaphore>,
     cache: Mutex<VecDeque<Entry>>,
+    #[cfg(test)]
+    renders: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Previews {
@@ -28,6 +30,8 @@ impl Default for Previews {
             admitted: Arc::new(Semaphore::new(ADMITTED)),
             worker: Arc::new(Semaphore::new(1)),
             cache: Mutex::default(),
+            #[cfg(test)]
+            renders: Default::default(),
         }
     }
 }
@@ -59,6 +63,11 @@ impl Previews {
         self.worker.acquire().await.unwrap()
     }
 
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> usize {
+        self.renders.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn png(&self, key: Key) -> Png {
         // only the preview worker touches the cache; the second request for
         // the same content finds the completed result, even if it queued first.
@@ -72,6 +81,9 @@ impl Previews {
             cache.push_back(entry);
             return png;
         }
+        #[cfg(test)]
+        self.renders
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let png = render(&key);
         let entry = Entry {
             key,
@@ -109,36 +121,9 @@ pub(crate) fn get(call: Call) -> Pending {
             _ => None,
         }
         .ok_or_else(|| ServerError::invalid("provide either a positive block or a UTF-8 offset"))?;
-        let side = match call.query("size") {
-            "" | "feed" => diagram::TILE,
-            "detail" => 2 * diagram::TILE,
-            _ => return Err(ServerError::invalid("size must be feed or detail")),
-        };
-        let dark = match call.query("theme") {
-            "" | "dark" => true,
-            "light" => false,
-            _ => return Err(ServerError::invalid("theme must be light or dark")),
-        };
+        let (side, dark) = presets(&call)?;
         let previews = Arc::clone(&call.app.previews);
-        let admitted = Arc::clone(&previews.admitted)
-            .try_acquire_owned()
-            .map_err(|_| {
-                ServerError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "visual_preview_busy",
-                    "visual preview queue is full",
-                )
-            })?;
-        // only this route waits for the render worker, and cancelled waiters
-        // leave the queue without spawning work.
-        let worker = Arc::clone(&previews.worker)
-            .acquire_owned()
-            .await
-            .map_err(|_| ServerError::internal("visual preview worker is closed"))?;
-        let previews = Arc::clone(&previews);
-        let data = tokio::task::spawn_blocking(move || {
-            let _worker = worker;
-            let _admitted = admitted;
+        let data = preview(previews, move || {
             // CLIENT admission already ran. Resolve the session and its
             // recorded source before even consulting the content cache.
             let record = call
@@ -169,20 +154,77 @@ pub(crate) fn get(call: Call) -> Pending {
                 Selector::Offset(offset) => fences.find(|fence| fence.offset == offset),
             }
             .ok_or_else(|| ServerError::not_found("no closed visual fence at this location"))?;
-            previews
-                .png(Key {
-                    language: fence.language,
-                    source: fence.source,
-                    side,
-                    dark,
-                })
-                .map_err(|error| {
-                    ServerError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_visual", error)
-                })
+            Ok(Key {
+                language: fence.language,
+                source: fence.source,
+                side,
+                dark,
+            })
         })
-        .await??;
+        .await?;
         Ok(bytes_response(data, "image/png", "no-store"))
     })
+}
+
+pub(crate) fn post_mermaid(call: Call) -> Pending {
+    Box::pin(async move {
+        let (side, dark) = presets(&call)?;
+        let source = std::str::from_utf8(&call.body)
+            .map_err(|_| ServerError::invalid("Mermaid source must be UTF-8"))?
+            .to_owned();
+        let data = preview(call.app.previews.clone(), move || {
+            Ok(Key {
+                language: "mermaid".into(),
+                source,
+                side,
+                dark,
+            })
+        })
+        .await?;
+        Ok(bytes_response(data, "image/png", "no-store"))
+    })
+}
+
+fn presets(call: &Call) -> Result<(u32, bool), ServerError> {
+    let side = match call.query("size") {
+        "" | "feed" => diagram::TILE,
+        "detail" => 2 * diagram::TILE,
+        _ => return Err(ServerError::invalid("size must be feed or detail")),
+    };
+    let dark = match call.query("theme") {
+        "" | "dark" => true,
+        "light" => false,
+        _ => return Err(ServerError::invalid("theme must be light or dark")),
+    };
+    Ok((side, dark))
+}
+
+async fn preview(
+    previews: Arc<Previews>,
+    key: impl FnOnce() -> Result<Key, ServerError> + Send + 'static,
+) -> Result<Vec<u8>, ServerError> {
+    let admitted = Arc::clone(&previews.admitted)
+        .try_acquire_owned()
+        .map_err(|_| {
+            ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "visual_preview_busy",
+                "visual preview queue is full",
+            )
+        })?;
+    // cancelled waiters leave the queue without spawning work.
+    let worker = Arc::clone(&previews.worker)
+        .acquire_owned()
+        .await
+        .map_err(|_| ServerError::internal("visual preview worker is closed"))?;
+    tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        let _admitted = admitted;
+        previews.png(key()?).map_err(|error| {
+            ServerError::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_visual", error)
+        })
+    })
+    .await?
 }
 
 enum Selector {
