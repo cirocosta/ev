@@ -12,6 +12,8 @@ struct ItemPage: View {
     let start: (URL, EvClient.Repository, String?, [EvClient.GitHubIssueInput]) -> Void
     /// Where the detail comes from: the server, or a fixture.
     var fetch: (() async throws -> GitHub.Detail)?
+    /// A gallery read through the same reconciliation as a pull gesture.
+    var refreshRequest: Int?
     /// The last good read and how current it is; a late answer of an
     /// earlier read is fenced off. Given only by a fixture.
     @State var shown = GitHub.Retained<GitHub.Detail>()
@@ -138,7 +140,7 @@ struct ItemPage: View {
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
+        .task(id: refreshRequest) { await load() }
         .task(id: shown.phase) {
             guard shown.isCurrent, let detail else { return }
             await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))

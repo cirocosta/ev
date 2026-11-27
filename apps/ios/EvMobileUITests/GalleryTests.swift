@@ -354,12 +354,28 @@ extension GalleryTests {
         keep("github-pull-reading-thread", of: app)
     }
 
+    func testGitHubPullDiscussionAtLargestTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = open("github-pull-reading", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.buttons["item-actions"].tap()
+        app.buttons["jump-to-discussion"].tap()
+        XCTAssertTrue(app.staticTexts["Staging checks passed."].waitForExistence(timeout: 5))
+        keep("github-pull-review-accessibility", of: app)
+        let list = app.collectionViews.firstMatch
+        let thread = app.staticTexts["Retry check 1"]
+        for _ in 0 ..< 4 where !thread.exists || !thread.isHittable {
+            list.swipeUp()
+        }
+        XCTAssertTrue(thread.exists && thread.isHittable)
+        keep("github-pull-thread-accessibility", of: app)
+    }
+
     func testGitHubPullThreadRefreshShowsTheChangedComment() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("github-pull-reading")
         XCTAssertTrue(app.staticTexts["Keeps the order visible during retries. Fixes #24."]
             .waitForExistence(timeout: 5))
-        app.collectionViews.firstMatch.swipeDown()
+        app.buttons["Refresh Pull Request"].tap()
         app.buttons["item-actions"].tap()
         app.buttons["jump-to-discussion"].tap()
         XCTAssertTrue(app.staticTexts["Retry check revised"].waitForExistence(timeout: 5))

@@ -3,8 +3,7 @@
     import SwiftUI
 
     /// Component fixtures in light, dark, and large type.
-    /// `EV_GALLERY` opens the gallery in place of the app.
-    /// `EV_GALLERY=<section>` opens one section.
+    /// `EV_GALLERY` opens the gallery and `EV_GALLERY=<section>` opens one section.
     struct ComponentGallery: View {
         /// For the approval card, which holds the session's model.
         private let model = SessionModel(
@@ -132,7 +131,8 @@
             if let part = JiraGallery.Part(rawValue: section.rawValue) {
                 return AnyView(JiraGallery(part: part, framed: false))
             }
-            return ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
+            return GitHubGallery.readingPage(section.rawValue)
+                ?? ComposerGallery.Part(rawValue: section.rawValue).map { AnyView(ComposerGallery(part: $0)) }
         }
 
         private func sections(_ only: Section?) -> some View {
@@ -196,7 +196,7 @@
             case .githubStaleChecks, .githubStaleItem, .githubGone, .githubDraftUnsaved, .githubDraftCleanup,
                  .githubDraftSaving, .githubDraftTyping, .githubDraftPhotos, .githubIssueSelection, .githubIssueReading,
                  .githubPullReading:
-                GitHubGallery.Part(rawValue: section.rawValue).map(GitHubGallery.init)
+                GitHubGallery.Part(rawValue: section.rawValue).map { GitHubGallery(part: $0) }
             case .question, .questionShort:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
             case .recovered:
