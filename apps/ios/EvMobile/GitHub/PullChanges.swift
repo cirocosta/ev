@@ -41,13 +41,13 @@ struct PullChangesPage: View {
 
     init(
         client: EvClient, server: URL, repository: GitHub.Repository, number: Int,
-        model: PullChangesModel? = nil
+        model: PullChangesModel? = nil, discussion: PullDiscussion? = nil
     ) {
         self.client = client
         self.server = server
         self.repository = repository
         self.number = number
-        _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number))
+        _model = State(initialValue: model ?? PullChangesModel(client: client, repository: repository, number: number, shared: discussion))
     }
 
     var body: some View {
@@ -70,7 +70,7 @@ struct PullChangesPage: View {
                                 DiffFileBody(
                                     file: file, rows: model.rows[file.id], threads: model.threads[file.path] ?? [:],
                                     comment: model.stale ? nil : { row in comment(on: row, in: file) },
-                                    reply: reply(to:),
+                                    reply: reply(to:), resolution: resolution(for:),
                                     chosen: chosen?.file == file.id ? chosen?.row.id : nil,
                                     choose: choosing ? { row in choose(row, in: file) } : nil
                                 )
@@ -101,7 +101,11 @@ struct PullChangesPage: View {
             .navigationTitle("Changes")
             .navigationSubtitle("\(repository.fullName) #\(String(number))")
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await model.load() }
+            .refreshable {
+                if let shared = model.shared { await shared.refresh() }
+                await model.load()
+            }
+            .task(id: model.shared?.receipt) { await model.projectShared() }
             .toolbar {
                 if choosing {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -144,6 +148,14 @@ struct PullChangesPage: View {
             WriteSheet(client: client, repository: repository, target: comment.target, lineContext: comment.code) { _ in
                 Task { await model.reloadThreads() }
             }
+        }
+    }
+
+    private func resolution(for thread: PullChangesModel.ThreadPreview) -> ThreadResolutionControl? {
+        guard let shared = model.shared else { return nil }
+        let ticket = model.placementTicket
+        return ThreadResolutionControl(discussion: shared, root: thread.id, target: thread.resolutionTarget) {
+            ticket != nil && ticket == model.placementTicket
         }
     }
 
@@ -342,6 +354,7 @@ struct DiffFileBody: View {
     /// Starts a comment on a line; nil where none can be written.
     var comment: ((Diff.Row) -> Void)?
     var reply: ((Int) -> Void)?
+    var resolution: ((PullChangesModel.ThreadPreview) -> ThreadResolutionControl?)?
     /// The id of the row chosen in this file, if one is.
     var chosen: Int?
     /// Chooses a line by tap; nil while lines are not being chosen.
@@ -363,7 +376,7 @@ struct DiffFileBody: View {
                     chosen: chosen == row.id, choose: choose.map { pick in { pick(row) } }
                 )
                 ForEach(threads(at: row)) { thread in
-                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } })
+                    DiffThread(thread: thread, reply: reply.map { start in { start(thread.id) } }, resolution: resolution?(thread))
                 }
             }
         } else {
@@ -510,6 +523,8 @@ struct DiffLineRow: View {
 struct DiffThread: View {
     let thread: PullChangesModel.ThreadPreview
     var reply: (() -> Void)?
+    var resolution: ThreadResolutionControl?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.tight) {
@@ -525,14 +540,16 @@ struct DiffThread: View {
             ForEach(thread.replies) { comment in
                 preview(comment)
             }
-            if thread.resolved || reply != nil {
-                HStack {
+            if thread.resolved || reply != nil || resolution != nil {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
                     if thread.resolved {
                         Label("Resolved", systemImage: "checkmark.circle")
                             .font(.caption)
                             .foregroundStyle(Theme.inkDim)
                     }
-                    Spacer()
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     if let reply {
                         Button(action: reply) {
                             Text("Reply")
@@ -544,6 +561,7 @@ struct DiffThread: View {
                         .foregroundStyle(Color.accentColor)
                         .accessibilityIdentifier("reply-to-thread-\(thread.id)")
                     }
+                    resolution
                 }
             }
         }

@@ -14,6 +14,8 @@ struct ItemPage: View {
     var fetch: (() async throws -> GitHub.Detail)?
     /// A gallery read through the same reconciliation as a pull gesture.
     var refreshRequest: Int?
+    var discussion: PullDiscussion?
+    private var displayed: GitHub.Retained<GitHub.Detail> { discussion?.shown ?? shown }
     /// The last good read and how current it is; a late answer of an
     /// earlier read is fenced off. Given only by a fixture.
     @State var shown = GitHub.Retained<GitHub.Detail>()
@@ -26,7 +28,7 @@ struct ItemPage: View {
     @Environment(\.githubCapabilities) var capabilities
 
     var detail: GitHub.Detail? {
-        shown.value
+        displayed.value
     }
 
     var body: some View {
@@ -40,7 +42,7 @@ struct ItemPage: View {
         let owner = descriptionOwner
         let projection = description.project(descriptionRoot, owner: owner)
         return List {
-            if case let .stale(checked, reason) = shown.phase {
+            if case let .stale(checked, reason) = displayed.phase {
                 GitHubStaleStatus(checked: checked, reason: reason) { await load() }
             }
             if let detail {
@@ -86,7 +88,7 @@ struct ItemPage: View {
                 if let threads = detail.threads, !threads.isEmpty {
                     Section {
                         ForEach(threads) { thread in
-                            ThreadRow(thread: thread, gitHub: gitHub) {
+                            ThreadRow(thread: thread, gitHub: gitHub, discussion: discussion) {
                                 writing = target("reply", commentId: thread.id)
                             }
                             .readingWidth()
@@ -101,7 +103,7 @@ struct ItemPage: View {
                 Section {
                     ForEach(detail.comments) { comment in
                         // an edit starts from the text shown: only a current one.
-                        CommentRow(comment: comment, gitHub: gitHub, editable: shown.isCurrent) {
+                        CommentRow(comment: comment, gitHub: gitHub, editable: displayed.isCurrent) {
                             writing = target("edit-comment", commentId: comment.id)
                         }
                         .readingWidth()
@@ -118,9 +120,9 @@ struct ItemPage: View {
                     sectionTitle(detail.comments.isEmpty ? "No comments yet" : "Conversation")
                 }
                 .listRowBackground(Color.clear)
-            } else if case let .gone(reason) = shown.phase {
+            } else if case let .gone(reason) = displayed.phase {
                 GitHubGone(reason: reason) { await load() }
-            } else if case let .failed(error) = shown.phase {
+            } else if case let .failed(error) = displayed.phase {
                 ContentUnavailableView {
                     Label("Could Not Load", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -137,16 +139,22 @@ struct ItemPage: View {
         .scrollContentBackground(.hidden)
         .background { Theme.background.ignoresSafeArea() }
         .overlay {
-            if shown.phase == .loading {
+            if displayed.phase == .loading {
                 ProgressView()
             }
         }
-        .onChange(of: shown.phase) { old, new in GitHub.ReadFreshness.announce(from: old, to: new) }
+        .onChange(of: displayed.phase) { old, new in GitHub.ReadFreshness.announce(from: old, to: new) }
         .navigationTitle("#\(String(number))")
         .navigationSubtitle(repository.fullName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task(id: refreshRequest) { await load() }
+        .task(id: refreshRequest) {
+            if let discussion { await discussion.open() }
+            else { await load() }
+        }
+        .onChange(of: discussion?.receipt) {
+            description.reconcileRoot(descriptionRoot, owner: descriptionOwner)
+        }
         .task(id: projection.pending) {
             guard let request = projection.pending, let detail else { return }
             let rows = await GitHubDescription.prepare(request.source, gitHub: markdown(for: detail.item))
@@ -155,8 +163,8 @@ struct ItemPage: View {
             else { return }
             description.install(rows, for: request)
         }
-        .task(id: shown.phase) {
-            guard shown.isCurrent, let detail else { return }
+        .task(id: displayed.phase) {
+            guard displayed.isCurrent, let detail else { return }
             await MarkdownText.prepare(GitHubMarkdown.discussionHead(detail), gitHub: markdown(for: detail.item))
         }
         .sheet(item: $editingLabels) { initial in
@@ -185,7 +193,7 @@ struct ItemPage: View {
                     await client.forgetGitHubOpen(
                         GitHub.ListQuery(server: server, repository: repository, kind: kind, state: "open")
                     )
-                    await load()
+                    await load(afterWrite: true)
                 }
             }
         }
@@ -210,7 +218,7 @@ struct ItemPage: View {
             ToolbarItem(placement: .topBarTrailing) {
                 // edits and state changes follow from the item as read: a
                 // read that is not current offers none of them.
-                let current = shown.isCurrent
+                let current = displayed.isCurrent
                 Menu("Actions", systemImage: "ellipsis") {
                     if let first = discussionStart(detail) {
                         Button("Jump to Discussion", systemImage: "text.bubble") { jump(first) }
@@ -296,7 +304,11 @@ struct ItemPage: View {
 }
 
 extension ItemPage {
-    func load() async {
+    func load(afterWrite: Bool = false) async {
+        if let discussion {
+            await discussion.refresh(afterWrite: afterWrite)
+            return
+        }
         let read = shown.begin()
         let result: Result<GitHub.Detail, Error>
         do {
@@ -482,11 +494,14 @@ struct CommentRow: View {
 struct ThreadRow: View {
     let thread: GitHub.Thread
     let gitHub: GitHubMarkdown
+    var discussion: PullDiscussion? = nil
     let reply: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
                 Text(anchor).font(.caption.monospaced()).foregroundStyle(Theme.inkDim)
                 if thread.outdated {
                     Text("Outdated").font(.caption2.weight(.semibold)).foregroundStyle(Theme.waiting)
@@ -494,11 +509,14 @@ struct ThreadRow: View {
                 if thread.resolved == true {
                     Text("Resolved").font(.caption2.weight(.semibold)).foregroundStyle(Theme.running)
                 }
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Button("Reply", action: reply)
                     .font(.footnote)
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("reply-to-thread-\(thread.id)")
+                if let discussion {
+                    ThreadResolutionControl(discussion: discussion, root: thread.id, target: thread.resolutionTarget)
+                }
             }
             ForEach(thread.comments) { comment in
                 VStack(alignment: .leading, spacing: Space.close) {

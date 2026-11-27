@@ -5,6 +5,7 @@ import Observation
 @MainActor @Observable
 final class SessionsModel {
     private(set) var machines: [Machine]
+    @ObservationIgnored var pullDiscussions: [PullDiscussionKey: PullDiscussion] = [:]
     private(set) var sessions: [SessionInfo] = []
     /// How many of `sessions` each project has, by its name; a project
     /// with none is not in it. Counted once when the sessions change, not

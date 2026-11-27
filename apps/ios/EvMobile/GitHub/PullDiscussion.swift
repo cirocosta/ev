@@ -1,0 +1,220 @@
+import CryptoKit
+import EvKit
+import Foundation
+import Observation
+
+struct PullDiscussionKey: Hashable {
+    let owner: UUID
+    let repository: GitHub.Repository
+    let number: Int
+}
+
+extension SessionsModel {
+    func pullDiscussion(client: EvClient, repository: GitHub.Repository, number: Int) -> PullDiscussion {
+        let key = PullDiscussionKey(owner: client.cacheScope, repository: repository, number: number)
+        if let existing = pullDiscussions[key] { return existing }
+        let discussion = PullDiscussion(fetch: {
+            let fresh = try await client.githubDetail(repository, kind: .pull, number: number)
+            guard fresh.item.number == number else {
+                throw EvError(status: 0, code: "", message: "The server answered about another item")
+            }
+            return fresh
+        }, isOwner: { [weak self] in
+            self?.machines.contains { $0.client === client } == true
+        })
+        discussion.configureWrites(client: client, repository: repository, number: number)
+        pullDiscussions[key] = discussion
+        return discussion
+    }
+}
+
+/// Both destinations subscribe to this owner-bound receipt. A view's task
+/// may stop waiting without cancelling the owner's read.
+@MainActor @Observable
+final class PullDiscussion {
+    private(set) var shown = GitHub.Retained<GitHub.Detail>()
+    private(set) var receipt: Int?
+    private(set) var placementInvalidated = false
+    private let fetch: () async throws -> GitHub.Detail
+    private let isOwner: () -> Bool
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var followUp: Int?
+
+    init(fetch: @escaping () async throws -> GitHub.Detail, isOwner: @escaping () -> Bool) {
+        self.fetch = fetch
+        self.isOwner = isOwner
+    }
+
+    struct Intent: Equatable {
+        let revision: Int
+        let root: Int
+        let target: GitHub.ResolutionTarget
+        let desired: Bool
+    }
+
+    struct Pending: Codable {
+        let operation: GitHub.Operation
+        let credential: String
+        var acknowledged = false
+    }
+
+    private(set) var pending: [Pending] = []
+    private(set) var busy: Set<String> = []
+    private(set) var notice: [Int: String] = [:]
+    private var writes: (EvClient, GitHub.Repository, Int, URL, String)?
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private var submit: ((GitHub.Operation) async throws -> GitHub.OperationStatus)?
+    private var lookup: ((String) async throws -> GitHub.OperationStatus)?
+
+    func configureWrites(
+        client: EvClient, repository: GitHub.Repository, number: Int,
+        directory: URL = URL.applicationSupportDirectory.appending(path: "thread-resolution"),
+        submit: ((GitHub.Operation) async throws -> GitHub.OperationStatus)? = nil,
+        lookup: ((String) async throws -> GitHub.OperationStatus)? = nil
+    ) {
+        self.submit = submit ?? { try await client.githubSubmit(repository, $0) }
+        self.lookup = lookup ?? { try await client.githubOperation($0) }
+        let key = Self.digest("\(client.endpoint.baseURL.absoluteString)\n\(repository.id.lowercased())\n\(number)")
+        let file = directory.appending(path: "\(key).json")
+        do {
+            do { pending = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
+            writes = (client, repository, number, file, Self.digest(client.endpoint.token))
+        } catch {
+            // unreadable evidence must not permit another send.
+        }
+    }
+
+    private func save(_ records: [Pending], to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: file, options: .atomic)
+        pending = records
+    }
+
+    func record(root: Int, node: String?) -> Pending? {
+        pending.first { $0.operation.commentId == root && (node == nil || $0.operation.threadId == node) }
+    }
+
+    func intent(root: Int, target: GitHub.ResolutionTarget?) -> Intent? {
+        guard writes != nil, let revision = eligibleRevision, let target,
+              record(root: root, node: target.threadId) == nil,
+              let thread = shown.value?.threads?.first(where: { $0.id == root }),
+              thread.resolutionTarget == target, let desired = target.desiredState(from: thread.resolved, root: root)
+        else { return nil }
+        return Intent(revision: revision, root: root, target: target, desired: desired)
+    }
+
+    func send(_ intent: Intent, placementIsCurrent: () -> Bool) async {
+        guard placementIsCurrent(), self.intent(root: intent.root, target: intent.target) == intent,
+              let (_, _, number, file, credential) = writes, let submit else { return }
+        let operation = GitHub.Operation.setResolution(
+            number: number, root: intent.root, target: intent.target, resolved: intent.desired
+        )
+        let entry = Pending(operation: operation, credential: credential)
+        do { try save(pending + [entry], to: file) }
+        catch { notice[intent.root] = "Not sent: could not save the operation."; return }
+        invalidate()
+        notice[intent.root] = nil
+        busy.insert(operation.id)
+        defer { busy.remove(operation.id) }
+        if let status = try? await submit(operation) { settle(status, entry: entry) }
+        await refresh(afterWrite: true)
+    }
+
+    func check(_ entry: Pending) async {
+        let id = entry.operation.id
+        guard isOwner(), let (_, _, _, _, credential) = writes, let lookup, entry.credential == credential,
+              pending.contains(where: { $0.operation.id == id }), busy.insert(id).inserted else { return }
+        defer { busy.remove(id) }
+        if let status = try? await lookup(id) { settle(status, entry: entry) }
+        await refresh(afterWrite: true)
+    }
+
+    func canCheck(_ entry: Pending) -> Bool {
+        isOwner() && writes?.4 == entry.credential && !busy.contains(entry.operation.id)
+    }
+
+    private func settle(_ status: GitHub.OperationStatus, entry: Pending) {
+        let op = entry.operation
+        guard isOwner(), status.id == op.id, let (_, _, _, file, _) = writes,
+              let index = pending.firstIndex(where: { $0.operation.id == op.id }) else { return }
+        var records = pending
+        let applied = status.phase == "applied" && status.receipt?.number == op.number
+            && status.receipt?.commentId == op.commentId && status.receipt?.threadId == op.threadId
+            && status.receipt?.resolved == op.resolved
+        if applied || status.phase == "rejected" {
+            invalidate()
+            records.remove(at: index)
+            if status.phase == "rejected", let root = op.commentId {
+                notice[root] = status.error?.message ?? "The owner refused the change."
+            }
+        } else {
+            records[index].acknowledged = true
+        }
+        try? save(records, to: file)
+    }
+
+    private func invalidate() {
+        let next = shown.begin()
+        if reading != nil { followUp = next }
+    }
+
+    var eligibleRevision: Int? {
+        isOwner() && shown.isCurrent && receipt == shown.generation ? receipt : nil
+    }
+
+    func open() async {
+        if let reading {
+            await reading.value
+        } else if receipt == nil {
+            await refresh()
+        }
+    }
+
+    func refresh(afterWrite: Bool = false) async {
+        guard isOwner() else { return }
+        if let reading {
+            if afterWrite, followUp == nil {
+                followUp = shown.begin()
+            }
+            await reading.value
+            return
+        }
+        let first = shown.begin()
+        let task = Task {
+            var revision = first
+            while isOwner() {
+                let result: Result<GitHub.Detail, Error>
+                do { result = try await .success(fetch()) }
+                catch { result = .failure(error) }
+                guard isOwner() else { break }
+                if let next = followUp {
+                    followUp = nil
+                    revision = next
+                    continue
+                }
+                if shown.apply(revision, result) {
+                    switch result {
+                    case .success:
+                        placementInvalidated = false
+                        receipt = revision
+                    case let .failure(error):
+                        if (error as? EvError)?.status == 409 || GitHub.Retained<GitHub.Detail>.loses(error) {
+                            placementInvalidated = true
+                            receipt = nil
+                        }
+                    }
+                }
+                break
+            }
+            reading = nil
+            followUp = nil
+        }
+        reading = task
+        await task.value
+    }
+}

@@ -1,0 +1,65 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+@MainActor struct PullDiscussionTests {
+    @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://owner.test")!, token: "fixture"))
+        let repo = GitHub.Repository(owner: "o", name: "r")
+        var posts: [GitHub.Operation] = []
+        var lookups: [String] = []
+        var phase = "missing"
+        func make() -> PullDiscussion {
+            let discussion = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+            discussion.configureWrites(client: client, repository: repo, number: 3, directory: directory, submit: {
+                posts.append($0)
+                throw URLError(.networkConnectionLost)
+            }, lookup: { id in
+                lookups.append(id)
+                if phase == "missing" { throw EvError(status: 404, code: "not_found", message: "missing") }
+                let decoder = JSONDecoder()
+                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                return try decoder.decode(GitHub.OperationStatus.self, from: Data("""
+                {"id":"\(id)","phase":"\(phase)","receipt":{"number":3,"comment_id":9,"thread_id":"node","resolved":true}}
+                """.utf8))
+            })
+            return discussion
+        }
+        let first = make()
+        await first.open()
+        let target = try #require(first.shown.value?.threads?.first?.resolutionTarget)
+        let intent = try #require(first.intent(root: 9, target: target))
+        await first.send(intent, placementIsCurrent: { true })
+        await first.send(intent, placementIsCurrent: { true })
+        let id = try #require(posts.first?.id)
+        let reopened = make()
+        await reopened.open()
+        let entry = try #require(reopened.record(root: 9, node: "node"))
+        #expect(entry.operation.id == id)
+        await reopened.check(entry)
+        #expect(reopened.record(root: 9, node: "node")?.acknowledged == false)
+        phase = "unknown"
+        await reopened.check(entry)
+        #expect(reopened.record(root: 9, node: "node")?.acknowledged == true)
+        #expect(reopened.intent(root: 9, target: target) == nil)
+        phase = "applied"
+        await reopened.check(entry)
+        #expect(reopened.record(root: 9, node: "node") == nil)
+        #expect(lookups == [id, id, id])
+        #expect(posts.count == 1)
+    }
+
+    private static func detail() throws -> GitHub.Detail {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(GitHub.Detail.self, from: Data("""
+        {"repository":"o/r","viewer":{"login":"me","permission":"write"},"complete":true,"comments":[],
+        "item":{"id":1,"number":3,"kind":"pull","title":"t","state":"open"},
+        "threads":[{"id":9,"outdated":false,"comments":[],"resolved":false,
+        "resolution_target":{"thread_id":"node","viewer_can_resolve":true,"viewer_can_unresolve":true}}]}
+        """.utf8))
+    }
+}

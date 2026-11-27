@@ -74,12 +74,17 @@ struct GitHubDestination: View {
         case let .item(server, repository, kind, number):
             ItemPage(
                 client: client, server: server, repository: repository, kind: kind, number: number,
-                start: start
+                start: start,
+                discussion: kind == .pull ? model.pullDiscussion(client: client, repository: repository, number: number) : nil
             )
         case let .checks(server, repository, pull):
             ChecksPage(client: client, server: server, repository: repository, pull: pull)
         case let .changes(server, repository, pull):
-            PullChangesPage(client: client, server: server, repository: repository, number: pull)
+            PullChangesPage(
+                client: client, server: server, repository: repository, number: pull,
+                discussion: model.pullDiscussion(client: client, repository: repository, number: pull)
+            )
+            .id(client.cacheScope)
         case let .job(job):
             JobPage(client: client, route: job)
         }
