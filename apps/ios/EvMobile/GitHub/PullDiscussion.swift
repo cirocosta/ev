@@ -53,6 +53,39 @@ final class PullDiscussion {
     @MainActor @Observable
     fileprivate final class JournalRevision {
         var value = 0
+        var reservations: [Int: String] = [:]
+        var busy: Set<String> = []
+        var snapshot: JournalSnapshot?
+        var uncertain: [String: Pending] = [:]
+        let writer: JournalWriter
+
+        init(file: URL, beforeAdmission: (@Sendable () throws -> Void)?) {
+            writer = JournalWriter(file: file, beforeAdmission: beforeAdmission)
+        }
+
+        @ObservationIgnored private var reading: Task<JournalSnapshot?, Never>?
+        @ObservationIgnored private var readingEpoch: Int?
+
+        func read() async -> JournalSnapshot? {
+            let epoch = value
+            if let reading, readingEpoch == epoch { return await reading.value }
+            let task = Task { [writer] in try? await writer.read() }
+            reading = task
+            readingEpoch = epoch
+            let result = await task.value
+            if readingEpoch == epoch {
+                reading = nil
+                readingEpoch = nil
+            }
+            return result
+        }
+
+        func publish(_ next: JournalSnapshot) {
+            if next.order > (snapshot?.order ?? 0) {
+                snapshot = next
+
+            }
+        }
     }
 
     private static let journalRevisions = NSMapTable<NSURL, JournalRevision>.strongToWeakObjects()
@@ -67,14 +100,20 @@ final class PullDiscussion {
         let desired: Bool
     }
 
-    struct Pending: Codable {
+    struct Pending: Codable, Sendable {
         let operation: GitHub.Operation
         let credential: String
         var acknowledged = false
     }
 
-    private(set) var pending: [Pending] = []
-    private(set) var busy: Set<String> = []
+    var pending: [Pending] {
+        guard let journal = journalRevision else { return [] }
+        let records = journal.snapshot?.records ?? []
+        return records + journal.uncertain.values.filter { entry in
+            !records.contains { $0.operation.id == entry.operation.id }
+        }
+    }
+    var busy: Set<String> { journalRevision?.busy ?? [] }
     private(set) var notice: [Int: String] = [:]
     private var writes: (EvClient, GitHub.Repository, Int, URL, String)?
 
@@ -89,34 +128,86 @@ final class PullDiscussion {
         client: EvClient, repository: GitHub.Repository, number: Int,
         directory: URL = URL.applicationSupportDirectory.appending(path: "thread-resolution"),
         submit: ((GitHub.Operation) async throws -> GitHub.OperationStatus)? = nil,
-        lookup: ((String) async throws -> GitHub.OperationStatus)? = nil
+        lookup: ((String) async throws -> GitHub.OperationStatus)? = nil,
+        beforeAdmission: (@Sendable () throws -> Void)? = nil
     ) {
         self.submit = submit ?? { try await client.githubSubmit(repository, $0) }
         self.lookup = lookup ?? { try await client.githubOperation($0) }
-        let key = Self.digest("\(client.endpoint.baseURL.absoluteString)\n\(repository.id.lowercased())\n\(number)")
-        let file = directory.appending(path: "\(key).json")
-        do {
-            do { pending = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
-            let key = file as NSURL
-            let revision = Self.journalRevisions.object(forKey: key) ?? JournalRevision()
-            Self.journalRevisions.setObject(revision, forKey: key)
-            journalRevision = revision
-            writes = (client, repository, number, file, Self.digest(client.endpoint.token))
-        } catch {
-            // unreadable evidence must not permit another send.
+        let digest = Self.digest("\(client.endpoint.baseURL.absoluteString)\n\(repository.id.lowercased())\n\(number)")
+        let file = directory.appending(path: "\(digest).json")
+        let key = file.standardizedFileURL as NSURL
+        let revision = Self.journalRevisions.object(forKey: key) ?? JournalRevision(file: key as URL, beforeAdmission: beforeAdmission)
+        Self.journalRevisions.setObject(revision, forKey: key)
+        journalRevision = revision
+        writes = (client, repository, number, file, Self.digest(client.endpoint.token))
+    }
+
+    fileprivate struct JournalSnapshot: Sendable {
+        let order: Int
+        let records: [Pending]
+    }
+
+    fileprivate actor JournalWriter {
+        let file: URL
+        private var order = 0
+
+        let beforeAdmission: (@Sendable () throws -> Void)?
+
+        init(file: URL, beforeAdmission: (@Sendable () throws -> Void)?) {
+            self.file = file
+            self.beforeAdmission = beforeAdmission
         }
-    }
 
-    private func readJournal(_ file: URL) throws -> [Pending] {
-        do { return try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
-    }
+        func admit(_ entry: Pending, root: Int) throws -> JournalSnapshot {
+            try beforeAdmission?()
+            #if DEBUG
+            try holdFixtureAdmission()
+            #endif
+            return try update { records in
+                guard !records.contains(where: { $0.operation.commentId == root }) else { return false }
+                records.append(entry)
+                return true
+            }
+        }
 
-    private func save(_ records: [Pending], to file: URL) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(to: file, options: .atomic)
-        pending = records
+        #if DEBUG
+        private func holdFixtureAdmission() throws {
+            guard let path = ProcessInfo.processInfo.environment["EV_FIXTURE_JOURNAL_HOLD"], !path.isEmpty else { return }
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            let arm = directory.appending(path: "arm")
+            guard FileManager.default.fileExists(atPath: arm.path) else { return }
+            try FileManager.default.removeItem(at: arm)
+            try Data().write(to: directory.appending(path: "entered"), options: .atomic)
+            let release = directory.appending(path: "release")
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(45)
+            while clock.now < deadline {
+                if FileManager.default.fileExists(atPath: release.path) {
+                    try FileManager.default.removeItem(at: release)
+                    try Data().write(to: directory.appending(path: "released"), options: .atomic)
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            try Data().write(to: directory.appending(path: "timed-out"), options: .atomic)
+            throw URLError(.timedOut)
+        }
+        #endif
+
+        func read() throws -> JournalSnapshot { try update { _ in false } }
+
+        // no suspension inside the transaction: a sibling cannot read a partial update.
+        func update(_ change: @Sendable (inout [Pending]) -> Bool) throws -> JournalSnapshot {
+            var records: [Pending]
+            do { records = try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { records = [] }
+            if change(&records) {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(records).write(to: file, options: .atomic)
+            }
+            order += 1
+            return JournalSnapshot(order: order, records: records)
+        }
     }
 
     func record(root: Int, node: String?) -> Pending? {
@@ -125,7 +216,7 @@ final class PullDiscussion {
 
     func intent(root: Int, target: GitHub.ResolutionTarget?) -> Intent? {
         guard writes != nil, let revision = eligibleRevision, let target,
-              record(root: root, node: target.threadId) == nil,
+              journalRevision?.reservations[root] == nil, record(root: root, node: nil) == nil,
               let thread = shown.value?.threads?.first(where: { $0.id == root }),
               thread.resolutionTarget == target, let desired = target.desiredState(from: thread.resolved, root: root)
         else { return nil }
@@ -134,60 +225,83 @@ final class PullDiscussion {
 
     func send(_ intent: Intent, placementIsCurrent: () -> Bool) async {
         guard placementIsCurrent(), self.intent(root: intent.root, target: intent.target) == intent,
-              let (_, _, number, file, credential) = writes, let submit else { return }
+              let (client, _, number, _, credential) = writes, let submit, let journal = journalRevision else { return }
         let operation = GitHub.Operation.setResolution(
             number: number, root: intent.root, target: intent.target, resolved: intent.desired
         )
         let entry = Pending(operation: operation, credential: credential)
+        guard !Task.isCancelled else { return }
+        let root = intent.root
+        journal.reservations[root] = operation.id
+        journal.value += 1
+        let epoch = journal.value
+        defer { if journal.reservations[root] == operation.id { journal.reservations[root] = nil } }
+        let admitted: JournalSnapshot
         do {
-            // Boards may coexist. Read and update without suspending on the main actor.
-            pending = try readJournal(file)
-            guard record(root: intent.root, node: intent.target.threadId) == nil else { return }
-            try save(pending + [entry], to: file)
-            journalRevision?.value += 1
+            admitted = try await journal.writer.admit(entry, root: root)
+        } catch {
+            if let evidence = try? await journal.writer.read() {
+                journal.publish(evidence)
+            } else {
+                journal.uncertain[operation.id] = entry
+            }
+            journal.value += 1
+            notice[root] = "Not sent: could not confirm the saved operation."
+            return
         }
-        catch { notice[intent.root] = "Not sent: could not save the operation."; return }
-        invalidate()
-        notice[intent.root] = nil
-        busy.insert(operation.id)
-        defer { busy.remove(operation.id) }
-        if let status = try? await submit(operation) { settle(status, entry: entry) }
+        journal.publish(admitted)
+        guard admitted.records.contains(where: { $0.operation.id == operation.id }) else { return }
+        guard !Task.isCancelled, isOwner(), writes?.0 === client, journalRevision === journal,
+              journal.reservations[root] == operation.id, journal.value == epoch,
+              shown.generation == intent.revision, placementIsCurrent() else {
+            if let cleared = try? await journal.writer.update({ records in
+                records.removeAll { $0.operation.id == operation.id }
+                return true
+            }) { journal.publish(cleared); journal.value += 1 }
+            return
+        }
+        journal.busy.insert(operation.id)
+        journal.reservations[root] = nil
+        defer { journal.busy.remove(operation.id) }
+        notice[root] = nil
+        if let status = try? await submit(operation) { await settle(status, entry: entry) }
         await refresh(afterWrite: true)
     }
 
     func check(_ entry: Pending) async {
         let id = entry.operation.id
         guard isOwner(), let (_, _, _, _, credential) = writes, let lookup, entry.credential == credential,
-              pending.contains(where: { $0.operation.id == id }), busy.insert(id).inserted else { return }
-        defer { busy.remove(id) }
-        if let status = try? await lookup(id) { settle(status, entry: entry) }
+              let journal = journalRevision, canCheck(entry),
+              pending.contains(where: { $0.operation.id == id }), journal.busy.insert(id).inserted else { return }
+        defer { journal.busy.remove(id) }
+        if let status = try? await lookup(id) { await settle(status, entry: entry) }
         await refresh(afterWrite: true)
     }
 
     func canCheck(_ entry: Pending) -> Bool {
         isOwner() && writes?.4 == entry.credential && !busy.contains(entry.operation.id)
+            && !((journalRevision?.reservations.values.contains(entry.operation.id)) ?? false)
     }
 
-    private func settle(_ status: GitHub.OperationStatus, entry: Pending) {
+    private func settle(_ status: GitHub.OperationStatus, entry: Pending) async {
         let op = entry.operation
-        guard isOwner(), status.id == op.id, let (_, _, _, file, _) = writes,
-              var records = try? readJournal(file) else { return }
-        pending = records
-        guard let index = records.firstIndex(where: { $0.operation.id == op.id }) else { return }
+        guard isOwner(), status.id == op.id, writes?.4 == entry.credential,
+              let journal = journalRevision else { return }
         let applied = status.phase == "applied" && status.receipt?.number == op.number
             && status.receipt?.commentId == op.commentId && status.receipt?.threadId == op.threadId
             && status.receipt?.resolved == op.resolved
-        if applied || status.phase == "rejected" {
-            invalidate()
-            records.remove(at: index)
-            if status.phase == "rejected", let root = op.commentId {
-                notice[root] = status.error?.message ?? "The owner refused the change."
-            }
-        } else {
-            records[index].acknowledged = true
-        }
-        if (try? save(records, to: file)) != nil, applied || status.phase == "rejected" {
-            journalRevision?.value += 1
+        let terminal = applied || status.phase == "rejected"
+        if terminal { invalidate(); journal.value += 1 }
+        if let updated = try? await journal.writer.update({ records in
+            guard let index = records.firstIndex(where: {
+                $0.operation == op && $0.credential == entry.credential
+            }) else { return false }
+            if terminal { records.remove(at: index) }
+            else { records[index].acknowledged = true }
+            return true
+        }) { journal.publish(updated) }
+        if isOwner(), status.phase == "rejected", let root = op.commentId {
+            notice[root] = status.error?.message ?? "The owner refused the change."
         }
     }
 
@@ -227,6 +341,7 @@ final class PullDiscussion {
                 let result: Result<GitHub.Detail, Error>
                 do { result = try await .success(fetch()) }
                 catch { result = .failure(error) }
+                let snapshot = await journalRevision?.read()
                 guard isOwner() else { break }
                 if let next = followUp {
                     followUp = nil
@@ -244,10 +359,7 @@ final class PullDiscussion {
                     continue
                 }
                 let displayed = result.flatMap { detail -> Result<GitHub.Detail, Error> in
-                    if let file = writes?.3 {
-                        do { pending = try readJournal(file) }
-                        catch { return .failure(error) }
-                    }
+                    if let snapshot, let journal = journalRevision { journal.publish(snapshot); journal.uncertain.removeAll() }
                     var detail = detail
                     merges.observe(detail.item)
                     detail.item = merges.shown(detail.item)
@@ -257,7 +369,7 @@ final class PullDiscussion {
                     switch displayed {
                     case .success:
                         placementInvalidated = false
-                        readJournalRevision = journalAtStart
+                        readJournalRevision = snapshot == nil ? nil : journalAtStart
                         receipt = revision
                     case let .failure(error):
                         if (error as? EvError)?.status == 409 || GitHub.Retained<GitHub.Detail>.loses(error) {

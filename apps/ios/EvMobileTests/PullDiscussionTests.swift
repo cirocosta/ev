@@ -12,6 +12,114 @@ import Testing
         #expect(first === alias)
     }
 
+    enum HeldRevocation: CaseIterable, Sendable {
+        case none, cancellation, owner, placement, admissionFailure, provedAbsent, cleanupFailure
+    }
+
+    @Test(arguments: HeldRevocation.allCases)
+    func heldAdmissionDoesNotBlockAnotherBoard(revoke: HeldRevocation) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://held.test")!, token: "fixture"))
+        let repo = GitHub.Repository(owner: "o", name: "r")
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        var ownsDiscussion = true
+        let a = PullDiscussion(fetch: { try Self.detail() }, isOwner: { ownsDiscussion })
+        let b = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
+        var posts: [String] = []
+        a.configureWrites(client: client, repository: repo, number: 3, directory: directory, submit: {
+            posts.append($0.id)
+            return .init(id: $0.id, phase: "unknown")
+        }, beforeAdmission: {
+            signal.yield(())
+            signal.finish()
+            guard release.wait(timeout: .now() + 10) == .success else {
+                Issue.record("Writer was not explicitly released")
+                throw URLError(.timedOut)
+            }
+            if revoke == .provedAbsent { throw URLError(.cannotWriteToFile) }
+        })
+        b.configureWrites(client: client, repository: repo, number: 3, directory: directory)
+        await a.open()
+        await b.open()
+        let target = try #require(a.shown.value?.threads?.first?.resolutionTarget)
+        let first = try #require(a.intent(root: 9, target: target))
+        let competing = try #require(b.intent(root: 9, target: target))
+        let changes = PullChangesModel(page: { page in
+            try files([page == 1 ? "a.swift" : "b.swift"], head: page == 1 ? "h1" : "h2", next: page == 1 ? 2 : nil)
+        }, detail: { try Self.detail() })
+        changes.shared = a
+        await changes.open()
+        let placement = try #require(changes.structuralPlacementTicket)
+        let backup = directory.appendingPathExtension("backup")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        var placementChecks = 0
+        let sending = Task {
+            await a.send(first, placementIsCurrent: {
+                placementChecks += 1
+                if revoke == .cleanupFailure, placementChecks == 2 {
+                    if let entry = a.record(root: 9, node: "node") {
+                        #expect(!a.canCheck(entry))
+                    } else { Issue.record("Expected durable admission before cleanup") }
+                    do {
+                        try FileManager.default.moveItem(at: directory, to: backup)
+                        try Data().write(to: directory)
+                    } catch { Issue.record("Could not set up cleanup failure: \(error)") }
+                    return false
+                }
+                return changes.structuralPlacementTicket == placement
+            })
+        }
+        for await _ in entered {
+            #expect(a.pending.isEmpty)
+            #expect(b.intent(root: 9, target: target) == nil)
+            await b.send(competing, placementIsCurrent: { true })
+            #expect(posts.isEmpty)
+            switch revoke {
+            case .none, .cleanupFailure, .provedAbsent: break
+            case .cancellation: sending.cancel()
+            case .owner: ownsDiscussion = false
+            case .admissionFailure:
+                // A file at the directory path makes the durable write fail.
+                do { try Data().write(to: directory) }
+                catch { Issue.record("Could not set up journal failure: \(error)") }
+            case .placement:
+                await changes.more()
+                #expect(changes.stale)
+                #expect(changes.structuralPlacementTicket == nil)
+                #expect(changes.threads["a.swift"] != nil)
+            }
+            release.signal()
+        }
+        await sending.value
+        #expect(posts.count == (revoke == .none ? 1 : 0))
+        if revoke == .cleanupFailure {
+            let entry = try #require(a.record(root: 9, node: "node"))
+            #expect(a.canCheck(entry))
+            try FileManager.default.removeItem(at: directory)
+            try FileManager.default.moveItem(at: backup, to: directory)
+            await b.refresh()
+            #expect(b.record(root: 9, node: "node")?.operation.id == entry.operation.id)
+            #expect(b.intent(root: 9, target: target) == nil)
+            return
+        }
+        await b.refresh()
+        if revoke != .admissionFailure { #expect(b.pending.map(\.operation.id) == posts) }
+        if revoke == .provedAbsent { #expect(a.record(root: 9, node: "node") == nil) }
+        if revoke == .admissionFailure {
+            let uncertain = try #require(a.record(root: 9, node: "node"))
+            #expect(a.canCheck(uncertain))
+            #expect(b.record(root: 9, node: "node")?.operation.id == uncertain.operation.id)
+            #expect(a.notice[9] != nil)
+            #expect(b.shown.value?.item.title == "t")
+            #expect(b.intent(root: 9, target: target) == nil)
+            try FileManager.default.removeItem(at: directory)
+            await b.refresh()
+            #expect(b.intent(root: 9, target: target) != nil)
+        }
+    }
+
     @Test func anotherBoardsMenuCannotSendAfterTerminalSettlement() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -114,7 +222,8 @@ import Testing
         #expect(b.intent(root: 9, target: target) != nil)
     }
 
-    @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
+    @Test(arguments: [false, true])
+    func missingAcknowledgementSurvivesRelaunchAndDoesNotResend(cancelAfterDispatch: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://owner.test")!, token: "fixture"))
@@ -122,10 +231,19 @@ import Testing
         var posts: [GitHub.Operation] = []
         var lookups: [String] = []
         var phase = "missing"
+        let (dispatched, notifyDispatch) = AsyncStream<Void>.makeStream()
+        let (waitForCancel, finishWait) = AsyncStream<Void>.makeStream()
+        defer { finishWait.finish() }
         func make() -> PullDiscussion {
             let discussion = PullDiscussion(fetch: { try Self.detail() }, isOwner: { true })
             discussion.configureWrites(client: client, repository: repo, number: 3, directory: directory, submit: {
                 posts.append($0)
+                if cancelAfterDispatch {
+                    notifyDispatch.yield(())
+                    notifyDispatch.finish()
+                    for await _ in waitForCancel {}
+                    try Task.checkCancellation()
+                }
                 throw URLError(.networkConnectionLost)
             }, lookup: { id in
                 lookups.append(id)
@@ -142,7 +260,11 @@ import Testing
         await first.open()
         let target = try #require(first.shown.value?.threads?.first?.resolutionTarget)
         let intent = try #require(first.intent(root: 9, target: target))
-        await first.send(intent, placementIsCurrent: { true })
+        let sending = Task { await first.send(intent, placementIsCurrent: { true }) }
+        if cancelAfterDispatch {
+            for await _ in dispatched { sending.cancel() }
+        }
+        await sending.value
         await first.send(intent, placementIsCurrent: { true })
         let id = try #require(posts.first?.id)
         let reopened = make()
@@ -162,13 +284,14 @@ import Testing
         #expect(posts.count == 1)
     }
 
-    private static func detail(title: String = "t") throws -> GitHub.Detail {
+    private nonisolated static func detail(title: String = "t") throws -> GitHub.Detail {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(GitHub.Detail.self, from: Data("""
         {"repository":"o/r","viewer":{"login":"me","permission":"write"},"complete":true,"comments":[],
         "item":{"id":1,"number":3,"kind":"pull","title":"\(title)","state":"open"},
-        "threads":[{"id":9,"outdated":false,"comments":[],"resolved":false,
+        "head_sha":"h1","base_sha":"b1",
+        "threads":[{"id":9,"path":"a.swift","line":1,"outdated":false,"comments":[],"resolved":false,
         "resolution_target":{"thread_id":"node","viewer_can_resolve":true,"viewer_can_unresolve":true}}]}
         """.utf8))
     }
