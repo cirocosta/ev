@@ -283,7 +283,7 @@ fn malformed_help_stays_in_the_draft_and_a_leading_space_sends_it_literally() {
         ui.draft.set(text);
         ui.send_line(text.into(), "queue").unwrap();
         assert_eq!(&*ui.draft, text);
-        assert!(ui.history.is_empty());
+        assert_eq!(ui.history, Vec::<String>::new());
         assert!(!ui.done);
     }
     let mut ui = test_ui(&app);

@@ -1,4 +1,6 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
+use std::fmt::Write as _;
+
 use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
@@ -55,15 +57,15 @@ const COMMANDS: &[(&str, &[HelpEntry])] = &[
         &[
             (
                 "/provider [NAME [MODEL]]",
-                "Shows the current provider, or sets the provider and optional model for the next turn.",
+                "Shows the current provider, or changes the provider and optional model from the next turn.",
             ),
             (
                 "/model [ID]",
-                "Shows the current model, or sets a model for the next turn.",
+                "Shows the current model, or changes it from the next turn.",
             ),
             (
                 "/effort [LEVEL]",
-                "Shows the current reasoning effort, or sets it for the next turn.",
+                "Shows the current reasoning effort, or changes it from the next turn.",
             ),
         ],
     ),
@@ -125,7 +127,7 @@ pub(super) fn hint(draft: &str) -> String {
         .join("  ")
 }
 
-fn help() -> String {
+fn help_index() -> String {
     let mut text = String::from("Commands: try /help close");
     for (label, group) in COMMANDS {
         let names = group
@@ -133,10 +135,20 @@ fn help() -> String {
             .map(|(syntax, _)| name(syntax))
             .collect::<Vec<_>>()
             .join(" ");
-        text.push_str(&format!("\n  {label:<8} {names}"));
+        let _ = write!(text, "\n  {label:<8} {names}");
     }
-    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Esc interrupt\n  Ctrl-C clear        Ctrl-Z suspend\n  Ctrl-C/D on empty draft detaches.\nUse ev resume ID to return.");
+    text.push_str("\nKeys:\n  Enter send/steer    Tab queue\n  Ctrl-J newline      Up/Down recall\n  Ctrl-R search       Ctrl-Z suspend\n  Esc interrupts or denies approval.\n  Ctrl-C clears the draft.\n  Ctrl-C/D on empty draft detaches.\nWork keeps running. Use ev resume ID.");
     text
+}
+
+fn help(topics: &[&str]) -> std::result::Result<String, String> {
+    match topics {
+        [] => Ok(help_index()),
+        [command] => topic(command.strip_prefix('/').unwrap_or(command))
+            .map(|(syntax, description)| format!("{syntax}\n{description}"))
+            .ok_or_else(|| "ev: unknown help topic; /help lists commands; draft kept".into()),
+        _ => Err(invalid_command("/help")),
+    }
 }
 
 fn invalid_command(name: &str) -> String {
@@ -652,15 +664,10 @@ impl Ui<'_> {
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
-            ["/help"] => self.print(&help())?,
-            ["/help", command] => {
-                let Some((syntax, description)) =
-                    topic(command.strip_prefix('/').unwrap_or(command))
-                else {
-                    return self.print("ev: unknown help topic; /help lists commands; draft kept");
-                };
-                self.print(&format!("{syntax}\n{description}"))?;
-            }
+            ["/help", topics @ ..] => match help(topics) {
+                Ok(text) => self.print(&text)?,
+                Err(reason) => return self.print(&reason),
+            },
             ["/status"] => {
                 self.print(&self.session_status())?;
                 if self.reconnect != Reconnect::None {
@@ -792,7 +799,7 @@ mod tests {
 
     #[test]
     fn command_index_fits_a_split_pane_and_every_topic_has_help() {
-        let index = help();
+        let index = help_index();
         for line in index.lines() {
             assert!(line.len() + 2 <= 40, "{line}");
         }
@@ -800,7 +807,7 @@ mod tests {
             let command = name(syntax);
             assert!(index.split_whitespace().any(|word| word == command));
             assert_eq!(usage(command), Some(syntax));
-            assert!(!description.is_empty());
+            assert_ne!(description, "");
         }
         assert_eq!(usage("close"), None);
     }
