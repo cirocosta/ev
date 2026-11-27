@@ -1264,6 +1264,7 @@ dependencies = [
  "ev-ui",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "parking_lot",
  "png 0.18.1",
  "rustc-hash",
