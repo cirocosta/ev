@@ -115,6 +115,7 @@ impl Desk {
             },
         );
         if let Some(mut evicted) = opened.evicted {
+            self.voice_closed(&evicted.key);
             self.restored
                 .remember_folds(&evicted.key, &evicted.data, self.compact);
             self.panes
@@ -321,6 +322,7 @@ impl Desk {
         self.terminals_changed();
         self.close_session_views(&key);
         if let Some(mut tab) = self.tabs.close(index) {
+            self.voice_closed(&tab.key);
             let focused =
                 self.command_resource() == Some(crate::panes::Resource::Session(tab.serial));
             self.panes
@@ -377,13 +379,16 @@ impl Desk {
     pub(crate) fn sync_watches(&mut self) {
         let covered = self.covered();
         let workbench = &self.workbench;
+        let voice = self.voice.state();
         for tab in self.tabs.iter_mut() {
             let feed = !covered
                 && workbench
                     .visible
                     .contains(&crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
-            tab.data.set_watched(feed || facts || tab.data.untitled());
+            tab.data.set_watched(
+                feed || facts || tab.data.untitled() || voice.key.as_ref() == Some(&tab.key),
+            );
         }
         self.views.sync_term_watches(|serial| {
             !covered
@@ -466,6 +471,7 @@ impl Desk {
             }
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
+            Action::Voice => self.toggle_voice(),
             Action::Unbuilt(id) => self.unbuilt(id),
         }
     }
@@ -631,6 +637,7 @@ impl Desk {
             .dictation
             .as_ref()
             .is_some_and(crate::dictation::Host::resident)
+            || self.voice.state().key.is_some()
         {
             cx.handled();
             if let Some(window) = cx.native_window() {
@@ -688,6 +695,7 @@ impl Desk {
     }
 
     pub(crate) fn finish_shutdown(&mut self) {
+        self.voice.end();
         if let Some(dictation) = &mut self.dictation {
             dictation.stop();
         }

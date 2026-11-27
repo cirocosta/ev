@@ -828,8 +828,12 @@ impl Desk {
                 .map(|goal| crate::slash::Stand::of(goal, snap.running)),
             plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
         };
+        let state = self.voice.state();
+        let mut voice_act = None;
+        let key = tab.key.clone();
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
+        composer.set_voice_choices(crate::voice_ops::choices(&state, &key));
         let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -844,8 +848,21 @@ impl Desk {
                 frame: self.draft_frames,
                 marks: &mut self.float_marks,
             };
+            if !snap.closed {
+                voice_act = self.voice_ui.strip(
+                    ui,
+                    styles,
+                    marks,
+                    &state,
+                    &key,
+                    self.window_active.then(|| self.voice.level()),
+                );
+            }
             out = show(ui, styles, composer, &view, marks, Some(slot));
         });
+        if let Some(action) = voice_act {
+            self.voice_action(&key, action, None);
+        }
         // a picker that opened asks for its lists in this frame
         self.fetch_models_at(index, ui);
         if out != Outcome::default() {

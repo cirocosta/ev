@@ -342,7 +342,17 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     typed(&mut rig, "/");
     // a click on a chip takes it, whatever the highlight
     rig.click_label("/voice");
-    assert_eq!(composer(&mut rig).notice(), Some("Voice is not built yet"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(rig.center_of("Continue").is_some());
+        rig.click_label("Cancel");
+        assert!(rig.center_of("Continue").is_none());
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("Live Voice needs a Mac microphone and speaker")
+    );
     assert_eq!(text(&mut rig), "/", "a command that sends keeps its text");
     rig.cmd('l', code::L);
     press(&mut rig, Key::Escape, code::ESCAPE);

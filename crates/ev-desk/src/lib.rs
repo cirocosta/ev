@@ -96,6 +96,10 @@ mod term_ops;
 pub mod term_tabs;
 mod view_ops;
 pub mod views;
+mod voice;
+#[cfg(target_os = "macos")]
+mod voice_menu;
+mod voice_ops;
 mod workbench;
 /// The words of the pages that start a session.
 pub mod start_words {
