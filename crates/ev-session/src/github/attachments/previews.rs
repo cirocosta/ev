@@ -14,6 +14,7 @@ type Flight = tokio::sync::Mutex<()>;
 const PREFIX: &str = "https://github.com/user-attachments/assets/";
 const LIMIT: usize = 8 << 20;
 const BATCH_TIME: Duration = Duration::from_secs(4);
+const TILE_TIME: Duration = Duration::from_secs(7);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,7 +170,7 @@ impl Service {
         request: PreviewRequest,
     ) -> Result<Value> {
         tokio::time::timeout(
-            Duration::from_secs(8),
+            Duration::from_secs(if request.assets.len() == 1 { 11 } else { 8 }),
             self.image_preview_batch(owner, name, request),
         )
         .await
@@ -277,7 +278,7 @@ impl Service {
         if self.settings()?.generation != settings.generation {
             return Err(SessionError::unavailable("repository settings changed"));
         }
-        Ok(json!({"revision": revision, "images": images}))
+        Ok(json!({"revision": revision, "viewer_login": access.login, "images": images}))
     }
 }
 
@@ -294,7 +295,12 @@ impl PreviewCache {
         Fut: Future<Output = std::result::Result<bytes::Bytes, Option<u64>>>,
     {
         let allowed: std::collections::HashSet<_> = references(body).collect();
-        let deadline = tokio::time::Instant::now() + BATCH_TIME;
+        let deadline = tokio::time::Instant::now()
+            + if assets.len() == 1 {
+                TILE_TIME
+            } else {
+                BATCH_TIME
+            };
         let fetch = &fetch;
         let results = futures_util::future::join_all(
             assets
@@ -583,6 +589,43 @@ mod tests {
         ] {
             assert!(asset_redirect(&url).is_none());
         }
+    }
+
+    #[test]
+    fn ready_tile_finishes_while_duplicate_slow_tiles_share_one_fill() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let cache = PreviewCache::default();
+                let body = format!("![ready]({PREFIX}A) ![held]({PREFIX}B)");
+                let fills = std::cell::Cell::new(0);
+                let slow = || {
+                    cache.collect_images("scope", &body, vec!["B".into()], |_| {
+                        fills.set(fills.get() + 1);
+                        async {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            Ok(bytes::Bytes::from_static(b"slow"))
+                        }
+                    })
+                };
+                let fast = async {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(1),
+                        cache.collect_images("scope", &body, vec!["A".into()], |_| async {
+                            Ok(bytes::Bytes::from_static(b"fast"))
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(result[0]["data"].is_string());
+                };
+                let (first, second, ()) = tokio::join!(slow(), slow(), fast);
+                assert_eq!(first, second);
+                assert!(first[0]["data"].is_string());
+                assert_eq!(fills.get(), 1);
+            });
     }
 
     #[test]
