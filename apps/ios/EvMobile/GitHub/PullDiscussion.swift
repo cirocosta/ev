@@ -5,13 +5,13 @@ import Observation
 
 struct PullDiscussionKey: Hashable {
     let owner: UUID
-    let repository: GitHub.Repository
+    let repository: String
     let number: Int
 }
 
 extension SessionsModel {
     func pullDiscussion(client: EvClient, repository: GitHub.Repository, number: Int) -> PullDiscussion {
-        let key = PullDiscussionKey(owner: client.cacheScope, repository: repository, number: number)
+        let key = PullDiscussionKey(owner: client.cacheScope, repository: repository.id.lowercased(), number: number)
         if let existing = pullDiscussions[key] { return existing }
         let discussion = PullDiscussion(fetch: {
             let fresh = try await client.githubDetail(repository, kind: .pull, number: number)
@@ -35,6 +35,11 @@ final class PullDiscussion {
     private(set) var shown = GitHub.Retained<GitHub.Detail>()
     private(set) var receipt: Int?
     private(set) var placementInvalidated = false
+    private var merges = GitHub.MergeEvidence()
+
+    func ownerEvidenceChanged() {
+        invalidate()
+    }
     private let fetch: () async throws -> GitHub.Detail
     private let isOwner: () -> Bool
     @ObservationIgnored private var reading: Task<Void, Never>?
@@ -89,6 +94,11 @@ final class PullDiscussion {
         }
     }
 
+    private func readJournal(_ file: URL) throws -> [Pending] {
+        do { return try JSONDecoder().decode([Pending].self, from: Data(contentsOf: file)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+    }
+
     private func save(_ records: [Pending], to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(records).write(to: file, options: .atomic)
@@ -115,7 +125,12 @@ final class PullDiscussion {
             number: number, root: intent.root, target: intent.target, resolved: intent.desired
         )
         let entry = Pending(operation: operation, credential: credential)
-        do { try save(pending + [entry], to: file) }
+        do {
+            // Boards may coexist. Read and update without suspending on the main actor.
+            pending = try readJournal(file)
+            guard record(root: intent.root, node: intent.target.threadId) == nil else { return }
+            try save(pending + [entry], to: file)
+        }
         catch { notice[intent.root] = "Not sent: could not save the operation."; return }
         invalidate()
         notice[intent.root] = nil
@@ -141,8 +156,9 @@ final class PullDiscussion {
     private func settle(_ status: GitHub.OperationStatus, entry: Pending) {
         let op = entry.operation
         guard isOwner(), status.id == op.id, let (_, _, _, file, _) = writes,
-              let index = pending.firstIndex(where: { $0.operation.id == op.id }) else { return }
-        var records = pending
+              var records = try? readJournal(file) else { return }
+        pending = records
+        guard let index = records.firstIndex(where: { $0.operation.id == op.id }) else { return }
         let applied = status.phase == "applied" && status.receipt?.number == op.number
             && status.receipt?.commentId == op.commentId && status.receipt?.threadId == op.threadId
             && status.receipt?.resolved == op.resolved
@@ -197,7 +213,13 @@ final class PullDiscussion {
                     revision = next
                     continue
                 }
-                if shown.apply(revision, result) {
+                let displayed = result.map { detail in
+                    var detail = detail
+                    merges.observe(detail.item)
+                    detail.item = merges.shown(detail.item)
+                    return detail
+                }
+                if shown.apply(revision, displayed) {
                     switch result {
                     case .success:
                         placementInvalidated = false

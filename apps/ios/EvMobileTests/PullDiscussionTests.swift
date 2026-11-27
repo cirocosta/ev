@@ -4,6 +4,14 @@ import Foundation
 import Testing
 
 @MainActor struct PullDiscussionTests {
+    @Test func repositoryCaseAliasesShareOneCoordinator() {
+        let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://alias.test")!, token: "fixture"))
+        let model = SessionsModel(clients: [client])
+        let first = model.pullDiscussion(client: client, repository: .init(owner: "Fixture", name: "APP"), number: 42)
+        let alias = model.pullDiscussion(client: client, repository: .init(owner: "fixture", name: "app"), number: 42)
+        #expect(first === alias)
+    }
+
     @Test func missingAcknowledgementSurvivesRelaunchAndDoesNotResend() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
