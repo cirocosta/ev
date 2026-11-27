@@ -54,6 +54,7 @@ pub use workbench::WorkbenchFile;
 #[derive(Clone, Debug)]
 pub struct Records {
     state: PathBuf,
+    isolated: bool,
 }
 
 impl Records {
@@ -61,7 +62,55 @@ impl Records {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: state.into(),
+            isolated: false,
         }
+    }
+
+    pub(crate) fn isolated(mut self) -> Self {
+        self.isolated = true;
+        self
+    }
+
+    pub(crate) fn lock_workbench(&self) -> std::io::Result<Option<std::fs::File>> {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        use std::os::unix::fs::MetadataExt;
+
+        if !self.isolated {
+            return Ok(None);
+        }
+        let path = self.workbench_directory();
+        let lock = || -> std::io::Result<_> {
+            atomic::private_directory(&path)?;
+            let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let dir = std::fs::File::from(open(&path, flags | OFlags::DIRECTORY, Mode::empty())?);
+            let uid = rustix::process::geteuid().as_raw();
+            let meta = dir.metadata()?;
+            if meta.uid() != uid || meta.mode() & 0o077 != 0 {
+                return Err(std::io::Error::other("workbench directory is not private"));
+            }
+            let file = std::fs::File::from(openat(
+                &dir,
+                "writer.lock",
+                flags | OFlags::RDWR | OFlags::CREATE | OFlags::NONBLOCK,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1
+            {
+                return Err(std::io::Error::other(
+                    "workbench lock is not a private regular file",
+                ));
+            }
+            file.try_lock().map_err(|err| match err {
+                std::fs::TryLockError::WouldBlock => std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "another viewer owns this workbench; close it and retry",
+                ),
+                std::fs::TryLockError::Error(err) => err,
+            })?;
+            Ok(Some(file))
+        };
+        lock().map_err(|err| std::io::Error::new(err.kind(), format!("{}: {err}", path.display())))
     }
 
     /// `view-layout.json`.
@@ -96,7 +145,11 @@ impl Records {
 
     /// `view-workbench/`.
     pub fn workbench_directory(&self) -> PathBuf {
-        self.state.join("view-workbench")
+        self.state.join(if self.isolated {
+            "view-workbench-v2"
+        } else {
+            "view-workbench"
+        })
     }
 
     /// `view-workbench/workbench.json`.

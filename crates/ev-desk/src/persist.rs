@@ -301,6 +301,8 @@ pub struct Persist {
     recorder: Arc<Recorder>,
     records: Records,
     thread: Option<JoinHandle<()>>,
+    // dropped after the recorder has drained and joined its worker.
+    _workbench_lock: Option<std::fs::File>,
 }
 
 impl Persist {
@@ -312,7 +314,7 @@ impl Persist {
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
         Self::open_inner(
             records,
-            Recorder::new()?,
+            crate::record::DELAY,
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
         )
@@ -323,16 +325,18 @@ impl Persist {
         records: Records,
         trace: Arc<measure::Trace>,
     ) -> std::io::Result<(Self, Restored)> {
-        Self::open_inner(records, Recorder::new()?, Some(trace))
+        Self::open_inner(records, crate::record::DELAY, Some(trace))
     }
 
     fn open_inner(
         records: Records,
-        recorder: Recorder,
+        delay: std::time::Duration,
         #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<
             Arc<measure::Trace>,
         >,
     ) -> std::io::Result<(Self, Restored)> {
+        let workbench_lock = records.lock_workbench()?;
+        let recorder = Recorder::with_delay(delay)?;
         let layout = Layout::load(&records.layout()).clamped();
         let (mut file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
             Loaded::Empty => (WorkbenchFile::default(), false),
@@ -407,6 +411,7 @@ impl Persist {
                 recorder,
                 records,
                 thread: Some(thread),
+                _workbench_lock: workbench_lock,
             },
             restored,
         ))
@@ -1637,6 +1642,148 @@ mod tests {
     }
 
     #[test]
+    fn isolated_store_does_not_change_legacy_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = Records::new(dir.path());
+        let isolated = legacy.clone().isolated();
+        let key = key(1);
+        let (old, _) = Persist::open(legacy.clone()).unwrap();
+        old.tabs([&key].into_iter(), Some(0));
+        old.draft(&key, "legacy café");
+        old.flush().unwrap();
+        let manifest = std::fs::read(legacy.workbench()).unwrap();
+        let payload = std::fs::read_dir(legacy.workbench_directory().join("draft-payloads"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mtime = payload.metadata().unwrap().modified().unwrap();
+        let (new, restored) = Persist::open(isolated.clone()).unwrap();
+        assert!(restored.session(&key).draft.is_empty());
+        for (writer, records) in [(&old, &legacy), (&new, &isolated)] {
+            writer.tabs([&key].into_iter(), Some(0));
+            for draft in ["first edit", "second edit", ""] {
+                writer.draft(&key, draft);
+                writer.flush().unwrap();
+            }
+            assert!(
+                std::fs::read_dir(records.workbench_directory().join("draft-payloads"))
+                    .unwrap()
+                    .count()
+                    >= 2
+            );
+        }
+        drop(old);
+        // model an older writer republishing a cached reference, not rewriting its payload.
+        std::fs::write(legacy.workbench(), manifest).unwrap();
+        assert_eq!(payload.metadata().unwrap().modified().unwrap(), mtime);
+        let (_, restored) = Persist::open(legacy).unwrap();
+        assert_eq!(
+            restored.session(&key).draft.as_bytes(),
+            "legacy café".as_bytes()
+        );
+    }
+
+    #[test]
+    fn isolated_store_rejects_a_legacy_directory_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = Records::new(dir.path());
+        let isolated = legacy.clone().isolated();
+        std::fs::create_dir(legacy.workbench_directory()).unwrap();
+        std::os::unix::fs::symlink(legacy.workbench_directory(), isolated.workbench_directory())
+            .unwrap();
+        assert!(Persist::open(isolated).is_err());
+        assert_eq!(
+            std::fs::read_dir(legacy.workbench_directory())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn isolated_process_handoff() {
+        use std::io::{BufRead, Read, Write};
+        use std::process::{Command, Stdio};
+        const DRAFT: &str = "final café\n  雪\n";
+        let session = key(1);
+        let own_instance = |root: &std::path::Path, name: &str| {
+            use crate::instance::{Identity, Instance, Role};
+            let default =
+                Identity::new(&root.join("server.sock"), &root.join(name), root, root).unwrap();
+            let Role::Owner(default_owner) = Instance::acquire(&default).unwrap() else {
+                panic!("expected independent default routing");
+            };
+            let Role::Owner(isolated_owner) = Instance::acquire(&default.isolated()).unwrap()
+            else {
+                panic!("expected independent isolated routing");
+            };
+            (default_owner, isolated_owner)
+        };
+        if let Some(path) = std::env::var_os("EV_TEST_ISOLATED_HANDOFF") {
+            let _owners = own_instance(std::path::Path::new(&path), "child-settings");
+            let records = Records::new(path).isolated();
+            let (persist, _) = Persist::open(records).unwrap();
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            persist
+                .recorder
+                .transact(&persist.records.state().join("gate"), move || {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            persist.tabs([&session].into_iter(), Some(0));
+            persist.draft(&session, DRAFT);
+            std::thread::scope(|scope| {
+                let shutdown = scope.spawn(move || drop(persist));
+                ready.recv().unwrap();
+                println!("RECORDER BUSY");
+                std::io::stdin().read_exact(&mut [0]).unwrap();
+                release.send(()).unwrap();
+                shutdown.join().unwrap();
+            });
+            println!("RECORDER STOPPED");
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persist::tests::isolated_process_handoff",
+                "--nocapture",
+            ])
+            .env("EV_TEST_ISOLATED_HANDOFF", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _owners = own_instance(dir.path(), "parent-settings");
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.by_ref().any(|line| line.unwrap() == "RECORDER BUSY"));
+        let error = Persist::open(records.clone())
+            .err()
+            .expect("writer contention");
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains("close it and retry"));
+        input.write_all(b"1").unwrap();
+        assert!(lines.any(|line| line.unwrap() == "RECORDER STOPPED"));
+        let (_persist, restored) = Persist::open(records).unwrap();
+        assert_eq!(
+            restored.session(&session).draft.as_bytes(),
+            DRAFT.as_bytes()
+        );
+        input.write_all(b"2").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
     fn measure_retained_payloads_after_revisions_and_send_clear() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
@@ -1707,8 +1854,19 @@ mod tests {
 
     #[test]
     fn a_set_aside_workbench_keeps_its_published_draft_recoverable() {
+        for isolated in [false, true] {
+            assert_set_aside_draft_recoverable(isolated);
+        }
+    }
+
+    fn assert_set_aside_draft_recoverable(isolated: bool) {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
+        let records = if isolated {
+            records.isolated()
+        } else {
+            records
+        };
         let (persist, _) = Persist::open(records.clone()).expect("open");
         let session = key(1);
         let name = record_key(&session).name();
@@ -1776,7 +1934,7 @@ mod tests {
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open_inner(
             records.clone(),
-            Recorder::with_delay(Duration::from_secs(60)).expect("recorder"),
+            Duration::from_secs(60),
             #[cfg(all(target_os = "macos", feature = "native-measure"))]
             None,
         )

@@ -50,7 +50,7 @@ ev-ui.workspace = true
 parking_lot = "0.12"
 png = "0.18"
 rustc-hash = "2.1"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
@@ -65,7 +65,8 @@ url = { version = "2", optional = true }
 dispatch2 = "0.3"
 ev-dictation = { path = "../ev-dictation" }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSResponder", "NSWorkspace", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [dev-dependencies]
 ev-desk = { path = ".", default-features = false, features = ["probe"] }
