@@ -4,6 +4,7 @@ mod compact;
 mod composer;
 mod editor;
 mod feed;
+mod file_picker;
 mod files;
 mod history;
 mod queue;
@@ -75,6 +76,7 @@ enum Update {
     Located(Box<Located>),
     Print(String),
     Sessions(sessions::Listing),
+    FileMatches(std::sync::Weak<()>, Result<files::FileMatches>),
     SettingsAccepted {
         history: u64,
         notice: SettingsNotice,
@@ -204,6 +206,7 @@ struct Ui<'a> {
     last_cut: String,
     history: Vec<String>,
     search: Option<history::Search>,
+    file_picker: Option<file_picker::Picker>,
     recalled: usize,
     // what each history line, or the draft past the newest, held when left.
     edits: HashMap<usize, Draft>,
@@ -403,6 +406,7 @@ impl<'a> Ui<'a> {
             recalled: history.len(),
             history,
             search: None,
+            file_picker: None,
             edits: HashMap::new(),
             approval: None,
             question: None,
@@ -759,8 +763,10 @@ impl<'a> Ui<'a> {
                 self.key_read(key, token)?;
                 return Ok(Paint::Now);
             }
-            Update::Terminal(TerminalEvent::Paste(text), _) => {
-                self.paste(&text);
+            Update::Terminal(TerminalEvent::Paste(text), token) => {
+                if self.painted_prompt.accepts_text(token) {
+                    self.paste(&text);
+                }
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _), _) => return Ok(Paint::Now),
@@ -773,6 +779,7 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
                 if history != self.settings_history || notice.seq == 0 {
@@ -843,6 +850,9 @@ impl<'a> Ui<'a> {
                 self.print("ev: history cursor reset; replaying")?;
             }
         }
+        if self.file_picker.is_some() && self.search_blocked().is_some() {
+            self.cancel_file_picker();
+        }
         Ok(Paint::Soon)
     }
 
@@ -871,6 +881,7 @@ impl<'a> Ui<'a> {
 
     /// Drops what was folded from the event stream, which replays from the start.
     fn forget_history(&mut self) {
+        self.cancel_file_picker();
         // a full replay cannot prove which journal accepted an earlier request.
         self.queued_here.clear();
         self.queue_edit = None;
@@ -1045,6 +1056,9 @@ impl<'a> Ui<'a> {
     }
 
     fn observe_controller(&mut self, client: &str) {
+        if client != self.controller {
+            self.cancel_file_picker();
+        }
         if client != self.client.id() {
             self.queue_edit = None;
         }
