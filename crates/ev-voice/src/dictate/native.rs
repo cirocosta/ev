@@ -1066,7 +1066,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicit local microphone authorization; memory-only capture, no provider"]
     async fn authorized_capture_only_startup_timing_five_attempts() {
-        let _lease = super::super::Lease::acquire().unwrap();
+        let _lease = crate::audio::MicrophoneLease::for_dictation().unwrap();
         let attempts = std::env::var("EV_DICTATION_TIMING_ATTEMPTS")
             .map_or(5, |value| value.parse::<usize>().expect("attempt count"));
         assert!((1..=5).contains(&attempts));
