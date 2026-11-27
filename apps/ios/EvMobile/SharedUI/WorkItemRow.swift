@@ -3,6 +3,7 @@ import SwiftUI
 struct WorkItemRow<Status: View>: View {
     let title: String
     let metadata: String
+    var updatedAt: Date?
     @ViewBuilder let status: () -> Status
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -13,14 +14,39 @@ struct WorkItemRow<Status: View>: View {
                 .foregroundStyle(Theme.ink)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
 
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.close))
-            layout {
-                Text(metadata)
-                    .font(.footnote)
+            let vertical = AnyLayout(VStackLayout(alignment: .leading, spacing: Space.tight))
+            let horizontal = AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.close))
+            if typeSize.isAccessibilitySize {
+                details(vertical)
+            } else if updatedAt != nil {
+                ViewThatFits(in: .horizontal) {
+                    details(horizontal, trailingDate: true)
+                    details(vertical)
+                }
+            } else {
+                details(horizontal)
+            }
+        }
+    }
+
+    private func details(_ layout: AnyLayout, trailingDate: Bool = false) -> some View {
+        layout {
+            Text(metadata)
+                .font(.footnote)
+                .foregroundStyle(Theme.inkDim)
+                .fixedSize(horizontal: trailingDate, vertical: false)
+            status()
+                .fixedSize(horizontal: trailingDate, vertical: false)
+            if let updatedAt {
+                if trailingDate {
+                    Spacer(minLength: 0)
+                }
+                let format = Date.RelativeFormatStyle(presentation: .numeric, unitsStyle: .abbreviated)
+                Text(updatedAt, format: format)
+                    .font(.footnote.monospacedDigit())
                     .foregroundStyle(Theme.inkDim)
-                status()
+                    .accessibilityLabel(Text("Updated \(updatedAt, format: format)"))
+                    .fixedSize(horizontal: trailingDate, vertical: false)
             }
         }
     }

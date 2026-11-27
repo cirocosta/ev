@@ -845,7 +845,7 @@ impl Service {
             "head_sha": head,
             "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
-            "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default()),
+            "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
             "complete": comments.1 && reviews.1 && inline.1,
         }))
     }

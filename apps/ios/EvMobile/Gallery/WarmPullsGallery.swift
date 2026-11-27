@@ -13,6 +13,7 @@
             case checking = "github-warm", failed = "github-warm-failed", loading = "github-warm-loading"
             case empty = "github-warm-empty", spent = "github-warm-spent", scroll = "github-warm-scroll"
             case more = "github-warm-more"
+            case scrollMetadata = "github-warm-scroll-metadata"
         }
 
         let part: Part
@@ -38,7 +39,7 @@
                     )
                     .environment(\.githubCapabilities, [.warmPulls])
                 }
-                .frame(height: part == .scroll ? 620 : 520)
+                .frame(height: part == .scroll || part == .scrollMetadata ? 620 : 520)
                 .clipShape(.rect(cornerRadius: Radius.card))
                 .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Theme.border))
             }
@@ -52,6 +53,7 @@
             case .empty: "Checked, and truly empty"
             case .spent: "Cold, still loading after the retries"
             case .scroll: "An unchanged check while scrolled"
+            case .scrollMetadata: "An updated pull request while scrolled"
             case .more: "Fresh rows, more unknown: Load More"
             }
         }
@@ -65,9 +67,11 @@
         private static func rows(_ count: Int, from top: Int = 1660) -> [GitHub.Item] {
             (0 ..< count).map { index in
                 let number = top - index
-                return GitHub.Item(
+                var item = GitHub.Item(
                     id: number, number: number, kind: .pull, title: titles[index % titles.count], state: "open"
                 )
+                item.updatedAt = Date(timeIntervalSinceNow: -Double((index + 1) * 3600)).formatted(.iso8601)
+                return item
             }
         }
 
@@ -111,11 +115,40 @@
                 }
                 // an older server: no has_more, so Load More is asked for.
                 return .success(ticket.refresh ? page(rows(4), "live", ago: 0, next: 2) : page(rows(4), "warm"))
-            case .scroll:
-                guard ticket.refresh else { return .success(page(rows(30), "warm", ago: 480, stale: true)) }
-                try? await Task.sleep(for: .seconds(15))
-                return .success(page(rows(30), "live", ago: 0))
+            case .scroll, .scrollMetadata:
+                return await scrollPage(ticket, part)
             }
+        }
+
+        private static func scrollPage(_ ticket: GitHub.ListTicket, _ part: Part) async
+            -> Result<GitHub.Page, Error>?
+        {
+            let change = ProcessInfo.processInfo.environment["EV_GALLERY_WARM_SCROLL_CHANGE"]
+            var items = rows(30)
+            if let change {
+                items[0].title = "Review"
+                items[1].title = "Keep my place"
+                items[2].title = "Draft"
+            }
+            guard ticket.refresh else { return .success(page(items, "warm", ago: 480, stale: true)) }
+            try? await Task.sleep(for: .seconds(change == nil ? 15 : 22))
+            guard !Task.isCancelled else { return nil }
+            if change == "wrap" {
+                items[0].title = "Review this much longer pull request title that takes several extra lines to read"
+            }
+            if change == "count" {
+                items[1].comments = 12
+            }
+            let updated = items[change == nil ? 10 : 1].id
+            if change == "reorder" {
+                items.swapAt(1, 2)
+            }
+            var reply = page(items, "live", ago: 0)
+            if part == .scrollMetadata, let index = reply.items.firstIndex(where: { $0.id == updated }) {
+                reply.items[index].updatedAt = Date(timeIntervalSinceNow: -180).formatted(.iso8601)
+                reply.revision = "r2"
+            }
+            return .success(reply)
         }
     }
 #endif

@@ -40,6 +40,22 @@ struct ListModelTests {
         #expect(model.more()?.cursor == 5)
     }
 
+    @Test(arguments: [GitHub.Kind.issue, .pull])
+    func aMetadataOnlyFirstPageUpdateKeepsTheCurrentPosition(_ kind: GitHub.Kind) {
+        var model = GitHub.ListModel()
+        let query = kind == .issue ? issues : pulls
+        let ticket = model.open(query)
+        let cached = page([1, 2, 3], kind: kind)
+        model.seed(cached, for: ticket)
+
+        var fresh = cached
+        fresh.items[1].comments = 1
+        model.apply(ticket, .success(fresh), visible: [2, 3])
+
+        #expect(model.rows == fresh.items)
+        #expect(model.anchor == nil)
+    }
+
     @Test func aFailedFirstCheckRetainsRowsUntilAccessIsDenied() throws {
         var model = GitHub.ListModel()
         let ticket = model.open(issues)

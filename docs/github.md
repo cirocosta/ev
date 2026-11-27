@@ -155,6 +155,7 @@ curl -H "Authorization: Bearer $token" -H 'X-Ev-Client: me' \
 | `comment.update` | `comment_id`, `body`, optional `expect` |
 | `review_comment.create` | `number`, `body`, `path`, `side`, `line`, `commit_id` |
 | `review_comment.reply` | `number`, `comment_id` (the thread's first comment), `body` |
+| `review_thread.set_resolution` | `number`, numeric root `comment_id`, opaque `thread_id`, and explicit boolean `resolved` |
 
 For `review_comment.create`, send the repository-relative `path` as
 listed in the diff and the positive source `line`: use `LEFT` for a
@@ -187,8 +188,10 @@ restart, makes the outcome `unknown`. A created comment, issue, or pull
 request carries a hidden marker, `<!-- ev-operation:ID -->`; finding it,
 by the same account, settles the write as applied. A missing marker
 proves nothing, since GitHub's lists lag, so an unknown write stays
-unknown until a later look finds it. Edits carry no marker and stay
-unknown after a lost reply. Sending anew is the person's choice, under a
+unknown until a later look finds it. Text edits carry no marker and stay unknown after a lost reply. Thread
+resolution is different: a verified read of the desired state settles it
+as `applied` with `reconciled: true`, without attributing the change to EV.
+The opposite state or an unverifiable read leaves it unknown. Sending anew is the person's choice, under a
 new id. A queued write is never sent under a replaced token or to a
 changed `api_url`, and an unknown write is looked for only at the address
 it was sent to.
@@ -206,6 +209,38 @@ An edit's `expect` holds the values it was made from. If GitHub's copy
 differs, the edit is rejected with `error.code` `conflict` and `current`.
 GitHub has no compare-and-swap for these edits: the check runs just before
 the request, so a change in between can still be replaced.
+
+## Review thread resolution
+
+Live discussion can add `resolution_target` with `thread_id`,
+`viewer_can_resolve`, and `viewer_can_unresolve`. The row `id` remains the
+numeric root for replies. Old GHES can still supply read-only resolution
+state; a missing target never grants permission. The owner verifies the
+configured repository, PR, node and root before sending a mutation. A
+verified already-matching state needs no mutation. Applied receipts contain
+`number`, `comment_id`, `thread_id`, and the observed `resolved` state.
+
+Mac follow-on: Conversation and Changes share one action owner and one
+in-flight action, with one menu per existing row. Offer only the action
+appropriate to the observed state with its corresponding viewer permission.
+Fence eligibility by current owner and shared read generation: invalidate
+on owner replacement, reconnect, downgrade or refresh, ignore late older
+completions, and recheck at click/send even for an already-open menu. Keep
+retained discussion and diff pages visible but not actionable from stale
+capabilities. Refresh shared discussion, not diff pages, on completion;
+never optimistically flip the state or report uncertainty as refusal. A
+new send after uncertainty requires a new explicit user action and ID.
+
+For a native simulator fixture, run `python3 scripts/github-fixture.py`
+and point the owner's `github.json` at the printed local address for
+`fixture/app`. Use PR 42: root 71 starts resolved and can be reopened and
+resolved again; the outdated root 73 has no permission. Restart the fixture
+with `--drop-thread` to lose the first accepted mutation reply and check
+status reconciliation without resending. Retain a loaded Changes page and
+an open menu while replacing or downgrading the owner; neither view may
+send using the retained projection, including after a late old response.
+Only a fresh current-owner read with permission may restore the action.
+These UI checks belong to the Mac follow-on.
 
 ## Selecting labels
 
