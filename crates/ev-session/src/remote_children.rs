@@ -294,6 +294,29 @@ struct Observation {
     parent: Value,
     activities: Vec<Value>,
     tools: HashMap<String, Value>,
+    #[cfg(test)]
+    retire_probe: RetireProbe,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RetireProbe(Option<Box<dyn FnOnce() + Send>>);
+
+#[cfg(test)]
+impl Clone for RetireProbe {
+    fn clone(&self) -> Self {
+        // the probe belongs only to the installed observation, not the fold copies.
+        Self::default()
+    }
+}
+
+#[cfg(test)]
+impl Drop for RetireProbe {
+    fn drop(&mut self) {
+        if let Some(probe) = self.0.take() {
+            probe();
+        }
+    }
 }
 impl Observation {
     fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<()> {
@@ -725,7 +748,8 @@ impl RemotePool {
             let snapshot = complete.then(|| candidate.snapshot(handle));
             Ok::<_, SessionError>((candidate, snapshot))
         })();
-        under_fence(fence, || {
+        let mut retired = None;
+        let result = under_fence(fence, || {
             let mut current = lock(cell);
             check(cancel)?;
             Self::check_observation(&current, &base)?;
@@ -736,9 +760,12 @@ impl RemotePool {
                 .checked_add(1)
                 .expect("observation revision exhausted");
             *revision = Some(candidate.revision);
-            *current = candidate;
+            retired = Some(std::mem::replace(&mut *current, candidate));
             snapshot.ok_or_else(|| SessionError::unavailable("remote child replay is catching up"))
-        })
+        });
+        // partial replay also replaces the cell; retire it after both guards unwind.
+        drop(retired);
+        result
     }
     fn expect_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
         self.with_observation(handle, |observation| observation.expect_task(parent, input))
@@ -2323,6 +2350,36 @@ pub(crate) mod tests {
             });
             assert!(server.join().unwrap()[0].0.contains("events?after=0"));
         }
+    }
+
+    #[test]
+    fn displaced_observation_drops_after_both_fences_release() {
+        let (handle, events) = running_child();
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        let pool = pool(endpoint);
+        let cell = pool.observation(&handle);
+        let owner = Arc::new(Mutex::new(()));
+        let (sent, observed) = std::sync::mpsc::channel();
+        let (probe_owner, probe_cell) = (owner.clone(), Arc::downgrade(&cell));
+        lock(&cell).retire_probe = RetireProbe(Some(Box::new(move || {
+            let cell = probe_cell.upgrade().unwrap();
+            sent.send((probe_owner.try_lock().is_ok(), cell.try_lock().is_ok()))
+                .unwrap();
+        })));
+        let fence = |action: &mut dyn FnMut()| {
+            let _owner = lock(&owner);
+            action();
+            true
+        };
+        let (_, snapshot, _, _) = pool
+            .observe_fenced(&handle, &AtomicBool::new(false), None, &fence)
+            .unwrap();
+        assert_eq!(snapshot["turn"], "turn");
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(1)).unwrap(),
+            (true, true)
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]
