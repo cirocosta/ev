@@ -231,7 +231,7 @@ fn gone(error: &io::Error) -> bool {
 }
 
 /// Whether a request failed because no server listens on the socket.
-fn absent(error: &ev_client::Error) -> bool {
+pub(super) fn absent(error: &ev_client::Error) -> bool {
     matches!(error, ev_client::Error::Io(error) if matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused

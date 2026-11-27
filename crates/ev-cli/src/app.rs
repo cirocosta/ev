@@ -230,7 +230,14 @@ impl App {
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return self.local_for_attach(observe);
+            return match self.local_for_attach(observe) {
+                Err(Error::Client(error)) if observe && crate::paths::absent(&error) => {
+                    Err(Error::Message(
+                        "no local server is listening. Run ev serve in another terminal, or pass --remote NAME to watch a configured remote.".into(),
+                    ))
+                }
+                result => result,
+            };
         }
         let profiles = ev_client::remotes::Profiles::load(&self.paths.state.join("remotes.json"))?;
         let name = if remote == "default" {
