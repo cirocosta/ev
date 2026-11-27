@@ -2,7 +2,7 @@
 use std::fmt::Write as _;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 use unicode_width::UnicodeWidthStr as _;
 
 #[derive(Clone, Debug, Default)]
@@ -37,58 +37,79 @@ impl Draft {
     pub fn insert(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &text);
-        self.cursor += text.len();
+        self.cursor = self.at_or_after(self.cursor + text.len());
+    }
+    fn boundary(&self, at: usize) -> GraphemeCursor {
+        GraphemeCursor::new(at, self.text.len(), true)
+    }
+    fn at_or_after(&self, at: usize) -> usize {
+        // adjacent characters can form one cluster across an insertion or deletion.
+        let mut cursor = self.boundary(at);
+        if cursor.is_boundary(&self.text, 0).expect("complete draft") {
+            at
+        } else {
+            cursor
+                .next_boundary(&self.text, 0)
+                .expect("complete draft")
+                .unwrap_or(self.text.len())
+        }
     }
     fn previous(&self) -> usize {
-        self.text[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(at, _)| at)
+        self.boundary(self.cursor)
+            .prev_boundary(&self.text, 0)
+            .expect("complete draft")
+            .unwrap_or(0)
     }
     fn next(&self) -> usize {
-        self.text[self.cursor..]
-            .chars()
-            .next()
-            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
+        self.boundary(self.cursor)
+            .next_boundary(&self.text, 0)
+            .expect("complete draft")
+            .unwrap_or(self.text.len())
+    }
+    fn backspace_start(&self) -> usize {
+        // Thai vowels and tone marks can be corrected individually.
+        match self.text[..self.cursor].char_indices().next_back() {
+            Some((at, '\u{0e31}' | '\u{0e33}'..='\u{0e3a}' | '\u{0e47}'..='\u{0e4e}')) => at,
+            _ => self.previous(),
+        }
     }
     fn line_start(&self) -> usize {
         self.text[..self.cursor].rfind('\n').map_or(0, |at| at + 1)
     }
     fn line_end(&self) -> usize {
-        self.text[self.cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |offset| self.cursor + offset)
+        let Some(offset) = self.text[self.cursor..].find('\n') else {
+            return self.text.len();
+        };
+        let at = self.cursor + offset;
+        at - usize::from(self.text[..at].ends_with('\r'))
     }
     fn word_left(&self) -> usize {
         let mut at = self.cursor;
-        for (index, character) in self.text[..self.cursor].char_indices().rev() {
-            if !character.is_whitespace() {
-                at = index;
+        let mut seen_word = false;
+        for (index, cluster) in self.text[..self.cursor].grapheme_indices(true).rev() {
+            let space = cluster.chars().any(char::is_whitespace);
+            if space && seen_word {
                 break;
             }
-            at = index;
-        }
-        for (index, character) in self.text[..at].char_indices().rev() {
-            if character.is_whitespace() {
-                break;
-            }
+            seen_word |= !space;
             at = index;
         }
         at
     }
     fn word_right(&self) -> usize {
         let mut seen_word = false;
-        for (offset, character) in self.text[self.cursor..].char_indices() {
-            if character.is_whitespace() && seen_word {
+        for (offset, cluster) in self.text[self.cursor..].grapheme_indices(true) {
+            let space = cluster.chars().any(char::is_whitespace);
+            if space && seen_word {
                 return self.cursor + offset;
             }
-            seen_word |= !character.is_whitespace();
+            seen_word |= !space;
         }
         self.text.len()
     }
     fn erase(&mut self, start: usize, end: usize) {
         self.text.replace_range(start..end, "");
-        self.cursor = start;
+        self.cursor = self.at_or_after(start);
     }
 
     pub fn edit(&mut self, key: KeyEvent) -> bool {
@@ -115,7 +136,7 @@ impl Draft {
             }
             KeyCode::Backspace if alt => self.erase(self.word_left(), self.cursor),
             KeyCode::Backspace | KeyCode::Char('h') if ctrl || key.code == KeyCode::Backspace => {
-                self.erase(self.previous(), self.cursor);
+                self.erase(self.backspace_start(), self.cursor);
             }
             KeyCode::Delete | KeyCode::Char('d') if ctrl || key.code == KeyCode::Delete => {
                 self.erase(self.cursor, self.next());
@@ -152,8 +173,6 @@ impl Draft {
 
     pub fn display(&self, width: usize) -> (String, usize) {
         let budget = width.saturating_sub(1);
-        // editing remains scalar-based; display an interior cursor at the
-        // leading edge of its indivisible terminal sequence.
         let (window, cursor) = render_window(&self.text, self.cursor, budget);
         let text = escape(window);
         let units = width_units(&text);
@@ -189,7 +208,6 @@ const WINDOW_SIDE_BYTES: usize = 512;
 const WINDOW_SIDE_SEQUENCES: usize = 128;
 
 fn render_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
-    use unicode_segmentation::GraphemeCursor;
     let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
     let mut boundary = GraphemeCursor::new(cursor, text.len(), true);
     // full context preserves regional-indicator parity and joined sequences.
@@ -712,7 +730,7 @@ mod tests {
         assert_eq!(fit(&format!("{arabic}x"), 1), arabic);
     }
 
-    // left and right step by scalar, so a cursor does land inside a sequence.
+    // check rendering at every scalar offset, including the interior of a cluster.
     #[test]
     fn cursor_local_windows_match_forward_segmentation() {
         fn check(text: &str, cursor: usize, cells: usize) {
@@ -824,6 +842,131 @@ mod tests {
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
     }
+    #[test]
+    fn cursor_and_delete_step_over_a_visible_character() {
+        for cluster in ["👩‍💻", "🇨🇭", "e\u{301}"] {
+            let mut draft = Draft::default();
+            draft.set(&format!("a{cluster}b"));
+            draft.edit(key(KeyCode::Left, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+            draft.insert("X");
+            assert_eq!(draft.text, format!("aX{cluster}b"));
+            draft.edit(key(KeyCode::Right, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Backspace, KeyModifiers::NONE));
+            assert_eq!(draft.text, "aXb");
+            draft.set(&format!("{cluster}z"));
+            draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+            draft.edit(key(KeyCode::Delete, KeyModifiers::NONE));
+            assert_eq!(draft.text, "z");
+        }
+    }
+
+    #[test]
+    fn adjacent_clusters_can_join_across_an_edit() {
+        let mut draft = Draft::default();
+        for (initial, steps, insertion, expected) in [
+            ("\u{301}z", 0, "e", "e\u{301}Xz"),
+            ("👩💻z", 1, "\u{200d}", "👩‍💻Xz"),
+        ] {
+            draft.set(initial);
+            draft.edit(KeyCode::Home.into());
+            for _ in 0..steps {
+                draft.edit(KeyCode::Right.into());
+            }
+            draft.insert(insertion);
+            draft.insert("X");
+            assert_eq!(draft.text, expected);
+        }
+
+        draft.set("🇨x🇭🇫🇷");
+        draft.edit(KeyCode::Home.into());
+        draft.edit(KeyCode::Right.into());
+        draft.edit(KeyCode::Delete.into());
+        draft.insert("X");
+        assert_eq!(draft.text, "🇨🇭X🇫🇷");
+    }
+
+    #[test]
+    fn motion_and_delete_follow_a_newly_inserted_joiner() {
+        let mut draft = Draft::default();
+        draft.set("a👩💻z");
+        draft.edit(KeyCode::Home.into());
+        draft.edit(KeyCode::Right.into());
+        draft.edit(KeyCode::Right.into());
+        draft.insert("\u{200d}");
+        assert_eq!(&draft[..draft.cursor], "a👩‍💻");
+        draft.edit(KeyCode::Left.into());
+        assert_eq!(&draft[..draft.cursor], "a");
+        draft.edit(KeyCode::Right.into());
+        assert_eq!(&draft[..draft.cursor], "a👩‍💻");
+        draft.edit(KeyCode::Left.into());
+        draft.edit(KeyCode::Delete.into());
+        assert_eq!((&*draft, draft.cursor), ("az", 1));
+    }
+
+    #[test]
+    fn narrow_view_keeps_flag_parity_on_both_sides_of_the_cursor() {
+        for last in ["", "🇨"] {
+            let text = format!("x{}{last}y", "🇨🇭".repeat(135));
+            let mut draft = Draft::default();
+            draft.set(&text);
+            for (at, _) in text.grapheme_indices(true).rev() {
+                draft.edit(KeyCode::Left.into());
+                assert_eq!(draft.cursor, at);
+                let (visible, _) = draft.display(9);
+                assert!(text.contains(&visible));
+                let mut seen = visible.graphemes(true).peekable();
+                while let Some(cluster) = seen.next() {
+                    if cluster == "🇨" {
+                        assert_eq!(last, cluster);
+                        assert!(matches!(seen.peek(), Some(&"y") | None));
+                    } else {
+                        assert!(matches!(cluster, "🇨🇭" | "x" | "y"));
+                    }
+                }
+            }
+            for (at, cluster) in text.grapheme_indices(true) {
+                draft.edit(KeyCode::Right.into());
+                assert_eq!(draft.cursor, at + cluster.len());
+            }
+        }
+    }
+
+    #[test]
+    fn backspace_corrects_one_thai_mark_at_a_time() {
+        let mut draft = Draft::default();
+        draft.set("กิ้");
+        draft.edit(KeyCode::Backspace.into());
+        assert_eq!(draft.text, "กิ");
+        draft.edit(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+        assert_eq!(draft.text, "ก");
+        draft.set("ซ้ำ");
+        draft.edit(KeyCode::Backspace.into());
+        assert_eq!(draft.text, "ซ้");
+        draft.edit(KeyCode::Home.into());
+        draft.edit(KeyCode::Delete.into());
+        assert!(draft.is_empty());
+    }
+
+    #[test]
+    fn word_and_line_keys_keep_the_cursor_between_clusters() {
+        let mut draft = Draft::default();
+        draft.set("one \u{301}two\r\nnext");
+        draft.edit(key(KeyCode::Home, KeyModifiers::CONTROL));
+        draft.edit(key(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(&draft[..draft.cursor], "one");
+        draft.edit(key(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(&draft[..draft.cursor], "one \u{301}two");
+        draft.edit(key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(draft.text, "one \u{301}\r\nnext");
+        draft.edit(key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(draft.text, "\r\nnext");
+        draft.edit(KeyCode::End.into());
+        assert_eq!(draft.cursor, 0);
+        draft.edit(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(draft.text, "next");
+    }
+
     #[test]
     fn middle_editing_and_unicode_boundaries_preserve_the_unsent_text() {
         let mut draft = Draft::default();
