@@ -590,7 +590,7 @@ impl Desk {
     pub(crate) fn quit(&mut self) {
         // as the old viewer: unsaved file edits refuse the quit, and the
         // reader saves or discards them first (nothing keeps a copy)
-        if self.quit_blocked() {
+        if self.quit_requested || self.quit_blocked() {
             return;
         }
         self.local_quit = true;
@@ -702,7 +702,9 @@ impl Desk {
         self.dismiss_expansion(false);
         self.expansion.accepted_close();
         // the socket and the lock go with the owner
-        self.owner = None;
+        if !self.voice.releasing() {
+            self.owner = None;
+        }
         self.retire_file_previews();
     }
 
