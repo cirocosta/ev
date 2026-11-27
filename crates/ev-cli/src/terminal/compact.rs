@@ -181,18 +181,7 @@ impl Tools {
         {
             summary.reason = first_line(result.text);
         }
-        if !summary.reason.is_empty() {
-            append(&mut summary.reason, &summary.detail);
-            summary.detail = summary.reason;
-        }
-        row(
-            verb(name, action),
-            summary.duration,
-            &summary.detail,
-            &summary.status,
-            summary.attention,
-            width,
-        )
+        row(verb(name, action), &summary, width)
     }
 }
 
@@ -227,6 +216,16 @@ impl Summary {
             suppressed: false,
             failed: result.failed && !result.skipped,
         }
+    }
+
+    fn fit_detail(&self, cells: usize) -> String {
+        if self.reason.is_empty() {
+            return fit(&self.detail, cells);
+        }
+        if self.detail.is_empty() || self.reason.width() + 4 > cells {
+            return fit(&self.reason, cells);
+        }
+        fit(&format!("{} | {}", self.reason, self.detail), cells)
     }
 
     fn shell(&mut self, result: &Outcome<'_>, action: &str) {
@@ -555,14 +554,10 @@ fn narrow_status(prefix: &str, status: &str, limit: usize) -> String {
     line
 }
 
-fn row(
-    name: &str,
-    ms: Option<i64>,
-    detail: &str,
-    status: &str,
-    exceptional: bool,
-    width: usize,
-) -> String {
+fn row(name: &str, summary: &Summary, width: usize) -> String {
+    let ms = summary.duration;
+    let status = &summary.status;
+    let exceptional = summary.attention;
     let identity = one_line(name);
     let label = if identity.width() > 8 {
         "tool"
@@ -587,17 +582,25 @@ fn row(
     };
     let limit = width.saturating_sub(1);
     // give the first diagnostic the space occupied by empty alignment columns.
-    let first = detail.split(" | ").next().unwrap_or_default();
-    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first.width() > limit {
+    let first = if summary.reason.is_empty() {
+        &summary.detail
+    } else {
+        &summary.reason
+    };
+    let first_width = first.width();
+    let prefix = if exceptional && prefix.width() + suffix.width() + 2 + first_width > limit {
         prefix.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         prefix
     };
     let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
-    let (detail, continuation) = if exceptional && available < first.width().min(limit.max(2)) {
-        (String::new(), format!("\n{}", fit(first, limit.max(2))))
+    let (detail, continuation) = if exceptional && available < first_width.min(limit.max(2)) {
+        (
+            String::new(),
+            format!("\n{}", summary.fit_detail(limit.max(2))),
+        )
     } else {
-        (fit(detail, available), String::new())
+        (summary.fit_detail(available), String::new())
     };
     // a long name's second row exists only to carry what follows it.
     let bare = ms.is_none() && detail.is_empty() && suffix.is_empty() && continuation.is_empty();
